@@ -1160,9 +1160,8 @@ fn an_array_literal_of_a_generic_and_a_plain_function_where_a_reference_narrows_
     );
     // An array literal no member of whose contextual type holds its
     // elements: the pin's TS2322 at the name, which a directive no longer
-    // hides, and the refusal beside it, as an error at an annotated
-    // declaration's name covers nothing of its initializer (I-487; the
-    // cascade is I-758).
+    // hides, alone: the literal lowers once its variable's type is one it
+    // is of (I-758).
     let source = "function g<T>(x: T): T {\n  return x;\n}\nfunction h(x: number): number {\n  return x + 1;\n}\nfunction main(): string {\n  // @ts-ignore\n  const f: typeof g | string = [g, h];\n  return \"x\";\n}\n";
     assert_eq!(
         located(source),
@@ -1173,10 +1172,6 @@ fn an_array_literal_of_a_generic_and_a_plain_function_where_a_reference_narrows_
                     .to_string()
             ),
             ignore_warning(),
-            (
-                "[g, h]".to_string(),
-                not_lowered("an array literal of type `((arg0: number) => number)[]`")
-            ),
         ]
     );
 }

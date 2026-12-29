@@ -891,14 +891,13 @@ fn uses_and_receivers_of_root_declarations_are_rooted_uses() {
 
 #[test]
 fn an_enum_covered_for_a_member_is_no_root() {
-    // Its uses are refused through it, as at the base (the member's own
-    // refusal hidden, I-551): a use is no rooted one that walks the body
-    // past it, which the fixed program, the enum refused for its member,
-    // does not walk.
+    // Its uses are refused through it: a use is no rooted one that walks
+    // the body past it, which the fixed program, the enum refused for its
+    // member's run-time value (I-551), does not walk.
     let (found, fixed) = covered_places(
         "enum E { A = f(1), B = 2 }\nfunction g(e: E): number { return [1 as unknown as symbol].length; }",
     );
-    assert!(found.is_empty(), "{found:?}");
+    assert_eq!(found, fixed);
     assert_eq!(fixed, ["A = f(1)".to_string()]);
     // (An interface of such a member is a root: its use walks the body.)
     covered_as_fixed(

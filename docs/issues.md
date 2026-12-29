@@ -9317,7 +9317,9 @@ said:
 - Done for INT-114's forms (2026-12-29, D-1428 to D-1431). Tests: `lowering_alias_root_cascades.rs`,
   `lowering_stops_and_refused_declarations.rs`.
 - Done for INT-115's form (2026-12-29, D-1461, D-1462). Tests: `lowering_contextual_links_and_built_types.rs`.
-- Owner: INT-116 (the forms beside an error) (D-655).
+- Done for INT-116's forms (2026-12-29, D-1492 to D-1497), but an object rest of a `this` that leaves a method
+  out (I-2307). Those of `@ts-ignore` are gone: no directive hides an error (PRF-002, D-873). Tests:
+  `lowering_forms_beside_an_error.rs`.
 
 ## I-552 — A long chain of subclasses of a rooted base grows the lowering's memory
 
@@ -9464,6 +9466,8 @@ said:
   written one does (3, 4: by the return type the checker infers); a
   `for…of` over a reference linked through the reference's declaration
   (5).
+- Forms 1 and 3 are done by INT-116 (2026-12-29, D-1492, D-1493; form 2 has the fixed program's places since
+  INT-115). Tests: `lowering_forms_beside_an_error.rs`.
 - Owner: INT-117 (D-658).
 
 ## I-554 — A deep binding pattern takes time quadratic in its depth
@@ -10418,8 +10422,8 @@ said:
 - TypeScript: TS2304 "Cannot find name 'Dd'." alone.
 - Ours: TS2304 and STC0025 "the member `m.size` of a union of types":
   the checker's error does not cover the read (INT-026's one root).
-- Owner: INT-116 (the forms beside an error): a bound of the error type
-  covers what reads through it.
+- Done by INT-116 (2026-12-29, D-1493): a bound of the error type covers what reads through it. Test:
+  `a_bound_of_the_error_type_refuses_no_member_read`.
 
 ## I-600 — An element by a key of several names off a type parameter of an object-type bound beside a built-in class is refused
 
@@ -13464,12 +13468,9 @@ said:
   name for its initializer (I-487), so the initializer's refusal is not
   covered: a cascade of the one root. The same at the base without a
   directive.
-- Owner: INT-116 (the forms beside an error): an error of the
-  initializer's check at the name covers the refusals of the initializer
-  it is about. Test: `crates/submilli-tsc/tests/lowering_value_calls.rs`
-  (`an_array_literal_of_a_generic_and_a_plain_function_where_a_reference_narrows_is_refused`,
-  its last case, which states the cascade until then).
-
+- Done by INT-116 (2026-12-29, D-1494): an array literal TypeScript does not relate to its slot is that
+  error's. A refusal of a part of its own in it stays, as in the fixed program. Tests:
+  `a_rejected_literals_cascade_is_the_checkers_error_alone`, `lowering_value_calls.rs`.
 
 ## I-759 — The command line shows an error a directive no longer hides with no row
 
@@ -13500,10 +13501,8 @@ said:
   false: a concrete accessor gives the pin's TS2610 at `B.x`, which covers
   the refusal; a bodiless abstract accessor makes the field lowerable
   (D-733). The error at `A` covers nothing of `B`'s field.
-- Owner: INT-116 (the forms beside an error): a field over a base's
-  accessor that the pin rejects is covered by that error. Test:
-  `crates/submilli-tsc/tests/lowering_class_overrides.rs` (`PINS_ERRORS`,
-  the TS2676 and TS1318 cases, which state it until then).
+- Done by INT-116 (2026-12-29, D-1494): the error at the abstract accessor is the root of what redeclares it.
+  Tests: `an_abstract_accessor_the_pin_rejects_is_its_error_alone`, `lowering_class_overrides.rs`.
 
 ## I-761 — Refusals of an `any` that row `any-ban`'s error does not cover
 
@@ -13561,13 +13560,9 @@ said:
     { m(): any }` is covered).
 - Done by INT-115 (2026-12-29, D-1461): the closures' parameters (a declared type, a type parameter's
   default, a rest parameter) and the construction's written type argument.
-- Owner: INT-116 (the forms beside an error). Tests, which state it until
-  then: `an_operand_of_a_type_of_any_with_no_error_inside_keeps_its_refusal`
-  (`crates/submilli-tsc/tests/lowering_derived_anys.rs`),
-  `a_parameter_whose_any_the_instance_does_not_make_is_refused`
-  (`lowering_contextual_anys_and_shapes.rs`),
-  `an_object_rest_targets_error_type_is_no_errors`
-  (`lowering_part_wise_covering.rs`).
+- The rest done by INT-116 (2026-12-29, D-1492, D-1495). Tests: `lowering_forms_beside_an_error.rs` (`a_written_any_…`,
+  `an_argument_of_a_written_any_keeps_its_own_refusal`), `lowering_derived_anys.rs`, `lowering_part_wise_covering.rs`.
+  The corpus's types of `any` that stay refused are I-2306.
 
 ## I-762 — A member read through a comma's value is typed by the declared type where TypeScript narrows it
 
@@ -13742,11 +13737,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   - a package's generic function of an `any` default read as a value (`const
     f = make;` of `make<T = any>(): T`): STC0025 "the type `<T = any>() =>
     T`" (`holds_any` does not walk a type parameter's default).
-- Owner: INT-116 (the forms beside an error), with I-761. Tests that state
-  the duplicate until then:
-  `any_rules::a_read_through_an_index_signature_narrowed_is_rejected_where_it_is_narrowed`
-  (its last program), `a_parameters_pattern_of_a_written_type_or_context_is_the_written_anys`
-  (the rule's findings; the refusal beside is this entry's).
+- Done by INT-116 (2026-12-29, D-1495), but the package's generic function of an `any` default read as a value
+  (I-2307). Tests: `any_rules.rs`, `lowering_forms_beside_an_error.rs`.
 
 ## I-769 — An array is not an `Iterable<T>` in `submilli` mode
 
@@ -20041,7 +20033,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   - `{ ...s, a: 1, v: f(1) }` of an `s = { a: Y, b: 1 }`, whose `symbol` a later property replaces, is refused;
     `[(o = c)]` of a `let c: { a: ReturnType<typeof f>; s: symbol }` and a `let o: unknown` is hidden.
 - TypeScript: the errors alone; the fixed programs refuse what is named.
-- Owner: INT-116 (D-1464).
+- Done by INT-116 (2026-12-29, D-1492, D-1493), but the forms I-2307 names. Tests: `lowering_forms_beside_an_error.rs`.
 
 ## I-2217 — Refusals beside a refused alias that INT-115 leaves
 
@@ -20212,6 +20204,139 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Status: closed. Fixed by PRF-217 (D-1525): only a member whose type may be inferred from the read is left out. A function
   whose own text returns itself (`const o = { b: (n: number) => o.b }`) names itself in TypeScript too, and is STC0025
   with or without `Object.assign`. Left: I-2401, I-2403, I-2405.
+
+## I-2306 — The corpus's types of `any` that stay refused beside row `any-ban`'s error
+
+- Found by INT-116 (2026-12-29). `conformance/typed-ast` has 47 constructs "the type `…`, of `any`" in cases with
+  errors (75 at the base). Of the 44 single-file cases, 40 are refused at the same places once each `any` is an
+  `unknown`: a part of the type's own refuses them (a rest element, a constructor, a class's value), and the text
+  names the `any` it shows.
+- The other four are refused there beside the `any` alone: `restTuplesFromContextualTypes` (`t`),
+  `quickinfoTypeAtReturnPositionsInaccurate` (`entry`, `item`: reads a predicate narrows, INT-117's),
+  `typeAliasFunctionTypeSharedSymbol` (`ReturnTypeOf<typeof Mixin>`), `declarationEmitShadowingInferNotRenamed` (a bound
+  whose alias conditionals keep, D-1461).
+- TypeScript: accepts them. Each has the row's error, so none is accepted here.
+- Owner: INT-098 (D-1498).
+
+## I-2307 — Refusals beside an error that INT-116 leaves
+
+- Programs (INT-116's probes and generators, 2026-12-29), each beside `const f = (x) => x;` (TS7006) or with the `any`
+  shown, and its fixed form (`x: number`, `unknown`); `Y` is `(1 as unknown as symbol)`. As at the base:
+  - hidden: `Exclude<(new () => ReturnType<typeof f>) | number, number>` (D-1461); `[symbol | ReturnType<typeof f>,
+    number][0][]` (the error's `any` takes the `symbol` in); a conditional's check type of a part of its own (`{ p:
+    symbol } extends X ? ReturnType<typeof f> : 1`); a body under a union of contexts, one of an error's;
+  - at another place: `const h: (k: keyof ReturnType<typeof f>) => void = id((k) => { … Y … })` refuses `k`, not the
+    body; `[[v].at(0)]` of a `v = [[Y], f(1)]` the inner `[v]`; `const { m, ...r } = this; return r;` the method, not `m`;
+    `type A = { a: any; s: symbol }` under a default `C = A` names the error's form;
+  - refused beside it: `{ ...s, a: 1, v: f(1) }` of an `s = { a: Y, b: 1 }`; a header that names its own alias in a union,
+    through another alias or for a part of its own (`type J<O, C extends J<O, string> | string> = { a: any }`, `C =
+    K<O>` of a `type K<O> = { a: J<O> }`, `C = J<symbol, string>`), which the fixed program lowers; `{ b?: { s: symbol }[]
+    | unknown }`; a class in the body of a function the fixed program refuses for its result (`function g(o?: any) {
+    class P {} return P }` refuses `P` beside `g`, the base `P` alone); a package's generic function of an `any`
+    default read as a value (`const f = make;` of a `make<T = any>(): T`);
+  - hidden, a method read by a pattern of a covered `class C { a = f(1); m() { return 1; } }` elsewhere than in a variable
+    or an assignment of a value: a parameter's (`function g({ m }: C)`, a contextual `({ m }) => 1`, a default `({ m } =
+    this) => 1`), a `for (const { m } of cs)`, one nested in a literal's or a default's (`const [{ m }] = [new C()]`, `{ c:
+    { m } = c.c }`), one of a `T extends C`;
+  - at another place: `const g = () => [nope, Y];` refuses `Y` (and `[nope, Map]` its `Map`), not the closure.
+  - a value of the covered branch a conditional alias takes, refused beside the alias (`type Cd<T> = T extends string ? {
+    a: ReturnType<typeof f> } : symbol; function g(): Cd<string> { return null!; } const y = [g()];` refuses `[g()]` too, and
+    `? any : symbol` of a `const x: Cd<string>` the literal `[x, 1]`; a class's member of a `Cd<string> | null` is refused and
+    hides one after it); one that takes the other branch (`Cd<string | number>`, `{ a: Cd<string>; b: Cd<number> }`) is
+    hidden. The base hides the conditional's own refusal in each;
+  - an enum's later members: `enum E { A = nope, B = [zork].length, C = [1].length }` refuses `C`, not `B` (the base
+    nothing), and `B = zork + [1].length` is hidden;
+  - an evolving variable given a value refused for its read alone, beside an error: `let l; l = Map; if (f(1)) { l = l; } else
+    { l = f(1); }` reports `Map` and not the read `l`.
+- New with INT-116, where the base has the fixed program's places (or, of the last, refuses `f || Map`):
+  - `type J5<O = J5<string>, C = any> = { a: { x: { a: symbol; b: C }["a"] } | null }` refuses the body, not `J5<string>`;
+  - `type J<O = symbol> = { a?: O }; type A = J<typeof f> | null; const g = (p: A | ReturnType<typeof f>) => Map;` refuses `g`
+    beside the `symbol` whose refusal ends it in the fixed program;
+  - `const v: symbol | number = f(1); class J<O = typeof f, C = typeof v> { … }` refuses `typeof v` too, which the check
+    narrows to `number` once `f(1)` is one;
+  - with no error: `type J2<P = J1> = symbol[]` of an `interface J1 { a: symbol }` reports `J1`'s `symbol` alone, as at the
+    base; so now does one whose `J1` is `class J1<P = number> { a: S extends number ? { a: typeof Map } : P }` of a refused
+    `type S`, which is refused for its own `typeof Map` (in a larger program: the base takes it for the alias's);
+  - `[f || Map]` and `[f ?? Map]` report nothing beside the error, where the fixed program refuses `Map` (the lowering
+    asks whether the type of `f`, the place of the value, lowers).
+  - `type S = symbol; type F = typeof f; class J<O = any, C = { a: S; b: F }["a"]> { a(): J<string, string> { return null!;
+    } b: { x: J<string> } | null = null; }` beside an `interface I<O = any> extends Array<I> { … }` reports the `symbol`
+    alone, where the fixed program refuses the member `b` too.
+  - `function g(p = [nope, Map]) { return [nope]; } g();` refuses `g` beside `Map`, where the fixed program refuses the
+    parameter and the base `Map`;
+  - in conditional types of a covered default: `(J extends number ? J<number> | J : { a: typeof Map })` of a `class J<P =
+    Nope>` is hidden (its own `any`, `typeof Map`'s, is taken for the error's); an application of a covered default beside a
+    refused alias in a union (`[J0<typeof Map>, J1<number>] | J2`) is refused beside `J2`'s own.
+  Of 49,302 generated programs whose fixed form has no error of its own, 1,928 have other places than that form (8,001 at
+  the base), 23 of them programs the base has right, 19 of those of a grammar of defaults and conditionals in each other.
+- TypeScript: the errors alone. Each program has one, so none is accepted.
+- Owner: INT-117 (D-1498).
+
+## I-2308 — A chain of array literals under `||` checks in exponential time
+
+- Found by INT-116's timings (2026-12-29); the base gives the same. `const w = [1] || [1] || …;` of 14 literals takes
+  0.07 s, of 17 0.4 s, of 20 3.1 s, twice as long for each more; a chain of calls (`g() || g() || …`) is linear, and the
+  time is the checker's, with an error in the program or not.
+- TypeScript at the pin: not measured (the reference checkout is not run from this repository).
+- Owner: HRD-002 (bounded work).
+
+## I-2309 — A mapped type of a collection of its own alias is an internal failure
+
+- Programs (INT-116's rust review, 2026-12-29; its base gives the same), with no error: `type A = Partial<Set<A>>;` and
+  `type A = Readonly<Set<A>>; const a: A = new Set<A>();`.
+- TypeScript: accepts both. Ours: "the typed AST is invalid: a type names a type of the tree's package it does not declare".
+- Owner: INT-098.
+
+## I-2310 — Classes that stop each other through a static getter leave a broken tree where one is used
+
+- Programs (INT-116's rust review and generator, 2026-12-29; its base gives the same): `class C { static get s() { return
+  [new D(1)]; } } class D<T> { constructor(a = C.s) {} } const q = C.s;`, and `class C { static get s() { return new D(1); }
+  } class D { constructor(a = C.s) {} } let c: C = null!;`. With no use of either class there is no failure.
+- TypeScript: TS7022 and TS7023 alone. Ours: those, and the internal failure of I-2309. The program is rejected either way.
+- More, of syntax errors, not reduced further (each at the base too): `class C{static set a(v:D)} class D<>{set(v:Promise<C>)}`
+  is "a class member's parameter was refused after its entry was built"; `class C{m<T=ReturnType<()=>D>>({}){}}class
+  D<T=D<>>{m():D<C>}` "a parameter prologue's side table names nothing of a prologue of the tree"; `C.s,v`, then `class
+  C{static get s(){return(unknown as G<>)}}interface G<T=D<C>>{a}`, "a call names no function of the tree".
+- Owner: INT-098.
+
+## I-2311 — An enum member that indexes an array by itself overflows the compile stack
+
+- Program (INT-116's rust review, 2026-12-29; its base gives the same): `const g = [1]; enum E { A = g[E.A] }`, a
+  function's `g` too. The process aborts. `enum E { A = [1][E.A] }`, `A = h(E.A)` and `A = g[E.B], B = g[E.A]` end.
+- TypeScript at the pin: not measured (the reference checkout is not run from this repository).
+- Owner: HRD-002 (bounded recursion).
+
+## I-2312 — A class's default of itself through a setter's `keyof typeof` parameter does not end
+
+- Program (INT-116's rust review, 2026-12-29; its base gives the same, stopped after 30 s): `interface I { <T extends D =
+  D>(): void } class D<T = 1> { set g(v: { [k in keyof typeof v] }) {} } const o = { a() { return (p: D) => 1; } };`.
+  Without `o` it ends with the errors of `v`.
+- TypeScript at the pin: not measured.
+- Owner: HRD-002 (bounded work).
+
+## I-2313 — Reads of an evolving variable past many branches that assign it check in cubic time
+
+- Found by INT-116's second fix check (2026-12-29); the base gives the same, with an error in the program or not. `let l;
+  l = f(1);`, then n times `if (f(i)) { l = f(i); } const q_i = [l];`: of 200 0.3 s, of 400 2.5 s, of 800 28 s, about ten
+  times as long for twice as many. Many variables, or `if`s that assign none, are near linear.
+- TypeScript at the pin: not measured (the reference checkout is not run from this repository).
+- Owner: HRD-002 (bounded work).
+
+## I-2314 — A pattern element's default of a pattern over an evolving variable's own value overflows the compile stack
+
+- Program (INT-116's rust review, 2026-12-29; its base gives the same, with no error in the program): `let l; [{ l } = 1] =
+  l;`. So do `[[l] = 1] = l;`, `({ a: { l } = 1 } = l);` and `[{ l } = { l: 1 }] = l;` past an `l = [1]`; `[l = 1] = l`,
+  `({ l } = l)` and an annotated `let l: any` do not.
+- TypeScript at the pin: not measured (the reference checkout is not run from this repository).
+- Owner: HRD-002 (bounded work).
+
+## I-2315 — A write to an element keyed by a top-level `this.a` beside syntax errors is an internal failure
+
+- Program (INT-116's rust review, 2026-12-29, machine-reduced, five more like it; its base gives the same), on five lines:
+  `T>{constructor(){}}`, `let l;[]`, ``if(l){((l)(`${function(){l++}}`))}{}(m)[this.a]="x"``, `[(()=>{})]=Map` and
+  `while(l++){}`: "nil node dereference". `let m; m[this.a] = 1;` alone does not fail.
+- TypeScript rejects it for its syntax.
+- Owner: HRD-002 (bounded work).
 
 ## I-2336 — A template that reads a field before its constructor assigns it throws
 

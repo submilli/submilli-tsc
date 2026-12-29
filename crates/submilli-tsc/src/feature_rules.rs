@@ -120,6 +120,10 @@ pub(crate) struct Made {
     /// The tuples of a rest element a reported reference is (row
     /// `tuple-rest`).
     pub(crate) rest_tuples: FxHashSet<TypeId>,
+    /// Row `any-ban`'s errors inside a construct the syntax gate rejected,
+    /// which stand for no diagnostic (`any_rules::Found::hidden`): a use of a
+    /// `var x: any` is that `any`'s, as one of a `let`'s is (I-761).
+    pub(crate) hidden_anys: Vec<Diagnostic>,
 }
 
 /// A form found in a file: its range, its rule, the node its error is at

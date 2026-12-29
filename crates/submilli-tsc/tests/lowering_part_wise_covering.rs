@@ -318,10 +318,8 @@ fn a_covered_header_of_parts_the_error_made_alone_reports_nothing() {
 #[test]
 fn an_object_rest_targets_error_type_is_no_errors() {
     // `getAssignedType` has no case for an object rest's target: TypeScript
-    // types the pattern `any`, row `any-ban`'s error there (PRF-015), and
-    // the read of `v` its `any`, which the error does not cover yet (I-761,
-    // a cascade in a program with an error), with or without another
-    // error.
+    // types the pattern `any`, row `any-ban`'s error there (PRF-015),
+    // which roots the read of `v` (I-761), with or without another error.
     for source in [
         "const f = (x) => x;\nlet v;\n({ ...v } = { a: f(1) });\nconst o = { v };\nfunction main(): void {}\n",
         "let v;\n({ ...v } = { a: 1 });\nconst o = { v };\nfunction main(): void {}\n",
@@ -331,7 +329,7 @@ fn an_object_rest_targets_error_type_is_no_errors() {
             found.contains(&("{ ...v }".to_string(), MADE_ANY.to_string())),
             "{found:#?}"
         );
-        assert_eq!(refused_at(&found), vec!["v".to_string()], "{found:#?}");
+        assert_eq!(refused_at(&found), Vec::<String>::new(), "{found:#?}");
     }
 }
 
@@ -659,11 +657,16 @@ fn an_error_type_on_a_line_under_a_directive_is_the_pins_error() {
 }
 
 #[test]
-fn a_member_of_an_object_rest_target_is_refused() {
+fn a_member_of_an_object_rest_target_is_the_patterns_any() {
     let found = located(
         "const f = (x) => x;\nlet v;\n({ ...v } = { a: 1 });\nconst n: number = v.a;\nfunction main(): void {}\n",
     );
-    assert_eq!(refused_at(&found), vec!["v.a".to_string()], "{found:#?}");
+    // (Row `any-ban`'s error at the pattern roots the read, I-761.)
+    assert_eq!(refused_at(&found), Vec::<String>::new(), "{found:#?}");
+    assert!(
+        found.contains(&("{ ...v }".to_string(), MADE_ANY.to_string())),
+        "{found:#?}"
+    );
 }
 
 #[test]
@@ -1044,36 +1047,37 @@ fn the_remaining_arms_of_parts_and_aliases_by_their_programs() {
 // ---------------------------------------------------------------------
 
 #[test]
-fn every_form_of_an_object_rest_targets_read_is_refused() {
-    // A `for…of` head's rest target, and the target read through an
-    // element, a call, `!` and parentheses: refused as TypeScript's `any`
-    // beside an unrelated error, as in the program of none.
+fn every_form_of_an_object_rest_targets_read_is_the_patterns_any() {
+    // The target read through an element, a call, `!` and parentheses: of
+    // the `any` row `any-ban`'s error is at, which roots it, beside an
+    // unrelated error too (I-761).
     for (program, at) in [
         (
-            "const o = { a: 1 };\nlet w;\nfor ({ ...w } of [o]) {\n  const n: number = w.a;\n}",
-            "w.a",
-        ),
-        (
             "let v;\n({ ...v } = { a: 1 });\nconst n: number = v[0];",
-            "v[0]",
+            "{ ...v }",
         ),
-        ("let v;\n({ ...v } = { a: 1 });\nv();", "v()"),
+        ("let v;\n({ ...v } = { a: 1 });\nv();", "{ ...v }"),
         (
             "let v;\n({ ...v } = { a: 1 });\nconst n: number = v!.a;",
-            "v!.a",
+            "{ ...v }",
         ),
         (
             "let v;\n({ ...v } = { a: 1 });\nconst n: number = (v).a;",
-            "(v).a",
+            "{ ...v }",
         ),
     ] {
         let source = format!("const f = (x) => x;\n{program}\nfunction main(): void {{}}\n");
         let found = located(&source);
+        assert_eq!(refused_at(&found), Vec::<String>::new(), "{source}");
         assert!(
-            refused_at(&found).contains(&at.to_string()),
+            found.contains(&(at.to_string(), MADE_ANY.to_string())),
             "{source}\n{found:#?}"
         );
     }
+    // A `for…of` head's rest target, at which no error is: the read is
+    // refused, as in the program of none.
+    let source = "const f = (x) => x;\nconst o = { a: 1 };\nlet w;\nfor ({ ...w } of [o]) {\n  const n: number = w.a;\n}\nfunction main(): void {}\n";
+    assert_eq!(refused_at(&located(source)), ["w.a"]);
 }
 
 #[test]

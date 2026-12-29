@@ -1,8 +1,8 @@
 # The outcomes of the TypedAst conformance (INT-028): outcome, construct, owner, cases.
 # A refused case counts once as `refused` and once per construct it refuses.
 # Written by `UPDATE_TYPED_AST=1`; any change fails the `typed` stage.
-compared			2827
-compared-with-errors			4818
+compared			2845
+compared-with-errors			4839
 limit			12
 not-a-script	.cjs		8
 not-a-script	.css		1
@@ -18,7 +18,7 @@ not-a-script	.mts		29
 not-a-script	.tsbuildinfo		1
 not-a-script	.tsx		350
 not-text			1
-refused			2569
+refused			2530
 refused-construct	`…`	INT-098	15
 refused-construct	`…` of the value `…` that is no class	EXT-001	3
 refused-construct	a `BinaryExpression`	INT-098	1
@@ -28,7 +28,7 @@ refused-construct	a `Constructor`	EXT-001	9
 refused-construct	a `DebuggerStatement`	INT-098	6
 refused-construct	a `DeclareKeyword`	INT-098	1
 refused-construct	a `FunctionDeclaration`	EXT-001	519
-refused-construct	a `GetAccessor`	EXT-001	52
+refused-construct	a `GetAccessor`	EXT-001	51
 refused-construct	a `HeritageClause`	EXT-001	2
 refused-construct	a `MethodDeclaration`	EXT-001	44
 refused-construct	a `MethodSignature`	INT-098	3
@@ -37,7 +37,7 @@ refused-construct	a `PrivateIdentifier`	INT-098	1
 refused-construct	a `PropertyAccessExpression`	INT-098	2
 refused-construct	a `PropertyDeclaration`	EXT-001	5
 refused-construct	a `PropertySignature`	INT-098	9
-refused-construct	a `SetAccessor`	EXT-001	19
+refused-construct	a `SetAccessor`	EXT-001	15
 refused-construct	a `TypeAliasDeclaration`	INT-098	5
 refused-construct	a `VariableDeclarationList`	EXT-001	7
 refused-construct	a `VariableStatement`	EXT-001	98
@@ -45,7 +45,7 @@ refused-construct	a `YieldExpression`	EXT-001	13
 refused-construct	a `…` of a value in the constructor of the class `…`	EXT-001	1
 refused-construct	a `…` of a value of type `…`	EXT-001	13
 refused-construct	a call of `…`, a member some values of a union hold by name as a generic method	INT-047	1
-refused-construct	a call of a callee that is not a name	EXT-001	18
+refused-construct	a call of a callee that is not a name	EXT-001	3
 refused-construct	a call of a value of type `…`	INT-098	1
 refused-construct	a class expression	EXT-001	63
 refused-construct	a function with properties	EXT-001	33
@@ -67,18 +67,18 @@ refused-construct	an `ImportKeyword`	INT-098	1
 refused-construct	an `InterfaceDeclaration`	INT-098	1
 refused-construct	an index signature of the class `…`	EXT-001	98
 refused-construct	an instantiation expression of a value of type `…`	INT-101	1
-refused-construct	the base `…` of the class `…`, which names no class	EXT-001	47
+refused-construct	the base `…` of the class `…`, which names no class	EXT-001	46
 refused-construct	the base `…` of the class `…`, which the global scope declares as no class	EXT-001	3
-refused-construct	the class `…` declared below the top level	EXT-001	43
+refused-construct	the class `…` declared below the top level	EXT-001	42
 refused-construct	the class `…` read as a value	EXT-001	30
-refused-construct	the computed name `…` of a member of the class `…`	EXT-001	39
+refused-construct	the computed name `…` of a member of the class `…`	EXT-001	35
 refused-construct	the element `…` of a class	INT-098	6
-refused-construct	the element `…` of a class's instance	INT-098	6
+refused-construct	the element `…` of a class's instance	INT-098	3
 refused-construct	the element `…` of a union of types	INT-098	2
 refused-construct	the enum `…` as a value	EXT-001	22
 refused-construct	the enum `…` declared as the body of a statement	EXT-001	3
 refused-construct	the enum `…` of number and string members	EXT-001	6
-refused-construct	the enum member `…` computed at run time	EXT-001	9
+refused-construct	the enum member `…` computed at run time	EXT-001	12
 refused-construct	the export of `…`, a module's namespace import, from a package	EXT-001	9
 refused-construct	the export of `…`, a name no module declares, from a package	INT-098	1
 refused-construct	the index signatures of the interface `…`	INT-098	9
@@ -86,28 +86,27 @@ refused-construct	the member `…` of a base read through `…`	INT-098	2
 refused-construct	the member `…` of a union of types	INT-098	2
 refused-construct	the member `…` of a utility type over a type parameter	INT-101	2
 refused-construct	the member `…` of an instance of a class	INT-098	1
-refused-construct	the member `…` of an object type	INT-098	10
+refused-construct	the member `…` of an object type	INT-098	2
 refused-construct	the member `…` that the class `…` does not declare, written	EXT-001	2
 refused-construct	the method `…` of a value of the type `…` read as a value	INT-098	6
 refused-construct	the method `…` of the class `…` read as a value	EXT-001	17
 refused-construct	the method `…` read as a value	INT-098	3
 refused-construct	the namespace `…` read as a value	EXT-001	19
-refused-construct	the operator `…` on `…` and `…`	INT-116	4
 refused-construct	the overloads of `…` of the class `…`	EXT-001	64
 refused-construct	the overloads of `…` of the interface `…`	EXT-001	31
 refused-construct	the overloads of the call signature of the interface `…`	EXT-001	41
 refused-construct	the overloads of the constructor of the class `…`	EXT-001	56
 refused-construct	the private name `…` beside a member named by its text, of the class `…`	EXT-001	1
-refused-construct	the read of `…` in a pattern, of a value of the type `…`	INT-098	3
+refused-construct	the read of `…` in a pattern, of a value of the type `…`	INT-098	4
 refused-construct	the reference to `…`	INT-098	11
 refused-construct	the spread of a value of type `…`	INT-098	1
 refused-construct	the static member `…` that no class declares, written as `…`	INT-098	2
 refused-construct	the static member that no class declares, written as `…`	INT-098	2
-refused-construct	the type `…`	INT-098	313
+refused-construct	the type `…`	INT-098	315
 refused-construct	the type `…` & `…`	INT-098	1
-refused-construct	the type `…`, of `any`	INT-116	75
+refused-construct	the type `…`, of `any`	INT-098	47
 refused-construct	the type `…`, of `symbol`	EXT-001	52
-refused-construct	the type `…`, of two variadic elements	EXT-001	7
+refused-construct	the type `…`, of two variadic elements	EXT-001	8
 refused-construct	the type argument `…` for `…`	INT-098	1
 refused-construct	the type of a tagged template's strings	EXT-001	3
 syntax-error			567

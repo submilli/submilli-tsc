@@ -61,7 +61,7 @@ impl Builder {
 /// The types a type holds (`type_parts`' walk), itself among them.
 struct Held {
     types: FxHashSet<TypeId>,
-    /// Whether one is a tuple of a rest or a variadic element.
+    /// Whether one is a tuple of no lowering ([`is_rest_tuple`]).
     rest_tuple: bool,
 }
 
@@ -82,6 +82,9 @@ pub(super) struct BuiltTypes {
     opaque: FxHashMap<Node, bool>,
     /// Those of [`selected_part`], by the builder's node.
     selected: FxHashMap<Node, Node>,
+    /// The names an alias's body and its defaults write, by its declaration
+    /// ([`Self::is_unnamed_argument`]).
+    named: FxHashMap<Node, FxHashSet<String>>,
 }
 
 impl BuiltTypes {
@@ -232,12 +235,65 @@ impl BuiltTypes {
         if builder.conditional || !self.holds(ast, checker, builder, node) {
             return false;
         }
+        !self.leaves_out(ast, checker, builder.node, node)
+    }
+
+    /// Whether the type written at `built` leaves out what is written at
+    /// `node` in it: an operator takes another part ([`selected_part`]), or an
+    /// alias leaves that one out ([`is_left_out`],
+    /// [`Self::is_unnamed_argument`]).
+    pub(super) fn leaves_out(
+        &mut self,
+        ast: &Ast,
+        checker: &Checker<'_>,
+        built: Node,
+        node: Node,
+    ) -> bool {
         let selected = *self
             .selected
-            .entry(builder.node)
-            .or_insert_with(|| selected_part(ast, checker, builder.node));
-        (is_within(ast, node, selected) || is_within(ast, selected, node))
-            && !is_left_out(ast, checker, node, builder.node)
+            .entry(built)
+            .or_insert_with(|| selected_part(ast, checker, built));
+        !(is_within(ast, node, selected) || is_within(ast, selected, node))
+            || is_left_out(ast, checker, node, built)
+            || self.is_unnamed_argument(ast, checker, node, built)
+    }
+
+    /// Whether `node`, written in the type `built`, is in an argument of an
+    /// alias of the script whose body does not name that type parameter
+    /// (`typeof v` in `J<typeof v>` of a `type J<O> = { a: number }`): the
+    /// alias's type is the same whatever the argument is.
+    fn is_unnamed_argument(
+        &mut self,
+        ast: &Ast,
+        checker: &Checker<'_>,
+        node: Node,
+        built: Node,
+    ) -> bool {
+        let mut part = node;
+        while part != built {
+            let around = part.parent(ast);
+            if around.is_nil() {
+                return false;
+            }
+            if around.kind(ast) == SyntaxKind::TypeReference
+                && let Some(index) = around
+                    .type_arguments(ast)
+                    .iter()
+                    .position(|argument| argument == part)
+                && let Some(alias) = script_alias(ast, checker, around)
+                && let Some(parameter) = alias.type_parameters(ast).iter().nth(index)
+            {
+                let named = self
+                    .named
+                    .entry(alias)
+                    .or_insert_with(|| names_of_alias(ast, alias));
+                if !named.contains(&*parameter.name(ast).text(ast)) {
+                    return true;
+                }
+            }
+            part = around;
+        }
+        false
     }
 
     /// Whether the type `builder` builds holds the type of `node`, or each
@@ -316,13 +372,38 @@ fn referred_alias(checker: &Checker<'_>, node: Node) -> Option<SymbolId> {
 
 /// Whether the type reference `node` refers to an alias of the script.
 fn is_script_alias(ast: &Ast, checker: &Checker<'_>, node: Node) -> bool {
-    referred_alias(checker, node).is_some_and(|symbol| {
-        checker
-            .sym(symbol)
-            .declarations
-            .iter()
-            .any(|declaration| is_of_script(ast, *declaration))
+    script_alias(ast, checker, node).is_some()
+}
+
+/// The declaration in the script of the alias the type reference `node`
+/// refers to.
+fn script_alias(ast: &Ast, checker: &Checker<'_>, node: Node) -> Option<Node> {
+    let declared = checker.sym(referred_alias(checker, node)?);
+    declared.declarations.iter().copied().find(|declaration| {
+        declaration.kind(ast) == SyntaxKind::TypeAliasDeclaration && is_of_script(ast, *declaration)
     })
+}
+
+/// The names written in the body of the alias `alias` and in the defaults of
+/// its type parameters, which a reference that leaves one out takes.
+pub(super) fn names_of_alias(ast: &Ast, alias: Node) -> FxHashSet<String> {
+    let mut names = FxHashSet::default();
+    let defaults = alias.type_parameters(ast).iter();
+    let mut pending: Vec<Node> = defaults
+        .map(|parameter| parameter.default_type(ast))
+        .filter(|default| !default.is_nil())
+        .collect();
+    pending.push(alias.type_(ast));
+    while let Some(node) = pending.pop() {
+        if node.kind(ast) == SyntaxKind::Identifier {
+            names.insert(node.text(ast).to_string());
+        }
+        node.for_each_child(ast, |child| {
+            pending.push(child);
+            false
+        });
+    }
+    names
 }
 
 /// Whether the type `node` refers to the prelude's alias `name`.
@@ -516,20 +597,29 @@ fn holds_conditional(checker: &mut Checker<'_>, ty: TypeId) -> bool {
     false
 }
 
-/// Whether `ty` is a tuple of a rest or a variadic element, which the
-/// lowering has no tuple for (`structures`).
+/// Whether `ty` is a tuple the lowering has none for whatever its parts are
+/// (`structures`): of a rest element, of two variadic elements, or of an
+/// optional element after one (CD-034). One variadic element with required
+/// ones alone after it lowers (`[...T, U]`, CD-032).
 pub(super) fn is_rest_tuple(checker: &Checker<'_>, ty: TypeId) -> bool {
     use crate::prelude::ElementFlags;
     let TypeData::TypeReference(reference) = &checker.ty(ty).data else {
         return false;
     };
-    match &checker.ty(reference.object.target).data {
-        TypeData::Tuple(tuple) => tuple.element_infos.iter().any(|info| {
-            info.flags
-                .intersects(ElementFlags::REST | ElementFlags::VARIADIC)
-        }),
-        _ => false,
+    let TypeData::Tuple(tuple) = &checker.ty(reference.object.target).data else {
+        return false;
+    };
+    let mut variadic = false;
+    for info in &tuple.element_infos {
+        let after = info
+            .flags
+            .intersects(ElementFlags::VARIADIC | ElementFlags::OPTIONAL);
+        if info.flags.intersects(ElementFlags::REST) || (variadic && after) {
+            return true;
+        }
+        variadic |= info.flags.intersects(ElementFlags::VARIADIC);
     }
+    false
 }
 
 /// Whether the type `ty` of a use holds a part of a shape the lowering has

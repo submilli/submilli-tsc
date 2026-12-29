@@ -49,6 +49,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::FxHashSet;
+use submilli_front_end::compiler_error::CompilerFailure;
 use submilli_front_end::compiler_limits::{MAX_TYPE_DEPTH, MAX_TYPE_NODES, MAX_TYPE_WORK};
 use submilli_front_end::type_size::{TypeBudget, TypeLimits, TypeTooLarge, map_children, measure};
 use submilli_front_end::typed_ast::TypedExprKind;
@@ -173,23 +174,67 @@ impl Lowerer<'_, '_> {
     /// is of the type it writes whatever its operand is (but a `const`
     /// assertion, of its operand's), which the fixed program lowers its
     /// operand to and then refuses where it has no lowering (`f(1) as
-    /// any`, I-532): refused for it then, as the covering takes a cast's
+    /// any`, I-532) or no whole run-time test (`f(1) as unknown as (() =>
+    /// void)`, I-2216): refused for it then, as the covering takes a cast's
     /// type (`script`'s `covers_type_refusal`); else covered.
     fn refuse_written_cast_type(&mut self, node: Node) -> Stop {
         if super::covering::is_const_assertion(self.ast, node) {
             return Stop::Covered;
         }
-        let Some(ty) = self.expression_facts(node).map(|facts| facts.ty) else {
+        let operand = skip_parentheses(self.ast, node.expression(self.ast));
+        let types = (self.expression_facts(operand), self.expression_facts(node));
+        let (Some(source), Some(target)) = types else {
             return Stop::Covered;
         };
+        let ty = target.ty;
         match self.lowers(ty) {
-            Ok(true) => Stop::Covered,
+            // (The fixed program stops at the operand.)
+            Ok(true) if self.is_refused_operand(operand) => Stop::Covered,
+            Ok(true) => {
+                let mark = self.part_mark();
+                self.refuse_callable_cast((node, operand), (source.ty, ty), Stop::Covered, mark)
+            }
             Ok(false) => self.refuse_type(node, ty),
             Err(limit) => match self.span(node) {
                 Ok(span) => Stop::Failed(limit.into_failure(Some(span))),
                 Err(stop) => stop,
             },
         }
+    }
+
+    /// Whether the value `operand`, or one it may be (a branch, an operand of
+    /// a logical operator), is of a type of no lowering no error made: refused
+    /// before what it is given to.
+    fn is_refused_operand(&mut self, operand: Node) -> bool {
+        let mut pending = vec![operand];
+        while let Some(value) = pending.pop() {
+            let value = skip_parentheses(self.ast, value);
+            if matches!(
+                value.kind(self.ast),
+                SyntaxKind::ConditionalExpression | SyntaxKind::BinaryExpression
+            ) {
+                let branches = super::covering::branches(self.ast, self.checker, value);
+                // (A right operand that is no part of the type is lowered
+                // too. Each node once.)
+                let right = (value.kind(self.ast) == SyntaxKind::BinaryExpression)
+                    .then(|| value.right(self.ast))
+                    .filter(|right| !branches.contains(right));
+                pending.extend(branches);
+                pending.extend(right);
+                continue;
+            }
+            if self.is_cast(value) {
+                pending.push(value.expression(self.ast));
+            }
+            let ty = self.expression_facts(value).map(|facts| facts.ty);
+            if ty.is_some_and(|ty| {
+                super::covering::holds_any(self.checker, ty) == Some(false)
+                    && matches!(self.lowers(ty), Ok(false))
+            }) {
+                return true;
+            }
+        }
+        false
     }
 
     /// The cast `node` of `value`, of `value_ty`, the lowered read of its
@@ -316,11 +361,11 @@ impl Lowerer<'_, '_> {
             return stop;
         }
         match self.span(operand) {
-            Ok(span) if self.covering().is_within(span) => return stop,
+            Ok(span) if self.covering().is_error_within(span) => return stop,
             Ok(_) => {}
             Err(failure) => return failure,
         }
-        let Some(callable) = callable_part(self.checker, target) else {
+        let Some(callable) = self.callable_part(target) else {
             return stop;
         };
         self.checker.begin_query();
@@ -335,6 +380,77 @@ impl Lowerer<'_, '_> {
             }
             Err(stop) => stop,
         }
+    }
+
+    /// The first part of the checker's type `target` that a run-time test of
+    /// a value of it, which takes the type apart, tests only in part as
+    /// [`Self::untested_part`] tells one of its lowered type: a function type,
+    /// or an interface of a method or a signature. It looks at a union's or an
+    /// intersection's members, a reference's type arguments (`Map<string, () =>
+    /// void>`), and the properties and indexes of an anonymous object and of an
+    /// interface the script declares. `None` past [`MAX_HELD_TYPES`] parts too.
+    fn callable_part(&mut self, target: TypeId) -> Option<TypeId> {
+        let mut seen: FxHashSet<TypeId> = FxHashSet::default();
+        let mut walk = HeldWalk {
+            pending: vec![target],
+            reached: 1,
+        };
+        while let Some(part) = walk.pending.pop() {
+            if !seen.insert(part) {
+                continue;
+            }
+            let anonymous = self
+                .checker
+                .ty(part)
+                .object_flags
+                .intersects(ObjectFlags::ANONYMOUS);
+            let interface = self.is_script_interface(part);
+            if (anonymous || interface) && self.has_call_signature(part) {
+                return Some(part);
+            }
+            if interface {
+                for property in self.checker.get_properties_of_type(part).iter() {
+                    if self
+                        .checker
+                        .sym(*property)
+                        .flags
+                        .intersects(SymbolFlags::METHOD)
+                    {
+                        return Some(part);
+                    }
+                    walk.push(self.checker.get_type_of_symbol(*property))?;
+                }
+                for info in self.checker.get_index_infos_of_type(part).iter() {
+                    walk.push(self.checker.index_info(*info).value_type)?;
+                }
+            }
+            held_parts(self.checker, part, &mut walk)?;
+        }
+        None
+    }
+
+    /// Whether `t` is an interface (an instance of one) the script declares.
+    fn is_script_interface(&self, t: TypeId) -> bool {
+        let symbol = self.checker.ty(t).symbol;
+        if symbol.is_nil() {
+            return false;
+        }
+        let ast = self.ast;
+        let symbol = self.checker.sym(symbol);
+        symbol.flags.intersects(SymbolFlags::INTERFACE)
+            && !symbol.flags.intersects(SymbolFlags::CLASS)
+            && symbol
+                .declarations
+                .iter()
+                .all(|declaration| self.library.file_of(ast, *declaration).is_none())
+    }
+
+    /// Whether a value of the type `t` can be called.
+    fn has_call_signature(&mut self, t: TypeId) -> bool {
+        !self
+            .checker
+            .get_signatures_of_type(t, SignatureKind::CALL)
+            .is_empty()
     }
 
     /// The initializer of the annotated `declaration`, a direct call of
@@ -1271,19 +1387,64 @@ impl Lowerer<'_, '_> {
         target: crate::prelude::TypeId,
         untested: Untested,
     ) -> Stop {
+        // (The type the cast writes is what no test tells, whatever its
+        // operand is once fixed: a read of a type an error made in the
+        // operand alone covers nothing, `f(1) as unknown as (() => void)`,
+        // I-2216.)
+        let of_operand = match self.is_covered_by_its_operand(node) {
+            Ok(of_operand) => of_operand,
+            Err(failure) => return Stop::Failed(failure),
+        };
+        let operand = skip_parentheses(self.ast, node.expression(self.ast));
+        // (Beside an error, one whose operand is refused stops there, as the
+        // fixed program does.)
+        if of_operand && self.is_refused_operand(operand) {
+            return Stop::Covered;
+        }
+        if !of_operand && let Some(stop) = self.covered_stop(node) {
+            let Some(source) = self.expression_facts(operand).map(|facts| facts.ty) else {
+                return stop;
+            };
+            let mark = self.part_mark();
+            return self.refuse_callable_cast((node, operand), (source, target), stop, mark);
+        }
         let what = format!("a cast to `{}`", self.type_text(target));
-        self.refuse_untested(node, what, untested)
+        self.refuse_untested_past_cover(node, what, untested)
     }
 
-    /// [`Self::refuse_untested_cast`] of the check `what`, at `node`.
+    /// Whether what covers the refusal of the cast `node` is a read in its
+    /// operand of a type an error made: no error is in it, and nothing an error
+    /// made in the type it writes.
+    fn is_covered_by_its_operand(&mut self, node: Node) -> Result<bool, CompilerFailure> {
+        if !self.has_errors() || !self.is_cast(node) {
+            return Ok(false);
+        }
+        let operand = self.node_span(node.expression(self.ast))?;
+        let written = self.node_span(node.type_(self.ast))?;
+        let covering = self.covering();
+        Ok(!covering.is_error_within(operand)
+            && !covering.is_within(written)
+            && !covering.is_tainted_within(written))
+    }
+
+    /// [`Self::refuse_untested_cast`] of the check `what`, at `node`, which
+    /// an error that covers `node` covers.
     fn refuse_untested(&mut self, node: Node, what: String, untested: Untested) -> Stop {
+        if let Some(stop) = self.covered_stop(node) {
+            return stop;
+        }
+        self.refuse_untested_past_cover(node, what, untested)
+    }
+
+    /// [`Self::refuse_untested`], which an error at `node` itself alone covers.
+    fn refuse_untested_past_cover(&mut self, node: Node, what: String, untested: Untested) -> Stop {
         let note_at = match self.span(node) {
             Ok(span) => span,
             Err(stop) => return stop,
         };
         let (help, note) = untested_texts(&untested);
         let message = untested_message(&what);
-        self.reject(node, untested.code(), message, help, (note_at, note))
+        self.reject_past_cover(node, untested.code(), message, help, (note_at, note))
     }
 
     /// The STC0025 error of a write whose target is the cast `cast`
@@ -2264,40 +2425,6 @@ fn callable_texts(part: &str) -> (String, String) {
              the program gives them where it makes them"
         ),
     )
-}
-
-/// The first function type the checker's type `target` is made of, as a
-/// run-time test of a value of it takes it apart: a union's or an
-/// intersection's member, an array's or a tuple's element, an anonymous
-/// object's property or index (not a named type's, whose own declaration
-/// is asked). `None` past [`MAX_HELD_TYPES`] parts too.
-fn callable_part(checker: &mut Checker<'_>, target: TypeId) -> Option<TypeId> {
-    let mut seen: FxHashSet<TypeId> = FxHashSet::default();
-    let mut walk = HeldWalk {
-        pending: vec![target],
-        reached: 1,
-    };
-    while let Some(part) = walk.pending.pop() {
-        if !seen.insert(part) {
-            continue;
-        }
-        let object_flags = checker.ty(part).object_flags;
-        if object_flags.intersects(ObjectFlags::ANONYMOUS)
-            && !checker
-                .get_signatures_of_type(part, SignatureKind::CALL)
-                .is_empty()
-        {
-            return Some(part);
-        }
-        if object_flags.intersects(ObjectFlags::REFERENCE)
-            && !checker.is_array_type(part)
-            && !checker.is_tuple_type(part)
-        {
-            continue;
-        }
-        held_parts(checker, part, &mut walk)?;
-    }
-    None
 }
 
 /// What of a checked cast's target the back end cannot test, by the row

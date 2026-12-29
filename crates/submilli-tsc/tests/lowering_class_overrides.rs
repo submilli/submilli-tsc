@@ -650,9 +650,8 @@ const PINS_ERRORS: [(&str, &[(&str, &str)]); 20] = [
     (
         // A field over an accessor one half of which is concrete: the pin's
         // TS2676 at each half of `A` (the pin reports no TS2610 over an
-        // accessor whose first half is abstract); the prototype has the
-        // accessor, so the field of `B`, at which no error is, stays refused
-        // (its note's "even once fixed" is false: I-760, owner INT-116).
+        // accessor whose first half is abstract). The field of `B` is over an
+        // abstract accessor once they are fixed, which lowers (I-760).
         "abstract class A {\n  // @ts-ignore\n  abstract get x(): number;\n  // @ts-ignore\n  set x(n: number) {}\n}\nclass B extends A {\n  // @ts-ignore\n  x = 2;\n}\nfunction main(): number { return 0; }",
         &[
             ("x", "Accessors must both be abstract or non-abstract."),
@@ -660,24 +659,15 @@ const PINS_ERRORS: [(&str, &[(&str, &str)]); 20] = [
             ("// @ts-ignore", IGNORED),
             ("// @ts-ignore", IGNORED),
             ("// @ts-ignore", IGNORED),
-            (
-                "x = 2;",
-                "this compiler cannot lower the field `x` of the class `B` over the accessor `x` of `A` to the runtime's typed AST yet",
-            ),
         ],
     ),
     (
         // A field over an abstract accessor of a body: the pin's TS1318 at
-        // the accessor; the prototype has the accessor, so the field, at which
-        // no error is, stays refused (I-760).
+        // the accessor, whose fix the field lowers over (I-760).
         "abstract class A {\n  // @ts-ignore\n  abstract get x(): number {\n    return 1;\n  }\n}\nclass B extends A {\n  x = 2;\n}\nfunction main(): number { return 0; }",
         &[
             ("x", "An abstract accessor cannot have an implementation."),
             ("// @ts-ignore", IGNORED),
-            (
-                "x = 2;",
-                "this compiler cannot lower the field `x` of the class `B` over the accessor `x` of `A` to the runtime's typed AST yet",
-            ),
         ],
     ),
     (

@@ -1,0 +1,2 @@
+line 5, 18 extra: row readonly-member-view a getter alone at a writable property (O-22, PRF-020)
+line 9, 22 extra: row setter-only-read a setter alone at a property that reads (O-120, PRF-008)

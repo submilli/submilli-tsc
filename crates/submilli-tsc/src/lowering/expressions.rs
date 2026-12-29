@@ -382,7 +382,7 @@ impl Lowerer<'_, '_> {
                 if self.names_past_class(ty) {
                     return Ok(());
                 }
-                !self.applies_own_arguments(node)
+                self.own_application(node) == super::alias_roots::Application::Elsewhere
             }
             _ => return Ok(()),
         };
@@ -662,8 +662,7 @@ impl Lowerer<'_, '_> {
                     None
                 }
                 SyntaxKind::ObjectLiteralExpression => {
-                    let through = gone_through.last().is_some_and(|last| last.node == next);
-                    self.object_literal_operands(next, through, &mut pending)?;
+                    self.object_literal_operands(next, &mut pending)?;
                     None
                 }
                 SyntaxKind::ArrayLiteralExpression => {
@@ -833,40 +832,36 @@ impl Lowerer<'_, '_> {
 
     /// The operands of the object literal `node` that the walk would lower
     /// (`literals`), pushed on `pending` in reverse: each property's value,
-    /// a computed key before its value, a spread's source; a member of a
-    /// kind no literal of the lowering holds is reported.
-    fn object_literal_operands(
-        &mut self,
-        node: Node,
-        through: bool,
-        pending: &mut Vec<(Node, bool)>,
-    ) -> Step<()> {
+    /// a computed key before its value, a spread's source; or, where
+    /// it holds a member of a kind no literal of the lowering holds, the
+    /// first reported alone.
+    fn object_literal_operands(&mut self, node: Node, pending: &mut Vec<(Node, bool)>) -> Step<()> {
         let ast = self.ast;
         // (The fixed program finds the literal's members before it lowers
-        // one, and stops at the first of a form it has none of, I-549.)
-        if through {
-            let refused = node.properties(ast).iter().find(|member| {
-                !matches!(
-                    member.kind(ast),
-                    SyntaxKind::PropertyAssignment
-                        | SyntaxKind::ShorthandPropertyAssignment
-                        | SyntaxKind::SpreadAssignment
-                        | SyntaxKind::MethodDeclaration
-                ) || self.is_prototype_property(*member)
-            });
-            if let Some(member) = refused {
-                return if self.is_prototype_property(member) {
-                    self.report_once(member, |lowerer| lowerer.refuse_prototype_property(member))
-                } else {
-                    self.report_unlowered(member, &super::kind_phrase(member.kind(ast)))
-                };
+        // one, and stops at the first of a form it has none of, I-549: past
+        // an error too, `{ set a(v) {}, get a() { return f(1); } }`, I-551.)
+        for member in node.properties(ast).iter() {
+            if self.is_prototype_property(member) {
+                self.report_once(member, |lowerer| lowerer.refuse_prototype_property(member))?;
+                // (One the profile reports is no part of the fixed program.)
+                if self.is_reported_at_node(member.name(ast))? {
+                    continue;
+                }
+                return Ok(());
+            }
+            if !matches!(
+                member.kind(ast),
+                SyntaxKind::PropertyAssignment
+                    | SyntaxKind::ShorthandPropertyAssignment
+                    | SyntaxKind::SpreadAssignment
+                    | SyntaxKind::MethodDeclaration
+            ) {
+                return self.report_unlowered(member, &super::kind_phrase(member.kind(ast)));
             }
         }
         for member in node.properties(ast).iter().rev() {
             match member.kind(ast) {
-                SyntaxKind::PropertyAssignment if self.is_prototype_property(member) => {
-                    self.report_once(member, |lowerer| lowerer.refuse_prototype_property(member))?;
-                }
+                SyntaxKind::PropertyAssignment if self.is_prototype_property(member) => {}
                 SyntaxKind::PropertyAssignment => {
                     pending.push((member.initializer(ast), true));
                     let name = member.name(ast);
@@ -892,7 +887,8 @@ impl Lowerer<'_, '_> {
                         pending.push((name.expression(ast), true));
                     }
                 }
-                kind => self.report_unlowered(member, &super::kind_phrase(kind))?,
+                // (A form of none, refused above.)
+                _ => {}
             }
         }
         Ok(())

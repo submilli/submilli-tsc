@@ -51,7 +51,7 @@ use super::script::{Lowerer, Step, Stop, present};
 use super::structures::{SignaturePredicate, without_undefined};
 use super::types::{Lowered, NotLowered, Outside, Walk};
 use crate::ast::Ast;
-use crate::enum_values::{EnumValues, enum_values};
+use crate::enum_values::{EnumValues, enum_values, run_time_value};
 use crate::prelude::{
     Checker, IndexInfoId, LiteralValue, ModifierFlags, Node, SignatureId, SignatureKind,
     SymbolFlags, SymbolId, SyntaxKind, TypeId,
@@ -2716,8 +2716,13 @@ impl Lowerer<'_, '_> {
     }
 
     /// The type parameters of `script_type` with their bounds: the ones
-    /// it lifts, then its own.
-    fn declared_generics(&mut self, script_type: &ScriptType) -> Step<GenericParameters> {
+    /// it lifts, then its own, with the stop of its own bounds and defaults
+    /// that an error covers or that are rooted at a refused alias, each left
+    /// out (I-551).
+    fn declared_generics(
+        &mut self,
+        script_type: &ScriptType,
+    ) -> Step<(GenericParameters, Option<PastStop>)> {
         let mut generics = GenericParameters::default();
         let names = match &script_type.stub.kind {
             TypeKind::Interface { generics, .. } | TypeKind::Alias { generics, .. } => {
@@ -2756,7 +2761,7 @@ impl Lowerer<'_, '_> {
             }
             generics.names.push(name);
         }
-        let own = self.type_parameters_of(script_type.generic_declaration)?;
+        let (own, mut past) = self.declared_type_parameters(script_type.generic_declaration)?;
         generics.names.extend(own.names);
         generics.constraints.extend(*own.constraints);
         generics.defaults.extend(*own.defaults);
@@ -2782,7 +2787,10 @@ impl Lowerer<'_, '_> {
                     } else {
                         &generics.constraints
                     };
+                    // (One of its first declaration, left out for its stop, is
+                    // that stop's.)
                     if let Some(node) = node
+                        && parameter.parent(ast) != script_type.generic_declaration
                         && !held.contains_key(&name)
                         && taken.insert((name.clone(), is_default))
                     {
@@ -2793,7 +2801,14 @@ impl Lowerer<'_, '_> {
         }
         for (name, parameter, node, is_default) in written {
             let type_id = self.checker.get_type_from_type_node(node);
-            let lowered = self.lower_annotated_type_at(type_id, parameter, Some(node))?;
+            let mark = self.part_mark();
+            let lowered = match self.lower_annotated_type_at(type_id, parameter, Some(node)) {
+                Ok(lowered) => lowered,
+                Err(stop) => {
+                    past = Some(self.past_stop(past, stop, mark)?);
+                    continue;
+                }
+            };
             let into = if is_default {
                 &mut generics.defaults
             } else {
@@ -2801,7 +2816,7 @@ impl Lowerer<'_, '_> {
             };
             into.insert(name, lowered);
         }
-        Ok(generics)
+        Ok((generics, past))
     }
 
     /// The own and inherited index signatures of the interface
@@ -3050,10 +3065,13 @@ impl Lowerer<'_, '_> {
     fn build_interface(&mut self, script_type: &ScriptType) -> Step<(TypeSymbol, TypedTypeDecl)> {
         let ast = self.ast;
         let declaration = script_type.declaration;
-        let generics = self.declared_generics(script_type)?;
+        // (A bound of its own an error covers, or one rooted at a refused
+        // alias, stops the build past its members too, I-551.)
+        let (generics, bounds) = self.declared_generics(script_type)?;
         // (A base an error covers, or one rooted at a refused alias, stops
         // the build past its members, I-540.)
-        let (extends, heritage, mut past) = self.interface_bases(script_type)?;
+        let (extends, heritage, bases) = self.interface_bases(script_type)?;
+        let mut past = PastStop::either(bounds, bases);
         // Its own members, of each of its declarations in the source's
         // order (O-73).
         let members_of: Vec<Node> = std::iter::once(declaration)
@@ -3628,14 +3646,14 @@ impl Lowerer<'_, '_> {
         {
             return Err(self.refuse_this_parameter(parameter));
         }
-        let generics = self.type_parameters_of(member)?;
+        // A bound or a parameter an error covers, or one rooted at a refused
+        // alias, stops the signature after its other parameters and its
+        // result are asked, as a class's method's (D-630 (2), I-542): one
+        // refused through a declaration refused otherwise is the fixed
+        // program's.
+        let (generics, mut past) = self.declared_type_parameters(member)?;
         let mut params = Vec::new();
         let mut typed_params = Vec::new();
-        // A parameter an error covers, or one rooted at a refused alias,
-        // stops the signature after its other parameters and its result
-        // are asked, as a class's method's (D-630 (2), I-542): one refused
-        // through a declaration refused otherwise is the fixed program's.
-        let mut past = None;
         for parameter in member.parameters(ast).iter() {
             let parameter_name = parameter.name(ast);
             // A pattern names no binding of a signature: the parameter is
@@ -3760,16 +3778,28 @@ impl Lowerer<'_, '_> {
     fn build_alias(&mut self, script_type: &ScriptType) -> Step<(TypeSymbol, TypedTypeDecl)> {
         let ast = self.ast;
         let declaration = script_type.declaration;
-        let generics = self.declared_generics(script_type)?;
+        let (generics, bounds) = self.declared_generics(script_type)?;
         let declared = self.checker.get_declared_type_of_symbol(script_type.symbol);
         let symbol = script_type.symbol;
         let at = present(declaration.type_(ast)).unwrap_or(declaration);
         let own_mangled = script_type.stub.mangled_name.clone();
+        let mark = self.part_mark();
         let ty = match self.lower_part_or_why(|lowerer, walk| {
             lowerer.lower_alias_body(declared, symbol, &own_mangled, walk)
         }) {
-            Ok(Ok(ty)) => ty,
-            Ok(Err(outside)) => return Err(self.refuse_type_outside(at, declared, outside)),
+            Ok(Ok(ty)) => match bounds {
+                // (Past a covered or rooted bound its body is asked too,
+                // I-551.)
+                Some(bounds) => return Err(bounds.stop()),
+                None => ty,
+            },
+            Ok(Err(outside)) => {
+                let stop = self.refuse_type_outside(at, declared, outside);
+                return Err(match bounds {
+                    Some(_) => self.past_stop(bounds, stop, mark)?.stop(),
+                    None => stop,
+                });
+            }
             Err(limit) => {
                 let span = self.span(at)?;
                 return Err(Stop::Failed(limit.into_failure(Some(span))));
@@ -3901,11 +3931,59 @@ impl Lowerer<'_, '_> {
                     "the enum member `{}.{member_name}` computed at run time",
                     script_type.name
                 );
-                return Err(self.refuse(*member, &construct));
+                let stop = self.refuse_computed_member(*member, &construct);
+                if !matches!(stop, Stop::Covered) {
+                    return Err(stop);
+                }
+                // (Once the error is fixed, the first after it no fix makes
+                // constant is refused: `enum E { A = nope, B = g() }`.)
+                let after = member_nodes.iter().skip_while(|node| *node != member);
+                for later in after.skip(1) {
+                    if self.is_computed_past_errors(*later)? {
+                        let construct = format!(
+                            "the enum member `{}.{}` computed at run time",
+                            script_type.name,
+                            self.source_text(later.name(ast))
+                        );
+                        return Err(self.refuse_syntax(*later, &construct));
+                    }
+                }
+                return Err(stop);
             }
             EnumValues::Unnamed(member) => return Err(self.refuse_kind(*member)),
         };
         Ok((script_type.stub.clone(), declaration))
+    }
+
+    /// Refuses the enum member `member`, whose value is no constant, as
+    /// `construct`: an error elsewhere that makes the types in it (`A =
+    /// f(1)` of an `f(x)` of an implicit `any`) covers nothing where it is
+    /// computed whatever those are ([`run_time_value`]), but one in it or
+    /// in a constant it is computed of does (I-551).
+    fn refuse_computed_member(&mut self, member: Node, construct: &str) -> Stop {
+        match self.is_computed_past_errors(member) {
+            Ok(true) => self.refuse_syntax(member, construct),
+            Ok(false) => self.refuse(member, construct),
+            Err(stop) => stop,
+        }
+    }
+
+    /// Whether, beside an error, the enum member `member` is computed at run
+    /// time whatever is fixed ([`Self::refuse_computed_member`]).
+    fn is_computed_past_errors(&mut self, member: Node) -> Step<bool> {
+        if !self.has_errors() {
+            return Ok(false);
+        }
+        let Some(constants) = run_time_value(self.ast, self.checker, member) else {
+            return Ok(false);
+        };
+        for node in std::iter::once(member).chain(constants) {
+            let span = self.span(node)?;
+            if self.covering().is_within(span) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Refuses the declaration `declaration` of the enum `script_type`

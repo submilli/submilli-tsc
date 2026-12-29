@@ -205,6 +205,14 @@ impl PastStop {
             _ => next,
         }
     }
+
+    /// The stop of two halves of a construct, each of its own or none.
+    pub(super) fn either(one: Option<Self>, other: Option<Self>) -> Option<Self> {
+        match other {
+            Some(other) => Some(PastStop::join(one, other)),
+            None => one,
+        }
+    }
 }
 
 /// How [`Lowerer::header_type_parameters`] names a type parameter: as
@@ -408,6 +416,18 @@ impl Lowerer<'_, '_> {
         naming: TypeParameterNaming,
     ) -> Step<(GenericParameters, Option<PastStop>)> {
         self.lower_type_parameters(declaration, naming, BoundStops::WalkPast)
+    }
+
+    /// The type parameters the class, the interface or the alias
+    /// `declaration` writes, named as the scope renames them, with their
+    /// bounds and defaults, past a covered or rooted one's stop, as
+    /// [`Self::header_type_parameters`] asks a function's: the fixed program
+    /// lowers it, and so builds the declaration (I-551).
+    pub(super) fn declared_type_parameters(
+        &mut self,
+        declaration: Node,
+    ) -> Step<(GenericParameters, Option<PastStop>)> {
+        self.header_type_parameters(declaration, TypeParameterNaming::Renamed)
     }
 
     /// The type parameters `declaration` writes, named as the scope renames

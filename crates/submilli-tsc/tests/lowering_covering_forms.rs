@@ -501,9 +501,9 @@ fn a_hole_of_an_iterated_pattern_binds_nothing() {
 
 #[test]
 fn a_method_or_getter_written_again_keeps_what_it_refuses() {
-    // A getter writing a key again: the overwritten property a hole of the
-    // literal, its own refusal searched (I-553 (1): the fixed program
-    // refuses the getter alone). An earlier method or getter written again
+    // A getter writing a key again: the literal stops at it, as the fixed
+    // program's does, and the overwritten property's own refusal is not
+    // reported (I-553 (1)). An earlier method or getter written again
     // is kept in the literal (a hole would hide the refusal the fixed
     // program makes of it): the literal refused whole, as at the base
     // (I-553 (8)(b)).
@@ -521,7 +521,7 @@ fn a_method_or_getter_written_again_keeps_what_it_refuses() {
         ),
         (
             format!("const w = {{ a: {SYM}, get a() {{ return f(1); }} }};"),
-            vec!["1 as unknown as symbol", "get a() { return f(1); }"],
+            vec!["get a() { return f(1); }"],
         ),
         (
             format!("const w = {{ a() {{ return {SYM}; }}, a: f(1) }};"),

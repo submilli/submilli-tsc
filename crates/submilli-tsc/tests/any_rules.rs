@@ -699,13 +699,13 @@ fn each_guard_of_the_innermost_expression_holds_its_side() {
 #[test]
 fn a_parameters_pattern_of_a_written_type_or_context_is_the_written_anys() {
     // (Round 14's guard audit.) A pattern whose annotation or context holds
-    // a written `any` (through an alias too): the keyword's (the context's
-    // form keeps a refusal beside it, I-768).
+    // a written `any` (through an alias too): the keyword's, and no refusal
+    // of the lowering's beside it (I-768).
     for source in [
         "type A = any;\nconst g = ([]: A[]): number => 1;\nconsole.log(g([]));\n",
         "const g: (a: any[]) => number = ([]) => 1;\nconsole.log(g([]));\n",
     ] {
-        assert_eq!(rule(source), [written()], "{source}");
+        assert_eq!(found(source), [written()], "{source}");
     }
 }
 
@@ -732,7 +732,97 @@ fn a_read_through_an_index_signature_narrowed_is_rejected_where_it_is_narrowed()
     }
     // The other side: an element of no symbol whose index signature no
     // declaration of the caller's writes (a mapped type's), not narrowed:
-    // made there, beside the keyword's (the duplicate is I-768's).
+    // the keyword's alone (I-768).
     let source = "function f<T extends Record<string, any>>(r: T): number { const v: number = r[\"a\"]; return v; }\nconsole.log(f({ a: 1 }));\n";
-    assert_eq!(rule(source), [written(), made("r[\"a\"]", "any")]);
+    assert_eq!(found(source), [written()]);
+}
+
+#[test]
+fn a_written_any_is_reported_where_it_is_written_alone() {
+    // (I-768: each reported the expression the `any` flows to as well, or a
+    // refusal of the lowering's beside it.)
+    for source in [
+        // An index signature of a mapped type, by a type parameter's bound.
+        "type A = any;\nfunction f<T extends Record<string, A>>(r: T): number { const v: number = r[\"a\"]; return v; }\nconsole.log(f({ a: 1 }));\n",
+        "function f<T extends Record<string, any>, U extends T>(r: U): number { const v: number = r[\"a\"]; return v; }\nconsole.log(f({ a: 1 }));\n",
+        // A written type argument that is an alias of `any`.
+        "type A = any;\nconst m = new Map<A, number>();\nconsole.log(m.size);\n",
+        "type A = any;\nconst m = new Map<string, A[]>();\nconsole.log(m.size);\n",
+        // A read in a constraint position.
+        "function f<K extends string, T extends Record<K, any[] | string>>(o: T, k: K): number { return o[k].length; }\nconsole.log(f({ a: \"x\" }, \"a\"));\n",
+        "function f<T extends any[] | string>(o: T): number { return o.length; }\nconsole.log(f(\"x\"));\n",
+        // A class's default constructor, of its parameter's default.
+        "class Box<T = any> { v: T[] = []; }\nconst b = new Box();\nconsole.log(b.v.length);\n",
+        // A closure's parameter, of a declared context.
+        "const g: (a: any[]) => number = (a) => a.length;\nconsole.log(g([]));\n",
+        "const g: (a: any[]) => number = ([x]) => 1;\nconsole.log(g([]));\n",
+    ] {
+        assert_eq!(found(source), [written()], "{source}");
+    }
+    // An untyped call of a narrowed operand: the operand's, and its
+    // callee's `Function`.
+    let source = "function t(fn: unknown, v: unknown): void { if (typeof fn === \"function\" && v instanceof Map) { fn(v.size); } }\nconsole.log(t);\n";
+    assert_eq!(rule(source), [narrowed("v", "Map<any, any>")]);
+    assert_eq!(
+        found(source)
+            .iter()
+            .map(|(at, ..)| at.as_str())
+            .collect::<Vec<_>>(),
+        ["fn", "v"]
+    );
+}
+
+#[test]
+fn a_narrowing_past_a_bound_of_a_written_any_is_reported_too() {
+    // The `any` a test adds is none its bound writes: both are found at once.
+    for bound in ["any[]", "{ x: any }"] {
+        let source = format!(
+            "function f<T extends {bound}>(t: T): number {{ if (t instanceof Map) {{ return t.size; }} return 1; }}\nconsole.log(f);\n"
+        );
+        assert_eq!(
+            found(&source),
+            [written(), narrowed("t", "T & Map<any, any>")],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_parameters_object_pattern_of_a_rest_alone_holds_an_any() {
+    // `{ [x: string]: any }`, which TypeScript reports no error of.
+    let source = "function f({ ...w }): number { return 1; }\nconsole.log(f);\n";
+    let found = rule(source);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found.first().unwrap().0, "{ ...w }");
+}
+
+#[test]
+fn an_any_no_bound_or_argument_writes_is_made_where_it_is() {
+    // The other sides: an object rest's target, typed by nothing written; a
+    // narrowing of a type parameter's value whose bound
+    // writes no `any`, and a construction whose written arguments write
+    // none.
+    let source = "class Box<T> { v?: T; w = 1; }\nfunction f<T extends object>(o: T): boolean { if (o instanceof Box) { return o.v === undefined; } return false; }\nconsole.log(f({}));\n";
+    assert_eq!(rule(source), [narrowed("o", "T & Box<any>")]);
+    let source = "let v;\n({ ...v } = { a: 1 });\nconsole.log(v);\n";
+    assert_eq!(rule(source), [made("{ ...v }", "any")]);
+    let source = "const m = new Map<string, number>();\nconsole.log(m.size);\n";
+    assert_eq!(found(source), []);
+    // A parameter's object pattern that nests an empty array pattern, or
+    // one of an omitted element, of no type: the pattern's; of a written
+    // type, nothing.
+    for (written_pattern, ty) in [("{ a: [] }", "[]"), ("{ a: [, ] }", "[, ]")] {
+        let source =
+            format!("function f({written_pattern}): number {{ return 1; }}\nconsole.log(f);\n");
+        let found = rule(&source);
+        assert_eq!(found.len(), 1, "{ty}: {found:?}");
+        assert_eq!(found.first().unwrap().0, written_pattern, "{source}");
+        let source = format!(
+            "function f({written_pattern}: {{ a: number[] }}): number {{ return 1; }}\nconsole.log(f);\n"
+        );
+        assert_eq!(rule(&source), [], "{source}");
+    }
+    // An element of a name is TypeScript's TS7031 alone.
+    let source = "function f({ a }): number { return 1; }\nconsole.log(f);\n";
+    assert_eq!(rule(source), []);
 }

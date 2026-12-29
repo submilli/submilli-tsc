@@ -73,7 +73,6 @@ the method `…` of a value of the type `…` read as a value	INT-098	a method o
 the method `…` of the class `…` read as a value	EXT-001	Cargo feature `class-values` (on in the run)
 the method `…` read as a value	INT-098	a method read as a value
 the namespace `…` read as a value	EXT-001	Cargo feature `namespaces` (on in the run)
-the operator `…` on `…` and `…`	INT-116	an operator on `any` beside another error that row `any-ban`'s error does not cover (I-761)
 the overloads of `…` of the class `…`	EXT-001	Cargo feature `overloads` (on in the run)
 the overloads of `…` of the interface `…`	EXT-001	Cargo feature `overloads` (on in the run)
 the overloads of the call signature of the interface `…`	EXT-001	Cargo feature `overloads` (on in the run)
@@ -87,7 +86,7 @@ the static member that no class declares, written as `…`	INT-098	a static memb
 the type `…`	INT-098	a type the lowering does not express: conditional, template and constructor types, `typeof` a class, and others
 the type `…` & `…`	INT-098	a type the lowering does not express
 the type `…`, of two variadic elements	EXT-001	a tuple of two variadic elements, or of an optional element after one (CD-034, rejected for now, D-728)
-the type `…`, of `any`	INT-116	an `any` beside another error that row `any-ban`'s error does not cover (I-761)
+the type `…`, of `any`	INT-098	a type refused beside the `any` an error leaves: nearly every one stays refused once the `any` is an `unknown`, for a part of its own (I-2306)
 the type `…`, of `symbol`	EXT-001	Cargo feature `symbols` (on in the run)
 the type argument `…` for `…`	INT-098	a type argument the lowering does not express
 the type of a tagged template's strings	EXT-001	row `tagged-templates`: `TemplateStringsArray` (D-341)

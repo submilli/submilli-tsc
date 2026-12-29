@@ -423,10 +423,17 @@ pub(crate) fn circular_read_place(
             Step::Rejected(rejection) => break CircularRead::Rejected(rejection),
             Step::AnyTyped => break CircularRead::Undecided(Undecided::AnyTyped),
             Step::Undecided => {
+                // (A literal that holds the read too, `new Set([s])`'s `[s]`
+                // of `any[]`, I-768.)
                 let any = checker
                     .typed_facts()
                     .expression(parent)
-                    .is_some_and(|facts| checker.ty(facts.ty).flags.intersects(TypeFlags::ANY));
+                    .map(|facts| facts.ty)
+                    .is_some_and(|place| {
+                        crate::type_parts::holds_part(checker, place, |checker, part| {
+                            checker.ty(part).flags.intersects(TypeFlags::ANY)
+                        }) == Some(true)
+                    });
                 break CircularRead::Undecided(if any {
                     Undecided::AnyTyped
                 } else {

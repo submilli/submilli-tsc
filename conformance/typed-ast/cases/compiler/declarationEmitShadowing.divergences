@@ -1,4 +1,8 @@
-types: 1 of 10 tsc entries compared, 1 differ
+types: 2 of 10 tsc entries compared, 2 differ
+
+line 2: <T>(): T => { return null as any }
+  tsc:  <T_1>() => T_1
+  ours: <T_1>() => T_1
 
 line 9: function O<T>(t: A, t2: T) { }
   tsc:  <T_1>(t: T, t2: T_1) => void

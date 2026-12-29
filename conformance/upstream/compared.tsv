@@ -17,9 +17,7 @@ typescript/classes/members/accessibility/privateStaticMemberAccessibility.ts	0	1
 typescript/classes/members/constructorFunctionTypes/classWithBaseClassButNoConstructor.ts	12	16
 typescript/classes/members/instanceAndStaticMembers/typeOfThisInStaticMembers.ts	0	24
 typescript/classes/members/instanceAndStaticMembers/typeOfThisInStaticMembers6.ts	2	3
-typescript/classes/propertyMemberDeclarations/accessorsOverrideMethod.ts	0	1
 typescript/classes/propertyMemberDeclarations/assignParameterPropertyToPropertyDeclarationES2022.ts	35	38
-typescript/classes/propertyMemberDeclarations/propertyOverridesAccessors5.ts	0	1
 typescript/controlFlow/constLocalsInFunctionExpressions.ts	43	48
 typescript/controlFlow/controlFlowAliasing.ts	296	309
 typescript/controlFlow/controlFlowAliasingCatchVariables.ts	13	17
@@ -352,4 +350,4 @@ typescript/written/numericSeparators.ts	0	13
 typescript/written/typeofBigint.ts	60	68
 typescript/written/undefinedExactOptionalProperties.ts	10	13
 typescript/written/undefinedSemantics.ts	69	85
-all	25230	28241
+all	25232	28241

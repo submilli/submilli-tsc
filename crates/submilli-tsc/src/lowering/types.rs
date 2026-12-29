@@ -273,13 +273,27 @@ impl Lowerer<'_, '_> {
     /// would lower the contract's `Error` (I-543); covered as such a
     /// refusal is (`covers_type_refusal`).
     pub(super) fn refuse_hidden_error_type(&mut self, t: TypeId, at: Node) -> Step<()> {
-        if self.covering().has_errors()
-            && self.is_mixed_error_type(t, at)?
-            && !self.covers_type_refusal(at, t)?
-        {
+        if self.hides_own_part(t, at)? {
             return Err(self.refuse_type_for_itself(at, t));
         }
         Ok(())
+    }
+
+    /// Whether [`Self::refuse_hidden_error_type`] refuses `t` at `at`: what a
+    /// function's signature is foreseen by, before its declaration is lowered.
+    pub(super) fn hides_own_part(&mut self, t: TypeId, at: Node) -> Result<bool, CompilerFailure> {
+        Ok(self.covering().has_errors()
+            && self.is_mixed_error_type(t, at)?
+            && !self.is_refused_through_declaration(t)
+            && !self.covers_type_refusal(at, t)?)
+    }
+
+    /// Whether the lowering of `t` stops at a refused declaration of the
+    /// script it names, as the fixed program's does: that refusal's question
+    /// ([`Self::refuse_type`]), whatever else `t` holds.
+    fn is_refused_through_declaration(&mut self, t: TypeId) -> bool {
+        matches!(self.lower_type(t), Ok(None))
+            && matches!(self.outside(t), Outside::ScriptDeclaration)
     }
 
     /// `t`, a part of the body of the alias that labels `around`, lowered

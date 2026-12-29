@@ -1651,8 +1651,14 @@ impl<'l> Lowerer<'l, '_> {
                     continue;
                 };
                 // A bodyless optional method defines nothing
-                // (`classes`), so it implements no abstract member.
+                // (`classes`), so it implements no abstract member. (One
+                // TypeScript rejects over the base's, TS2416 at its name, is
+                // that error's.)
                 if super::classes::is_method_signature(ast, member) {
+                    let at = self.node_span(member.name(ast))?;
+                    if entry.is_none() && self.covering().is_at(at) {
+                        implemented.insert(name);
+                    }
                     continue;
                 }
                 if !flags.intersects(ModifierFlags::ABSTRACT) {
@@ -1767,6 +1773,103 @@ impl<'l> Lowerer<'l, '_> {
         halves.peek().is_some() && halves.all(submilli_front_end::AccessorSig::abstract_member)
     }
 
+    /// Whether the accessor `name` of the class `entry` of the script is an
+    /// abstract one the pin rejects, for a body of its own (TS1318) or for
+    /// its other half's being concrete (TS2676): each fix leaves an
+    /// accessor a member of another kind over it is TypeScript's to judge
+    /// (an abstract one, which any may redeclare, or a concrete one,
+    /// TS2610), so the error is the root of what redeclares it (I-760).
+    fn is_rejected_abstract_accessor(&mut self, entry: &'l TypeSymbol, name: &str) -> bool {
+        let ast = self.ast;
+        let Some(declaration) = self
+            .library
+            .script()
+            .and_then(|script| script.of_entry(entry))
+            .map(|script_type| script_type.declaration)
+        else {
+            return false;
+        };
+        let (mut declares_abstract, mut defines) = (false, false);
+        for member in declaration.members(ast).iter() {
+            let flags = member.modifier_flags(ast);
+            if !matches!(
+                member.kind(ast),
+                SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
+            ) || flags.intersects(ModifierFlags::STATIC)
+                || self.class_member_name(member).as_deref() != Some(name)
+            {
+                continue;
+            }
+            declares_abstract |= flags.intersects(ModifierFlags::ABSTRACT);
+            defines |= member.body(ast).is_some();
+        }
+        declares_abstract && defines
+    }
+
+    /// Refuses each bodyless optional method of the class `script_type`
+    /// over a method or an accessor of its stopped base's chain, whose
+    /// entry is not built, as [`Self::refuse_redeclared_kinds`] does once
+    /// it is: the one redeclared kind TypeScript accepts and the contract
+    /// has no form for (I-386), asked of the checker's property of the
+    /// base (I-551).
+    pub(super) fn refuse_past_redeclared_kinds(&mut self, script_type: &ScriptType) -> Step<()> {
+        let ast = self.ast;
+        let signatures: Vec<Node> = script_type
+            .declaration
+            .members(ast)
+            .iter()
+            .filter(|member| {
+                super::classes::is_method_signature(ast, *member)
+                    && !member.modifier_flags(ast).intersects(ModifierFlags::STATIC)
+            })
+            .collect();
+        if signatures.is_empty() {
+            return Ok(());
+        }
+        let declared = self.checker.get_declared_type_of_symbol(script_type.symbol);
+        let Some(base) = self.checker.get_base_types(declared).first().copied() else {
+            return Ok(());
+        };
+        for member in signatures {
+            let own = self.checker.get_symbol_of_declaration(member);
+            if own.is_nil() {
+                continue;
+            }
+            let key = self.checker.sym(own).name.clone();
+            let inherited = self.checker.get_property_of_type(base, &key);
+            if inherited.is_nil() {
+                continue;
+            }
+            let Some((declaration, owner)) = self.class_member_declaration(inherited) else {
+                continue;
+            };
+            let kind = match declaration.kind(ast) {
+                SyntaxKind::MethodDeclaration
+                    if !super::classes::is_method_signature(ast, declaration) =>
+                {
+                    SlotKind::Method
+                }
+                SyntaxKind::GetAccessor | SyntaxKind::SetAccessor => SlotKind::Accessor,
+                _ => continue,
+            };
+            let Some(name) = self.class_member_name(member) else {
+                continue;
+            };
+            // (A default export's class of no name is `default`.)
+            let owner = super::script::present(owner.name(ast)).map_or_else(
+                || "default".to_string(),
+                |name| crate::sources::literal_text(name.text(ast)),
+            );
+            let construct = format!(
+                "the bodyless optional method `{name}` of the class `{}` over the {} `{name}` of `{owner}`",
+                script_type.name(),
+                kind.noun()
+            );
+            return Err(self.refuse(member, &construct));
+        }
+        Ok(())
+    }
+
     /// Refuses the member `name` of the class `class`, of the kind `kind`
     /// at `at`, where the nearest class of `base`'s chain that declares the
     /// name declares it as a member of another kind.
@@ -1871,6 +1974,9 @@ impl<'l> Lowerer<'l, '_> {
                     "the {own} `{name}` of the class `{class}` over the {inherited} `{name}` of `{}`",
                     entry.name
                 );
+                if self.is_rejected_abstract_accessor(entry, name) {
+                    return Err(Stop::Covered);
+                }
                 return Err(self.refuse(at, &construct));
             }
             let TypeKind::Class {

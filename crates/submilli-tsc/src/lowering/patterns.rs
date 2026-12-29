@@ -224,6 +224,7 @@ impl Lowerer<'_, '_> {
             None => None,
         };
         let rejected = self.is_rejected_value(declaration, initializer)?;
+        let mark = self.part_mark();
         let lowered = match &ty {
             _ if rejected => self.rejected_placeholder(initializer),
             Some(ty) if self.checker.hook_json_slot(declaration) => {
@@ -235,6 +236,9 @@ impl Lowerer<'_, '_> {
         // syntax: the pattern is searched (its defaults too).
         let (value, value_ty) = match lowered {
             Err(Stop::Refused) => {
+                if self.is_rooted_since(mark) {
+                    self.refuse_method_reads(pattern, checked)?;
+                }
                 self.report_unlowered_in_pattern(pattern)?;
                 return Err(Stop::Refused);
             }
@@ -1707,6 +1711,77 @@ impl Lowerer<'_, '_> {
         self.report_unlowered_in_elements(elements)
     }
 
+    /// Refuses each element of the pattern `pattern`, of a value of the
+    /// checker's type `checked` refused for a covered or rooted stop alone,
+    /// that reads a method off a class's prototype: the fixed program lowers
+    /// the value and refuses the element ([`Self::bind_property`]), before
+    /// its default, whatever an error covers of it (I-546, I-551). A
+    /// field's read lowers there. A work list over the patterns it nests;
+    /// an element past a rest or of a default that nests one is of a type
+    /// not asked.
+    pub(super) fn refuse_method_reads(&mut self, pattern: Node, checked: TypeId) -> Step<()> {
+        let ast = self.ast;
+        let mut pending = vec![(pattern, checked)];
+        while let Some((pattern, checked)) = pending.pop() {
+            if !matches!(
+                pattern.kind(ast),
+                SyntaxKind::ObjectBindingPattern | SyntaxKind::ObjectLiteralExpression
+            ) {
+                continue;
+            }
+            for element in pattern_elements(ast, pattern).into_iter().flatten() {
+                if element.rest {
+                    break;
+                }
+                let Some(name) = self.key_text(&element) else {
+                    continue;
+                };
+                let key = crate::sources::port_text(&name);
+                let member = self.checker.get_property_of_type_exported(checked, &key);
+                if member.is_nil() {
+                    continue;
+                }
+                if self.is_prototype_method(member) && self.is_of_class(checked) {
+                    let text = self.type_text(checked);
+                    let construct = format!(
+                        "the read of `{name}` in a pattern, of a value of the type `{text}`"
+                    );
+                    if let Stop::Failed(failure) = self.refuse_syntax(element.node, &construct) {
+                        return Err(Stop::Failed(failure));
+                    }
+                    self.typed_out_elements.insert(element.node);
+                } else if element.default.is_none() && is_any_pattern(ast, element.target) {
+                    let of_member = self
+                        .checker
+                        .get_type_of_property_of_type_exported(checked, &key);
+                    if !of_member.is_nil() {
+                        pending.push((element.target, of_member));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a value of the type `ty` is an instance of a class, whose
+    /// methods a read finds on its prototype: not one of a type built of a
+    /// class's (`Readonly<C>`, `C & { z: number }`), an object of fields.
+    fn is_of_class(&mut self, ty: TypeId) -> bool {
+        use crate::prelude::{ObjectFlags, TypeData};
+        let data = self.checker.ty(ty);
+        let class = match &data.data {
+            TypeData::TypeReference(reference) => reference.object.target,
+            _ => ty,
+        };
+        data.flags.intersects(TypeFlags::TYPE_PARAMETER)
+            || (!class.is_nil()
+                && self
+                    .checker
+                    .ty(class)
+                    .object_flags
+                    .intersects(ObjectFlags::CLASS))
+    }
+
     /// [`Self::report_unlowered_in_pattern`] of the elements `elements`, in
     /// order, and of the patterns they nest: a work list. An assignment
     /// pattern's target that is a property or an element has its receiver
@@ -1816,6 +1891,10 @@ impl Lowerer<'_, '_> {
             {
                 operands.push(key.expression(ast));
             }
+            // (One refused for its own type reaches no default, I-543.)
+            if self.typed_out_elements.contains(&element.node) {
+                continue;
+            }
             let target = element.target;
             if is_any_pattern(ast, target) {
                 operands.extend(element.default);
@@ -1825,10 +1904,7 @@ impl Lowerer<'_, '_> {
             if element.node.kind(ast) != SyntaxKind::BindingElement {
                 operands.extend(self.target_operands(target)?);
             }
-            // (One refused for its own type reaches no default, I-543.)
-            if !self.typed_out_elements.contains(&element.node) {
-                operands.extend(element.default);
-            }
+            operands.extend(element.default);
         }
         Ok(operands)
     }

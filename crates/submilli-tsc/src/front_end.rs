@@ -590,9 +590,11 @@ pub(crate) fn submilli_checks(
         &pin_errors,
     )?);
     let anys = crate::any_rules::check(program, pool, files, &gate, reported)?;
-    reported.extend(anys);
+    reported.extend(anys.diagnostics);
     crate::directive_rules::check(program.ast(), files, reported)?;
-    Ok((gate, found.made))
+    let mut made = found.made;
+    made.hidden_anys = anys.hidden;
+    Ok((gate, made))
 }
 
 /// The Submilli codes whose errors cover nothing of the lowering's (PRF-021,

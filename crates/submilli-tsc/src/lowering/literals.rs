@@ -401,6 +401,7 @@ impl Lowerer<'_, '_> {
             };
             held.push(holds_generic_function(&element_ty).then_some(element_ty));
         }
+        let literal = self.expression_facts(node).map(|facts| facts.ty);
         let holds = |slot: &Type| holds_elements(slot, &held, spread);
         if held.iter().all(Option::is_none) || holds(&ty) {
             return Ok(ty);
@@ -412,6 +413,15 @@ impl Lowerer<'_, '_> {
         let contextual = crate::generic_conversions::slot_type(self.checker, self.ast, node)
             .filter(|_| self.flows_to_declared_slot(node, true));
         if let Some(contextual) = contextual {
+            // (One TypeScript does not relate to the slot is its error's,
+            // TS2322 at the slot's name, whose fix gives the elements one that
+            // holds them or the slot another value: I-758.)
+            if self.has_errors()
+                && let Some(literal) = literal
+                && !self.checker.is_type_assignable_to(literal, contextual)
+            {
+                return Err(Stop::Covered);
+            }
             // Of a union, its one array or tuple member that holds them and
             // that the checker relates the literal to (`(typeof g | typeof
             // h)[] | number`, `… | number[]`: `isTypeAssignableTo` of the
@@ -422,7 +432,6 @@ impl Lowerer<'_, '_> {
                 }
                 _ => vec![contextual],
             };
-            let literal = self.expression_facts(node).map(|facts| facts.ty);
             let mut fitting = Vec::new();
             for member in members {
                 if let Some(literal) = literal

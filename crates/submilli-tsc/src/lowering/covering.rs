@@ -89,6 +89,18 @@
 //! (`ReturnType<typeof g>` of a `g` refused for a parameter) is not mixed
 //! ([`Covering::uses`]).
 //!
+//! What gives a type a part no name in it declares (INT-116, D-1492): a
+//! reference that leaves out a type argument is of the default its type
+//! parameter writes ([`filled_defaults`]); a read of an `any` that an index
+//! signature or a type parameter's bound writes is of that
+//! ([`undeclared_sources`]); a conditional type the checker keeps undecided
+//! is of both its branches. What a type drops is no part of it: a logical
+//! operator's operand past one that decides it, a member of a union an
+//! `unknown` absorbs, a call's parameters (its callee gives it its result
+//! alone, [`Read::result_of`]). An `any` written in a construct the syntax
+//! gate rejects is row `any-ban`'s error here though none is reported
+//! ([`Covering::add_errors`], D-1495).
+//!
 //! What it does not own: deciding what a construct is (the walk's), and
 //! the errors themselves (the checks', reported as they are).
 
@@ -100,8 +112,8 @@ use crate::diagnostic::{Code, Diagnostic, Stc};
 use crate::ast::Ast;
 use crate::ast::{is_type_node, skip_parentheses};
 use crate::prelude::{
-    Checker, ElementFlags, FlowFlags, FlowNodeId, Node, ObjectFlags, SignatureId, SignatureKind,
-    SymbolFlags, SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId,
+    CheckMode, Checker, ElementFlags, FlowFlags, FlowNodeId, Node, ObjectFlags, SignatureId,
+    SignatureKind, SymbolFlags, SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId,
 };
 use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
@@ -114,6 +126,7 @@ use super::contextual::{
     ContextLink, Contexts, Contextual, InstanceMemo, context_links, contextual_parameters,
     declared_arguments,
 };
+use super::evolving_reads::EvolvingReads;
 
 /// The codes of the errors an argument's own check reports, which the
 /// pin's elaboration of a failed argument into it never does
@@ -394,9 +407,10 @@ impl Covering {
         }
     }
 
-    /// Adds the errors `diagnostics` of a check of the lowering's own, of no
-    /// checker code, beside those reported before it (row
-    /// `missing-read-storage`'s rule, `stored_reads`): before
+    /// Adds the errors `diagnostics`, of no checker code, beside those
+    /// reported before the lowering: a check's of the lowering's own (row
+    /// `missing-read-storage`'s rule, `stored_reads`), or row `any-ban`'s that
+    /// the syntax gate's error hides (`any_rules::Found::hidden`). Before
     /// [`Self::add_recovered`], which finds what they all cover.
     pub(crate) fn add_errors(&mut self, diagnostics: &[Diagnostic]) {
         // (The lists `of` makes of errors of no checker code, merged.)
@@ -534,12 +548,21 @@ impl Covering {
         // (What the types built of the types written in them keep of those:
         // `built_types`.)
         let mut built_types = BuiltTypes::default();
+        let mut evolving_reads = EvolvingReads::default();
         // (Whether a read's type holds the error type, by type: the reads
         // of one declaration ask the same.)
         let mut error_types: FxHashMap<TypeId, bool> = FxHashMap::default();
         // (Whether each receiver type's index signatures hold no error
         // type, asked once per type: `is_unread_receiver`.)
         let mut unread_receivers: FxHashMap<TypeId, bool> = FxHashMap::default();
+        // (What gives a read of each type an `any` no name declares, asked
+        // once per type: `any_source`.)
+        let mut undeclared: FxHashMap<TypeId, AnySource> = FxHashMap::default();
+        // (The defaults each generic type of the script writes, read once per
+        // type: `filled_defaults`.)
+        let mut type_defaults: FxHashMap<SymbolId, Vec<WrittenDefault>> = FxHashMap::default();
+        let mut reported_aliases = ReportedAliases::default();
+        let mut pattern_values = PatternValues::default();
         // The properties of the object literals met that a later property
         // or spread writes again (`overwritten_properties`): no part of the
         // literal's type.
@@ -556,6 +579,7 @@ impl Covering {
                 place: Place::Other,
                 called: false,
                 part_of: None,
+                result_of: None,
                 part: false,
                 split: false,
                 in_alias: false,
@@ -920,6 +944,43 @@ impl Covering {
             {
                 self.error_reads.push(key);
             }
+            // (What reads the `any` an error is at in an index signature or in
+            // a type parameter's bound, which no name in the read is of,
+            // `r["a"]` of a `T extends R`, `o.length` of a `T extends any[] |
+            // string`: that error's, I-761, I-768.)
+            let sources = undeclared_sources(ast, checker, node);
+            for source in sources.types {
+                if !undeclared.contains_key(&source) {
+                    let found = any_source(
+                        (ast, checker),
+                        (files, &own_files, &self.errors),
+                        &mut reported_aliases,
+                        source,
+                    )?;
+                    undeclared.insert(source, found);
+                }
+                let Some(found) = undeclared.get(&source) else {
+                    continue;
+                };
+                if found.reported {
+                    self.recovered.push(key);
+                    if let Some(holder) = walked.errors {
+                        declarations.note_error(holder);
+                    }
+                }
+                for (bound, writes_any) in &found.bounds {
+                    // (A type of a type parameter that holds no `any` told,
+                    // `Record<keyof P, any>`, is made by one written alone.)
+                    if sources.untold && !writes_any {
+                        continue;
+                    }
+                    declarations.note_read(
+                        *bound,
+                        Holding::of((ast, checker), node, key, &walked),
+                        (ReadMade::Made, false, false),
+                    );
+                }
+            }
             // (A type query's receiver gives the query no type of its own:
             // where the member's type holds no `any`, no error made it,
             // `typeof q.b` of a `q = { a: f(1), b: s }`, I-543.)
@@ -943,10 +1004,15 @@ impl Covering {
                     } else {
                         ReadMade::Asked(ty)
                     };
+                    evolving_reads.note(ast, checker, node);
                     declarations.note_read(
                         declaration,
                         Holding::of((ast, checker), node, key, &walked),
-                        (read_made, flows_into_part(ast, node, &walked), narrowed),
+                        (
+                            read_made,
+                            flows_into_part((ast, checker), &mut built_types, node, &walked),
+                            narrowed,
+                        ),
                     );
                 }
             } else if let Some(alias) = aliased_reference(ast, checker, node) {
@@ -956,7 +1022,12 @@ impl Covering {
                 declarations.note_read(
                     alias,
                     Holding::of((ast, checker), node, key, &walked),
-                    (ReadMade::Made, flows_into_part(ast, node, &walked), false),
+                    (
+                        ReadMade::Made,
+                        !is_decided_conditional(ast, checker, node, alias)
+                            && flows_into_part((ast, checker), &mut built_types, node, &walked),
+                        false,
+                    ),
                 );
             } else if let Some(member) = indexed_member(ast, checker, node) {
                 // A type's member read by its key (`I["a"]`) is of the
@@ -964,7 +1035,11 @@ impl Covering {
                 declarations.note_read(
                     member,
                     Holding::of((ast, checker), node, key, &walked),
-                    (ReadMade::Made, flows_into_part(ast, node, &walked), false),
+                    (
+                        ReadMade::Made,
+                        flows_into_part((ast, checker), &mut built_types, node, &walked),
+                        false,
+                    ),
                 );
             } else if let Some(declaration) = queried_member(ast, checker, node).filter(|member| {
                 !query_receiver && !is_member_of_inferred_receiver(ast, checker, node, *member)
@@ -974,8 +1049,50 @@ impl Covering {
                 declarations.note_read(
                     declaration,
                     Holding::of((ast, checker), node, key, &walked),
-                    (ReadMade::Made, flows_into_part(ast, node, &walked), false),
+                    (
+                        ReadMade::Made,
+                        flows_into_part((ast, checker), &mut built_types, node, &walked),
+                        false,
+                    ),
                 );
+            }
+            // (A reference that leaves out a type argument is of the type
+            // parameter's default too: `A<O>` in the declaration of an
+            // `interface A<O, C = any>`, which the fixed program lowers,
+            // I-551.)
+            for default in filled_defaults(
+                (ast, checker),
+                (files, &own_files, &self.errors),
+                (&mut type_defaults, &mut reported_aliases),
+                node,
+            )? {
+                // (One written through an alias of an error of its own, `C =
+                // A` of a `type A = any`: that error's.)
+                if default.reported {
+                    self.recovered.push(key);
+                    if let Some(holder) = walked.errors {
+                        declarations.note_error(holder);
+                    }
+                }
+                declarations.note_read(
+                    default.written,
+                    Holding::of((ast, checker), node, key, &walked),
+                    (
+                        ReadMade::Made,
+                        // (A default refused for itself is refused where it
+                        // is written, the root of what a reference makes of
+                        // it; but a class's members are asked before its
+                        // header, a reference in one first.)
+                        is_in_class_of(ast, node, default.written)
+                            && flows_into_part((ast, checker), &mut built_types, node, &walked),
+                        false,
+                    ),
+                );
+            }
+            // (Resolved here for `branches`, which reads what is: an alias's
+            // body no use of it asked is not yet.)
+            if node.kind(ast) == SyntaxKind::ConditionalType {
+                checker.get_type_from_type_node(node);
             }
             // (What builds a type of what is under `node`.)
             let builder = builds_type(ast, node)
@@ -1056,8 +1173,35 @@ impl Covering {
                 iteration_pattern_links((ast, checker), node, &mut links);
             }
             if let Some(decided) = value_decided(ast, checker, node) {
-                rest_targets.extend(decided.rests.iter().copied());
+                // (Where row `any-ban` reports the rest's pattern, whose `any`
+                // the targets are of, their reads are of that error's, I-761.)
+                if !decided.rests.is_empty() && !self.is_rest_reported(ast, files, root, node)? {
+                    rest_targets.extend(decided.rests.iter().copied());
+                }
                 let held = add_decided(&mut declarations, &walked, &decided, &mut written);
+                // (Each variable an object pattern writes is of the member of
+                // the value at its key, `({ b } = this)`, I-551.)
+                if matches!(decided.by, DecidedBy::Assignment) {
+                    for (name, member) in written_member_reads(ast, checker, node) {
+                        let start = starts.of(ast, name.name, root);
+                        let span = files.span(root, start, name.name.end(ast).max(start))?;
+                        let decides = declarations.add(node, Vec::new(), None, false, false);
+                        declarations.note_decided(decides, vec![name.variable]);
+                        declarations.note_read(
+                            member,
+                            Holding {
+                                node: name.name,
+                                span: (span.file.0, span.start, span.end),
+                                around: Some(decides),
+                                part_of: None,
+                                result_of: None,
+                                through: None,
+                                callee: false,
+                            },
+                            (ReadMade::Made, true, false),
+                        );
+                    }
+                }
                 let place = match decided.by {
                     DecidedBy::Iteration => Place::Iterated,
                     DecidedBy::Assignment | DecidedBy::ArrayOperation => Place::Other,
@@ -1119,6 +1263,24 @@ impl Covering {
             if parent.is_none() && is_closure(ast, node) {
                 declarations.set_apart(entry);
             }
+            // (An object pattern's element is of the member of the value at
+            // its key, `const { b } = this`: a read of its declaration, as
+            // `this.b` is, I-551.)
+            if element && let Some(member) = pattern_values.element_member(ast, checker, node) {
+                declarations.note_read(
+                    member,
+                    Holding {
+                        node,
+                        span: key,
+                        around: Some(entry),
+                        part_of: Some(entry),
+                        result_of: None,
+                        through: None,
+                        callee: false,
+                    },
+                    (ReadMade::Made, true, false),
+                );
+            }
             // (An unannotated declaration's pattern takes its value apart:
             // each of its elements is of the value's part at its key, I-532.)
             if matches!(
@@ -1137,6 +1299,7 @@ impl Covering {
             );
         }
         declarations.link_patterns(&links);
+        declarations.note_unreached(evolving_reads.unreached(ast, checker));
         declarations.link_contexts(&context, &context_hubs);
         declarations.guard_reads(ast, checker, &guard_calls, roots);
         self.recovered.extend(
@@ -1178,6 +1341,25 @@ impl Covering {
             .sort_unstable_by_key(|&((file, start, end), _)| (file, start, std::cmp::Reverse(end)));
         self.bodies.dedup();
         Ok(())
+    }
+
+    /// Whether an error lies within what the assignment or the `for…of`
+    /// head `node` writes.
+    fn is_rest_reported(
+        &self,
+        ast: &Ast,
+        files: &Files<'_>,
+        root: Node,
+        node: Node,
+    ) -> Result<bool, CompilerFailure> {
+        let target = if node.kind(ast) == SyntaxKind::ForOfStatement {
+            node.initializer(ast)
+        } else {
+            node.left(ast)
+        };
+        let start = get_token_pos_of_node(ast, target, root, false);
+        let span = files.span(root, start, target.end(ast).max(start))?;
+        Ok(first_within(&self.errors, span, None).is_some())
     }
 
     /// Whether an error at `walked`'s node, whose span is `key`, is of the
@@ -1440,6 +1622,11 @@ impl Covering {
             .any(|sorted| any_within_outside(sorted, span, holes, at_holes))
     }
 
+    /// Whether an error is reported within `span`.
+    pub(crate) fn is_error_within(&self, span: Span) -> bool {
+        first_within(&self.errors, span, None).is_some()
+    }
+
     /// Whether an error lies within `span` but not within `inner`, a span
     /// inside it.
     pub(crate) fn is_within_but_not(&self, span: Span, inner: Span) -> bool {
@@ -1632,6 +1819,11 @@ impl Covering {
         // of their own, `{ v }` of a `v = k(f(1), [s])` of a `k<T>(x: T, y:
         // symbol[]): T`, I-543.)
         let returned = graph.returned_parts(ast);
+        // (Of one that writes none, it gives it the type of what its body
+        // returns, whose parts are the function's in its body: a part of its
+        // parameters makes the function mixed and no call of it, `[g(null!)]`
+        // of a `function g(v: symbol) { return f(1); }`, I-2216.)
+        let mut results = vec![false; graph.entries.len()];
         let mut work: Vec<usize> = refused.to_vec();
         work.extend(
             graph
@@ -1694,6 +1886,32 @@ impl Covering {
             if *mark || entry.implicit_any {
                 continue;
             }
+            // (The function a part of whose result this is.)
+            let returning = entry.parent.filter(|parent| {
+                graph
+                    .entries
+                    .get(*parent)
+                    .and_then(|function| inferring_body(ast, function.node))
+                    .is_some_and(|body| body.pos(ast) <= entry.node.pos(ast))
+            });
+            if let Some(function) = returning
+                && let Some(taken) = results.get_mut(function)
+                && !std::mem::replace(taken, true)
+                && let Some(function) = graph.entries.get(function)
+            {
+                let declaration = declaration_of_function(ast, function.node);
+                for read in graph.reads.get(&declaration).into_iter().flatten() {
+                    if read.callee
+                        && read.flows
+                        && let Some(part_of) = read.part_of.or(read.result_of)
+                    {
+                        if !is_apart(part_of) {
+                            within.push(read.span);
+                        }
+                        work.push(part_of);
+                    }
+                }
+            }
             *mark = true;
             declarations.extend(entry.spans.iter().copied());
             declarations.extend(part_span);
@@ -1701,7 +1919,7 @@ impl Covering {
                 functions.extend(entry.spans.iter().copied());
             }
             for read in returned.callees.get(&index).into_iter().flatten() {
-                if let Some(part_of) = read.part_of {
+                if let Some(part_of) = read.part_of.or(read.result_of) {
                     if !is_apart(part_of) {
                         within.push(read.span);
                     }
@@ -1724,7 +1942,11 @@ impl Covering {
             graph.extend_linked(index, true, &mut linked_groups, &mut work);
             // (A use of an alias of the script is rooted at the alias's own
             // refusal, I-482.)
-            if part_span.is_some() || entry.node.kind(ast) == SyntaxKind::TypeAliasDeclaration {
+            // (Of the parts, a type parameter's default alone is read: by the
+            // references that leave its argument out, `filled_defaults`.)
+            if part_span.is_some() && !is_default_type(ast, entry.node)
+                || entry.node.kind(ast) == SyntaxKind::TypeAliasDeclaration
+            {
                 continue;
             }
             // (A read an error is at, TS7005 of an implicit `any`, is of
@@ -1732,11 +1954,16 @@ impl Covering {
             // (A read refused itself is of the type too; one that flows into
             // a type makes it so.)
             for read in graph.reads.get(&entry.node).into_iter().flatten() {
-                if self.errors.binary_search(&read.span).is_ok() {
+                if self.errors.binary_search(&read.span).is_ok()
+                    || graph.unreached.contains(&read.node)
+                {
                     continue;
                 }
                 declarations.push(read.span);
-                if returned.declarations.contains(&entry.node) && read.callee {
+                if read.callee
+                    && (returned.declarations.contains(&entry.node)
+                        || inferring_body(ast, declared_function(ast, entry.node)).is_some())
+                {
                     continue;
                 }
                 if let Some(part_of) = flows(read) {
@@ -1780,6 +2007,9 @@ struct Walked {
     /// return type, a cast's operand), in a body, a condition or a comma's
     /// left operand.
     part_of: Option<usize>,
+    /// Of the callee of a call of a type its function declares or infers,
+    /// where the call is a part: that part ([`Read::result_of`]).
+    result_of: Option<usize>,
     /// Whether the node is a value part of `part_of` of its own (a
     /// returned expression, an unannotated declaration's initializer, a
     /// branch of one), made one when it is walked.
@@ -2001,6 +2231,7 @@ impl Walked {
             place: Place::Other,
             called: false,
             part_of: self.part_of,
+            result_of: None,
             part: false,
             split: false,
             in_alias: self.in_alias,
@@ -2133,6 +2364,15 @@ fn push_children(
     // nothing of what holds it (`return [f(1)].length > 0 ? s : 2`, I-524).
     let condition =
         (node.kind(ast) == SyntaxKind::ConditionalExpression).then(|| node.condition(ast));
+    let logical = node.kind(ast) == SyntaxKind::BinaryExpression
+        && matches!(
+            node.operator_token(ast).kind(ast),
+            SyntaxKind::BarBarToken
+                | SyntaxKind::AmpersandAmpersandToken
+                | SyntaxKind::QuestionQuestionToken
+        );
+    let past_or = (logical && is_left_alone(ast, checker, node)).then(|| node.right(ast));
+    let absorbed = is_absorbed(ast, checker, node);
     let name = node.name(ast);
     let plain = !name.is_nil()
         && matches!(
@@ -2243,20 +2483,41 @@ fn push_children(
             // is a part of. It is written, as an annotation is: what is in it
             // decides it whatever the cast is in.)
             let of_cast = walked.split && Some(child) != satisfied;
+            // (A function's type is written with its bounds and defaults:
+            // one refused for itself refuses the function, I-551.)
+            // (Not one of `unknown`, which takes in what it is written of.)
+            let of_function = node.kind(ast) == SyntaxKind::TypeParameter
+                && walked.built.is_none()
+                && is_function_like(ast, node.parent(ast))
+                && !is_unknown(ast, checker, skip_parenthesized_types(ast, child));
             // (An alias's, an interface's or a class's bound and default
             // decide nothing of what it declares: an `any` one writes makes
             // no read of its name covered.)
             let of_declared_type = node.kind(ast) == SyntaxKind::TypeParameter
                 && !is_function_like(ast, node.parent(ast));
+            // (An alias's default is of what leaves out its argument alone,
+            // `filled_defaults`: its errors are held by none around it.)
+            let of_alias = of_declared_type
+                && Some(child) == default
+                && node.parent(ast).kind(ast) == SyntaxKind::TypeAliasDeclaration;
+            let (reads, errors) = if of_alias {
+                (None, None)
+            } else {
+                (walked.reads, walked.errors)
+            };
             Walked {
-                counting: if of_declared_type {
+                counting: if of_alias {
+                    Counting::Always
+                } else if of_declared_type {
                     walked.counting
                 } else {
                     Counting::Always
                 },
                 part: true,
-                part_of: walked.part_of.filter(|_| of_cast),
+                part_of: walked.part_of.filter(|_| of_cast || of_function),
                 built: None,
+                reads,
+                errors,
                 ..walked.child(child)
             }
         } else if Some(child) == receiver {
@@ -2345,8 +2606,7 @@ fn push_children(
                 } else {
                     Place::Other
                 },
-                // (A type parameter's constraint decides no type it is of.)
-                part_of: (child.kind(ast) != SyntaxKind::TypeParameter).then_some(index),
+                part_of: Some(index),
                 part: Some(child) == initializer || Some(child) == annotation,
                 ..walked.child(child)
             }
@@ -2367,14 +2627,29 @@ fn push_children(
                 reads: None,
                 ..walked.unpart(child)
             }
-        } else if unparted_all
-            || Some(child) == satisfied
-            || child.kind(ast) == SyntaxKind::TypeParameter
-        {
-            // (A type parameter's constraint decides no type it is of.)
+        } else if unparted_all && walked.split && is_named_callee(ast, node, child) {
+            Walked {
+                result_of: walked.part_of,
+                ..walked.unpart(child)
+            }
+        } else if unparted_all || Some(child) == satisfied {
             walked.unpart(child)
         } else if branches.contains(&child) {
             walked.part(child)
+        } else if walked.split && Some(child) == past_or {
+            // (The right operand of a `||` or a `??` that its left one alone
+            // decides: `Map || f(1)` is a `Map`.)
+            Walked {
+                reads: None,
+                errors: None,
+                counting: Counting::Declared,
+                ..walked.unpart(child)
+            }
+        } else if walked.split && (logical || absorbed) {
+            // (An operand of none of the operator's type, `id(o)` of an `id(o)
+            // && x`: what it calls and reads is no part of it. So is a member
+            // of a union an `unknown` absorbs.)
+            walked.unpart(child)
         } else if types.builder.is_some() {
             Walked {
                 built: types.builder,
@@ -2390,12 +2665,64 @@ fn push_children(
     });
 }
 
+/// Whether `node` is a union type written with an `unknown`.
+fn is_absorbed(ast: &Ast, checker: &Checker<'_>, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::UnionType
+        && node
+            .types(ast)
+            .nodes(ast)
+            .iter()
+            .any(|member| is_unknown(ast, checker, skip_parenthesized_types(ast, member)))
+}
+
+/// Whether the checker's type of the type node `written` is `unknown` (it
+/// keeps none of a keyword).
+fn is_unknown(ast: &Ast, checker: &Checker<'_>, written: Node) -> bool {
+    written.kind(ast) == SyntaxKind::UnknownKeyword
+        || is_of_flags(checker, written, TypeFlags::UNKNOWN)
+}
+
+/// Whether the checker's type of the type node `written` is of one of
+/// `flags`.
+fn is_of_flags(checker: &Checker<'_>, written: Node, flags: TypeFlags) -> bool {
+    checker
+        .type_node_links
+        .try_get(written)
+        .map(|links| links.resolved_type)
+        .is_some_and(|ty| !ty.is_nil() && checker.ty(ty).flags.intersects(flags))
+}
+
+/// Whether `child` is the callee of the call `node`, and a name or a member's
+/// read, which declares the function called.
+fn is_named_callee(ast: &Ast, node: Node, child: Node) -> bool {
+    node.kind(ast) == SyntaxKind::CallExpression
+        && node.expression(ast) == child
+        && matches!(
+            child.kind(ast),
+            SyntaxKind::Identifier | SyntaxKind::PropertyAccessExpression
+        )
+}
+
 /// Whether the read `node`, walked as `walked`, gives its own type to the
 /// part it is in ([`Read::flows`]): it is the part itself, or a
 /// shorthand's value, a spread's operand, a type query's name, the
 /// receiver of an element read (an array's element is of each of its
 /// parts), or a call's callee (what it returns may be of them).
-fn flows_into_part(ast: &Ast, node: Node, walked: &Walked) -> bool {
+fn flows_into_part(
+    (ast, checker): (&Ast, &Checker<'_>),
+    built_types: &mut BuiltTypes,
+    node: Node,
+    walked: &Walked,
+) -> bool {
+    // (Of a type the one built of it leaves out, `typeof o` of a
+    // `Parameters<(p: number) => typeof o>`, it is no part, I-2216.)
+    if let Some(builder) = walked
+        .built
+        .filter(|builder| is_type_node(ast, builder.node))
+        && built_types.leaves_out(ast, checker, builder.node, node)
+    {
+        return false;
+    }
     let parent = node.parent(ast);
     walked.split
         || matches!(
@@ -2447,13 +2774,36 @@ pub(crate) fn is_const_assertion(ast: &Ast, node: Node) -> bool {
         }
 }
 
+/// Whether `node` is a `||` or a `??` of the type of its left operand, not one
+/// an error made: past a left one that is never falsy, or never nullish, the
+/// right one decides nothing.
+pub(super) fn is_left_alone(ast: &Ast, checker: &Checker<'_>, node: Node) -> bool {
+    if node.kind(ast) != SyntaxKind::BinaryExpression {
+        return false;
+    }
+    let type_of = |value| {
+        let facts = checker.typed_facts().expression(value);
+        facts.map(|facts| facts.ty)
+    };
+    let Some(left) =
+        type_of(skip_parentheses(ast, node.left(ast))).filter(|ty| !is_made_by_error(checker, *ty))
+    else {
+        return false;
+    };
+    match node.operator_token(ast).kind(ast) {
+        SyntaxKind::BarBarToken => type_of(node) == Some(left),
+        SyntaxKind::QuestionQuestionToken => !may_be_nullish(checker, left),
+        _ => false,
+    }
+}
+
 /// The children of the value part `node` whose types its own is made of
 /// (its branches, each a part of it in turn): the expression in
 /// parentheses or under a `const` assertion, a conditional's branches, a logical operator's operands
-/// (of `&&` the right one: its left one's is a falsy part), a comma's
-/// right operand, an array literal's elements (its element type's); of a
+/// (of `&&` the right one: its left one's is a falsy part), a comma's or an
+/// assignment's right operand, an array literal's elements (its element type's); of a
 /// type node, the types it is written of.
-fn branches(ast: &Ast, checker: &Checker<'_>, node: Node) -> Vec<Node> {
+pub(super) fn branches(ast: &Ast, checker: &Checker<'_>, node: Node) -> Vec<Node> {
     match node.kind(ast) {
         // (A `!`'s type and a `satisfies`'s are their operand's, the
         // former's but `null` and `undefined`, I-543.)
@@ -2469,25 +2819,35 @@ fn branches(ast: &Ast, checker: &Checker<'_>, node: Node) -> Vec<Node> {
         }
         SyntaxKind::ConditionalExpression => vec![node.when_true(ast), node.when_false(ast)],
         SyntaxKind::BinaryExpression => match node.operator_token(ast).kind(ast) {
-            SyntaxKind::BarBarToken => vec![node.left(ast), node.right(ast)],
+            // (Of `||`, the left one alone where the operator is of its type:
+            // the right one is past a left one that is never falsy.)
+            SyntaxKind::BarBarToken => {
+                let left = node.left(ast);
+                if is_left_alone(ast, checker, node) {
+                    vec![left]
+                } else {
+                    vec![left, node.right(ast)]
+                }
+            }
             // (Of `??`, the right one where TypeScript's type of the operator
             // may hold it: past a left one that may be nullish, not one of
             // `any`, the error's, which a fixed program's is rarely.)
             SyntaxKind::QuestionQuestionToken => {
                 let left = node.left(ast);
-                let reaches = checker
+                let made = checker
                     .typed_facts()
                     .expression(skip_parentheses(ast, left))
-                    .is_some_and(|facts| {
-                        !is_made_by_error(checker, facts.ty) && may_be_nullish(checker, facts.ty)
-                    });
-                if reaches {
-                    vec![left, node.right(ast)]
-                } else {
+                    .is_none_or(|facts| is_made_by_error(checker, facts.ty));
+                if made || is_left_alone(ast, checker, node) {
                     vec![left]
+                } else {
+                    vec![left, node.right(ast)]
                 }
             }
-            SyntaxKind::AmpersandAmpersandToken | SyntaxKind::CommaToken => vec![node.right(ast)],
+            // (An assignment's type is its value's, `[(o = c)]`, I-2216.)
+            SyntaxKind::AmpersandAmpersandToken
+            | SyntaxKind::CommaToken
+            | SyntaxKind::EqualsToken => vec![node.right(ast)],
             _ => Vec::new(),
         },
         SyntaxKind::ArrayLiteralExpression => node.elements(ast).iter().collect(),
@@ -2498,6 +2858,9 @@ fn branches(ast: &Ast, checker: &Checker<'_>, node: Node) -> Vec<Node> {
         // members, an array's element, a tuple's elements, a function
         // type's result (its parameters are declarations of it); a mapped
         // type's template, its values (its keys are its constraint's).
+        // (A union written with an `unknown` is `unknown`, whatever else it is
+        // written of.)
+        SyntaxKind::UnionType if is_absorbed(ast, checker, node) => Vec::new(),
         SyntaxKind::UnionType
         | SyntaxKind::IntersectionType
         | SyntaxKind::ArrayType
@@ -2516,8 +2879,18 @@ fn branches(ast: &Ast, checker: &Checker<'_>, node: Node) -> Vec<Node> {
             });
             parts
         }
-        // (A predicate's type, which a guard narrows its name to.)
-        SyntaxKind::MappedType | SyntaxKind::TypePredicate => Some(node.type_(ast))
+        // (Of a conditional type the checker keeps undecided, of a type
+        // parameter, both branches; of one it decided beside an error, which
+        // it takes once fixed is not known.)
+        SyntaxKind::ConditionalType if is_of_flags(checker, node, TypeFlags::CONDITIONAL) => {
+            vec![node.true_type(ast), node.false_type(ast)]
+        }
+        // (A predicate's type, which a guard narrows its name to; a closure's
+        // written result, I-551.)
+        SyntaxKind::MappedType
+        | SyntaxKind::TypePredicate
+        | SyntaxKind::ArrowFunction
+        | SyntaxKind::FunctionExpression => Some(node.type_(ast))
             .filter(|template| !template.is_nil())
             .into_iter()
             .collect(),
@@ -4513,23 +4886,12 @@ fn evolving_targets(ast: &Ast, checker: &Checker<'_>, target: Node) -> Targets {
     let mut declarations = Vec::new();
     let mut written = Vec::new();
     let mut defaults = Vec::new();
-    // The evolving variable's declaration a target name writes.
-    let evolving_declaration = |node: Node| {
-        let facts = checker.typed_facts().expression(node)?;
-        let declaration = value_declaration(ast, checker, facts.symbol?);
-        (!declaration.is_nil()
-            && declaration.kind(ast) == SyntaxKind::VariableDeclaration
-            && facts.declared.is_some_and(|declared| {
-                declared == checker.auto_type || declared == checker.auto_array_type
-            }))
-        .then_some(declaration)
-    };
     let mut pending = vec![target];
     while let Some(node) = pending.pop() {
         let node = skip_parentheses(ast, node);
         match node.kind(ast) {
             SyntaxKind::Identifier => {
-                if let Some(declaration) = evolving_declaration(node) {
+                if let Some(declaration) = evolving_declaration(ast, checker, node) {
                     declarations.push(declaration);
                     written.push(node);
                 }
@@ -4554,7 +4916,7 @@ fn evolving_targets(ast: &Ast, checker: &Checker<'_>, target: Node) -> Targets {
                         SyntaxKind::SpreadAssignment => {
                             let rest = skip_parentheses(ast, property.expression(ast));
                             if rest.kind(ast) == SyntaxKind::Identifier
-                                && let Some(declaration) = evolving_declaration(rest)
+                                && let Some(declaration) = evolving_declaration(ast, checker, rest)
                             {
                                 written.push(rest);
                                 rests.push(declaration);
@@ -4581,6 +4943,427 @@ fn evolving_targets(ast: &Ast, checker: &Checker<'_>, target: Node) -> Targets {
         defaults,
         rests,
     }
+}
+
+/// The types of [`undeclared_sources`].
+#[derive(Default)]
+struct UndeclaredSources {
+    types: Vec<TypeId>,
+    /// Whether the read's type is of a type parameter and holds no `any`
+    /// told: whether one makes it, its source's bound says.
+    untold: bool,
+}
+
+/// The types the read `node`, whose type holds an `any` (or a type
+/// parameter's, which may), may take it of with no name of the read
+/// declaring it ([`any_source`]): a member's or an element's receiver's,
+/// and the declared one a read in a constraint position puts the bound in
+/// for (`getNarrowableTypeForReference`).
+fn undeclared_sources(ast: &Ast, checker: &mut Checker<'_>, node: Node) -> UndeclaredSources {
+    let access = matches!(
+        node.kind(ast),
+        SyntaxKind::ElementAccessExpression | SyntaxKind::PropertyAccessExpression
+    );
+    if !access && node.kind(ast) != SyntaxKind::Identifier {
+        return UndeclaredSources::default();
+    }
+    let Some(facts) = checker.typed_facts().expression(node).copied() else {
+        return UndeclaredSources::default();
+    };
+    let mut sources = Vec::new();
+    if access {
+        let receiver = skip_parentheses(ast, node.expression(ast));
+        sources.extend(
+            checker
+                .typed_facts()
+                .expression(receiver)
+                .map(|facts| facts.ty),
+        );
+    }
+    sources.extend(facts.declared.filter(|declared| *declared != facts.ty));
+    // (A receiver of a type parameter is lowered as a value of its bound,
+    // `r` of the `r.length` of a `T extends any[]`: the bound's `any` alone
+    // refuses it, where the type itself names none.)
+    if is_receiver(ast, node)
+        && checker
+            .ty(facts.ty)
+            .flags
+            .intersects(TypeFlags::TYPE_PARAMETER)
+    {
+        sources.push(facts.ty);
+        return UndeclaredSources {
+            types: sources,
+            untold: false,
+        };
+    }
+    // (A type of a type parameter, `Record<keyof P, any>`, is no part's.)
+    let untold = holds_any(checker, facts.ty) != Some(true);
+    if untold && !checker.could_contain_type_variables(facts.ty) {
+        return UndeclaredSources::default();
+    }
+    UndeclaredSources {
+        types: sources,
+        untold,
+    }
+}
+
+/// Whether `node` is what a member or element access reads a member of, in
+/// parentheses or not.
+fn is_receiver(ast: &Ast, node: Node) -> bool {
+    let mut read = node;
+    while read.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
+        read = read.parent(ast);
+    }
+    let access = read.parent(ast);
+    matches!(
+        access.kind(ast),
+        SyntaxKind::ElementAccessExpression | SyntaxKind::PropertyAccessExpression
+    ) && access.expression(ast) == read
+}
+
+/// What gives a read of a type an `any` no name in the read declares.
+struct AnySource {
+    /// Whether an error is in the declaration of an index signature of it.
+    reported: bool,
+    /// The written bounds of the type parameter it is (or is an element of,
+    /// `T[K]`) and of the one that is bounded by, but one that names a type
+    /// parameter alone; each with whether it writes the keyword `any`.
+    bounds: Vec<(Node, bool)>,
+}
+
+/// What gives a read of the type `source` an `any` ([`AnySource`]), of the
+/// caller's files.
+fn any_source(
+    (ast, checker): (&Ast, &mut Checker<'_>),
+    (files, own_files, errors): (&Files<'_>, &FxHashSet<Node>, &[(u32, u32, u32)]),
+    aliases: &mut ReportedAliases,
+    source: TypeId,
+) -> Result<AnySource, CompilerFailure> {
+    let mut bounds = Vec::new();
+    let mut seen = FxHashSet::default();
+    let mut part = source;
+    while seen.insert(part) {
+        if let TypeData::IndexedAccess(access) = &checker.ty(part).data {
+            part = access.object_type;
+            continue;
+        }
+        if !checker.ty(part).flags.intersects(TypeFlags::TYPE_PARAMETER) {
+            break;
+        }
+        let bound = checker.get_constraint_of_type_parameter(part);
+        if bound.is_nil() {
+            break;
+        }
+        let symbol = checker.ty(part).symbol;
+        // (A bound that is a type parameter alone writes nothing: its own.)
+        if !symbol.is_nil()
+            && !checker
+                .ty(bound)
+                .flags
+                .intersects(TypeFlags::TYPE_PARAMETER)
+        {
+            let declarations = checker.sym(symbol).declarations.iter();
+            bounds.extend(
+                declarations
+                    // (A class's `this` is declared by the class.)
+                    .filter(|declaration| declaration.kind(ast) == SyntaxKind::TypeParameter)
+                    .map(|declaration| declaration.constraint(ast))
+                    .filter(|written| !written.is_nil())
+                    .map(|written| (written, writes_any(ast, written))),
+            );
+        }
+        part = bound;
+    }
+    let mut reported = false;
+    for (bound, _) in &bounds {
+        reported |= aliases.are_named_in((ast, checker), (files, own_files, errors), *bound)?;
+    }
+    let apparent = checker.get_reduced_apparent_type(source);
+    let infos = checker.get_index_infos_of_type(apparent);
+    for info in infos.iter() {
+        let declaration = checker.index_info(*info).declaration;
+        if declaration.is_nil() {
+            continue;
+        }
+        let file = crate::ast::get_source_file_of_node(ast, declaration);
+        if !own_files.contains(&file) {
+            continue;
+        }
+        let start = get_token_pos_of_node(ast, declaration, file, false);
+        let span = files.span(file, start, declaration.end(ast).max(start))?;
+        reported |= first_within(errors, span, None).is_some();
+    }
+    Ok(AnySource { reported, bounds })
+}
+
+/// Whether the type `written` writes the keyword `any`: once down its nodes.
+fn writes_any(ast: &Ast, written: Node) -> bool {
+    let mut pending = vec![written];
+    while let Some(node) = pending.pop() {
+        if node.kind(ast) == SyntaxKind::AnyKeyword {
+            return true;
+        }
+        node.for_each_child(ast, |child| {
+            pending.push(child);
+            false
+        });
+    }
+    false
+}
+
+/// The type aliases of the caller's files that an error is in the declaration
+/// of, or in that of an alias they name, itself or through others (`B` of a
+/// `type A = any; type B = A[]`): found once, when first asked. Linear in the
+/// files.
+#[derive(Default)]
+struct ReportedAliases {
+    found: Option<FxHashSet<Node>>,
+}
+
+impl ReportedAliases {
+    /// Whether the type node `written` names one of them. Linear in it.
+    fn are_named_in(
+        &mut self,
+        (ast, checker): (&Ast, &Checker<'_>),
+        (files, own_files, errors): (&Files<'_>, &FxHashSet<Node>, &[(u32, u32, u32)]),
+        written: Node,
+    ) -> Result<bool, CompilerFailure> {
+        let found = match self.found.take() {
+            Some(found) => found,
+            None => reported_aliases((ast, checker), files, own_files, errors)?,
+        };
+        let found = self.found.insert(found);
+        let mut pending = vec![written];
+        while let Some(node) = pending.pop() {
+            if aliased_reference(ast, checker, node).is_some_and(|alias| found.contains(&alias)) {
+                return Ok(true);
+            }
+            node.for_each_child(ast, |child| {
+                pending.push(child);
+                false
+            });
+        }
+        Ok(false)
+    }
+}
+
+/// The aliases [`ReportedAliases`] keeps.
+fn reported_aliases(
+    (ast, checker): (&Ast, &Checker<'_>),
+    files: &Files<'_>,
+    own_files: &FxHashSet<Node>,
+    errors: &[(u32, u32, u32)],
+) -> Result<FxHashSet<Node>, CompilerFailure> {
+    let mut found = FxHashSet::default();
+    // (The aliases that name each.)
+    let mut naming: FxHashMap<Node, Vec<Node>> = FxHashMap::default();
+    let mut reached = Vec::new();
+    for file in own_files.iter().copied() {
+        let mut pending = vec![(file, None)];
+        while let Some((node, mut around)) = pending.pop() {
+            if node.kind(ast) == SyntaxKind::TypeAliasDeclaration {
+                around = Some(node);
+                let start = get_token_pos_of_node(ast, node, file, false);
+                let span = files.span(file, start, node.end(ast).max(start))?;
+                if first_within(errors, span, None).is_some() {
+                    reached.push(node);
+                }
+            } else if let Some(around) = around
+                && let Some(alias) = aliased_reference(ast, checker, node)
+            {
+                naming.entry(alias).or_default().push(around);
+            }
+            node.for_each_child(ast, |child| {
+                pending.push((child, around));
+                false
+            });
+        }
+    }
+    while let Some(alias) = reached.pop() {
+        if found.insert(alias) {
+            reached.extend(naming.remove(&alias).unwrap_or_default());
+        }
+    }
+    Ok(found)
+}
+
+/// The type of what each object pattern takes apart, by the declaration or
+/// the element whose name the pattern is, as the walk met it from the
+/// outermost: the checker types each pattern around one again for each
+/// (I-554).
+#[derive(Default)]
+struct PatternValues {
+    types: FxHashMap<Node, TypeId>,
+}
+
+impl PatternValues {
+    /// The member an object pattern's element `element` reads by a key
+    /// written in it (no rest, no array's element), by its declaration in a
+    /// class or an interface: where the value is an object literal's, its own
+    /// part at the key decides the element ([`pattern_links`]).
+    fn element_member(
+        &mut self,
+        ast: &Ast,
+        checker: &mut Checker<'_>,
+        element: Node,
+    ) -> Option<Node> {
+        let symbol = self.element_symbol(ast, checker, element)?;
+        declared_member(ast, checker, symbol)
+    }
+
+    /// The property the object pattern's element `element` reads.
+    fn element_symbol(
+        &mut self,
+        ast: &Ast,
+        checker: &mut Checker<'_>,
+        element: Node,
+    ) -> Option<SymbolId> {
+        if element.parent(ast).kind(ast) != SyntaxKind::ObjectBindingPattern
+            || element.dot_dot_dot_token(ast).is_some()
+        {
+            return None;
+        }
+        let key = element_key(ast, element)?;
+        let value = self.value(ast, checker, element.parent(ast).parent(ast));
+        let symbol = member_at(ast, checker, value, &key)?;
+        // (The value of the pattern `element` holds; a default's type is
+        // joined to it, which the checker does.)
+        if element.name(ast).kind(ast) == SyntaxKind::ObjectBindingPattern
+            && element.initializer(ast).is_nil()
+        {
+            let inner = checker.get_type_of_symbol(symbol);
+            self.types.insert(element, inner);
+        }
+        Some(symbol)
+    }
+
+    /// The type of what the pattern that names `holder` takes apart.
+    fn value(&mut self, ast: &Ast, checker: &mut Checker<'_>, holder: Node) -> TypeId {
+        if let Some(value) = self.types.get(&holder) {
+            return *value;
+        }
+        let value = checker.get_type_for_binding_element_parent(holder, CheckMode::NORMAL);
+        self.types.insert(holder, value);
+        value
+    }
+}
+
+/// The property `key` of the type `value`, if it has one.
+fn member_at(ast: &Ast, checker: &mut Checker<'_>, value: TypeId, key: &str) -> Option<SymbolId> {
+    if value.is_nil() {
+        return None;
+    }
+    let symbol = checker.get_property_of_type(value, &ast.names.intern(key));
+    (!symbol.is_nil()).then_some(symbol)
+}
+
+/// The declaration of the member `symbol` in a class or an interface.
+fn declared_member(ast: &Ast, checker: &Checker<'_>, symbol: SymbolId) -> Option<Node> {
+    let declaration = value_declaration(ast, checker, symbol);
+    (!declaration.is_nil()
+        && matches!(
+            declaration.kind(ast),
+            SyntaxKind::PropertyDeclaration
+                | SyntaxKind::GetAccessor
+                | SyntaxKind::SetAccessor
+                | SyntaxKind::Parameter
+                | SyntaxKind::PropertySignature
+        ))
+    .then_some(declaration)
+}
+
+/// A name of an assignment's pattern that writes an evolving variable, with
+/// the variable's declaration.
+struct WrittenName {
+    name: Node,
+    variable: Node,
+}
+
+/// The evolving variables the object pattern of the assignment `node`
+/// writes, each with the declaration of the innermost member of a class or
+/// an interface of the assigned value it is of ([`PatternValues::element_member`]), a
+/// nested pattern's of the member it takes apart. Linear in the pattern.
+fn written_member_reads(
+    ast: &Ast,
+    checker: &mut Checker<'_>,
+    node: Node,
+) -> Vec<(WrittenName, Node)> {
+    let mut reads = Vec::new();
+    let target = skip_parentheses(ast, node.left(ast));
+    if target.kind(ast) != SyntaxKind::ObjectLiteralExpression {
+        return reads;
+    }
+    let value = checker
+        .typed_facts()
+        .expression(skip_parentheses(ast, node.right(ast)))
+        .map(|facts| facts.ty);
+    let mut pending = vec![(target, value, None)];
+    while let Some((target, value, around)) = pending.pop() {
+        for property in target.properties(ast).iter() {
+            let written = match property.kind(ast) {
+                SyntaxKind::PropertyAssignment => property.initializer(ast),
+                SyntaxKind::ShorthandPropertyAssignment => property.name(ast),
+                _ => continue,
+            };
+            // (A default's target, `{ b: x = 1 }`.)
+            let mut written = skip_parentheses(ast, written);
+            if written.kind(ast) == SyntaxKind::BinaryExpression
+                && written.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
+            {
+                written = skip_parentheses(ast, written.left(ast));
+            }
+            let symbol = match (value, static_key(ast, property.name(ast))) {
+                (Some(value), Some(key)) => member_at(ast, checker, value, &key),
+                _ => None,
+            };
+            let member = symbol
+                .and_then(|symbol| declared_member(ast, checker, symbol))
+                .or(around);
+            if written.kind(ast) == SyntaxKind::ObjectLiteralExpression {
+                let inner = symbol.map(|symbol| checker.get_type_of_symbol(symbol));
+                pending.push((written, inner, member));
+                continue;
+            }
+            let Some(member) = member else {
+                continue;
+            };
+            if written.kind(ast) == SyntaxKind::Identifier
+                && let Some(variable) = evolving_declaration(ast, checker, written)
+            {
+                let name = WrittenName {
+                    name: written,
+                    variable,
+                };
+                reads.push((name, member));
+            }
+        }
+    }
+    reads
+}
+
+/// The declaration of the evolving variable the assignment target's name
+/// `name` writes.
+pub(super) fn evolving_declaration(ast: &Ast, checker: &Checker<'_>, name: Node) -> Option<Node> {
+    let facts = checker.typed_facts().expression(name)?;
+    let declaration = value_declaration(ast, checker, facts.symbol?);
+    (!declaration.is_nil()
+        && declaration.kind(ast) == SyntaxKind::VariableDeclaration
+        && facts.declared.is_some_and(|declared| {
+            declared == checker.auto_type || declared == checker.auto_array_type
+        }))
+    .then_some(declaration)
+}
+
+/// Whether the reference `node` to the alias declared at `alias` is of a
+/// conditional type the check decided, of the branch it takes alone.
+pub(super) fn is_decided_conditional(
+    ast: &Ast,
+    checker: &Checker<'_>,
+    node: Node,
+    alias: Node,
+) -> bool {
+    skip_parenthesized_types(ast, alias.type_(ast)).kind(ast) == SyntaxKind::ConditionalType
+        && !is_of_flags(checker, node, TypeFlags::CONDITIONAL)
 }
 
 /// The value declaration of the symbol `symbol` a read resolved to: of an
@@ -4834,7 +5617,7 @@ fn closures_deciding(ast: &Ast, checker: &Checker<'_>, node: Node) -> Vec<Node> 
 
 /// Whether the type node `node` writes a shape the lowering has no form
 /// for whatever its parts are, as `alias_roots`' walk reads one (D-626
-/// (4)): a tuple of a rest or variadic element ([`has_rest_element`]), a
+/// (4)): a tuple of a rest element ([`has_rest_element`]), a
 /// constructor type, a type literal of a construct signature or of a call
 /// signature beside other members ([`is_callable_literal`]; a function
 /// type is one call signature alone), and a `this` parameter (O-60). (A literal
@@ -4850,11 +5633,11 @@ fn is_refused_shape(ast: &Ast, checker: &mut Checker<'_>, node: Node) -> bool {
     }
 }
 
-/// Whether the checker's tuple of the tuple type `node` has a rest or a
-/// variadic element (`[S, ...number[]]`, `[...T]`), which the lowering has
-/// no tuple for (`structures`); a spread of a tuple of fixed elements
-/// (`[...T0, ...T0]`) is none, and so is a tuple the checker reads as an
-/// array (`[...number[]]`) or as an error (`[...number]`).
+/// Whether the checker's tuple of the tuple type `node` is of a form the
+/// lowering has no tuple for ([`is_rest_tuple`]: `[S, ...number[]]`); a
+/// spread of a tuple of fixed elements (`[...T0, ...T0]`) is none, and so is
+/// a tuple the checker reads as an array (`[...number[]]`) or as an error
+/// (`[...number]`).
 pub(super) fn has_rest_element(checker: &mut Checker<'_>, node: Node) -> bool {
     let ty = checker.get_type_from_type_node(node);
     is_rest_tuple(checker, ty)
@@ -5135,6 +5918,154 @@ impl TargetNames {
     }
 }
 
+/// Whether `node` is the default a type parameter writes.
+fn is_default_type(ast: &Ast, node: Node) -> bool {
+    let parameter = node.parent(ast);
+    parameter.is_some()
+        && parameter.kind(ast) == SyntaxKind::TypeParameter
+        && parameter.default_type(ast) == node
+}
+
+/// The default a type parameter of a type of the caller's files writes.
+#[derive(Clone, Copy)]
+struct WrittenDefault {
+    /// The place of the type parameter among its type's.
+    place: usize,
+    written: Node,
+    /// Whether an error is in the declaration of an alias it names
+    /// ([`ReportedAliases`]).
+    reported: bool,
+}
+
+/// Whether `node` is in the class whose type parameter writes the default
+/// `default`.
+fn is_in_class_of(ast: &Ast, node: Node, default: Node) -> bool {
+    let class = default.parent(ast).parent(ast);
+    let mut around = node;
+    while !around.is_nil() && around != class {
+        around = around.parent(ast);
+    }
+    !around.is_nil() && around.kind(ast) == SyntaxKind::ClassDeclaration
+}
+
+/// The defaults of the type parameters that the reference `node` to a type of
+/// the caller's files gives no argument, but one that its type, what an
+/// alias makes of it, drops or an alias's body does not name. `declared`
+/// keeps those of each type.
+fn filled_defaults(
+    (ast, checker): (&Ast, &mut Checker<'_>),
+    (files, own_files, errors): (&Files<'_>, &FxHashSet<Node>, &[(u32, u32, u32)]),
+    (declared, aliases): (
+        &mut FxHashMap<SymbolId, Vec<WrittenDefault>>,
+        &mut ReportedAliases,
+    ),
+    node: Node,
+) -> Result<Vec<WrittenDefault>, CompilerFailure> {
+    let name = match node.kind(ast) {
+        SyntaxKind::TypeReference => node.type_name(ast),
+        SyntaxKind::ExpressionWithTypeArguments => node.expression(ast),
+        _ => return Ok(Vec::new()),
+    };
+    let symbol = checker.get_symbol_at_location_exported(name);
+    if symbol.is_nil() {
+        return Ok(Vec::new());
+    }
+    if !declared.contains_key(&symbol) {
+        let defaults =
+            written_defaults((ast, checker), (files, own_files, errors), aliases, symbol)?;
+        declared.insert(symbol, defaults);
+    }
+    let given = node.type_arguments(ast).len();
+    let defaults: Vec<WrittenDefault> = declared
+        .get(&symbol)
+        .into_iter()
+        .flatten()
+        .filter(|default| default.place >= given)
+        .copied()
+        .collect();
+    if defaults.is_empty() || is_left_out_of_conditional(ast, checker, node) {
+        return Ok(Vec::new());
+    }
+    // (A reference to an alias of no name kept, `A<number>` of a `type A<O, C
+    // = any> = O`, is of what the alias makes of its arguments alone.)
+    let ty = checker.get_type_from_type_node(node);
+    let named = !checker
+        .sym(symbol)
+        .flags
+        .intersects(SymbolFlags::TYPE_ALIAS)
+        || checker.ty(ty).alias.is_some();
+    if !named && holds_any(checker, ty) == Some(false) {
+        return Ok(Vec::new());
+    }
+    Ok(defaults)
+}
+
+/// Whether the type `node` is written in a conditional type the check
+/// decided, of no `any`, which no error makes: in what it asks of (`J` of `J extends number ? 1 :
+/// symbol`), or in the branch it does not take.
+fn is_left_out_of_conditional(ast: &Ast, checker: &mut Checker<'_>, node: Node) -> bool {
+    let mut around = node.parent(ast);
+    while !around.is_nil() && is_type_node(ast, around) {
+        if around.kind(ast) == SyntaxKind::ConditionalType {
+            let ty = checker.get_type_from_type_node(around);
+            if !checker.ty(ty).flags.intersects(TypeFlags::CONDITIONAL)
+                && holds_any(checker, ty) == Some(false)
+            {
+                return true;
+            }
+        }
+        around = around.parent(ast);
+    }
+    false
+}
+
+/// The defaults the declarations of the type `symbol` in the caller's files
+/// write: of a merged interface, for each type parameter that of the first
+/// declaration that writes one, which the checker takes.
+fn written_defaults(
+    (ast, checker): (&Ast, &Checker<'_>),
+    (files, own_files, errors): (&Files<'_>, &FxHashSet<Node>, &[(u32, u32, u32)]),
+    aliases: &mut ReportedAliases,
+    symbol: SymbolId,
+) -> Result<Vec<WrittenDefault>, CompilerFailure> {
+    let mut taken = FxHashSet::default();
+    let mut defaults = Vec::new();
+    for declaration in checker.sym(symbol).declarations.iter().copied() {
+        if !matches!(
+            declaration.kind(ast),
+            SyntaxKind::InterfaceDeclaration
+                | SyntaxKind::ClassDeclaration
+                | SyntaxKind::TypeAliasDeclaration
+        ) || !own_files.contains(&crate::ast::get_source_file_of_node(ast, declaration))
+        {
+            continue;
+        }
+        // (One an alias's body does not name decides nothing of a reference:
+        // `J` of a `type J<O = symbol> = { a: number }`.)
+        let named = (declaration.kind(ast) == SyntaxKind::TypeAliasDeclaration)
+            .then(|| super::built_types::names_of_alias(ast, declaration));
+        for (place, parameter) in declaration.type_parameters(ast).iter().enumerate() {
+            let written = parameter.default_type(ast);
+            if written.is_nil()
+                || !taken.insert(place)
+                || named
+                    .as_ref()
+                    .is_some_and(|named| !named.contains(&*parameter.name(ast).text(ast)))
+            {
+                continue;
+            }
+            let reported =
+                aliases.are_named_in((ast, checker), (files, own_files, errors), written)?;
+            defaults.push(WrittenDefault {
+                place,
+                written,
+                reported,
+            });
+        }
+    }
+    Ok(defaults)
+}
+
 /// The alias declaration of the script that the type reference `node`
 /// names, as the check resolved it (the link `getTypeFromTypeReference`
 /// keeps: the walk resolves nothing).
@@ -5284,6 +6215,9 @@ struct Declared {
 struct Declarations {
     /// Each declaration, by its index.
     entries: Vec<Declared>,
+    /// The reads of evolving variables that no part refused for itself
+    /// reaches ([`EvolvingReads`]).
+    unreached: FxHashSet<Node>,
     /// The binding elements of each declaration whose name is a pattern,
     /// by its index: what declares the names of its value.
     elements: FxHashMap<usize, Vec<usize>>,
@@ -5346,16 +6280,66 @@ struct Returned<'a> {
 }
 
 /// The written return type of the function `declaration` declares, if it writes
-/// one and has a body (a variable a function expression initializes is none, as
-/// at the base, I-553): one of none is an overload's signature (the first, a
+/// one and has a body (of a variable or a property, the function expression that
+/// initializes it, [`declared_function`]): one of none is an overload's signature (the first, a
 /// function's value declaration, whose call's type the arguments pick,
 /// `chooseOverload`) or an ambient one, as at the base.
 fn written_return_type(ast: &Ast, declaration: Node) -> Option<Node> {
+    let declaration = declared_function(ast, declaration);
     if !is_function_like(ast, declaration) || declaration.body(ast).is_nil() {
         return None;
     }
     let written = declaration.type_(ast);
     (!written.is_nil()).then_some(written)
+}
+
+/// The function whose type the declaration `declaration` is of: of a variable,
+/// a property or a field of no written type that a function expression or an
+/// arrow function initializes, that one (`const g = (v: symbol) => f(1)`); else
+/// `declaration` itself.
+fn declared_function(ast: &Ast, declaration: Node) -> Node {
+    let value = match declaration.kind(ast) {
+        SyntaxKind::VariableDeclaration | SyntaxKind::PropertyDeclaration
+            if declaration.type_(ast).is_nil() =>
+        {
+            declaration.initializer(ast)
+        }
+        SyntaxKind::PropertyAssignment => declaration.initializer(ast),
+        _ => return declaration,
+    };
+    if value.is_nil() {
+        return declaration;
+    }
+    let value = skip_parentheses(ast, value);
+    if is_function_like(ast, value) {
+        value
+    } else {
+        declaration
+    }
+}
+
+/// The declaration a read of the function `function` names: what
+/// [`declared_function`] gives it of, else itself.
+fn declaration_of_function(ast: &Ast, function: Node) -> Node {
+    let mut holder = function.parent(ast);
+    while holder.kind(ast) == SyntaxKind::ParenthesizedExpression {
+        holder = holder.parent(ast);
+    }
+    if declared_function(ast, holder) == function {
+        holder
+    } else {
+        function
+    }
+}
+
+/// The body of the function `declaration` declares, whose return type
+/// TypeScript infers of it: of one that writes none.
+fn inferring_body(ast: &Ast, declaration: Node) -> Option<Node> {
+    if !is_function_like(ast, declaration) || !declaration.type_(ast).is_nil() {
+        return None;
+    }
+    let body = declaration.body(ast);
+    (!body.is_nil()).then_some(body)
 }
 
 /// Whether the read `node` is the callee of the call around it, or the
@@ -5387,6 +6371,9 @@ struct Read {
     /// The declaration (or part) whose type the read is a part of
     /// ([`Walked::part_of`]).
     part_of: Option<usize>,
+    /// Of a call's callee where nothing it is of but its result is a part of
+    /// the call's type (`g` of `[g(null!)]`): the call's part.
+    result_of: Option<usize>,
     /// Whether the read's own type flows into that part (the read is a part
     /// itself, a shorthand's value, a spread's operand, a type query's
     /// name), not what an operator makes of it (`v.n`, `typeof s`, `s ===
@@ -5417,6 +6404,7 @@ struct Holding {
     span: (u32, u32, u32),
     around: Option<usize>,
     part_of: Option<usize>,
+    result_of: Option<usize>,
     through: Option<Node>,
     callee: bool,
 }
@@ -5444,6 +6432,7 @@ impl Holding {
             span,
             around: walked.reads,
             part_of: walked.part_of,
+            result_of: walked.result_of,
             through,
             callee: is_callee(ast, checker, node),
         }
@@ -5696,6 +6685,7 @@ impl Declarations {
             span,
             around,
             part_of,
+            result_of,
             through,
             callee,
         }: Holding,
@@ -5706,6 +6696,7 @@ impl Declarations {
             span,
             around,
             part_of,
+            result_of,
             through,
             flows,
             callee,
@@ -5713,6 +6704,15 @@ impl Declarations {
             narrowed,
             guards: None,
         });
+    }
+
+    /// Notes the reads `unreached` ([`EvolvingReads::unreached`]): none is
+    /// of a part of its declaration.
+    fn note_unreached(&mut self, unreached: FxHashSet<Node>) {
+        for read in self.reads.values_mut().flatten() {
+            read.flows &= !unreached.contains(&read.node);
+        }
+        self.unreached = unreached;
     }
 
     /// Adds to `work` the declarations the part `index` makes the type of

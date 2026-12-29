@@ -299,14 +299,23 @@ impl Lowerer<'_, '_> {
             Err(stop) => (None, Some(self.past_stop(None, stop, mark)?)),
         };
         if past.is_none() {
+            // (A member over an accessor of the base the pin rejects is that
+            // error's, past which the others are asked, I-760.)
             if let Some(base) = &base {
-                self.refuse_redeclared_kinds(script_type, base)?;
+                let mark = self.part_mark();
+                if let Err(stop) = self.refuse_redeclared_kinds(script_type, base) {
+                    past = Some(self.past_stop(None, stop, mark)?);
+                }
             }
             self.refuse_unimplemented_abstract(script_type, base.as_ref())?;
         } else {
             // (Past a stopped base, whose entry is not built, an abstract
             // member it leaves unimplemented is asked of the checker: the
             // fixed program refuses the class for it.)
+            let mark = self.part_mark();
+            if let Err(stop) = self.refuse_past_redeclared_kinds(script_type) {
+                past = Some(self.past_stop(past, stop, mark)?);
+            }
             self.refuse_unimplemented_abstract(script_type, None)?;
             self.refuse_inherited_abstract(script_type)?;
         }
@@ -333,9 +342,6 @@ impl Lowerer<'_, '_> {
         // sets aside: `walk_past_class_members`.)
         let mut stopped_members = rustc_hash::FxHashSet::default();
         let mut own_refusals = false;
-        // (The last getter of each name, asked of a setter refused for
-        // itself: `later_getter_stop`.)
-        let mut getters: Option<rustc_hash::FxHashMap<(String, bool), Node>> = None;
         for member in declaration.members(ast).iter() {
             // (Of a member of a name: a property, a method or an accessor.)
             let named = matches!(
@@ -377,14 +383,10 @@ impl Lowerer<'_, '_> {
                 // the fixed program's too.)
                 if matches!(stop, Stop::Refused)
                     && !self.is_rooted_since(mark)
-                    && let Some(named) = &named
                     && super::covering::is_untyped_setter(ast, member)
                     && let Some(parameter) = member.parameters(ast).iter().next()
                     && self.are_refusals_within(before, self.span(parameter)?)
-                    && let Some(getter) = getters
-                        .get_or_insert_with(|| self.getters_of(declaration))
-                        .get(named)
-                        .copied()
+                    && let Some(getter) = self.getter_of(member)
                     && getter.pos(ast) > member.pos(ast)
                     && let Some(getter_stop) = self.later_getter_stop(getter)?
                 {
@@ -403,17 +405,27 @@ impl Lowerer<'_, '_> {
                 stopped.extend(named);
             }
         }
-        if let Some(past) = past {
+        // (No body is walked where a covered member's build reported a
+        // refusal of its own, which refuses the class in the fixed program
+        // too (any other's stops the build); nor of a class of overloads,
+        // which the fixed program refuses for their syntax, D-635 (10),
+        // reported here only where the build reached them.)
+        if let Some(past) = past
+            && (own_refusals || has_overload_signature(ast, declaration))
+        {
+            return Err(past.stop());
+        }
+        // (A bound an error covers, or one rooted at a refused alias, stops
+        // the class past its bodies too, I-551; one refused for its own ends
+        // it, as in the fixed program.)
+        let (generics, bounds) = match self.declared_type_parameters(declaration) {
+            Ok(declared) => declared,
+            Err(stop) => return Err(past.map_or(stop, PastStop::stop)),
+        };
+        if let Some(past) = PastStop::either(past, bounds) {
             // (Its members' bodies are walked all the same, INT-110:
-            // `walk_past_class_members`; but not where a covered member's
-            // build reported a refusal of its own, which refuses the class
-            // in the fixed program too, so that it lowers no body (any
-            // other's stops the build); nor of a class of
-            // overloads, which the fixed program refuses for their syntax,
-            // D-635 (10), reported here only where the build reached them.)
-            if !own_refusals && !has_overload_signature(ast, declaration) {
-                self.classes_past_stop.insert(declaration, stopped_members);
-            }
+            // `walk_past_class_members`.)
+            self.classes_past_stop.insert(declaration, stopped_members);
             return Err(past.stop());
         }
         let Members {
@@ -458,7 +470,6 @@ impl Lowerer<'_, '_> {
             (None, Some(base)) => (base.constructor(), base.constructor_visibility()),
             (None, None) => (Vec::new(), constructor_visibility),
         };
-        let generics = self.type_parameters_of(declaration)?;
         // The checks of the fields that narrow an inherited one (O-163,
         // `field_checks`).
         let narrowing_checks =
@@ -1085,21 +1096,21 @@ impl Lowerer<'_, '_> {
         Ok(())
     }
 
-    /// The last getter of each name (with whether it is static) among the
-    /// members of the class `declaration`.
-    fn getters_of(&mut self, declaration: Node) -> rustc_hash::FxHashMap<(String, bool), Node> {
+    /// The getter whose result types the setter `setter` that writes no
+    /// type: its symbol's first, as TypeScript asks it
+    /// (`getTypeOfAccessors`; a second getter of the name, TS2300, is
+    /// another symbol's).
+    fn getter_of(&mut self, setter: Node) -> Option<Node> {
         let ast = self.ast;
-        let mut getters = rustc_hash::FxHashMap::default();
-        for member in declaration.members(ast).iter() {
-            if member.kind(ast) != SyntaxKind::GetAccessor {
-                continue;
-            }
-            if let Some(name) = self.class_member_name(member) {
-                let is_static = member.modifier_flags(ast).intersects(ModifierFlags::STATIC);
-                getters.insert((name, is_static), member);
-            }
+        let symbol = self.checker.get_symbol_of_declaration(setter);
+        if symbol.is_nil() {
+            return None;
         }
-        getters
+        let declarations = &self.checker.sym(symbol).declarations;
+        declarations
+            .iter()
+            .copied()
+            .find(|declaration| declaration.kind(ast) == SyntaxKind::GetAccessor)
     }
 
     /// The stop the build of the getter `getter` meets at its result (at
@@ -1574,9 +1585,6 @@ pub(super) struct PastClass {
     /// Each node asked whether it is a use of its `this` or `super`, or an
     /// access or a call through one ([`Lowerer::is_past_class_use`]).
     uses: rustc_hash::FxHashMap<Node, bool>,
-    /// The names of the instance methods of its type, its own and
-    /// inherited, once read ([`Lowerer::refuse_past_pattern_method`]).
-    methods: Option<rustc_hash::FxHashSet<String>>,
 }
 
 impl PastClass {
@@ -1933,7 +1941,6 @@ impl Lowerer<'_, '_> {
             declaration,
             symbol,
             uses: rustc_hash::FxHashMap::default(),
-            methods: None,
         });
         let class_context = self.class_context.take();
         let mut walked = Ok(());
@@ -2124,9 +2131,6 @@ impl Lowerer<'_, '_> {
         if let Some(stop) = self.refuse_past_method_value(node) {
             return Some(stop);
         }
-        if let Some(stop) = self.refuse_past_pattern_method(node) {
-            return Some(stop);
-        }
         Some(self.refuse_rooted(node))
     }
 
@@ -2183,21 +2187,54 @@ impl Lowerer<'_, '_> {
         let Some(symbol) = self.expression_facts(node).and_then(|facts| facts.symbol) else {
             return false;
         };
-        if !self
-            .checker
+        self.checker
             .sym(symbol)
             .flags
             .intersects(crate::prelude::SymbolFlags::METHOD)
-        {
-            return false;
-        }
-        !self
-            .class_member_declaration(symbol)
-            .is_some_and(|(declaration, _)| {
-                declaration
+            && !self
+                .class_member_declaration(symbol)
+                .is_some_and(|(declaration, _)| {
+                    declaration
+                        .modifier_flags(ast)
+                        .intersects(ModifierFlags::STATIC)
+                })
+    }
+
+    /// Whether the member `symbol` is a method of a class of the script that
+    /// a read finds on the prototype alone: no static one, no optional one
+    /// of no body, which reads as a field, and none over such a one of a
+    /// base, whose field the back end fills with the method.
+    pub(super) fn is_prototype_method(&mut self, symbol: crate::prelude::SymbolId) -> bool {
+        let ast = self.ast;
+        let key = self.checker.sym(symbol).name.clone();
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut next = Some(symbol);
+        while let Some(member) = next.take() {
+            let Some((declaration, class)) = self.class_member_declaration(member) else {
+                break;
+            };
+            if declaration.kind(ast) != SyntaxKind::MethodDeclaration
+                || declaration
                     .modifier_flags(ast)
                     .intersects(ModifierFlags::STATIC)
-            })
+                || is_method_signature(ast, declaration)
+            {
+                return false;
+            }
+            let class = self.checker.get_symbol_of_declaration(class);
+            if class.is_nil() || !seen.insert(class) {
+                break;
+            }
+            let declared = self.checker.get_declared_type_of_symbol(class);
+            next = self
+                .checker
+                .get_base_types(declared)
+                .first()
+                .copied()
+                .map(|base| self.checker.get_property_of_type(base, &key))
+                .filter(|inherited| !inherited.is_nil());
+        }
+        !seen.is_empty()
     }
 
     /// Whether `node` is a use of the `this` or `super` of the class whose
@@ -2647,121 +2684,6 @@ impl Lowerer<'_, '_> {
             })
     }
 
-    /// The refusals of the elements of an object pattern declared of
-    /// `node`, an instance's `this` of the class whose bodies
-    /// [`Self::walk_past_class_members`] walks (`const { n } = this`), that
-    /// read a method of the class's type (by an identifier, a string or a
-    /// number, or a computed key of one string or number literal type; up
-    /// to a rest), each refused, the first's stop:
-    /// the fixed program's (a pattern's read of a method of a value of the
-    /// type `this`, `pattern_reads`' `refuse_unread`), I-546. A field's
-    /// read lowers there.
-    fn refuse_past_pattern_method(&mut self, node: Node) -> Option<Stop> {
-        let ast = self.ast;
-        if node.kind(ast) != SyntaxKind::ThisKeyword || is_static_this(ast, node) {
-            return None;
-        }
-        let mut value = node;
-        while value.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
-            value = value.parent(ast);
-        }
-        let declaration = value.parent(ast);
-        if declaration.kind(ast) != SyntaxKind::VariableDeclaration
-            || declaration.initializer(ast) != value
-        {
-            return None;
-        }
-        let pattern = declaration.name(ast);
-        if pattern.kind(ast) != SyntaxKind::ObjectBindingPattern {
-            return None;
-        }
-        self.read_past_class_methods()?;
-        let methods = self.past_class.as_ref()?.methods.as_ref()?;
-        let mut reads = Vec::new();
-        for element in pattern.elements(ast).iter() {
-            if element.dot_dot_dot_token(ast).is_some() {
-                break;
-            }
-            let key = present(element.property_name(ast)).unwrap_or_else(|| element.name(ast));
-            // (A computed key of one string literal type, `["n"]`, `[k]` of
-            // a `const k = "n"`, is that key, as the checker reads it; of a
-            // number literal type, `[1]`, `[k]` of a `const k = 1`, and a
-            // number, their canonical name; any other key names no one
-            // method.)
-            let name = match key.kind(ast) {
-                SyntaxKind::Identifier => crate::sources::literal_text(key.text(ast)),
-                SyntaxKind::StringLiteral => crate::sources::literal_text(key.text(ast)),
-                // (The scanner's text of a number is its canonical name, as
-                // `class_member_name` names a method `1()`.)
-                SyntaxKind::NumericLiteral => crate::sources::literal_text(key.text(ast)),
-                SyntaxKind::ComputedPropertyName => {
-                    let literal = self
-                        .expression_facts(key.expression(ast))
-                        .and_then(|facts| match &self.checker.ty(facts.ty).data {
-                            crate::prelude::TypeData::Literal(literal) => {
-                                match literal.value.as_ref() {
-                                    Some(crate::prelude::LiteralValue::String(value)) => {
-                                        Some(crate::sources::literal_text(value))
-                                    }
-                                    // (`getPropertyNameFromType`: the number's own string.)
-                                    Some(crate::prelude::LiteralValue::Number(number)) => {
-                                        Some(number.to_string())
-                                    }
-                                    _ => None,
-                                }
-                            }
-                            _ => None,
-                        });
-                    match literal {
-                        Some(name) => name,
-                        None => continue,
-                    }
-                }
-                _ => continue,
-            };
-            if methods.contains(&name) {
-                reads.push((element, name));
-            }
-        }
-        // (Each read of a method is the fixed program's refusal.)
-        let mut stop = None;
-        for (element, name) in reads {
-            let construct =
-                format!("the read of `{name}` in a pattern, of a value of the type `this`");
-            let refused = self.refuse(element, &construct);
-            stop.get_or_insert(refused);
-        }
-        stop
-    }
-
-    /// Reads the names of the instance methods of the type of the class
-    /// whose bodies [`Self::walk_past_class_members`] walks, its own and
-    /// inherited, of the checker's properties, into its [`PastClass`]
-    /// once.
-    fn read_past_class_methods(&mut self) -> Option<()> {
-        let ast = self.ast;
-        let past = self.past_class.as_ref()?;
-        if past.methods.is_some() {
-            return Some(());
-        }
-        let declared = self.checker.get_declared_type_of_symbol(past.symbol);
-        let properties = self.checker.get_properties_of_type(declared).to_vec();
-        let mut methods: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
-        for property in properties {
-            let Some(member) = self.checker.sym(property).declarations.first().copied() else {
-                continue;
-            };
-            if member.kind(ast) == SyntaxKind::MethodDeclaration
-                && !member.modifier_flags(ast).intersects(ModifierFlags::STATIC)
-                && let Some(name) = self.class_member_name(member)
-            {
-                methods.insert(name);
-            }
-        }
-        self.past_class.as_mut()?.methods = Some(methods);
-        Some(())
-    }
-
     /// The refusal of the read of an instance method as a value off the
     /// prototype of the class `node` names (`C.prototype.n`, in parentheses
     /// too), as the fixed program refuses it ([`Self::refuse_past_method_value`]).
@@ -2907,7 +2829,9 @@ impl Lowerer<'_, '_> {
         let outside = self.outside(ty);
         let own = match outside {
             super::types::Outside::Unexpressed => !self.is_rooted_type(ty, outside, node),
-            super::types::Outside::ScriptDeclaration => self.applies_own_arguments(node),
+            super::types::Outside::ScriptDeclaration => {
+                self.own_application(node) != super::alias_roots::Application::Elsewhere
+            }
             _ => false,
         };
         own.then(|| self.refuse_type_outside(node, ty, outside))

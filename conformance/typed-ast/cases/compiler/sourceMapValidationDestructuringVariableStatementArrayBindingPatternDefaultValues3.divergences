@@ -1,4 +1,4 @@
-types: 59 of 267 tsc entries compared, 2 differ
+types: 60 of 267 tsc entries compared, 2 differ
 
 line 36: primarySkillB = "noSkill"
   tsc:  "noSkill"

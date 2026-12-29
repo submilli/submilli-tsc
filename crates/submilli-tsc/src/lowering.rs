@@ -122,6 +122,7 @@ mod dispatch;
 mod docs;
 mod elements;
 mod evaluations;
+mod evolving_reads;
 mod exceptions;
 mod exports;
 mod expressions;
@@ -319,6 +320,7 @@ pub(crate) fn lower(
     // (The lowering adds the errors of row `missing-read-storage`'s rule,
     // then finds what they all cover, `add_recovered`.)
     let mut covering = covering::Covering::of(reported);
+    covering.add_errors(&made.hidden_anys);
     covering.set_made(made);
     // The audit of the typed facts (D-230), which keeps something to find
     // with the checker's `test-support` only: every test that lowers holds

@@ -208,6 +208,13 @@ pub(crate) struct HeldWalk {
 }
 
 impl HeldWalk {
+    /// Adds `part` to those to visit: `None` past [`MAX_HELD_TYPES`].
+    pub(crate) fn push(&mut self, part: TypeId) -> Option<()> {
+        self.reach()?;
+        self.pending.push(part);
+        Some(())
+    }
+
     /// Counts one more part, before it is asked for: `None` past
     /// [`MAX_HELD_TYPES`].
     fn reach(&mut self) -> Option<()> {

@@ -123,6 +123,7 @@ impl Lowerer<'_, '_> {
         let right = node.right(ast);
         let pattern = node.left(ast);
         let rejected = self.is_rejected_value(node, right)?;
+        let mark = self.part_mark();
         let lowered = if rejected {
             self.rejected_placeholder(right)
         } else {
@@ -132,6 +133,11 @@ impl Lowerer<'_, '_> {
         // syntax: the pattern is searched (its defaults too).
         let (value, ty) = match lowered {
             Err(Stop::Refused) => {
+                if self.is_rooted_since(mark)
+                    && let Some(checked) = self.recorded_checker_type(skip_parentheses(ast, right))
+                {
+                    self.refuse_method_reads(pattern, checked)?;
+                }
                 self.report_unlowered_in_pattern(pattern)?;
                 return Err(Stop::Refused);
             }

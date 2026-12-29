@@ -245,7 +245,7 @@ fixtures/generic_type_argument_variance.ts	rejected TS2322[writable-member-invar
 fixtures/generics/class_error_subclass.ts	rejected STC0065[any-ban]@28 STC0065[any-ban]@29 TS2314@35	typescript TS2314; row any-ban
 fixtures/generics/class_generic_key.ts	refused STC0025[not-lowered]@7 STC0078[method-slot-write]@9	row method-slot-write; owner EXT-001
 fixtures/generics/class_instanceof.ts	rejected STC0065[any-ban]@17	row any-ban
-fixtures/generics/class_instanceof_subclass.ts	refused STC0025[not-lowered]@22 STC0065[any-ban]@22 STC0065[any-ban]@22 STC0065[any-ban]@29	row any-ban; owner INT-116
+fixtures/generics/class_instanceof_subclass.ts	rejected STC0065[any-ban]@22 STC0065[any-ban]@22 STC0065[any-ban]@29	row any-ban
 fixtures/generics/constraints_edges.ts	rejected TS2430[writable-member-invariance]@34 TS2420[writable-member-invariance]@35 TS2345[rest-and-overrides]@42 TS2322[writable-member-invariance]@63	row writable-member-invariance; row rest-and-overrides
 fixtures/generics/expect_error_class_implements_wrong_arg.ts	differs ours TS2416@13 upstream @8	typescript TS2416; typescript none
 fixtures/generics/expect_error_class_instanceof_impossible.ts	accepted upstream @13 @14	dropped instanceof-unrelated
@@ -549,6 +549,7 @@ typescript/classes/classDeclarations/mergedInheritedClassInterface.ts	diverges S
 typescript/classes/constructorDeclarations/constructorParameters/constructorDefaultValuesReferencingThis.ts	diverges type@4(x: C) type@8(x: D<T>) type@12(x: E<T>)	class type-rendering
 typescript/classes/constructorDeclarations/superCalls/derivedClassSuperStatementPosition.ts	diverges type@13(x: boolean | undefined) type@81(paramProp: number | undefined) type@90(paramProp: number | undefined)	class runner-same-span	a default's parameter in a function an error leaves out of the tree, whose slot the runner takes for the parameter (I-614)
 typescript/classes/propertyMemberDeclarations/accessorsOverrideProperty10.ts	diverges TS2415[readonly-member-view]@10	row readonly-member-view
+typescript/classes/propertyMemberDeclarations/propertyOverridesAccessors5.ts	diverges type@8(super(): <error>)	class error-line	the class TS2610 is reported in is walked past its stop, where a `super()` is a placeholder (INT-116)
 typescript/controlFlow/controlFlowAliasing.ts	diverges STC0079[stable-predicate-reference]@70	row stable-predicate-reference
 typescript/controlFlow/controlFlowDestructuringDeclaration.ts	diverges TS2322[index-variance]@58	row index-variance
 typescript/controlFlow/controlFlowGenericTypes.ts	diverges STC0079[stable-predicate-reference]@15 STC0079[stable-predicate-reference]@16 type@150(obj && obj[key]: T | NonNullable<T>[K]) type@150(x2: T | NonNullable<T>[K]) type@160(obj && obj[key]: T | { [P_1 in keyof T]: string }[K]) type@160(x2: T | { [P_1 in keyof T]: string }[K]) STC0025[not-lowered]@212 STC0075[union-member-write]@212	row stable-predicate-reference; row union-member-write; owner INT-047; row and-falsy-operand

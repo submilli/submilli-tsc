@@ -1,0 +1,1 @@
+line 64 extra: row suppression-directives an error a `@ts-ignore` hides in tsc (O-10)

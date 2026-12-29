@@ -1,0 +1,11 @@
+types: 0 of 25 tsc entries compared, 0 differ
+
+errors:
+line 5: ours: Class 'C1' incorrectly implements interface 'I1'. (tsc accepts)
+line 9: ours: Class 'C2' incorrectly implements interface 'I1'. (tsc accepts)
+line 18: ours: Class 'C4' incorrectly implements interface 'I1'. (tsc accepts)
+line 19: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 22: ours: Class 'C5' incorrectly implements interface 'I1'. (tsc accepts)
+line 23: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 27: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 28: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

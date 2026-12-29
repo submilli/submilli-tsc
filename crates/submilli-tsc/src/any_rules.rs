@@ -44,7 +44,8 @@
 //!   that returns one, the contextual type's, a cast's written type);
 //! - an `any` inside a construct the syntax gate rejected (a generator's
 //!   `yield`, a `var`'s written type): the gate's error is the construct's
-//!   one (`gate`);
+//!   one (`gate`), and the lowering takes it as an error of this rule
+//!   ([`Found::hidden`]);
 //! - a `!`'s and parentheses' value, their operand's;
 //! - a namespace a member read reads through (`kit` of `kit.c`), whose
 //!   type is its members': the read is the finding; a private name a brand
@@ -93,7 +94,9 @@ use crate::ast::{
 use crate::diagnostic::{Diagnostic, Stc};
 use crate::gate::Gate;
 use crate::pattern_rules::{CircularRead, Undecided};
-use crate::prelude::{Checker, ExpressionFacts, Node, SymbolFlags, SymbolId, SyntaxKind, TypeId};
+use crate::prelude::{
+    Checker, ExpressionFacts, Node, SymbolFlags, SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId,
+};
 use crate::program::{CheckerPool, Program};
 use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
@@ -187,6 +190,17 @@ enum Step {
     Leave(Node),
 }
 
+/// What [`check`] finds.
+#[derive(Default)]
+pub(crate) struct Found {
+    /// The errors of the rule.
+    pub(crate) diagnostics: Vec<Diagnostic>,
+    /// Those inside a construct the syntax gate rejected, never reported: the
+    /// lowering's covering reads them (`feature_rules::Made`), as it runs
+    /// without the gate's errors (D-859).
+    pub(crate) hidden: Vec<Diagnostic>,
+}
+
 /// The errors of row `any-ban` over the caller's sources, by position in
 /// each, in the caller's order of the files; none where an error of
 /// `reported` (the pin's and the other rules') lies within its expression.
@@ -200,7 +214,7 @@ pub(crate) fn check(
     files: &Files<'_>,
     gate: &Gate,
     reported: &[Diagnostic],
-) -> Result<Vec<Diagnostic>, CompilerFailure> {
+) -> Result<Found, CompilerFailure> {
     let ast = program.ast();
     let errors = Inners::new(
         reported
@@ -227,9 +241,10 @@ pub(crate) fn check(
         files,
         holds: FxHashMap::default(),
         of_sources: FxHashMap::default(),
+        bound_to_any: FxHashMap::default(),
         places: crate::pattern_rules::Places::default(),
     };
-    let mut diagnostics = Vec::new();
+    let mut anys = Found::default();
     for root in files.roots() {
         let mut found: Vec<(i32, i32, Finding)> = Vec::new();
         // (Each node's frame: whether a recorded expression below it holds
@@ -358,15 +373,17 @@ pub(crate) fn check(
             // error is the construct's one: a `yield`'s value of a
             // generator, a written `any` of a `var`'s.)
             let span = files.span(root, start, end)?;
-            if gate.holds_construct(span) {
-                continue;
-            }
-            diagnostics.push(
+            let into = if gate.holds_construct(span) {
+                &mut anys.hidden
+            } else {
+                &mut anys.diagnostics
+            };
+            into.push(
                 Diagnostic::stc(Stc::AnyBan, span, finding.message()).with_note(finding.repair()),
             );
         }
     }
-    Ok(diagnostics)
+    Ok(anys)
 }
 
 /// Notes in `dropped` the operands of `node` whose value is dropped: a
@@ -409,6 +426,10 @@ struct Rule<'r, 'c> {
     holds: FxHashMap<TypeId, bool>,
     /// Whether a symbol is declared in one of the caller's files.
     of_sources: FxHashMap<SymbolId, bool>,
+    /// Whether a type parameter is bound to a written `any`
+    /// ([`Rule::is_bound_to_written_any`]), asked once per type: a bound is
+    /// as long as its declaration, and read at each use.
+    bound_to_any: FxHashMap<TypeId, bool>,
     /// What the places of circular reads share (`pattern_rules`).
     places: crate::pattern_rules::Places,
 }
@@ -439,14 +460,19 @@ impl Rule<'_, '_> {
         holds
     }
 
-    /// Of a parameter `node` whose name is an array pattern, of no type, no
+    /// Of a parameter `node` whose name is a pattern, of no type, no
     /// initializer and no contextual signature: its type, where it holds
-    /// an `any` (an empty pattern's `Iterable<any>`, an omitted element's
-    /// `any`, which TypeScript reports no error of).
+    /// an `any` (an empty array pattern's `Iterable<any>`, an omitted
+    /// element's `any`, in an object pattern's element too, `{ a: [] }`,
+    /// I-768, which TypeScript reports no error of; a name's is its
+    /// TS7031).
     fn pattern_any(&mut self, node: Node) -> Option<TypeId> {
         let ast = self.ast;
         if node.kind(ast) != SyntaxKind::Parameter
-            || node.name(ast).kind(ast) != SyntaxKind::ArrayBindingPattern
+            || !matches!(
+                node.name(ast).kind(ast),
+                SyntaxKind::ArrayBindingPattern | SyntaxKind::ObjectBindingPattern
+            )
             || node.type_(ast).is_some()
             || node.initializer(ast).is_some()
         {
@@ -601,8 +627,15 @@ impl Rule<'_, '_> {
         {
             return None;
         }
+        // (A narrowing in a constraint position puts the bound in for the
+        // type parameter: the `any` written there is no narrowing's, I-768.)
+        let narrowed_to = facts.ty;
         let narrowed = |rule: &mut Self, declared: Option<TypeId>| {
-            declared.is_some_and(|declared| !rule.holds_any(declared))
+            declared.is_some_and(|declared| {
+                !rule.holds_any(declared)
+                    && (!rule.is_bound_to_written_any(declared)
+                        || rule.is_narrowed_to_another_any(declared, narrowed_to))
+            })
         };
         match node.kind(ast) {
             SyntaxKind::Identifier => {
@@ -664,6 +697,7 @@ impl Rule<'_, '_> {
                 }
                 match facts.symbol {
                     Some(symbol) if self.of_sources(symbol) => None,
+                    _ if self.reads_bound_to_written_any(node) => None,
                     Some(_) => Some(self.made(facts.ty)),
                     None if self.reads_index_of_sources(node) => None,
                     None => Some(self.made(facts.ty)),
@@ -677,6 +711,15 @@ impl Rule<'_, '_> {
                     return Some(self.made(facts.ty));
                 };
                 let declaration = self.checker.sig(signature).declaration;
+                // (A type argument written, an alias of `any` too, is the
+                // written one's, I-768.)
+                if node
+                    .type_arguments(ast)
+                    .iter()
+                    .any(|argument| self.writes_any(argument))
+                {
+                    return None;
+                }
                 if declaration.is_nil() {
                     let callee = if node.kind(ast) == SyntaxKind::TaggedTemplateExpression {
                         node.tag(ast)
@@ -688,6 +731,14 @@ impl Rule<'_, '_> {
                         .typed_facts()
                         .expression(callee)
                         .map(|callee| callee.ty);
+                    // (The default constructor of a class of the sources: its
+                    // type parameters' defaults, or its base's, I-768.)
+                    if node.kind(ast) == SyntaxKind::NewExpression
+                        && let Some(callee_type) = callee_type
+                        && self.is_class_of_sources(callee_type)
+                    {
+                        return None;
+                    }
                     return Some(match callee_type {
                         Some(callee_type) => Finding::UntypedCall {
                             callee: self.checker.type_to_string(callee_type),
@@ -712,6 +763,139 @@ impl Rule<'_, '_> {
             _ if is_function_like(ast, node) => None,
             _ => Some(self.made(facts.ty)),
         }
+    }
+
+    /// Whether the receiver of the member or element access `node` is of a
+    /// type parameter bound to an `any` written in the caller's files.
+    fn reads_bound_to_written_any(&mut self, node: Node) -> bool {
+        let receiver = node.expression(self.ast);
+        self.checker
+            .typed_facts()
+            .expression(receiver)
+            .map(|facts| facts.ty)
+            .is_some_and(|ty| self.is_bound_to_written_any(ty))
+    }
+
+    /// Whether `ty` is a type parameter of the caller's files (or the
+    /// element of one by a key, `T[K]`) whose bound, or the bound of the
+    /// type parameter that is, writes an `any` ([`Self::writes_any`]). Kept
+    /// for each type parameter on the way, all of one answer.
+    fn is_bound_to_written_any(&mut self, ty: TypeId) -> bool {
+        let mut next = Some(ty);
+        let mut seen = Vec::new();
+        let mut bound = false;
+        while let Some(ty) = next.take() {
+            if let Some(kept) = self.bound_to_any.get(&ty) {
+                bound = *kept;
+                break;
+            }
+            // (Of none until told: a bound met again inside itself.)
+            self.bound_to_any.insert(ty, false);
+            seen.push(ty);
+            if self.writes_any_bound(ty) {
+                bound = true;
+                break;
+            }
+            next = self.bounding_type(ty);
+        }
+        if bound {
+            self.bound_to_any
+                .extend(seen.into_iter().map(|ty| (ty, true)));
+        }
+        bound
+    }
+
+    /// Whether `ty`, what a read of the type parameter `declared` is narrowed
+    /// to, holds an `any` its bound does not give it (`T & Map<any, any>` of a
+    /// `T extends any[]`).
+    fn is_narrowed_to_another_any(&mut self, declared: TypeId, ty: TypeId) -> bool {
+        let bound = self.bounding_type(declared);
+        let TypeData::Intersection(intersection) = &self.checker.ty(ty).data else {
+            return false;
+        };
+        let parts = intersection.union_or_intersection.types.to_vec();
+        parts
+            .into_iter()
+            .any(|part| part != declared && Some(part) != bound && self.holds_any(part))
+    }
+
+    /// The type a read of the type `ty` is bound by: the object's of an
+    /// element by a key, the bound of a type parameter.
+    fn bounding_type(&mut self, ty: TypeId) -> Option<TypeId> {
+        if let TypeData::IndexedAccess(access) = &self.checker.ty(ty).data {
+            return Some(access.object_type);
+        }
+        if !self
+            .checker
+            .ty(ty)
+            .flags
+            .intersects(TypeFlags::TYPE_PARAMETER)
+        {
+            return None;
+        }
+        let bound = self.checker.get_constraint_of_type_parameter(ty);
+        (!bound.is_nil()).then_some(bound)
+    }
+
+    /// Whether `ty` is a type parameter declared in the caller's files with
+    /// a bound that writes an `any`.
+    fn writes_any_bound(&mut self, ty: TypeId) -> bool {
+        let ast = self.ast;
+        let declared = self.checker.ty(ty);
+        if !declared.flags.intersects(TypeFlags::TYPE_PARAMETER) || declared.symbol.is_nil() {
+            return false;
+        }
+        let declarations = self.checker.sym(declared.symbol).declarations.clone();
+        self.is_in_sources(&declarations)
+            && declarations.iter().any(|declaration| {
+                // (A class's `this` is declared by the class.)
+                declaration.kind(ast) == SyntaxKind::TypeParameter && {
+                    let written = declaration.constraint(ast);
+                    written.is_some() && self.writes_any(written)
+                }
+            })
+    }
+
+    /// Whether the type node `written`, of the caller's files, writes an
+    /// `any`: the keyword, or a reference to a declaration of theirs of a
+    /// type that holds one (`A` of `type A = any`), whose own keyword is
+    /// reported. Each node once.
+    fn writes_any(&mut self, written: Node) -> bool {
+        let ast = self.ast;
+        let mut pending = vec![written];
+        while let Some(node) = pending.pop() {
+            if node.kind(ast) == SyntaxKind::AnyKeyword {
+                return true;
+            }
+            if node.kind(ast) == SyntaxKind::TypeReference {
+                let symbol = self
+                    .checker
+                    .get_symbol_at_location_exported(node.type_name(ast));
+                if symbol.is_some() && self.of_sources(symbol) {
+                    let ty = self.checker.get_type_from_type_node(node);
+                    if self.holds_any(ty) {
+                        return true;
+                    }
+                }
+            }
+            node.for_each_child(ast, |child| {
+                pending.push(child);
+                false
+            });
+        }
+        false
+    }
+
+    /// Whether `ty` is the value of a class of the caller's files.
+    fn is_class_of_sources(&mut self, ty: TypeId) -> bool {
+        let symbol = self.checker.ty(ty).symbol;
+        symbol.is_some()
+            && self
+                .checker
+                .sym(symbol)
+                .flags
+                .intersects(SymbolFlags::CLASS)
+            && self.of_sources(symbol)
     }
 
     /// Whether the element access `node` of no member reads an index

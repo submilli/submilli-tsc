@@ -46,9 +46,12 @@
 //!   change it; anywhere nothing is kept, a question would cost its type
 //!   at each use. There each part is told by the checker's type alone
 //!   (D-626): a `symbol` is refused for itself (it has no lowering
-//!   anywhere, row `symbols`), a primitive or a literal is not; any other
+//!   anywhere, row `symbols`), and so is a shape of no lowering
+//!   (`built_types`: a class's value), a primitive or a literal, an
+//!   `unknown` and an `object` are not; any other
 //!   is refused for itself in a value the walk weighs, and, in a type that
-//!   writes the alias, the alias's (the base's rule, I-456). An object
+//!   writes the alias, the alias's (the base's rule, I-456), as it is in an
+//!   application of a generic alias an error stops (INT-116). An object
 //!   literal type, an array and a tuple of required elements are told by
 //!   their parts (INT-111).
 //! - **A type that lowers.** One the alias decides (a conditional, an
@@ -69,6 +72,12 @@
 //!   such a part and one of its own, the first the lowering meets decides
 //!   which the fixed program reports, so the parts of a union are read in
 //!   the checker's order (INT-114, D-1428).
+//! - **A part an error makes.** A part of an `any` an error decides
+//!   (`typeof f` of an `f` of an implicit `any`) is no part of its own, and
+//!   roots nothing ([`Cause::made`]): what applies a declaration that is a
+//!   root to one is covered by that error ([`Application::Covered`]), and
+//!   what applies one refused for its own is refused through it (I-551,
+//!   D-1492).
 //! - **Bounds.** Each node met is weighed once for the whole lowering
 //!   ([`AliasCauses`]), but a type parameter's and what holds one; a node
 //!   met again inside itself (a circular `typeof`) adds nothing to the
@@ -145,6 +154,10 @@ pub(super) struct Cause {
     /// interface that writes its `this` type
     /// ([`Lowerer::writes_this_type`]).
     whole: bool,
+    /// It holds a part an error makes (`typeof f` of an `f` of an implicit
+    /// `any`), which the fixed program lowers: none of its own beside the
+    /// alias (I-551).
+    made: bool,
 }
 
 impl Cause {
@@ -158,6 +171,7 @@ impl Cause {
         decided: false,
         through: false,
         whole: false,
+        made: false,
     };
 
     /// The cause of a type made of `parts`, as each is, in the order the
@@ -175,6 +189,7 @@ impl Cause {
             decided: all.decided || part.decided,
             through: all.through || (part.through && !all.own),
             whole: all.whole || part.whole,
+            made: all.made || part.made,
         })
     }
 
@@ -226,8 +241,9 @@ impl Cause {
 pub(super) enum Rooting {
     /// It is not, or a part of the type's own is refused beside it.
     None,
-    /// It is, beside a declaration of the script refused otherwise: the
-    /// fixed program refuses the type through that declaration (I-551).
+    /// It is, or an error that makes a part of it is, beside a declaration
+    /// of the script refused otherwise: the fixed program refuses the type
+    /// through that declaration (I-551).
     BesideDeclaration,
     /// It is the only one.
     Alone,
@@ -236,14 +252,28 @@ pub(super) enum Rooting {
 impl Rooting {
     /// The rooting of a type of the cause `cause`.
     fn of(cause: Cause) -> Rooting {
-        if !cause.alias || cause.own || cause.any_branch {
+        if !(cause.alias || cause.made) || cause.own || cause.any_branch {
             Rooting::None
         } else if cause.through {
             Rooting::BesideDeclaration
-        } else {
+        } else if cause.alias {
             Rooting::Alone
+        } else {
+            Rooting::None
         }
     }
+}
+
+/// How a type that names a refused declaration of the script is refused
+/// ([`Lowerer::own_application`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Application {
+    /// Through that declaration, whose refusal is its root.
+    Elsewhere,
+    /// For a part an error makes, which covers it.
+    Covered,
+    /// For itself, for a part refused so.
+    Own,
 }
 
 /// How the fixed program refuses a type argument of a class refused
@@ -585,7 +615,8 @@ enum Visit {
 
 /// How the checker's type of a part no question is asked of tells it.
 enum Told {
-    /// Refused for itself wherever it is (a `symbol`, row `symbols`).
+    /// Refused for itself wherever it is (a `symbol`, row `symbols`; a
+    /// class's value, `typeof C`).
     Own,
     /// Lowered wherever it is (a primitive or a literal).
     Lowered,
@@ -634,6 +665,15 @@ impl Lowerer<'_, '_> {
         self.alias_causes.mode = mode;
         let cause = if reached.alias && self.keeps_answers() {
             self.cause_of(node)
+        } else if reached.alias && reached.own && self.has_errors() {
+            // (An application of a generic alias an error stops, `J<{ a:
+            // number }>` of a `type J<O> = { a: typeof f; o: O }`: what the
+            // checker's type does not tell of an argument is no part of its
+            // own, as of the alias's written name.)
+            let mode = std::mem::replace(&mut self.alias_causes.mode, WalkMode::Lenient);
+            let cause = self.cause_of(node);
+            self.alias_causes.mode = mode;
+            cause
         } else {
             reached
         };
@@ -905,15 +945,35 @@ impl Lowerer<'_, '_> {
     /// applies a generic declaration of the script to a part refused for
     /// itself, or holds one beside it: the fixed program, that declaration
     /// fixed, refuses it there (I-539). By the checker's types alone, as
-    /// the base's rule tells them (`WalkMode::Applying`).
-    pub(super) fn applies_own_arguments(&mut self, node: Node) -> bool {
+    /// the base's rule tells them (`WalkMode::Applying`). A part an error
+    /// makes (`[I, typeof f]`) is one too, whose refusal that error covers
+    /// ([`Application::Covered`]), unless the fixed program refuses the
+    /// whole through another declaration.
+    pub(super) fn own_application(&mut self, node: Node) -> Application {
         if self.library.script().is_none() {
-            return false;
+            return Application::Elsewhere;
         }
-        if !is_type_node(self.ast, node) {
-            return self.has_refused_alias() && self.applying_cause(node).own;
+        let writes = if is_type_node(self.ast, node) {
+            self.writes_declaration_through_alias(node)
+        } else {
+            self.has_refused_alias()
+        };
+        if !writes {
+            return Application::Elsewhere;
         }
-        self.writes_declaration_through_alias(node) && self.applying_cause(node).own
+        let cause = self.applying_cause(node);
+        if cause.own {
+            Application::Own
+        } else if cause.made
+            && !cause.through
+            && self
+                .own_type_of_part(node)
+                .is_some_and(|ty| self.names_only_rooted_declarations(ty))
+        {
+            Application::Covered
+        } else {
+            Application::Elsewhere
+        }
     }
 
     /// Whether the type node `node` names a refused declaration of the
@@ -1001,7 +1061,7 @@ impl Lowerer<'_, '_> {
 
     /// The [`Cause`] of `node` in the `Applying` mode; past the walks'
     /// budget, none, as no part is told to be refused for itself.
-    fn applying_cause(&mut self, node: Node) -> Cause {
+    pub(super) fn applying_cause(&mut self, node: Node) -> Cause {
         let mode = std::mem::replace(&mut self.alias_causes.mode, WalkMode::Applying);
         let cause = self.cause_of(node);
         self.alias_causes.mode = mode;
@@ -1672,6 +1732,7 @@ impl Lowerer<'_, '_> {
                     decided: all.decided || reaching.decided || body.decided,
                     through: reaching.through || body.through,
                     whole: false,
+                    made: reaching.made || body.made,
                 };
                 let by_alias =
                     of(&deciding).alias && self.is_the_alias(&deciding, functions_decide);
@@ -1719,6 +1780,9 @@ impl Lowerer<'_, '_> {
                     decided: false,
                     through,
                     whole: through && (named || of_body.whole),
+                    // (Of a part an error makes beside no alias, what names
+                    // the declaration is refused for the error's.)
+                    made: of_body.made && !of_body.alias,
                     ..of_body
                 }
             }
@@ -2035,6 +2099,7 @@ impl Lowerer<'_, '_> {
             own: own.own || of_part,
             through: !of_part && (own.through || (!asking && all.through)),
             scoped: all.scoped,
+            made: own.made || (!asking && all.made),
             ..own
         }
     }
@@ -2295,8 +2360,10 @@ impl Lowerer<'_, '_> {
                     WalkMode::Lenient | WalkMode::Applying
                 ),
             };
+            let made = own && self.is_made_by_error(node, ty);
             return Cause {
-                own,
+                own: own && !made,
+                made,
                 ..Cause::default()
             };
         }
@@ -2318,6 +2385,28 @@ impl Lowerer<'_, '_> {
         };
         self.alias_causes.own_by_type.insert(ty, cause);
         cause
+    }
+
+    /// Whether an error makes the type `ty` of the part `node` what the
+    /// lowering has none of: it holds an `any` and no `symbol`, and the
+    /// error, or a read of a type one made, is in the part or decides what
+    /// it declares.
+    fn is_made_by_error(&mut self, node: Node, ty: TypeId) -> bool {
+        if !self.has_errors() {
+            return false;
+        }
+        let Ok(span) = self.node_span(node) else {
+            return false;
+        };
+        let covering = self.covering();
+        let is_symbol = |checker: &crate::prelude::Checker<'_>, part: TypeId| {
+            checker.ty(part).flags.intersects(TypeFlags::ES_SYMBOL_LIKE)
+        };
+        (covering.is_within(span)
+            || covering.is_tainted_within(span)
+            || covering.is_tainted_declaration(span))
+            && super::covering::holds_any(self.checker, ty) == Some(true)
+            && crate::type_parts::holds_part(self.checker, ty, is_symbol) == Some(false)
     }
 
     /// The checker's type of the part `node` ([`Self::own_cause`]).
@@ -2372,7 +2461,7 @@ impl Lowerer<'_, '_> {
 
     /// How the checker's type `ty` tells a part where no question is
     /// asked: a `symbol` or an `any` has no lowering anywhere (rows
-    /// `symbols`, `any-ban`), a
+    /// `symbols`, `any-ban`), an `unknown`, an `object`, a
     /// primitive or a literal one everywhere, and so does an object
     /// literal's type of properties alone, an array, a tuple, a function
     /// type of one plain signature or a union of one of these beside
@@ -2440,7 +2529,9 @@ impl Lowerer<'_, '_> {
         if flags.intersects(TypeFlags::ES_SYMBOL_LIKE | TypeFlags::ANY) {
             return Told::Own;
         }
-        let lowered = TypeFlags::UNDEFINED
+        let lowered = TypeFlags::UNKNOWN
+            | TypeFlags::NON_PRIMITIVE
+            | TypeFlags::UNDEFINED
             | TypeFlags::NULL
             | TypeFlags::VOID
             | TypeFlags::STRING
@@ -2489,6 +2580,8 @@ impl Lowerer<'_, '_> {
             }
         } else if !flags.intersects(TypeFlags::OBJECT) {
             return Told::Untold;
+        } else if super::built_types::is_refused_shape_type(self.checker, ty) {
+            return Told::Own;
         }
         let parts: Vec<TypeId> = if let Some(members) = union {
             members

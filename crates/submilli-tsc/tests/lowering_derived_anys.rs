@@ -385,26 +385,19 @@ fn a_callee_of_a_type_the_errors_closure_made_is_covered() {
 }
 
 #[test]
-fn an_operand_of_a_type_of_any_with_no_error_inside_keeps_its_refusal() {
+fn an_operand_of_a_type_of_a_written_any_is_the_keywords() {
     // An operand whose type holds a written `any`, the implicit `any`'s
     // error elsewhere: the written `any` is row `any-ban`'s error (PRF-015),
-    // which roots the annotated variable's type and so the operand's. Of a
-    // variable typed by a cast's written type, the operator's refusal stays
-    // beside the ban's error (I-761, a cascade in a program with an error).
-    for (declaration, residue) in [
-        ("let h: (() => any) | undefined = undefined;", false),
-        ("let h = undefined as (() => any) | undefined;", true),
+    // which roots the variable's type and so the operand's, annotated or typed
+    // by a cast's written type (I-761).
+    for declaration in [
+        "let h: (() => any) | undefined = undefined;",
+        "let h = undefined as (() => any) | undefined;",
     ] {
         let program =
             format!("f(1);\n{declaration}\nconst x = h ?? (() => 1);\nconst o = {{ x }};");
         let fixed = format!("const f = (x: number) => x;\n{program}\nfunction main(): void {{}}\n");
-        let mut expected = vec![("any".to_string(), WRITTEN_ANY.to_string())];
-        if residue {
-            expected.push((
-                "h ?? (() => 1)".to_string(),
-                not_lowered("the type `() => any`"),
-            ));
-        }
+        let expected = [("any".to_string(), WRITTEN_ANY.to_string())];
         assert_eq!(located(&fixed), expected, "{fixed}");
     }
 }

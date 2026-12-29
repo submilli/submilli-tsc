@@ -1,4 +1,4 @@
-types: 17 of 95 tsc entries compared, 3 differ
+types: 23 of 95 tsc entries compared, 3 differ
 
 line 35: normalised
   tsc:  any[]

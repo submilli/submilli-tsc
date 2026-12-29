@@ -1,10 +1,18 @@
-types: 11 of 59 tsc entries compared, 2 differ
+types: 15 of 59 tsc entries compared, 4 differ
 
 line 31: printFn
   tsc:  (action: typeof actionA | typeof actionB) => void
   ours: (arg0: Action<"ACTION_A", string> | Action<"ACTION_B", boolean>) => void
 
 line 31: (action: typeof actionA | typeof actionB)=> console.log(action)
+  tsc:  (action: typeof actionA | typeof actionB) => void
+  ours: (arg0: Action<"ACTION_A", string> | Action<"ACTION_B", boolean>) => void
+
+line 33: printFn
+  tsc:  (action: typeof actionA | typeof actionB) => void
+  ours: (arg0: Action<"ACTION_A", string> | Action<"ACTION_B", boolean>) => void
+
+line 34: printFn
   tsc:  (action: typeof actionA | typeof actionB) => void
   ours: (arg0: Action<"ACTION_A", string> | Action<"ACTION_B", boolean>) => void
 

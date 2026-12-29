@@ -151,8 +151,12 @@ fn a_call_of_a_covered_function_hides_no_argument() {
         "function k(v: unknown, w: $X): number { return 1; }\nk($Y, $V);\nk($R, $V);",
         &["1 as unknown as symbol", "[$Y]"],
     );
-    // A parameter that writes `any` keeps the call's stop (row `any-ban`).
-    lowers("function k(v: any, w: $X): number { return 1; }\nk($Y, $V);");
+    // An argument's own, given to a parameter that writes `any`, whose fix
+    // refuses it as well (I-761).
+    refuses(
+        "function k(v: any, w: $X): number { return 1; }\nk($Y, $V);",
+        &["1 as unknown as symbol"],
+    );
     // A type parameter's bound or default that does is no argument's.
     refuses(
         "function k<T extends readonly any[]>(v: T, w: $X, n: number): number { return 1; }\n\

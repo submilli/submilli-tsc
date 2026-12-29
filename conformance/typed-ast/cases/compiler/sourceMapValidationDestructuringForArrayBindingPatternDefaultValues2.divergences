@@ -1,4 +1,4 @@
-types: 249 of 572 tsc entries compared, 0 differ
+types: 270 of 572 tsc entries compared, 0 differ
 
 errors:
 line 1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

@@ -20,8 +20,9 @@
 )]
 
 use crate::ast::Ast;
-use crate::prelude::{Checker, LiteralValue, Node, SyntaxKind};
+use crate::prelude::{Checker, LiteralValue, Node, SymbolFlags, SyntaxKind};
 use crate::sources::literal_text;
+use rustc_hash::FxHashSet;
 
 /// The values of an enum's members, as the checker computed them.
 #[derive(Clone, Debug)]
@@ -78,6 +79,102 @@ pub(crate) fn enum_values(
 /// refusal.
 pub(crate) fn is_mixed_enum(ast: &Ast, checker: &mut Checker<'_>, declarations: &[Node]) -> bool {
     matches!(enum_values(ast, checker, declarations), EnumValues::Mixed)
+}
+
+/// Whether the value the enum member `member` writes is computed at run
+/// time whatever the types and the names in it are (a call, a member of an
+/// object, a `let`), so that no fix of an error elsewhere makes it a
+/// constant TypeScript evaluates (its evaluator's `evaluate`): the
+/// initializers of the constants it is computed of, which such an error may
+/// be in, or `None` where it may be constant. A constant's initializer is
+/// followed once: linear in what it reaches.
+pub(crate) fn run_time_value(
+    ast: &Ast,
+    checker: &mut Checker<'_>,
+    member: Node,
+) -> Option<Vec<Node>> {
+    let initializer = member.initializer(ast);
+    if initializer.is_nil() {
+        return None;
+    }
+    let mut constants = Vec::new();
+    let mut followed: FxHashSet<Node> = FxHashSet::default();
+    let mut pending = vec![initializer];
+    let mut computed = false;
+    while let Some(node) = pending.pop() {
+        match node.kind(ast) {
+            SyntaxKind::StringLiteral
+            | SyntaxKind::NoSubstitutionTemplateLiteral
+            | SyntaxKind::NumericLiteral => {}
+            SyntaxKind::ParenthesizedExpression => pending.push(node.expression(ast)),
+            SyntaxKind::PrefixUnaryExpression => pending.push(node.operand(ast)),
+            SyntaxKind::BinaryExpression => pending.extend([node.left(ast), node.right(ast)]),
+            SyntaxKind::TemplateExpression => pending.extend(
+                node.template_spans(ast)
+                    .nodes(ast)
+                    .iter()
+                    .map(|span| span.expression(ast)),
+            ),
+            SyntaxKind::Identifier => match value_of_name(ast, checker, node) {
+                Named::Constant(value) => {
+                    if followed.insert(value) {
+                        constants.push(value);
+                        pending.push(value);
+                    }
+                }
+                Named::Variable => computed = true,
+                Named::Unknown => {}
+            },
+            // (A member of a name may be another enum's.)
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
+                let receiver = node.expression(ast);
+                computed |= match receiver.kind(ast) {
+                    SyntaxKind::Identifier => {
+                        !matches!(value_of_name(ast, checker, receiver), Named::Unknown)
+                    }
+                    SyntaxKind::PropertyAccessExpression => false,
+                    _ => true,
+                };
+            }
+            _ => computed = true,
+        }
+    }
+    computed.then_some(constants)
+}
+
+/// What a name in an enum member's value is of ([`run_time_value`]).
+enum Named {
+    /// A `const` of no written type, by its initializer, which TypeScript
+    /// evaluates.
+    Constant(Node),
+    /// Any other variable.
+    Variable,
+    /// Anything else: an enum or its member, a name of no declaration.
+    Unknown,
+}
+
+/// What the name `name` is of.
+fn value_of_name(ast: &Ast, checker: &mut Checker<'_>, name: Node) -> Named {
+    let Some(symbol) = checker
+        .typed_facts()
+        .expression(name)
+        .and_then(|facts| facts.symbol)
+    else {
+        return Named::Unknown;
+    };
+    if !checker.sym(symbol).flags.intersects(SymbolFlags::VARIABLE) {
+        return Named::Unknown;
+    }
+    let declaration = checker.sym(symbol).value_declaration;
+    if declaration.is_some()
+        && declaration.kind(ast) == SyntaxKind::VariableDeclaration
+        && declaration.type_(ast).is_nil()
+        && declaration.initializer(ast).is_some()
+        && checker.is_constant_variable(symbol)
+    {
+        return Named::Constant(declaration.initializer(ast));
+    }
+    Named::Variable
 }
 
 /// The name a member declares: an identifier, or a string.
