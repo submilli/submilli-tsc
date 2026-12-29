@@ -276,8 +276,8 @@ behavior stands until one is built. "Build"
 is the row's own proposal.
 
 **Decided on 2026-12-28 (D-1448), as recommended here;** each row's **Decided** text
-in `docs/divergences.md` stands. PRF-112 built the relations and guards, and PRF-157
-to PRF-159 build the rest (D-1329). Before the decision PRF-112 ran each row's
+in `docs/divergences.md` stands. PRF-112 built the relations and guards, PRF-157 the
+copies, and PRF-158 and PRF-159 build the rest (D-1329). Before the decision PRF-112 ran each row's
 program again at `948e47b83`, through this compiler and the pinned back end, and by
 Node: every hole and every refusal stood as its row recorded it, but for two rows
 restated below, `void-union-instantiation` and

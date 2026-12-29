@@ -189,6 +189,12 @@ pub struct TypedFacts {
     /// collected, so the lowering reports it where it meets the error type
     /// that limit gave.
     limit_after_check: Option<(i32, String)>,
+    // SUBMILLI INTERVENTION (D-1486): the part of a type that says
+    // how a key reads the value of `Object.assign`; Go: none
+    /// The part of a type that says how a key reads the value of
+    /// `Object.assign` (`Checker::mark_of_keys`), once a call has it: until
+    /// then no recorded type is asked for it.
+    pub(super) read_by_keys: Option<TypeId>,
 }
 
 /// A node's record, and how its check stood to the node's parent.
@@ -292,6 +298,7 @@ impl TypedFacts {
             to_imply: None,
             check_over: false,
             elaborating: None,
+            read_by_keys: None,
             limit_after_check: None,
         }
     }
@@ -602,6 +609,10 @@ impl Checker<'_> {
         if frame.discarded {
             return;
         }
+        // SUBMILLI INTERVENTION (D-1486): the part that says how a key reads
+        // the value of `Object.assign` is the check's alone, here and of the
+        // declared type below; Go: none
+        let ty = self.type_without_mark(ty);
         self.typed_facts.saw(&frame, ty);
         let facts = (!check_mode.intersects(PROVISIONAL_MODES))
             .then(|| self.expression_facts(node, ty, &frame));
@@ -742,6 +753,7 @@ impl Checker<'_> {
     #[inline(never)]
     fn expression_facts(&mut self, node: Node, ty: TypeId, frame: &Frame) -> ExpressionFacts {
         let (declared, narrowed_inside) = (frame.declared, frame.access_narrowed);
+        let declared = declared.map(|declared| self.type_without_mark(declared));
         // `checkExpressionWithContextualType` pushes the node's contextual
         // type and checks it: at the check's end that entry is the top. (An
         // object or array literal's own cached entry is popped before its

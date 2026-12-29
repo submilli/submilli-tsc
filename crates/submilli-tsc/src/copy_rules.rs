@@ -31,9 +31,23 @@
 //! - **O-182**, row `object-instance-spread`: a spread of a value of another
 //!   object type, where the value may be an instance of a class of the
 //!   program whose method or accessor a property of the type takes.
+//! - **O-579**, row `interface-function-property-spread`: O-182's rule for a
+//!   value of an interface, whose property of a function type may be a
+//!   class's method.
+//! - **O-580**, row `built-in-subclass-spread`: a spread of an instance whose
+//!   class extends a built-in (`class E2 extends Error`), typed with what the
+//!   built-in declares and the class does not declare again (STC0173).
+//! - **O-578**, row `instance-rest`: the rules of O-118, O-134, O-169 and
+//!   O-182, with O-579's and O-580's, at an object rest, but for the members
+//!   its pattern reads (D-1482).
+//! - **O-582**, row `object-assign-held-instance`: O-182's rule at a source
+//!   of `Object.assign` whose value is used.
 //! - **O-174**, row `object-assign-member-type`: an `Object.assign` whose
 //!   source's property the target's member of its name does not take
-//!   ([`assign`]; STC0175).
+//!   ([`assign`]; STC0175). **O-581**, row `object-assign-index-source`: the
+//!   same of a source's index signature and the members its key may name;
+//!   **O-594**, row `object-assign-inferred-source`: of a property that a
+//!   call gives and that may be `undefined` or `null`.
 //!
 //! What it does not own: the type of a call of `Object.assign` (the
 //! checker's `hook_object_assign`, O-215 to O-217), a spread argument of a
@@ -59,28 +73,35 @@
 
 mod assign;
 mod bounds;
+mod findings;
 mod instances;
+mod instantiations;
 mod rests;
 
 pub(crate) use assign::is_mistyped_at;
 
-use rustc_hash::FxHashSet;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::Span;
 use submilli_front_end::compiler_error::CompilerFailure;
 
-use crate::ast::{Ast, skip_parentheses};
-use crate::diagnostic::{Diagnostic, Stc};
+use crate::ast::{Ast, has_syntactic_modifier, skip_parentheses};
+use crate::diagnostic::Diagnostic;
 use crate::prelude::{
-    Checker, Name, Node, ObjectFlags, SignatureId, SymbolFlags, SymbolId, SyntaxKind, TypeFlags,
-    TypeId, is_var_const,
+    Checker, ModifierFlags, Name, Node, ObjectFlags, SignatureId, SymbolFlags, SymbolId,
+    SyntaxKind, TypeFlags, TypeId, is_numeric_literal_name, is_var_const,
 };
 use crate::program::{CheckerPool, Program};
-use crate::quoting::{quoted_source, shortened};
+use crate::quoting::shortened;
 use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::{Files, text_of};
 use crate::span_sets::Inners;
 use crate::type_parts::{recorded_type, union_members};
+use findings::{Finding, misfit_finding};
 use instances::{InstanceMember, Instances, enclosing_this_types};
+use instantiations::Instantiations;
 
 /// The errors of the caller's sources, in the caller's order and by
 /// position in each; none of a copy the pin reports an error within
@@ -103,6 +124,10 @@ pub(crate) fn check(
         ast,
         roots: files.roots().collect(),
         instances: Instances::default(),
+        instantiations: None,
+        given: FxHashMap::default(),
+        lists_left: MAX_LISTS_WITHIN,
+        unsure: FxHashMap::default(),
     };
     let mut diagnostics = Vec::new();
     for root in files.roots() {
@@ -132,33 +157,41 @@ pub(crate) fn check(
     Ok(diagnostics)
 }
 
-/// An error of a copy.
-struct Finding {
-    code: Stc,
-    row: &'static str,
-    message: String,
-    help: String,
+/// How a value is copied.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// A spread into an object literal.
+    Spread,
+    /// An object rest.
+    Rest,
+    /// A source of `Object.assign`.
+    Assign,
 }
 
-impl Finding {
-    /// An error of the family of a class's instance.
-    fn class_form(row: &'static str, message: String, help: &str) -> Self {
+/// A copy that the rules judge.
+struct Copied<'n> {
+    form: Form,
+    /// The node of the copy, by which the classes around it are found.
+    at: Node,
+    /// The value copied, where one expression gives it.
+    value: Option<Node>,
+    /// The names that the copy's type does not have from the value: those a
+    /// rest's pattern reads, and an assign's target has.
+    left_out: &'n FxHashSet<Name>,
+}
+
+impl<'n> Copied<'n> {
+    /// The source `at` of an `Object.assign` whose target has the members
+    /// `of_target`.
+    fn source(at: Node, of_target: &'n FxHashSet<Name>) -> Self {
         Self {
-            code: Stc::ClassForm,
-            row,
-            message,
-            help: help.to_string(),
+            form: Form::Assign,
+            at,
+            value: Some(at),
+            left_out: of_target,
         }
     }
 }
-
-/// The repair of a copy of `this`.
-const FIELDS_BY_INTERFACE: &str =
-    "copy the fields by name, or spread a value typed by an interface of the fields";
-
-/// The repair of a copy of a value of a wider type.
-const FIELDS_BY_TYPE: &str =
-    "copy the fields by name, or spread a value of an object type of the fields alone";
 
 /// Why the copy of a value is not of the type TypeScript gives it.
 enum Lost {
@@ -167,10 +200,19 @@ enum Lost {
     This { mapped: bool },
     /// The value is one the runtime makes, or an array.
     BuiltIn(TypeId),
+    /// The value is an instance whose class extends a built-in, which
+    /// declares `member`.
+    Inherited { instance: TypeId, member: SymbolId },
     /// The value is of an interface that declares `member`.
     Interface { interface: TypeId, member: SymbolId },
-    /// The value is of an object type and may be an instance.
-    Instance(InstanceMember),
+    /// The value is of an object type, or of an interface of no method
+    /// (`of_interface`), and may be an instance; or of a type parameter for
+    /// which a call of the program gives one (`by_call`).
+    Instance {
+        found: InstanceMember,
+        of_interface: bool,
+        by_call: bool,
+    },
     /// The value is of a generic type whose bound is `bound`, a class's
     /// instance or a mapped type over one.
     BoundInstance { bound: TypeId },
@@ -182,10 +224,65 @@ enum Lost {
     },
 }
 
+impl Lost {
+    /// The member that the copy may lack, where one is named.
+    fn member(&self) -> Option<SymbolId> {
+        match *self {
+            Self::Inherited { member, .. } | Self::Interface { member, .. } => Some(member),
+            Self::Instance { found, .. } => Some(found.member),
+            Self::This { .. }
+            | Self::BuiltIn(_)
+            | Self::BoundInstance { .. }
+            | Self::Bound { .. } => None,
+        }
+    }
+}
+
+/// The generic calls within one another that a type is followed through at
+/// most: a function that gives itself a type of its own type parameter would
+/// have no end.
+const MAX_CALLS_WITHIN: usize = 32;
+
+/// The lists of types that the calls within one another give a source and the
+/// arguments beside it, of which a method is looked for at most: two calls in
+/// each function of a chain double them. Past it the source is TypeScript's.
+const MAX_GIVEN_LISTS: usize = 256;
+
+/// The lists that calls within calls give, of all sources of a program at
+/// most: each `Object.assign` of a chain of functions asks for its own.
+const MAX_LISTS_WITHIN: usize = 2048;
+
+/// The arguments of an `Object.assign` beside one of its sources: the target
+/// first, then the other sources.
+#[derive(Default)]
+struct Beside {
+    types: Vec<TypeId>,
+    /// Whether an object literal makes the value of each, which is then no
+    /// instance.
+    made: Vec<bool>,
+}
+
+/// `values` but for the one at `position`.
+fn without<T: Copy>(values: &[T], position: usize) -> Vec<T> {
+    (0..)
+        .zip(values)
+        .filter(|&(at, _)| at != position)
+        .map(|(_, &value)| value)
+        .collect()
+}
+
+/// `first` and `rest`, one after the other.
+fn with_first(first: TypeId, rest: &[TypeId]) -> Vec<TypeId> {
+    std::iter::once(first).chain(rest.iter().copied()).collect()
+}
+
 /// A part of a copied value's type.
 #[derive(Clone, Copy)]
 struct Part {
     ty: TypeId,
+    /// The intersection that it is a part of, or itself: the type that a value
+    /// must be of to be held at it.
+    within: TypeId,
     /// Whether it is reached through a generic type's bound.
     bound: bool,
     /// Whether the copy keeps its type whole, as TypeScript types the copy
@@ -200,6 +297,16 @@ struct Rules<'r, 'c, 'a> {
     /// The caller's files.
     roots: Vec<Node>,
     instances: Instances,
+    /// What the caller's calls give for a type parameter, once asked for.
+    instantiations: Option<Instantiations>,
+    /// The method of an instance that a call gives, by the types of a source
+    /// and of the arguments beside it, with which of these a literal makes
+    /// ([`Rules::method_given`]).
+    given: FxHashMap<(Vec<TypeId>, Vec<bool>), Option<InstanceMember>>,
+    /// What is left of [`MAX_LISTS_WITHIN`].
+    lists_left: usize,
+    /// By the type of a source, [`Rules::unsure_names`].
+    unsure: FxHashMap<TypeId, Rc<FxHashSet<Name>>>,
 }
 
 impl Rules<'_, '_, '_> {
@@ -225,117 +332,26 @@ impl Rules<'_, '_, '_> {
     fn spread(&mut self, value: Node) -> Option<Finding> {
         let ty = recorded_type(self.checker, value)?;
         self.checker.begin_query();
-        let lost = self.lost(ty, value)?;
+        let lost = self.lost(
+            ty,
+            &Copied {
+                form: Form::Spread,
+                at: value,
+                value: Some(value),
+                left_out: &FxHashSet::default(),
+            },
+        )?;
         Some(self.spread_finding(ty, lost))
-    }
-
-    /// The error of the spread of a value of the type `ty`.
-    fn spread_finding(&mut self, ty: TypeId, lost: Lost) -> Finding {
-        match lost {
-            Lost::This { mapped } => Finding::class_form(
-                if mapped {
-                    "this-mapped-spread"
-                } else {
-                    "this-spread"
-                },
-                "a spread of `this` copies its own fields only, not its class's methods"
-                    .to_string(),
-                FIELDS_BY_INTERFACE,
-            ),
-            Lost::BuiltIn(built_in) => {
-                let name = self.text(built_in);
-                let is_array = self.checker.is_array_or_tuple_type(built_in);
-                // (`Uint8Array`, `RegExpExecArray`: their elements are their
-                // own.)
-                let number = self.checker.number_type;
-                let has_elements = is_array
-                    || self
-                        .checker
-                        .get_index_type_of_type(built_in, number)
-                        .is_some();
-                let lost = if has_elements {
-                    "the copy has its elements, and no `length` nor method, which its type gives it"
-                } else {
-                    "the copy has none of the members its type gives it"
-                };
-                Finding {
-                    code: Stc::SpreadBuiltIn,
-                    row: if is_array || self.is_collection(built_in) {
-                        "spread-built-in"
-                    } else {
-                        "spread-built-in-instance"
-                    },
-                    message: format!("cannot spread `{name}`, which is no plain object: {lost}"),
-                    help: if is_array {
-                        "copy an array with `[...xs]`, or the needed properties by name".to_string()
-                    } else {
-                        "copy the needed properties explicitly, by name".to_string()
-                    },
-                }
-            }
-            Lost::Interface { interface, member } => {
-                let (name, member) = (self.text(interface), self.name(member));
-                Finding::class_form(
-                    "interface-instance-spread",
-                    format!(
-                        "a spread of a value of the interface `{name}` copies its own fields only: the method or accessor `{member}` that `{name}` declares may be its class's"
-                    ),
-                    FIELDS_BY_TYPE,
-                )
-            }
-            Lost::Instance(InstanceMember { class, member }) => {
-                let (name, member) = (self.text(ty), self.name(member));
-                let class = self.name(class);
-                Finding::class_form(
-                    "object-instance-spread",
-                    format!(
-                        "a spread of a value of type `{name}` copies its own fields only: the value may be a `{class}`, whose `{member}` is its class's"
-                    ),
-                    FIELDS_BY_TYPE,
-                )
-            }
-            Lost::BoundInstance { bound } => {
-                let (name, bound) = (self.text(ty), self.text(bound));
-                Finding::class_form(
-                    "generic-instance-spread",
-                    format!(
-                        "a spread of a value of type `{name}` copies its own fields only, and is no `{bound}`, which TypeScript types it as"
-                    ),
-                    FIELDS_BY_TYPE,
-                )
-            }
-            Lost::Bound {
-                parameter,
-                admitted,
-            } => self.generic(("generic-spread", "spread"), parameter, admitted),
-        }
-    }
-
-    /// The error of a spread or a rest (`row`, `what`) of a value of the type
-    /// parameter `parameter`.
-    fn generic(
-        &mut self,
-        (row, what): (&'static str, &str),
-        parameter: TypeId,
-        admitted: &str,
-    ) -> Finding {
-        let name = self.text(parameter);
-        Finding {
-            code: Stc::GenericCopy,
-            row,
-            message: format!(
-                "TypeScript types this {what} as `{name}`, but it is a plain object, and `{name}` may be {admitted}"
-            ),
-            help: format!(
-                "bound `{name}` by an object type of named fields (`{name} extends {{ id: string }}`)"
-            ),
-        }
     }
 
     /// The error of the object rest `node`, if it is one.
     fn rest(&mut self, node: Node) -> Option<Finding> {
         let ast = self.ast;
-        let rests::Rest { source, left_out } = rests::rest(self.checker, ast, node)?;
+        let rests::Rest {
+            source,
+            value,
+            left_out,
+        } = rests::rest(self.checker, ast, node)?;
         self.checker.begin_query();
         for part in self.parts(source) {
             if self.is_type_parameter(part) {
@@ -353,7 +369,16 @@ impl Rules<'_, '_, '_> {
                 ));
             }
         }
-        None
+        let lost = self.lost(
+            source,
+            &Copied {
+                form: Form::Rest,
+                at: node,
+                value,
+                left_out: &left_out,
+            },
+        )?;
+        self.rest_finding(source, lost)
     }
 
     /// The errors of the call `node`, of the source `root`, where it is one
@@ -379,56 +404,283 @@ impl Rules<'_, '_, '_> {
         if !self.checker.signature_has_rest_parameter(signature)
             && !crate::lowering::is_dropped(ast, node)
         {
-            found.extend(self.assigned_interfaces(node, signature));
+            found.extend(self.held_sources(node, signature));
         }
         found
     }
 
     /// The errors of the sources of the call `node` of `Object.assign`,
-    /// resolved to `signature`, that are held at an interface of a method
-    /// its target has not: the call's value is typed with it.
-    fn assigned_interfaces(&mut self, node: Node, signature: SignatureId) -> Vec<(Node, Finding)> {
-        let target = self.checker.get_type_at_position(signature, 0);
+    /// resolved to `signature`, each held at a type of a method that is its
+    /// class's and that no other argument gives the value: the call's value is
+    /// typed with it.
+    fn held_sources(&mut self, node: Node, signature: SignatureId) -> Vec<(Node, Finding)> {
+        let arguments: Vec<TypeId> = (0..self.checker.get_parameter_count(signature))
+            .map(|position| self.checker.get_type_at_position(signature, position))
+            .collect();
+        let made: Vec<bool> = (0..arguments.len())
+            .map(|position| {
+                assign::argument_at(self.ast, node, position)
+                    .is_some_and(|at| is_made_by_literal(self.checker, self.ast, at))
+            })
+            .collect();
         let mut found = Vec::new();
-        for position in 1..self.checker.get_parameter_count(signature) {
-            let source = self.checker.get_type_at_position(signature, position);
-            let at = usize::try_from(position)
-                .ok()
-                .and_then(|position| assign::argument_at(self.ast, node, position));
-            let Some(at) = at else {
+        for (position, &source) in arguments.iter().enumerate().skip(1) {
+            let Some(at) = assign::argument_at(self.ast, node, position) else {
                 break;
             };
-            let Some(Lost::Interface { interface, member }) = self.lost(source, at) else {
-                continue;
+            self.checker.begin_query();
+            let none = FxHashSet::default();
+            let beside = Beside {
+                types: without(&arguments, position),
+                made: without(&made, position),
             };
-            let name = self.checker.sym(member).name;
-            if self.checker.get_property_of_type(target, &name).is_some() {
-                continue;
-            }
-            let (interface, member) = (self.text(interface), self.name(member));
-            found.push((
-                at,
-                Finding::class_form(
-                    "interface-instance-spread",
-                    format!(
-                        "`Object.assign` copies the own fields only of a value of the interface `{interface}`: the method or accessor `{member}` that `{interface}` declares may be its class's"
-                    ),
-                    "copy the fields by name, or assign a value of an object type of the fields alone",
-                ),
-            ));
+            // (What the others give is asked for only here, as each call would
+            // list its target's members.)
+            let lost = if self.lost(source, &Copied::source(at, &none)).is_some() {
+                let kept = self.given_beside(&beside);
+                self.lost(source, &Copied::source(at, &kept))
+            } else {
+                None
+            };
+            let lost = lost.or_else(|| {
+                let found = self.method_given(source, &beside)?;
+                Some(Lost::Instance {
+                    found,
+                    of_interface: false,
+                    by_call: true,
+                })
+            });
+            let finding = lost.and_then(|lost| self.source_finding(source, &lost));
+            found.extend(finding.map(|finding| (at, finding)));
         }
         found
     }
 
-    /// Why the copy of `value`, of the type `ty`, is not of the type
+    /// The names of the members that the value of an `Object.assign` has for
+    /// sure from its other arguments: its target, which it is, and the other
+    /// sources, whose own properties alone are copied.
+    fn given_beside(&mut self, beside: &Beside) -> FxHashSet<Name> {
+        let mut names = FxHashSet::default();
+        for (at, &argument) in beside.types.iter().enumerate() {
+            let is_target = at == 0;
+            let is_made = beside.made.get(at).copied().unwrap_or(false);
+            let unsure = if is_target || is_made {
+                Rc::default()
+            } else {
+                self.unsure_names(argument)
+            };
+            for &member in &self.checker.get_properties_of_type(argument) {
+                let symbol = self.checker.sym(member);
+                let name = symbol.name;
+                if !symbol.flags.intersects(SymbolFlags::OPTIONAL)
+                    && (is_target || self.checker.is_spreadable_property(member))
+                    && !unsure.contains(&name)
+                {
+                    names.insert(name);
+                }
+            }
+        }
+        names
+    }
+
+    /// The names of the members of a source of the type `source`, which no
+    /// object literal makes, that its copy may lack: the value may be a
+    /// class's instance.
+    fn unsure_names(&mut self, source: TypeId) -> Rc<FxHashSet<Name>> {
+        if let Some(known) = self.unsure.get(&source) {
+            return Rc::clone(known);
+        }
+        let mut names = FxHashSet::default();
+        loop {
+            let copied = Copied {
+                form: Form::Assign,
+                at: Node::NIL,
+                value: None,
+                left_out: &names,
+            };
+            let member = self.lost(source, &copied).and_then(|lost| lost.member());
+            let name = member.map(|member| self.checker.sym(member).name);
+            if !name.is_some_and(|name| names.insert(name)) {
+                break;
+            }
+        }
+        let names = Rc::new(names);
+        self.unsure.insert(source, Rc::clone(&names));
+        names
+    }
+
+    /// The method or accessor of a class whose instance a call of the program
+    /// gives where a source of an `Object.assign` is of a type parameter, in
+    /// the type `source`, and that none of the arguments `beside` gives the
+    /// value in that call.
+    fn method_given(&mut self, source: TypeId, beside: &Beside) -> Option<InstanceMember> {
+        // (Whether a call gives an instance at all is asked once for the
+        // assigns of a source: their other arguments are each of its own type.)
+        self.method_given_beside(source, &Beside::default())?;
+        self.method_given_beside(source, beside)
+    }
+
+    /// [`Self::method_given`], for one list of other arguments.
+    fn method_given_beside(&mut self, source: TypeId, beside: &Beside) -> Option<InstanceMember> {
+        let mut pending: VecDeque<(Vec<TypeId>, usize)> = VecDeque::new();
+        for part in self.parts(source) {
+            if self.parameter_of(part).is_some() {
+                pending.push_back((with_first(part, &beside.types), 0));
+            }
+        }
+        if pending.is_empty() {
+            return None;
+        }
+        let asked = (with_first(source, &beside.types), beside.made.clone());
+        if let Some(&known) = self.given.get(&asked) {
+            return known;
+        }
+        let mut found = None;
+        let mut seen = FxHashSet::default();
+        // (The nearest calls first: past the bound none is followed.)
+        while found.is_none()
+            && seen.len() < MAX_GIVEN_LISTS
+            && let Some((types, depth)) = pending.pop_front()
+        {
+            let parameter = types.first().and_then(|&part| self.parameter_of(part));
+            let Some(parameter) = parameter.filter(|_| seen.insert(types.clone())) else {
+                continue;
+            };
+            for given in self.given_for(parameter, &types) {
+                let Some((&source, types)) = given.split_first() else {
+                    continue;
+                };
+                for part in self.parts(source) {
+                    if self.parameter_of(part).is_some() {
+                        if depth < MAX_CALLS_WITHIN
+                            && pending.len() < MAX_GIVEN_LISTS
+                            && self.lists_left > 0
+                        {
+                            self.lists_left = self.lists_left.saturating_sub(1);
+                            pending.push_back((with_first(part, types), depth.saturating_add(1)));
+                        }
+                    } else if found.is_none() {
+                        let beside = Beside {
+                            types: types.to_vec(),
+                            made: beside.made.clone(),
+                        };
+                        found = self.method_of_given(part, &beside);
+                    }
+                }
+            }
+        }
+        self.given.insert(asked, found);
+        found
+    }
+
+    /// The method or accessor of the instance that the type `part`, given by a
+    /// call, is of (`P`, `Readonly<P>`), which none of the arguments `beside`
+    /// gives the value. (An interface or an object type is no sign of
+    /// an instance: the value may be a literal's.)
+    fn method_of_given(&mut self, part: TypeId, beside: &Beside) -> Option<InstanceMember> {
+        let none = FxHashSet::default();
+        let is_instance = self.method_of_instance(part, &none).is_some();
+        if !is_instance && self.mapped_instance(part, &none).is_none() {
+            return None;
+        }
+        let kept = self.given_beside(beside);
+        if is_instance {
+            self.method_of_instance(part, &kept)
+        } else {
+            self.mapped_instance(part, &kept)
+        }
+    }
+
+    /// [`Instances::mapped_instance`].
+    fn mapped_instance(
+        &mut self,
+        ty: TypeId,
+        left_out: &FxHashSet<Name>,
+    ) -> Option<InstanceMember> {
+        self.instances.mapped_instance(self.checker, ty, left_out)
+    }
+
+    /// The type parameter that the source type `part` is, or is a mapped type
+    /// of each member of (`Readonly<T>`), where the value of an
+    /// `Object.assign` is typed with all of it.
+    fn parameter_of(&mut self, part: TypeId) -> Option<TypeId> {
+        let parameter = if self
+            .checker
+            .ty(part)
+            .object_flags
+            .intersects(ObjectFlags::MAPPED)
+        {
+            self.checker.get_homomorphic_type_variable(part)
+        } else {
+            part
+        };
+        (parameter.is_some() && self.is_type_parameter(parameter) && self.is_added_whole(parameter))
+            .then_some(parameter)
+    }
+
+    /// Whether the value of an `Object.assign` of a source of the type
+    /// parameter `parameter` is typed with all of it: one bounded by a class's
+    /// instance, an array or a primitive the checker's hook reads by its bound
+    /// (O-215 to O-217).
+    fn is_added_whole(&mut self, parameter: TypeId) -> bool {
+        let bound = self.bound_of(parameter);
+        union_members(self.checker, bound).into_iter().all(|part| {
+            !self.checker.adds_nothing(part) && !self.checker.is_more_than_its_properties(part)
+        })
+    }
+
+    /// What each of `types` is in the caller's calls that give a type for the
+    /// type parameter `parameter`.
+    fn given_for(&mut self, parameter: TypeId, types: &[TypeId]) -> Vec<Vec<TypeId>> {
+        let instantiations = self
+            .instantiations
+            .take()
+            .unwrap_or_else(|| Instantiations::of(self.checker, self.ast, &self.roots));
+        let given = instantiations.given_for(self.checker, parameter, types);
+        self.instantiations = Some(instantiations);
+        given.into_iter().collect()
+    }
+
+    /// The first method or accessor of the instances of the class type `ty`
+    /// that a reader of a value typed so may use, of none of the names
+    /// `left_out`.
+    fn method_of_instance(
+        &mut self,
+        ty: TypeId,
+        left_out: &FxHashSet<Name>,
+    ) -> Option<InstanceMember> {
+        if !self.checker.is_class_instance(ty) || self.checker.is_built_in_value(ty) {
+            return None;
+        }
+        let members = self.checker.get_properties_of_type(ty);
+        let member = members.iter().copied().find(|&member| {
+            let hidden = ModifierFlags::PRIVATE | ModifierFlags::PROTECTED;
+            let modifiers = self
+                .checker
+                .get_declaration_modifier_flags_from_symbol(member);
+            let symbol = self.checker.sym(member);
+            !symbol.flags.intersects(SymbolFlags::OPTIONAL)
+                && !left_out.contains(&symbol.name)
+                && !modifiers.intersects(hidden)
+                && !self.checker.is_private_identifier_symbol(member)
+                && !self.checker.is_spreadable_property(member)
+        })?;
+        Some(InstanceMember {
+            class: self.checker.ty(ty).symbol,
+            member,
+        })
+    }
+
+    /// Why the copy `copied` of a value of the type `ty` is not of the type
     /// TypeScript gives it; the first reason by its type's parts.
-    fn lost(&mut self, ty: TypeId, value: Node) -> Option<Lost> {
+    fn lost(&mut self, ty: TypeId, copied: &Copied<'_>) -> Option<Lost> {
         let mut seen = FxHashSet::default();
         for member in union_members(self.checker, ty) {
             // (`T & {}`, a value tested, is not `undefined`.)
             let present = self.is_present(member);
             let mut pending = vec![Part {
                 ty: member,
+                within: member,
                 bound: false,
                 whole: self.checker.is_generic_object_type(member),
             }];
@@ -436,7 +688,7 @@ impl Rules<'_, '_, '_> {
                 if !seen.insert((part.ty, part.bound)) {
                     continue;
                 }
-                if let Some(lost) = self.lost_part(part, present, value, &mut pending) {
+                if let Some(lost) = self.lost_part(part, present, copied, &mut pending) {
                     return Some(lost);
                 }
             }
@@ -450,18 +702,34 @@ impl Rules<'_, '_, '_> {
         &mut self,
         part: Part,
         present: bool,
-        value: Node,
+        copied: &Copied<'_>,
         pending: &mut Vec<Part>,
     ) -> Option<Lost> {
-        let Part { ty, bound, whole } = part;
+        let Part {
+            ty,
+            within,
+            bound,
+            whole,
+        } = part;
+        let form = copied.form;
         let flags = self.checker.ty(ty).flags;
         if flags.intersects(TypeFlags::UNION_OR_INTERSECTION) {
+            // (What a type parameter in an intersection holds, no class's
+            // instance is known to be of.)
+            let is_whole = flags.intersects(TypeFlags::INTERSECTION)
+                && !self.checker.is_generic_object_type(ty);
             let parts = self.checker.ty(ty).types().to_vec();
-            pending.extend(parts.into_iter().rev().map(|ty| Part { ty, ..part }));
+            pending.extend(parts.into_iter().rev().map(|member| Part {
+                ty: member,
+                within: if is_whole { ty } else { member },
+                ..part
+            }));
             return None;
         }
         if self.checker.is_this_type_parameter(ty) {
-            return Some(if bound {
+            // (TypeScript drops the methods of `this` from a rest, and the
+            // checker's hook from an assign's value.)
+            return (form == Form::Spread).then_some(if bound {
                 Lost::BoundInstance { bound: ty }
             } else {
                 Lost::This { mapped: false }
@@ -469,7 +737,8 @@ impl Rules<'_, '_, '_> {
         }
         if flags.intersects(TypeFlags::INSTANTIABLE) {
             let constraint = self.bound_of(ty);
-            if flags.intersects(TypeFlags::TYPE_PARAMETER)
+            if form == Form::Spread
+                && flags.intersects(TypeFlags::TYPE_PARAMETER)
                 && let Some(admitted) =
                     bounds::admitted(self.checker, self.ast, constraint, present)
             {
@@ -481,6 +750,7 @@ impl Rules<'_, '_, '_> {
             if constraint != ty {
                 pending.push(Part {
                     ty: constraint,
+                    within: constraint,
                     bound: true,
                     whole: true,
                 });
@@ -491,38 +761,80 @@ impl Rules<'_, '_, '_> {
             return None;
         }
         if self.checker.is_class_instance(ty) && (bound || whole) {
-            return Some(Lost::BoundInstance { bound: ty });
+            return (form == Form::Spread).then_some(Lost::BoundInstance { bound: ty });
         }
         if self.checker.is_array_or_tuple_type(ty) || self.checker.is_built_in_value(ty) {
-            return Some(Lost::BuiltIn(ty));
+            let is_lost = match form {
+                Form::Spread => true,
+                Form::Rest => self.keeps_member(ty, copied.left_out),
+                Form::Assign => false,
+            };
+            return is_lost.then_some(Lost::BuiltIn(ty));
         }
-        if self.is_interface(ty) {
-            let member = self.kept_method(ty, whole)?;
-            return Some(Lost::Interface {
-                interface: ty,
+        if self.checker.is_class_instance(ty) {
+            let member = (form != Form::Assign)
+                .then(|| self.inherited_member(ty, copied.left_out))
+                .flatten()?;
+            return Some(Lost::Inherited {
+                instance: ty,
                 member,
             });
         }
-        if self.is_mapped_over_this(ty, value, &FxHashSet::default()) {
+        if self.is_interface(ty) {
+            if let Some(member) = self.kept_method(ty, whole, copied.left_out) {
+                return Some(Lost::Interface {
+                    interface: ty,
+                    member,
+                });
+            }
+            return self.held_instance(within, copied, true);
+        }
+        if form == Form::Spread && self.is_mapped_over_this(ty, copied.at, copied.left_out) {
             return Some(if bound {
                 Lost::BoundInstance { bound: ty }
             } else {
                 Lost::This { mapped: true }
             });
         }
-        if let Some(found) = self.instances.mapped_instance(self.checker, ty) {
-            return Some(if whole {
+        if let Some(found) = self.mapped_instance(ty, copied.left_out) {
+            return Some(if whole && form == Form::Spread {
                 Lost::BoundInstance { bound: ty }
             } else {
-                Lost::Instance(found)
+                Lost::Instance {
+                    found,
+                    of_interface: false,
+                    by_call: false,
+                }
             });
         }
-        if !self.is_written_object_type(ty) || is_made_by_literal(self.checker, self.ast, value) {
+        if !self.is_written_object_type(ty) {
+            return None;
+        }
+        self.held_instance(within, copied, false)
+    }
+
+    /// Why the copy of a value of the type `ty`, of an object type or an
+    /// interface (`of_interface`), is not of it: the value may be a class's
+    /// instance, and no object literal makes it.
+    fn held_instance(
+        &mut self,
+        ty: TypeId,
+        copied: &Copied<'_>,
+        of_interface: bool,
+    ) -> Option<Lost> {
+        if copied
+            .value
+            .is_some_and(|value| is_made_by_literal(self.checker, self.ast, value))
+        {
             return None;
         }
         self.instances
-            .instance_at(self.checker, self.ast, &self.roots, ty)
-            .map(Lost::Instance)
+            .instance_at(self.checker, (self.ast, &self.roots), ty, copied.left_out)
+            .map(|found| Lost::Instance {
+                found,
+                of_interface,
+                by_call: false,
+            })
     }
 
     /// The parts of the type `ty` of a value a rest copies.
@@ -610,14 +922,58 @@ impl Rules<'_, '_, '_> {
     /// The first method or accessor of the interface `ty`, not optional,
     /// that TypeScript keeps in a copy's type: of one that extends a class,
     /// the class's own are dropped, but where the type is kept `whole`.
-    fn kept_method(&mut self, ty: TypeId, whole: bool) -> Option<SymbolId> {
+    /// None of the names `left_out`.
+    fn kept_method(
+        &mut self,
+        ty: TypeId,
+        whole: bool,
+        left_out: &FxHashSet<Name>,
+    ) -> Option<SymbolId> {
         let members = self.checker.get_properties_of_type(ty);
         members.iter().copied().find(|&member| {
-            let flags = self.checker.sym(member).flags;
-            flags.intersects(SymbolFlags::METHOD | SymbolFlags::ACCESSOR)
-                && !flags.intersects(SymbolFlags::OPTIONAL)
+            let symbol = self.checker.sym(member);
+            symbol
+                .flags
+                .intersects(SymbolFlags::METHOD | SymbolFlags::ACCESSOR)
+                && !symbol.flags.intersects(SymbolFlags::OPTIONAL)
+                && !left_out.contains(&symbol.name)
                 && (whole || self.checker.is_spreadable_property(member))
         })
+    }
+
+    /// Whether a rest of a value of the built-in's type `ty` is typed with a
+    /// member that it may not lack, but for the names `left_out`.
+    fn keeps_member(&mut self, ty: TypeId, left_out: &FxHashSet<Name>) -> bool {
+        let members = self.checker.get_properties_of_type(ty);
+        members
+            .iter()
+            .any(|&member| self.is_kept(member, left_out) && !self.is_element(ty, member))
+    }
+
+    /// The first member that a built-in declares, and no class below it
+    /// again, of the instance type `ty`, which a copy's type keeps but for
+    /// the names `left_out` (`message` of an `E2 extends Error`).
+    fn inherited_member(&mut self, ty: TypeId, left_out: &FxHashSet<Name>) -> Option<SymbolId> {
+        let members = self.checker.get_properties_of_type(ty);
+        members.iter().copied().find(|&member| {
+            self.is_kept(member, left_out) && self.checker.is_declared_by_prelude(member)
+        })
+    }
+
+    /// Whether the type of a copy has `member`, and not as an optional one,
+    /// but for the names `left_out`.
+    fn is_kept(&self, member: SymbolId, left_out: &FxHashSet<Name>) -> bool {
+        let symbol = self.checker.sym(member);
+        !symbol.flags.intersects(SymbolFlags::OPTIONAL)
+            && !left_out.contains(&symbol.name)
+            && self.checker.is_spreadable_property(member)
+    }
+
+    /// Whether `member`, of the array's or tuple's type `ty`, is one of its
+    /// elements, which are its own.
+    fn is_element(&self, ty: TypeId, member: SymbolId) -> bool {
+        self.checker.is_tuple_type(ty)
+            && is_numeric_literal_name(self.ast.names.text(&self.checker.sym(member).name))
     }
 
     /// Whether `ty` is an object type that is written: a type literal or a
@@ -639,7 +995,7 @@ impl Rules<'_, '_, '_> {
 
     /// Whether `ty` is one of the prelude's collections or a `RegExp`, which
     /// O-118 names.
-    fn is_collection(&self, ty: TypeId) -> bool {
+    fn is_collection(&mut self, ty: TypeId) -> bool {
         let symbol = self.checker.ty(ty).symbol;
         symbol.is_some() && matches!(self.name(symbol).as_str(), "Map" | "Set" | "RegExp")
     }
@@ -650,54 +1006,20 @@ impl Rules<'_, '_, '_> {
     }
 
     /// The name of `symbol` as a message writes it.
-    fn name(&self, symbol: SymbolId) -> String {
+    fn name(&mut self, symbol: SymbolId) -> String {
         if symbol.is_nil() {
             return String::new();
+        }
+        // (`[Symbol.iterator]` and a class of no name, whose own names are the
+        // checker's.)
+        let is_internal =
+            self.checker.is_known_symbol(symbol) || self.checker.sym(symbol).name.is_internal();
+        if is_internal {
+            return shortened(&self.checker.symbol_to_string(symbol));
         }
         shortened(&text_of(
             self.ast.names.text(&self.checker.sym(symbol).name),
         ))
-    }
-}
-
-/// The error of what a source of `Object.assign`, of the source `root`,
-/// writes and its target does not take.
-fn misfit_finding(ast: &Ast, root: Node, misfit: &assign::Misfit) -> Finding {
-    let assign::Misfit {
-        at,
-        onto,
-        property,
-        written,
-        member,
-        is_union,
-        can_spread,
-    } = misfit;
-    let (source, target) = (
-        quoted_source(ast, root, *at),
-        quoted_source(ast, root, *onto),
-    );
-    let typed = if *is_union {
-        format!("onto `{target}`, of a union, of which one member's {property} is `{member}`")
-    } else {
-        format!("onto `{target}`, whose {property} TypeScript goes on typing as `{member}`")
-    };
-    let help = if *is_union {
-        "assign a value of a whole member of the union, or narrow the target to one member first"
-            .to_string()
-    } else if *can_spread {
-        format!(
-            "assign a value of type `{member}`, or build a new object that TypeScript types by both: `{{ ...target, ...source }}`"
-        )
-    } else {
-        format!("assign a value of type `{member}`")
-    };
-    Finding {
-        code: Stc::ObjectAssignMember,
-        row: "object-assign-member-type",
-        message: format!(
-            "`Object.assign` writes {property} of `{source}`, of type `{written}`, {typed}"
-        ),
-        help,
     }
 }
 

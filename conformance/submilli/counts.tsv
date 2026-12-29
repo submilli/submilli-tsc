@@ -28,7 +28,7 @@ excluded	generic-value-conversions	6
 excluded	import-cycles	3
 excluded	import-equals	68
 excluded	interface-merging	17
-excluded	not-lowered	289
+excluded	not-lowered	288
 excluded	prototype-mutation	9
 excluded	require	8
 excluded	runtime-evaluation	12
@@ -36,7 +36,7 @@ excluded	this-outside-class	31
 excluded	var	1994
 limit		12
 model	cast-write-target	3
-model	catch-binding-error	3
+model	catch-binding-error	2
 model	no-evolving-any	2
 model	to-string-shape	2
 not-a-script	.cjs	8
@@ -69,6 +69,7 @@ strict	generic-spread	1
 strict	generic-update-write	1
 strict	guard-false-branch	5
 strict	index-variance	4
+strict	instance-rest	2
 strict	method-parameter-variance	5
 strict	method-slot-write	1
 strict	new-target-function	1
@@ -135,6 +136,7 @@ row	guard-false-branch	18
 row	import-cycles	16
 row	import-equals	384
 row	index-variance	37
+row	instance-rest	5
 row	interface-instance-spread	1
 row	interface-merging	56
 row	loose-eq-as-strict	3
@@ -148,7 +150,7 @@ row	no-function-type	6
 row	nominal-classes	122
 row	nominal-enums	12
 row	nominal-method-interfaces	7
-row	not-lowered	792
+row	not-lowered	791
 row	object-type-truthiness	1
 row	optional-member-width	37
 row	overload-type-parameter-erasure	3

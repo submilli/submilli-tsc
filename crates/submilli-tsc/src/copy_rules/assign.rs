@@ -3,7 +3,12 @@
 //! TypeScript leaves the target its type. A property whose type the target's
 //! member of its name does not take leaves a value there that the target's
 //! type denies. The sources are written in turn, so each is compared with
-//! the target as the ones before it leave it.
+//! the target as the ones before it leave it. A source's index signature
+//! writes any member that its key may name, and is an error where none of
+//! them takes its values (row `object-assign-index-source`, O-581). A
+//! property that a call or a function gives is typed without its place, and
+//! is an error only where it may be `undefined` or `null` there too (row
+//! `object-assign-inferred-source`, O-594).
 
 #![deny(
     clippy::unwrap_used,
@@ -23,21 +28,40 @@
     clippy::cast_precision_loss
 )]
 
+use rustc_hash::FxHashSet;
+
 use crate::ast::{Ast, skip_parentheses};
-use crate::prelude::{Checker, Node, SignatureId, SymbolFlags, SyntaxKind, TypeFlags, TypeId};
+use crate::prelude::{
+    AccessFlags, Checker, Name, Node, SignatureId, SymbolFlags, SymbolId, SyntaxKind, TypeFlags,
+    TypeId, is_numeric_literal_name,
+};
 use crate::quoting::shortened;
 use crate::sources::text_of;
 use crate::type_parts::{recorded_type, union_members};
 
+/// What a source writes that a target's member does not take.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    /// A property onto the member of its name, or an index signature onto
+    /// one.
+    Property,
+    /// An index signature onto the members that its key may name.
+    IndexSignature,
+    /// A property that a call gives, which may be `undefined` or `null`.
+    Inferred,
+}
+
 /// A property of a source that the target's member does not take.
 pub(super) struct Misfit {
+    pub(super) kind: Kind,
     /// The argument that has it.
     pub(super) at: Node,
     /// The argument that gave the target the member: the target, or a source
     /// written before.
     pub(super) onto: Node,
-    /// The property, as a message names it.
+    /// The property, as a message names it, and the member it is written to.
     pub(super) property: String,
+    pub(super) onto_property: String,
     /// Its type, and the target's member's.
     pub(super) written: String,
     pub(super) member: String,
@@ -83,28 +107,44 @@ pub(super) fn misfits(
     let mut found = Vec::new();
     for (at, source) in sources {
         checker.begin_query();
-        let misfit = written_before.iter().find_map(|&(onto, before)| {
-            misfit(checker, ast, None, source, before)?;
-            // A literal's properties are widened where nothing gives them a
-            // type, and what they hold is what is written.
-            let source = if at.kind(ast) == SyntaxKind::SpreadElement {
+        // A literal's properties are widened where nothing gives them a type,
+        // and what they hold is what is written.
+        let in_context = |checker: &mut Checker<'_>, before| {
+            if at.kind(ast) == SyntaxKind::SpreadElement {
                 source
             } else {
                 checker.type_in_context(at, before)
-            };
-            let (property, written, member) = misfit(checker, ast, Some(at), source, before)?;
-            let can_spread = [before, source]
+            }
+        };
+        let mut misfit = written_before.iter().find_map(|&(onto, before)| {
+            misfit(checker, ast, None, source, before)?;
+            let source = in_context(checker, before);
+            let found = misfit(checker, ast, Some(at), source, before)?;
+            Some((onto, before, source, found))
+        });
+        if misfit.is_none() {
+            let targets: Vec<TypeId> = written_before.iter().map(|&(_, before)| before).collect();
+            misfit =
+                named_misfit(checker, ast, Some(at), source, &targets).and_then(|(first, _)| {
+                    let &(_, before) = written_before.get(first)?;
+                    let source = in_context(checker, before);
+                    let (first, found) = named_misfit(checker, ast, Some(at), source, &targets)?;
+                    let &(onto, before) = written_before.get(first)?;
+                    Some((onto, before, source, found))
+                });
+        }
+        let misfit = misfit.map(|(onto, before, source, found)| Misfit {
+            at,
+            onto,
+            is_union: union_members(checker, before).len() > 1,
+            can_spread: [before, source]
                 .into_iter()
-                .all(|ty| can_spread(checker, ty));
-            Some(Misfit {
-                at,
-                onto,
-                is_union: union_members(checker, before).len() > 1,
-                can_spread,
-                property,
-                written: shortened(&checker.type_to_string(written)),
-                member: shortened(&checker.type_to_string(member)),
-            })
+                .all(|ty| can_spread(checker, ty)),
+            kind: found.kind,
+            property: found.property,
+            onto_property: found.onto_property,
+            written: shortened(&checker.type_to_string(found.written)),
+            member: shortened(&checker.type_to_string(found.member)),
         });
         match misfit {
             Some(misfit) => found.push(misfit),
@@ -196,89 +236,495 @@ fn own_parts(checker: &mut Checker<'_>, source: TypeId) -> Vec<TypeId> {
     found
 }
 
+/// What [`misfit`] finds: as [`Misfit`] has it, with the two types.
+struct Found {
+    kind: Kind,
+    property: String,
+    onto_property: String,
+    written: TypeId,
+    member: TypeId,
+}
+
+impl Found {
+    /// A misfit of the property or the index signature `property`, written
+    /// onto the target's of its name.
+    fn of_property(kind: Kind, property: String, written: TypeId, member: TypeId) -> Self {
+        Self {
+            kind,
+            onto_property: property.clone(),
+            property,
+            written,
+            member,
+        }
+    }
+}
+
 /// The first property of a source of the type `source`, the argument `at`,
-/// that a value of the type `target` does not take: its name for a message,
-/// its type and the member's. A source that is itself a value of `target`
-/// leaves one there, whichever member of a union it is.
+/// that a value of the type `target` does not take. A source that is itself
+/// a value of `target` leaves one there, whichever member of a union it is.
 fn misfit(
     checker: &mut Checker<'_>,
     ast: &Ast,
     at: Option<Node>,
     source: TypeId,
     target: TypeId,
-) -> Option<(String, TypeId, TypeId)> {
+) -> Option<Found> {
     let targets = union_members(checker, target);
+    let mut again = None;
     let sources: Vec<TypeId> = union_members(checker, source)
         .into_iter()
         .filter(|&part| !checker.is_type_assignable_in_profile(part, target))
         .collect();
-    let own: Vec<TypeId> = sources
-        .into_iter()
-        .flat_map(|part| own_parts(checker, part))
-        .collect();
-    for source in own {
-        let properties = checker.get_properties_of_type(source);
-        for property in properties.iter().copied() {
-            let name = checker.sym(property).name;
-            let mut written = checker.get_type_of_symbol(property);
-            if checker
-                .sym(property)
-                .flags
-                .intersects(SymbolFlags::OPTIONAL)
-            {
-                written = checker.remove_missing_or_undefined_type(written);
-            }
-            for &target in &targets {
-                let member = checker.get_property_of_type(target, &name);
-                let member = if member.is_some() {
-                    checker.get_write_type_of_symbol(member)
-                } else {
-                    let key = ast.names.text(&name);
-                    let info = checker.get_applicable_index_info_for_name(target, key);
-                    if info.is_nil() {
-                        continue;
-                    }
-                    checker.index_info(info).value_type
-                };
-                if takes(checker, member, written) {
-                    continue;
-                }
-                let text = text_of(ast.names.text(&name));
-                if at.is_some_and(|at| is_typed_by_context(checker, ast, at, &text))
-                    && (checker.is_type_comparable_to(member, written)
-                        || checker.is_type_comparable_to(written, member))
-                {
-                    continue;
-                }
-                return Some((format!("`{}`", shortened(&text)), written, member));
-            }
-        }
-        for info in checker.get_index_infos_of_type(source).iter().copied() {
-            let (key, written) = {
-                let info = checker.index_info(info);
-                (info.key_type, info.value_type)
+    for part in sources {
+        for own in own_parts(checker, part) {
+            let place = Place {
+                at,
+                whole: target,
+                again: &mut again,
             };
-            for &target in &targets {
-                let member = checker.get_applicable_index_info(target, key);
-                if member.is_nil() {
-                    continue;
-                }
-                let member = checker.index_info(member).value_type;
-                if !takes(checker, member, written) {
-                    let key = checker.type_to_string(key);
-                    return Some((format!("`[key: {key}]`"), written, member));
-                }
+            let found = property_misfit(checker, ast, place, own, &targets)
+                .or_else(|| signature_misfit(checker, own, &targets));
+            if found.is_some() {
+                return found;
             }
         }
     }
     None
 }
 
-/// Whether the type of the property `name` of the argument `argument` is one
-/// that the place it goes to would have given it and that checking the
-/// argument again does not: the value has a call whose type arguments
-/// TypeScript inferred (`new Map()`, `ids.map((id) => ({ id }))`), which
-/// keeps those it resolved first, or a function, which keeps its return
+/// Where a source is written.
+struct Place<'p> {
+    /// The argument that gives it.
+    at: Option<Node>,
+    /// The type of the target.
+    whole: TypeId,
+    /// The argument's type with its calls inferred again at that type, once
+    /// asked for (O-594).
+    again: &'p mut Option<TypeId>,
+}
+
+/// The first property of `source`, written at `place`, that a member of its
+/// target's union, `targets`, does not take.
+fn property_misfit(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    place: Place<'_>,
+    source: TypeId,
+    targets: &[TypeId],
+) -> Option<Found> {
+    let Place { at, whole, again } = place;
+    for property in checker.get_properties_of_type(source).iter().copied() {
+        let name = checker.sym(property).name;
+        let written = written_type(checker, property);
+        for &target in targets {
+            let member = checker.get_property_of_type(target, &name);
+            let member = if member.is_some() {
+                checker.get_write_type_of_symbol(member)
+            } else {
+                let key = ast.names.text(&name);
+                let info = checker.get_applicable_index_info_for_name(target, key);
+                if info.is_nil() {
+                    continue;
+                }
+                checker.index_info(info).value_type
+            };
+            if takes(checker, member, written) {
+                continue;
+            }
+            let text = text_of(ast.names.text(&name));
+            let mut kind = Kind::Property;
+            if let Some(at) = at
+                && is_typed_by_context(checker, ast, at, &text)
+                && (checker.is_type_comparable_to(member, written)
+                    || checker.is_type_comparable_to(written, member))
+            {
+                // (A call that tells nothing of its value is of `unknown`, and
+                // may be a `T | undefined` of its place's `T`.)
+                let may_be_missing = checker.ty(written).flags.intersects(TypeFlags::UNKNOWN)
+                    || is_missing_untaken(checker, member, written);
+                if !may_be_missing {
+                    continue;
+                }
+                let again = *again.get_or_insert_with(|| {
+                    let (_, calls) = calls_within(checker, ast, vec![skip_parentheses(ast, at)]);
+                    checker.type_inferred_again(at, &calls, whole)
+                });
+                if !is_missing_in(checker, again, &name, member) {
+                    continue;
+                }
+                kind = Kind::Inferred;
+            }
+            let property = format!("`{}`", shortened(&text));
+            return Some(Found::of_property(kind, property, written, member));
+        }
+    }
+    None
+}
+
+/// The type of what a source's `property` writes: of an optional one,
+/// without the `undefined` of a value that lacks it.
+fn written_type(checker: &mut Checker<'_>, property: SymbolId) -> TypeId {
+    let written = checker.get_type_of_symbol(property);
+    if checker
+        .sym(property)
+        .flags
+        .intersects(SymbolFlags::OPTIONAL)
+    {
+        checker.remove_missing_or_undefined_type(written)
+    } else {
+        written
+    }
+}
+
+/// The first index signature of `source` that the one of a member of
+/// `targets` for its keys does not take.
+fn signature_misfit(
+    checker: &mut Checker<'_>,
+    source: TypeId,
+    targets: &[TypeId],
+) -> Option<Found> {
+    for info in checker.get_index_infos_of_type(source).iter().copied() {
+        let (key, written) = {
+            let info = checker.index_info(info);
+            (info.key_type, info.value_type)
+        };
+        for &target in targets {
+            let member = checker.get_applicable_index_info(target, key);
+            if member.is_nil() {
+                continue;
+            }
+            let member = checker.index_info(member).value_type;
+            if !takes(checker, member, written) {
+                let property = signature_text(checker, key);
+                return Some(Found::of_property(
+                    Kind::Property,
+                    property,
+                    written,
+                    member,
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// An index signature of keys of the type `key`, as a message names it.
+fn signature_text(checker: &mut Checker<'_>, key: TypeId) -> String {
+    format!("`[key: {}]`", checker.type_to_string(key))
+}
+
+/// O-581: the first member of one of `targets`, the types of the arguments
+/// before the source, that an index signature of a source of the type `source`
+/// may name, where no member of theirs that it may name takes its value; with
+/// that argument's index. Of an array's or a tuple's elements too.
+fn named_misfit(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    at: Option<Node>,
+    source: TypeId,
+    targets: &[TypeId],
+) -> Option<(usize, Found)> {
+    for part in union_members(checker, source) {
+        for own in own_parts(checker, part) {
+            if checker.get_index_infos_of_type(own).is_empty() {
+                continue;
+            }
+            let mut untaken = None;
+            let mut is_taken = false;
+            for (index, &target) in targets.iter().enumerate() {
+                match named_by(checker, ast, at, (part, own), target) {
+                    NamedMembers::None => {}
+                    NamedMembers::Take => is_taken = true,
+                    NamedMembers::Untaken(found) => {
+                        untaken.get_or_insert((index, found));
+                    }
+                }
+            }
+            if !is_taken && untaken.is_some() {
+                return untaken;
+            }
+        }
+    }
+    None
+}
+
+/// What the members of a target that a source's index signature may name do
+/// with its value.
+enum NamedMembers {
+    /// It names none.
+    None,
+    /// One takes it, of each member of a union.
+    Take,
+    /// None takes it: the first of them.
+    Untaken(Found),
+}
+
+/// [`NamedMembers`] of the argument type `target`, a union's by its members.
+fn named_by(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    at: Option<Node>,
+    (part, own): (TypeId, TypeId),
+    target: TypeId,
+) -> NamedMembers {
+    let mut is_taken = false;
+    let mut names_none = false;
+    for member in union_members(checker, target) {
+        match named_by_part(checker, ast, at, (part, own), member) {
+            NamedMembers::None => names_none = true,
+            NamedMembers::Take => is_taken = true,
+            NamedMembers::Untaken(found) => {
+                // (A source that is a value of the target leaves one there.)
+                return if checker.is_type_assignable_in_profile(part, target) {
+                    NamedMembers::None
+                } else {
+                    NamedMembers::Untaken(found)
+                };
+            }
+        }
+    }
+    if is_taken && !names_none {
+        NamedMembers::Take
+    } else {
+        NamedMembers::None
+    }
+}
+
+/// [`NamedMembers`] of the type `target`, no union. The source is of the type
+/// `part`, whose own properties are `own`'s; those that it names itself it
+/// writes itself. An element that the target's signature of
+/// numbers gives is a member that a `string` may name, and what the prelude
+/// declares of an array is none: a `length` that is no length throws where it
+/// is written, and no key is meant for a method.
+fn named_by_part(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    at: Option<Node>,
+    (part, own): (TypeId, TypeId),
+    target: TypeId,
+) -> NamedMembers {
+    let mut untaken = None;
+    let is_list = checker.is_array_or_tuple_type(target);
+    for member in checker.get_properties_of_type(target).iter().copied() {
+        if checker.is_known_symbol(member)
+            || checker.is_private_identifier_symbol(member)
+            || is_list && checker.is_declared_by_prelude(member)
+        {
+            continue;
+        }
+        let name = checker.sym(member).name;
+        if checker.get_property_of_type(own, &name).is_some() {
+            continue;
+        }
+        let text = ast.names.text(&name);
+        let info = checker.get_applicable_index_info_for_name(own, text);
+        if info.is_nil() {
+            continue;
+        }
+        let (key, value) = {
+            let info = checker.index_info(info);
+            (info.key_type, info.value_type)
+        };
+        let Some(written) = past_the_named(checker, part, value) else {
+            return NamedMembers::None;
+        };
+        let member = checker.get_write_type_of_symbol(member);
+        if takes(checker, member, written) {
+            return NamedMembers::Take;
+        }
+        untaken.get_or_insert_with(|| {
+            let name = shortened(&text_of(ast.names.text(&name)));
+            (format!("`{name}`"), key, written, member)
+        });
+    }
+    if let Some((written, member)) = elements_of_keys(checker, own, target) {
+        if takes(checker, member, written) {
+            return NamedMembers::Take;
+        }
+        untaken.get_or_insert_with(|| {
+            let element = signature_text(checker, checker.number_type);
+            (element, checker.string_type, written, member)
+        });
+    }
+    let Some((onto_property, key, written, member)) = untaken else {
+        return NamedMembers::None;
+    };
+    if at.is_some_and(|at| keys_fit(checker, ast, at, target)) {
+        return NamedMembers::None;
+    }
+    NamedMembers::Untaken(Found {
+        kind: Kind::IndexSignature,
+        property: signature_text(checker, key),
+        onto_property,
+        written,
+        member,
+    })
+}
+
+/// The type of the values that a source of the type `own` has at any
+/// `string`, and that of the elements of `target`, where it has a signature
+/// of numbers and none of strings, which `signature_misfit` asks.
+fn elements_of_keys(
+    checker: &mut Checker<'_>,
+    own: TypeId,
+    target: TypeId,
+) -> Option<(TypeId, TypeId)> {
+    let [string, number] = [checker.string_type, checker.number_type];
+    let written = checker.get_index_info_of_type(own, string);
+    let element = checker.get_index_info_of_type(target, number);
+    if written.is_nil()
+        || element.is_nil()
+        || checker.get_index_info_of_type(target, string).is_some()
+    {
+        return None;
+    }
+    let written = checker.index_info(written).value_type;
+    Some((written, checker.index_info(element).value_type))
+}
+
+/// The type of the elements of the source type `part` that none of its
+/// properties names, where its index signature has the values `value`: of a
+/// tuple those past its first ones, which one of a fixed length has not.
+fn past_the_named(checker: &mut Checker<'_>, part: TypeId, value: TypeId) -> Option<TypeId> {
+    let tuple = checker.get_base_constraint_or_type(part);
+    if !checker.is_tuple_type(tuple) {
+        return Some(value);
+    }
+    let named = checker.target_tuple_type(tuple).fixed_length;
+    let rest = checker.get_element_type_of_slice_of_tuple_type(tuple, named, 0, false, false);
+    rest.is_some().then_some(rest)
+}
+
+/// Whether the index signature of the argument `argument` is of an object
+/// literal's computed keys alone, each of a type that says which members of
+/// `target` it names, and each value one that they take, where it names any:
+/// `{ [k]: v }` of a `k: K` and a `v: S[K]`, or of a `k: "a" | "b"` that names
+/// none, whose key TypeScript types as any `string`.
+fn keys_fit(checker: &mut Checker<'_>, ast: &Ast, argument: Node, target: TypeId) -> bool {
+    let literal = skip_parentheses(ast, argument);
+    literal.kind(ast) == SyntaxKind::ObjectLiteralExpression
+        && literal.properties(ast).iter().all(|property| {
+            let name = property.name(ast);
+            if name.is_nil() {
+                // (A spread: its value's signature is no key's.)
+                return recorded_type(checker, property.expression(ast)).is_some_and(|spread| {
+                    union_members(checker, spread)
+                        .into_iter()
+                        .all(|part| checker.get_index_infos_of_type(part).is_empty())
+                });
+            }
+            if name.kind(ast) != SyntaxKind::ComputedPropertyName {
+                return true;
+            }
+            let key = checker.get_literal_type_from_property_name(name);
+            let flags = checker.ty(key).flags;
+            if flags.intersects(TypeFlags::STRING_OR_NUMBER_LITERAL_OR_UNIQUE) {
+                return true;
+            }
+            if property.kind(ast) != SyntaxKind::PropertyAssignment
+                || flags.intersects(TypeFlags::ANY | TypeFlags::STRING | TypeFlags::NUMBER)
+            {
+                return false;
+            }
+            let Some(value) = recorded_type(checker, property.initializer(ast)) else {
+                return false;
+            };
+            let member = checker.get_indexed_access_type_or_undefined(
+                target,
+                key,
+                AccessFlags::WRITING,
+                Node::NIL,
+                None,
+            );
+            member.is_some() && checker.is_type_assignable_in_profile(value, member)
+                || key_fits(checker, ast, key, target, value)
+        })
+}
+
+/// Whether the key type `key` says which names it may be, and of the members
+/// of `target` so named one takes `value`, or there is none.
+fn key_fits(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    key: TypeId,
+    target: TypeId,
+    value: TypeId,
+) -> bool {
+    let bound = checker.get_base_constraint_or_type(key);
+    let mut literals = FxHashSet::default();
+    let mut patterns = Vec::new();
+    for part in union_members(checker, bound) {
+        let flags = checker.ty(part).flags;
+        if flags.intersects(TypeFlags::STRING_OR_NUMBER_LITERAL_OR_UNIQUE) {
+            literals.insert(checker.get_property_name_from_type_as_name(part));
+        } else if flags.intersects(TypeFlags::TEMPLATE_LITERAL | TypeFlags::STRING_MAPPING) {
+            patterns.push(part);
+        } else {
+            return false;
+        }
+    }
+    let mut may_name = |checker: &mut Checker<'_>, name: &Name| {
+        literals.contains(name)
+            || !patterns.is_empty() && {
+                let name = checker.get_string_literal_type(&ast.names.text(name));
+                patterns
+                    .iter()
+                    .any(|&pattern| checker.is_type_assignable_to(name, pattern))
+            }
+    };
+    let mut is_named = false;
+    for member in checker.get_properties_of_type(target).iter().copied() {
+        let name = checker.sym(member).name;
+        if may_name(checker, &name) {
+            let member = checker.get_write_type_of_symbol(member);
+            if takes(checker, member, value) {
+                return true;
+            }
+            is_named = true;
+        }
+    }
+    let element = checker.get_index_info_of_type(target, checker.number_type);
+    let names_an_element = element.is_some()
+        && (literals
+            .iter()
+            .any(|name| is_numeric_literal_name(ast.names.text(name)))
+            || may_name(checker, &ast.names.intern("0")));
+    if names_an_element {
+        let element = checker.index_info(element).value_type;
+        return takes(checker, element, value);
+    }
+    !is_named
+}
+
+/// Whether a value of `written` may be `undefined` or `null` where the
+/// member of the type `member` may not.
+fn is_missing_untaken(checker: &mut Checker<'_>, member: TypeId, written: TypeId) -> bool {
+    [
+        (TypeFlags::UNDEFINED, checker.undefined_type),
+        (TypeFlags::NULL, checker.null_type),
+    ]
+    .into_iter()
+    .any(|(kind, missing)| {
+        checker.maybe_type_of_kind(written, kind) && !takes(checker, member, missing)
+    })
+}
+
+/// Whether the property `name` of the type `source` may be `undefined` or
+/// `null`, where the member of the type `member` may not.
+fn is_missing_in(checker: &mut Checker<'_>, source: TypeId, name: &Name, member: TypeId) -> bool {
+    union_members(checker, source).into_iter().any(|part| {
+        let property = checker.get_property_of_type(part, name);
+        property.is_some() && {
+            let written = written_type(checker, property);
+            is_missing_untaken(checker, member, written)
+        }
+    })
+}
+
+/// Whether the type of the property `name` of the argument `argument` is one that the place it goes to would have given it and that
+/// checking the argument again does not: the value has a call whose type
+/// arguments TypeScript inferred (`new Map()`, `ids.map((id) => ({ id }))`),
+/// which keeps those it resolved first, or a function, which keeps its return
 /// type.
 fn is_typed_by_context(checker: &mut Checker<'_>, ast: &Ast, argument: Node, name: &str) -> bool {
     let argument = skip_parentheses(ast, argument);
@@ -297,16 +743,28 @@ fn is_typed_by_context(checker: &mut Checker<'_>, ast: &Ast, argument: Node, nam
             pending = vec![named];
         }
     }
+    let (has_function, calls) = calls_within(checker, ast, pending);
+    has_function || !calls.is_empty()
+}
+
+/// Whether the values of `pending`, expressions and the properties of object
+/// literals, are given by a function, and the calls that give them whose type
+/// arguments TypeScript inferred, with those that give such a call's
+/// arguments (`id(made())`).
+fn calls_within(checker: &mut Checker<'_>, ast: &Ast, mut pending: Vec<Node>) -> (bool, Vec<Node>) {
+    let mut calls = Vec::new();
+    let mut has_function = false;
     // An explicit stack: a literal nests as deep as the parser allows.
     while let Some(node) = pending.pop() {
         match node.kind(ast) {
             SyntaxKind::ArrowFunction
             | SyntaxKind::FunctionExpression
             | SyntaxKind::MethodDeclaration
-            | SyntaxKind::GetAccessor => return true,
+            | SyntaxKind::GetAccessor => has_function = true,
             SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
                 if is_inferred(checker, node) {
-                    return true;
+                    calls.push(node);
+                    pending.extend(node.arguments(ast).iter());
                 }
             }
             SyntaxKind::PropertyAssignment => pending.push(node.initializer(ast)),
@@ -327,7 +785,7 @@ fn is_typed_by_context(checker: &mut Checker<'_>, ast: &Ast, argument: Node, nam
             _ => {}
         }
     }
-    false
+    (has_function, calls)
 }
 
 /// Whether the call `call` is of a signature with type parameters.
@@ -383,6 +841,7 @@ pub(crate) fn is_mistyped_at(
         if before
             .iter()
             .any(|&held| misfit(checker, ast, None, argument, held).is_some())
+            || named_misfit(checker, ast, None, argument, &before).is_some()
         {
             return true;
         }

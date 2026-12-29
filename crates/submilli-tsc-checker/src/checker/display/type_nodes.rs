@@ -691,7 +691,12 @@ impl<'a> Checker<'a> {
                 let members = self.ty(t).types_list();
                 self.format_union_types(&members, expanding_enum)
             } else {
-                self.ty(t).types_list().to_vec()
+                // SUBMILLI INTERVENTION (D-1486): the part that says how a
+                // key reads the value of `Object.assign` is no part of its
+                // text (`hook_parts_shown`); Go:
+                // checker/nodebuilderimpl.go:typeToTypeNode
+                let parts = self.ty(t).types_list().to_vec();
+                self.hook_parts_shown(parts)
             };
             if types.len() == 1 {
                 return self.type_to_type_node(b, types[0]);

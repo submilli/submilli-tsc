@@ -130,8 +130,9 @@ impl<'a> Checker<'a> {
         // SUBMILLI INTERVENTION (D-1168): the value of `Object.assign` is its
         // target with the sources' own properties (`hook_object_assign`,
         // rows `object-assign-primitive-source`, O-215,
-        // `object-assign-nullish-source`, O-216, and
-        // `object-assign-instance-source`, O-217); Go:
+        // `object-assign-nullish-source`, O-216,
+        // `object-assign-instance-source`, O-217, and
+        // `object-assign-record-source`, O-596); Go:
         // checker/checker.go:checkCallExpression
         let return_type = self.hook_object_assign(signature, return_type);
         // Treat any call to the global 'Symbol' function that is part of a const variable or readonly property

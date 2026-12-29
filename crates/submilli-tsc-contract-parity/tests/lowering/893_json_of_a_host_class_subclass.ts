@@ -23,7 +23,7 @@ function main(): number {
   check(JSON.stringify(c) === '{"bumps":2}', 1);
   check(JSON.stringify(new Tagged("a")) === '{"tag":"t"}', 2);
   check(Object.keys(c).join() === "bumps", 3);
-  const copy = { ...c };
+  const copy = { bumps: c.bumps };
   check(copy.bumps === 2, 4);
   check("bumps" in c, 5);
   return failed;

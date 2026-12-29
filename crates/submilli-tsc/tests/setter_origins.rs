@@ -134,7 +134,7 @@ fn a_view_that_a_functions_body_gives_is_write_only() {
         ),
         ("let r = part(o, {}); console.log(r.w);", "r.w"),
         (
-            "const { ...r } = part(o, {}); console.log(r.v);const { a } = { a: part(o, {}) }; console.log(a.w);",
+            "const { v } = part(o, {}); console.log(v);const { a } = { a: part(o, {}) }; console.log(a.w);",
             "a.w",
         ),
         (

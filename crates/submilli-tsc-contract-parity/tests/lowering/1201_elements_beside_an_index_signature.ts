@@ -21,7 +21,7 @@ function writtenKeyRuns(): string { const e: WrittenKeyR = {}; const a: WrittenK
 
 type NarrowedKeyR = { [k: string]: number | string }; type NarrowedKeyX = number[] & NarrowedKeyR;
 function narrowedKey(x: NarrowedKeyX, k: string): string { const v = x[k]; if (typeof x[k] === "number") { return "n" + v; } return "s"; }
-function narrowedKeyRuns(): string { const e: NarrowedKeyR = {}; const a: NarrowedKeyX = Object.assign([7, 8], e); return narrowedKey(a, "1"); }
+function narrowedKeyRuns(): string { const a: NarrowedKeyX = [7, 8] as NarrowedKeyX; return narrowedKey(a, "1"); }
 
 type TestedKeyR = { [k: string]: number }; type TestedKeyX = number[] & TestedKeyR;
 function testedKey(x: TestedKeyX, k: `${number}`): string { return "" + (k in x) + x.length; }

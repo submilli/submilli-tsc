@@ -286,24 +286,33 @@ impl Instances {
     /// O-182: the member of a class that a property of the object type `ty`,
     /// a mapped type, has from it (`Readonly<P>` of a class `P`, `Pick<T,
     /// "m">` of a `T extends P`): not optional, and of a type that takes the
-    /// member's, so a value of `ty` may be the instance.
+    /// member's, so a value of `ty` may be the instance; none of the names
+    /// `left_out`.
     pub(super) fn mapped_instance(
         &mut self,
         checker: &mut Checker<'_>,
         ty: TypeId,
+        left_out: &FxHashSet<Name>,
     ) -> Option<InstanceMember> {
-        if let Some(&known) = self.mapped.get(&ty) {
-            return known;
+        let first = if let Some(&known) = self.mapped.get(&ty) {
+            known
+        } else {
+            let found = self.mapped_instance_of(checker, ty, &FxHashSet::default());
+            self.mapped.insert(ty, found);
+            found
+        }?;
+        if !left_out.contains(&checker.sym(first.member).name) {
+            return Some(first);
         }
-        let found = self.mapped_instance_of(checker, ty);
-        self.mapped.insert(ty, found);
-        found
+        self.mapped_instance_of(checker, ty, left_out)
     }
 
+    /// [`Self::mapped_instance`], which is not recorded.
     fn mapped_instance_of(
         &mut self,
         checker: &mut Checker<'_>,
         ty: TypeId,
+        left_out: &FxHashSet<Name>,
     ) -> Option<InstanceMember> {
         if !checker.ty(ty).object_flags.intersects(ObjectFlags::MAPPED) {
             return None;
@@ -312,9 +321,16 @@ impl Instances {
         if modifiers.is_nil() || modifiers == ty {
             return None;
         }
-        let source = checker.get_base_constraint_or_type(modifiers);
+        // (Of `Readonly<T>` given a value, `T` is an object type made from the
+        // value's.)
+        let source = checker
+            .reverse_mapped_source(modifiers)
+            .unwrap_or_else(|| checker.get_base_constraint_or_type(modifiers));
         let properties = self.spread_properties(checker, ty);
         for &(name, property) in &properties.order {
+            if left_out.contains(&name) {
+                continue;
+            }
             let member = checker.get_property_of_type(source, &name);
             if member.is_some()
                 && !checker.is_spreadable_property(member)
@@ -330,24 +346,44 @@ impl Instances {
     /// O-182: the class of the sources `roots` whose instance a value of the
     /// object type `ty` may be, with the member of it that a property of
     /// `ty` takes and the copy lacks: the first by the type's properties and
-    /// the order the classes are declared in. A generic class is asked at
-    /// any type arguments.
+    /// the order the classes are declared in, of none of the names
+    /// `left_out`. A generic class is asked at any type arguments.
     pub(super) fn instance_at(
         &mut self,
         checker: &mut Checker<'_>,
-        ast: &Ast,
-        roots: &[Node],
+        (ast, roots): (&Ast, &[Node]),
         ty: TypeId,
+        left_out: &FxHashSet<Name>,
     ) -> Option<InstanceMember> {
-        if let Some(&known) = self.instances.get(&ty) {
-            return known;
+        let first = if let Some(&known) = self.instances.get(&ty) {
+            known
+        } else {
+            let found = self.instance_of(checker, (ast, roots), ty, &FxHashSet::default());
+            self.instances.insert(ty, found);
+            found
+        }?;
+        if !left_out.contains(&checker.sym(first.member).name) {
+            return Some(first);
         }
+        self.instance_of(checker, (ast, roots), ty, left_out)
+    }
+
+    /// [`Self::instance_at`], which is not recorded.
+    fn instance_of(
+        &mut self,
+        checker: &mut Checker<'_>,
+        (ast, roots): (&Ast, &[Node]),
+        ty: TypeId,
+        left_out: &FxHashSet<Name>,
+    ) -> Option<InstanceMember> {
         let properties = self.spread_properties(checker, ty);
         let classes = self
             .classes
             .take()
             .unwrap_or_else(|| classes_by_member(checker, ast, roots));
-        let found = properties.order.iter().find_map(|&(name, property)| {
+        let is_asked = |(name, _): &&(Name, TypeId)| !left_out.contains(name);
+        let mut asked = properties.order.iter().filter(is_asked);
+        let found = asked.find_map(|&(name, property)| {
             classes.get(&name)?.iter().find_map(|&class| {
                 let instance = instance_of_any(checker, class);
                 let member = checker.get_property_of_type(instance, &name);
@@ -359,7 +395,6 @@ impl Instances {
             })
         });
         self.classes = Some(classes);
-        self.instances.insert(ty, found);
         found
     }
 }

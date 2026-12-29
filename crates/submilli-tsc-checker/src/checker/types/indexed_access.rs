@@ -772,6 +772,16 @@ impl<'a> Checker<'a> {
             if index_info.is_some() {
                 let info_key_type = self.index_info(index_info).key_type;
                 let info_value_type = self.index_info(index_info).value_type;
+                // SUBMILLI INTERVENTION (D-1486): a key read off the value of
+                // `Object.assign` is of the members it may name too
+                // (`hook_read_by_key`, row `object-assign-record-source`,
+                // O-596); Go: checker/checker.go:getPropertyTypeForIndexType
+                let info_value_type = self.hook_read_by_key(
+                    (original_object_type, object_type),
+                    index_type,
+                    info_value_type,
+                    (access_flags, access_node),
+                );
                 if access_flags.intersects(AccessFlags::NO_INDEX_SIGNATURES)
                     && info_key_type != self.number_type
                 {

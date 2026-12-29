@@ -1,0 +1,4 @@
+types: 2 of 6 tsc entries compared, 0 differ
+
+errors:
+line 1: ours: cannot take an object rest of `[number, number, number]`, which is no plain object: the copy has its elements, and no `length` nor method, which its type gives it (tsc accepts)

@@ -146,6 +146,11 @@ impl<'a> Checker<'a> {
             // infer { extra: any } for T. But when inferring to 'string[] & Iterable<T>' we want to keep the
             // string[] on the source side and infer string for T.
             if !self.ty(source).flags.intersects(TypeFlags::UNION) {
+                // SUBMILLI INTERVENTION (D-1486): the part by which a key
+                // reads the value of `Object.assign` is not what is left over
+                // for a type parameter of the target (`type_without_mark`);
+                // Go: checker/inference.go:inferFromTypes.
+                source = self.type_without_mark(source);
                 let (source_list, single);
                 let source_types: &[TypeId] =
                     if self.ty(source).flags.intersects(TypeFlags::INTERSECTION) {

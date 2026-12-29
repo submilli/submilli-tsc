@@ -1,4 +1,4 @@
-//! Each rejected program of the layer rows of PRF-052 and PRF-061 in both modes: `pin`
+//! Each rejected program of the layer rows of PRF-052, PRF-061 and PRF-157 in both modes: `pin`
 //! mode, TypeScript's check, reports nothing of it, and `submilli` mode the
 //! row's one error. The rows' own tests hold the messages and repairs
 //! (`array_method_rules`, `spread_rules`, `absent_member_rules`, `copy_rules`).
@@ -34,9 +34,15 @@ fn codes(source: &str) -> (Vec<String>, Vec<String>) {
     (of(&ours), of(&pin))
 }
 
+/// `submilli` mode gives `source` the one error `code`, and `pin` mode none.
+fn rejected_by_its_row_alone(code: &str, source: &str) {
+    let (ours, pin) = codes(source);
+    assert!(pin.is_empty(), "{source}\n{pin:?}");
+    assert_eq!(ours, [code], "{source}");
+}
+
 #[test]
 fn a_program_a_layer_row_rejects_is_typescripts_in_pin_mode() {
-    let none: [&str; 0] = [];
     for (code, source) in [
         // `concat-array-element` (O-251).
         (
@@ -136,15 +142,63 @@ fn a_program_a_layer_row_rejects_is_typescripts_in_pin_mode() {
             "const user = { name: \"a\" };\nconst source = { name: 1 };\nObject.assign(user, source);\nconsole.log(user);\n",
         ),
     ] {
-        let (ours, pin) = codes(source);
-        assert_eq!(pin, none, "{source}");
-        assert_eq!(ours, [code], "{source}");
+        rejected_by_its_row_alone(code, source);
     }
     // `never-type-argument` (O-255): neither mode has an error.
     let (ours, pin) = codes(
         "const none: Record<string, never> = {};\nconst xs: Array<never> = [];\nconsole.log(none, xs);\n",
     );
     assert_eq!((ours, pin), (Vec::new(), Vec::new()));
+}
+
+#[test]
+fn a_copy_a_row_of_prf_157_rejects_is_typescripts_in_pin_mode() {
+    for (code, source) in [
+        // `instance-rest` (O-578), of an interface and of a built-in.
+        (
+            "STC0037",
+            "interface I { x: number; m(): number }\nfunction s(v: I): number { const { x, ...r } = v; return r.m() + x; }\nconsole.log(s);\n",
+        ),
+        (
+            "STC0173",
+            "const { ...r } = new Error(\"m\");\nconsole.log(r.message.length);\n",
+        ),
+        // `interface-function-property-spread` (O-579).
+        (
+            "STC0037",
+            "class P { v = 1; m(): number { return 2; } }\ninterface I { m: () => number }\nfunction s(v: I): number { return { ...v }.m(); }\nconsole.log(s(new P()));\n",
+        ),
+        // `built-in-subclass-spread` (O-580).
+        (
+            "STC0173",
+            "class E2 extends Error { code = 1; }\nconsole.log({ ...new E2(\"m\") }.message);\n",
+        ),
+        // `object-assign-index-source` (O-581), of a record and of an array.
+        (
+            "STC0175",
+            "const c: { n: number } = { n: 1 };\nconst m: Record<string, string> = { n: \"x\" };\nObject.assign(c, m);\nc.n.toFixed(1);\n",
+        ),
+        (
+            "STC0175",
+            "const xs = [1];\nconst b: boolean = Object.assign({ 0: true }, xs)[0];\nconsole.log(b);\n",
+        ),
+        // `object-assign-held-instance` (O-582), by a type and by a call.
+        (
+            "STC0037",
+            "class P { x = 1; m(): number { return 2; } }\nconst p: Readonly<P> = new P();\nconsole.log(Object.assign({}, p).m());\n",
+        ),
+        (
+            "STC0037",
+            "class P { x = 1; m(): number { return 2; } }\nfunction g<T extends object>(t: T) { return Object.assign({}, t); }\nconsole.log(g(new P()).m());\n",
+        ),
+        // `object-assign-inferred-source` (O-594).
+        (
+            "STC0175",
+            "const u: { n: number } = { n: 1 };\nconst m = new Map([[\"a\", 1]]);\nObject.assign(u, { n: m.get(\"q\") });\nu.n.toFixed(1);\n",
+        ),
+    ] {
+        rejected_by_its_row_alone(code, source);
+    }
 }
 
 #[test]
@@ -184,6 +238,16 @@ fn a_call_of_object_assign_is_of_the_type_of_its_value_in_submilli_mode_alone() 
         let (ours, pin) = codes(source);
         assert_eq!(pin, none, "{source}");
         assert_eq!(ours, ["TS2339"], "{source}");
+    }
+    // `object-assign-record-source` (O-596): a key's read, by a target of a
+    // type parameter too.
+    for source in [
+        "function f(m: Record<string, number>, k: string): number { return Object.assign({ z: \"a\", n: 1 }, m)[k]; }\nconsole.log(f({}, \"z\"));\n",
+        "function h<T extends object>(t: T, xs: number[]) { return Object.assign(t, xs); }\nfunction f(i: number): number { return h({ 0: true }, [])[i]; }\nconsole.log(f(0));\n",
+    ] {
+        let (ours, pin) = codes(source);
+        assert_eq!(pin, none, "{source}");
+        assert_eq!(ours, ["TS2322"], "{source}");
     }
     // A member of the target, which a primitive source hides from no read
     // (O-135 reads the member of `{ a: number } & false` as the primitive's).

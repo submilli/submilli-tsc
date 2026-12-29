@@ -484,6 +484,9 @@ impl Stc {
                 "interface-instance-spread",
                 "this-mapped-rest",
                 "object-instance-spread",
+                "instance-rest",
+                "interface-function-property-spread",
+                "object-assign-held-instance",
             ],
             Stc::BuiltinNamespaceWrite => &["builtin-namespace-write"],
             Stc::CircularPatternRead => &["circular-pattern-read"],
@@ -569,9 +572,18 @@ impl Stc {
             Stc::ArrayFromArrayLike => &["array-from-array-like"],
             Stc::ConcatArrayElement => &["concat-array-element"],
             Stc::TupleElementOrder => &["tuple-element-order"],
-            Stc::SpreadBuiltIn => &["spread-built-in", "spread-built-in-instance"],
+            Stc::SpreadBuiltIn => &[
+                "spread-built-in",
+                "spread-built-in-instance",
+                "built-in-subclass-spread",
+                "instance-rest",
+            ],
             Stc::GenericCopy => &["generic-spread", "generic-rest"],
-            Stc::ObjectAssignMember => &["object-assign-member-type"],
+            Stc::ObjectAssignMember => &[
+                "object-assign-member-type",
+                "object-assign-index-source",
+                "object-assign-inferred-source",
+            ],
         }
     }
 

@@ -446,6 +446,8 @@ impl Lowerer<'_, '_> {
         // Inside a higher-order call lowered at its instance, the checker's
         // instance of the type (`higher_order`).
         let t = self.at_instance(t);
+        // (How a key reads the value of `Object.assign` is the checker's.)
+        let t = self.checker.type_without_mark(t);
         // Before the memo: inside an alias's body, a type the alias names
         // again is the back-edge, whatever was lowered before.
         if let Some(back_edge) = self.alias_back_edge(t, depth, walk)? {

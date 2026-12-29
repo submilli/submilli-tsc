@@ -1,24 +1,25 @@
 // result: 0
 // An element read by an index off the value of `Object.assign` with an
 // array: the array's, or the one of the target or of an earlier source that
-// the array has none for (PRF-145, I-1736).
+// the array has none for (PRF-145, I-1736). Each has an element that takes
+// a number (row `object-assign-index-source`, O-581).
 function listed(xs: number[] | undefined, i: number): string {
-  const r = Object.assign({ 0: true, z: 1 }, xs);
+  const r = Object.assign({ 0: true, 9: 1, z: 1 }, xs);
   const a: number | boolean | undefined = r[i];
   return typeof a;
 }
 function paired(t: [number, number] | undefined, i: number): string {
-  const r = Object.assign({ 5: true }, t);
+  const r = Object.assign({ 5: true, 9: 1 }, t);
   const a: number | boolean | undefined = r[i];
   return typeof a;
 }
-function optional(xs: number[], o: { 0?: string }, i: number): string {
+function optional(xs: number[], o: { 0?: string; 9?: number }, i: number): string {
   const r = Object.assign(o, xs);
   const a: number | string | undefined = r[i];
   return typeof a;
 }
 function earlier(xs: number[], i: number): string {
-  const a: number | string | undefined = Object.assign({}, { 1: "s" }, xs)[i];
+  const a: number | string | undefined = Object.assign({}, { 1: "s", 9: 1 }, xs)[i];
   return typeof a;
 }
 function summed(xs: number[]): number {
