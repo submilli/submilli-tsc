@@ -191,6 +191,9 @@ export function make(c: boolean) { if (c) { return new K(); } return p; }
 --- TS2322 Type 'P' is not assignable to type 'K'.
 (at) b: p
 [note] a class's type takes only instances of the class and of the classes that extend it, whatever their members: construct one, extend the class, or declare the place with an interface of the members it reads
+[note] the function has no declared return type, so TypeScript gives it `K`, the class of what its other `return`s give: declare the type of both, `K | P`
+[rewrite] declare the function's return type: `: K | P`
+  applied: TS2322
 === hidden-row
 // FILE lib
 import { use } from "./b";

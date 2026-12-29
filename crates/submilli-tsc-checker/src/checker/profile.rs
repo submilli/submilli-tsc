@@ -98,6 +98,13 @@
 //!   it: nothing of a primitive, `undefined` or `null`, and the own
 //!   properties alone of an instance, an array or a function.
 //!
+//! The type row of PRF-065 (`filled_arrays`):
+//!
+//! - `hook_filled_array` (row `filled-array-element`, O-592): the `new
+//!   Array(n)` of a `.fill(v)`, with no type argument, makes an array of the
+//!   widened type of `v`, where the pin infers `unknown` from the prelude's
+//!   signature.
+//!
 //! The type rows of PRF-027:
 //!
 //! - `hook_nan_literal` (row `nan-literal-truthiness`, O-191): a number
@@ -182,6 +189,7 @@ mod case_writes;
 mod context_places;
 mod empty_object_route;
 mod equal_objects;
+mod filled_arrays;
 mod finished_loops;
 mod fresh_values;
 mod held_arrays;
@@ -214,6 +222,7 @@ mod written_values;
 
 pub(crate) use case_writes::CaseWrites;
 pub(crate) use equal_objects::{EqualObjects, Equality};
+pub use filled_arrays::{only_argument, value_that_fills};
 pub use finished_loops::FlowDependency;
 pub(crate) use finished_loops::{FinishedLoops, KeptLoop, LoopEntry, RunningWalk};
 pub(crate) use fresh_values::FreshReturn;

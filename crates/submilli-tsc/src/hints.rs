@@ -50,7 +50,8 @@
 //!   member of a source is none of the call's value.
 //!
 //! - **Arrays made and filled** (`filled_arrays`, PRF-065): the type argument
-//!   of a `new Array(n).fill(v)`, at an error of its `unknown` elements.
+//!   of a `new Array(n).fill(v)`, where the program stores or asks for
+//!   elements of another type than `v`'s.
 //!
 //! All the hints of one program share one budget of work ([`WORK`],
 //! `rank::Work`, D-830): a program that spends it gets no more hints.
@@ -371,7 +372,6 @@ pub(crate) fn attach(
         if (Family::of(diagnostic.code).is_some()
             || diagnostic.submilli_rule.is_some()
             || void_values::may_be_of_void(diagnostic.code)
-            || filled_arrays::may_be_of_unknown(diagnostic.code)
             || renders
             || refused.holds(diagnostic.file))
             && files.is_source(diagnostic.file)

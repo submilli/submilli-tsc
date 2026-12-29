@@ -32,7 +32,7 @@ use crate::sources::text_of;
 /// The work of each property a difference reads, and of each relation it
 /// asks.
 const FIELD: u64 = 64;
-const RELATION: u64 = 512;
+pub(super) const RELATION: u64 = 512;
 
 /// The most members of a union a difference or a field list reads.
 const MEMBERS: usize = 32;

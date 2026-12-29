@@ -165,8 +165,8 @@ fn a_length_form_that_fill_fills_is_the_preludes_with_length() {
     assert_eq!(
         described_calls(&typed_ast),
         [
-            "submilli:prelude#ArrayConstructor#withLength(1): unknown[]",
-            "submilli:prelude#Array.fill<>(boxed, plain, plain): unknown[]",
+            "submilli:prelude#ArrayConstructor#withLength(1): number[]",
+            "submilli:prelude#Array.fill<>(boxed, plain, plain): number[]",
             "submilli:prelude#ArrayConstructor#withLength(1): T[]",
             "submilli:prelude#Array.fill<>(boxed, plain, plain): T[]",
             "submilli:prelude#ArrayConstructor#withLength(1): string[]",

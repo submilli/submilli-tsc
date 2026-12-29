@@ -457,8 +457,8 @@ fn the_repairs_of_many_errors_are_linear() {
         ("a namespace", "namespace N# { export const x = 1; }\n", ""),
         (
             "a returned value",
-            "let v# = make();\n",
-            "class K { x = 1; }\nfunction make() { if (1 > 0) { return new K(); } return { x: 1 }; }\n",
+            "let v# = make#();\nfunction make#() { if (1 > 0) { return new K(); } return { x: 1 }; }\n",
+            "class K { x = 1; }\n",
         ),
         (
             "a held value",

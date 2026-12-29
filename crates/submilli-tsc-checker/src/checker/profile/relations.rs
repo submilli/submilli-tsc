@@ -626,6 +626,9 @@ pub struct StrictCheck {
     /// without relating it again, or relates it again where the failure
     /// does not hold.
     failed_rows: FxHashMap<(StrictCache, RelationKey), FailedPair>,
+    /// The `new Array(n)`s whose element types are asked for
+    /// ([`Checker::hook_filled_array`]).
+    pub(super) fillings: super::filled_arrays::Fillings,
     /// Whether each source file met is a library file of the program (the
     /// prelude's, or a package's), for [`Checker::is_prelude_declaration`].
     library_files: FxHashMap<Node, bool>,
@@ -661,6 +664,10 @@ pub struct StrictCheck {
     /// and a resolution it starts, of a function's return type from its
     /// body, note their own).
     pub(super) absorbing_held: Option<(Node, usize)>,
+    /// The function whose returns are being united, with the node being
+    /// checked and the depth of type resolutions where they are
+    /// ([`Checker::uniting_returns`]).
+    pub(super) uniting_returns: Option<(Node, (Node, usize))>,
     /// The join of a reference's types that is being made
     /// (`Checker::join_ways`, I-882).
     pub(super) joining: Option<super::absorbed::Joining>,
@@ -1072,6 +1079,7 @@ impl Default for StrictCheck {
             deferred: Vec::new(),
             redeferred: FxHashSet::default(),
             failed_rows: FxHashMap::default(),
+            fillings: super::filled_arrays::Fillings::default(),
             library_files: FxHashMap::default(),
             variances: FxHashMap::default(),
             variance_stack: Vec::new(),
@@ -1080,6 +1088,7 @@ impl Default for StrictCheck {
             interface_heritage: None,
             absorbing: Vec::new(),
             absorbing_held: None,
+            uniting_returns: None,
             evolving_reads: FxHashMap::default(),
             joining: None,
             joins_held: FxHashMap::default(),
@@ -2045,6 +2054,30 @@ impl Checker<'_> {
             });
         }
         outcome
+    }
+
+    /// Whether [`Checker::strict_check_value`] holds of any value of `source`
+    /// at `target`, by the two types alone: of one that other places hold too,
+    /// of which nothing more is known.
+    pub(super) fn holds_of_any_value(&mut self, source: TypeId, target: TypeId) -> bool {
+        let site = HeldPair::new(true, source, target).site(Vec::new());
+        let outcome = self.at_held_site(site, |c| {
+            let run = c.run_strict(
+                source,
+                target,
+                RelationKind::Assignable,
+                RunOf::Plain,
+                None,
+                None,
+                None,
+            );
+            if run.related || (run.fired.is_none() && !run.undecided) {
+                Outcome::Held
+            } else {
+                Outcome::Undecided
+            }
+        });
+        outcome == Outcome::Held
     }
 
     /// Reports `errors`, those [`Checker::strict_check_value`] gave of the

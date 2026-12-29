@@ -333,7 +333,7 @@ impl<'a> Checker<'a> {
                     return self.resolve_error_call(node);
                 }
             }
-            return self.resolve_call(
+            let signature = self.resolve_call(
                 node,
                 &construct_signatures,
                 candidates_out_array,
@@ -341,6 +341,11 @@ impl<'a> Checker<'a> {
                 SignatureFlags::NONE,
                 None,
             );
+            // SUBMILLI INTERVENTION (O-592): the `new Array(n)` of a
+            // `.fill(v)`, with no type argument, is resolved at the widened
+            // type of `v` (`hook_filled_array`, row `filled-array-element`);
+            // Go: checker/checker.go:resolveNewExpression
+            return self.hook_filled_array(node, signature);
         }
         // If expressionType's apparent type is an object type with no construct signatures but
         // one or more call signatures, the expression is processed as a function call. A compile-time

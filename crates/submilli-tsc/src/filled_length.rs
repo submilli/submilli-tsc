@@ -24,7 +24,10 @@
 //!   leave holes, and `fill()` is the pin's TS2554.
 //!
 //! What it does not own: whether a call is the length form at all
-//! (`array_rules`), and the tree (`lowering`).
+//! (`array_rules`), the tree (`lowering`), and the type of its elements,
+//! which the checker takes from `v` where no type is written (row
+//! `filled-array-element`; its `profile::filled_arrays`, whose reading of
+//! the `fill` this module shares).
 
 #![deny(
     clippy::unwrap_used,
@@ -45,8 +48,7 @@
 )]
 
 use crate::ast::{Ast, skip_parentheses};
-use crate::prelude::{Checker, Node, SyntaxKind, TypeFlags};
-use crate::sources::literal_text;
+use crate::prelude::{Checker, Node, SyntaxKind, TypeFlags, only_argument, value_that_fills};
 use crate::type_parts::recorded_type;
 
 /// The receiver of the `.fill(v)` that fills `node`, a `new Array(n)` or
@@ -62,7 +64,7 @@ pub(crate) fn filled_receiver(checker: &mut Checker<'_>, ast: &Ast, node: Node) 
     }
     let length = only_argument(ast, node)?;
     let receiver = receiver_around(ast, node);
-    (is_fill_of_one_value(ast, receiver)
+    (value_that_fills(ast, receiver).is_some()
         && is_array(checker, receiver)
         && names_the_array_constructor(checker, ast, node.expression(ast))
         && is_number(checker, length))
@@ -79,7 +81,7 @@ pub(crate) fn length_form_in(checker: &mut Checker<'_>, ast: &Ast, receiver: Nod
         return None;
     }
     let outermost = in_parentheses(ast, receiver);
-    if !is_fill_of_one_value(ast, outermost) {
+    if value_that_fills(ast, outermost).is_none() {
         return None;
     }
     let mut form = receiver;
@@ -87,14 +89,6 @@ pub(crate) fn length_form_in(checker: &mut Checker<'_>, ast: &Ast, receiver: Nod
         form = form.expression(ast);
     }
     filled_receiver(checker, ast, form).map(|_| form)
-}
-
-/// The one argument of the call `node`, where it has one that is no spread.
-fn only_argument(ast: &Ast, node: Node) -> Option<Node> {
-    let mut arguments = node.arguments(ast).iter();
-    let argument = arguments.next()?;
-    (arguments.next().is_none() && argument.kind(ast) != SyntaxKind::SpreadElement)
-        .then_some(argument)
 }
 
 /// Whether `node` is its operand's value at run time: parentheses, `!`,
@@ -134,40 +128,6 @@ fn in_parentheses(ast: &Ast, node: Node) -> Node {
 fn is_array(checker: &Checker<'_>, receiver: Node) -> bool {
     recorded_type(checker, receiver)
         .is_some_and(|ty| checker.is_array_type(ty) || checker.is_error_type(ty))
-}
-
-/// Whether `receiver` is that of a call of its member `fill`, by the name
-/// or a literal key, with one argument that is no spread.
-fn is_fill_of_one_value(ast: &Ast, receiver: Node) -> bool {
-    let member = receiver.parent(ast);
-    let name = match member.kind(ast) {
-        SyntaxKind::PropertyAccessExpression => member.name(ast),
-        SyntaxKind::ElementAccessExpression if member.expression(ast) == receiver => {
-            let key = skip_parentheses(ast, member.argument_expression(ast));
-            if !matches!(
-                key.kind(ast),
-                SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral
-            ) {
-                return false;
-            }
-            key
-        }
-        _ => return false,
-    };
-    if literal_text(name.text(ast)) != "fill" {
-        return false;
-    }
-    let mut callee = member;
-    while matches!(
-        callee.parent(ast).kind(ast),
-        SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression
-    ) {
-        callee = callee.parent(ast);
-    }
-    let call = callee.parent(ast);
-    call.kind(ast) == SyntaxKind::CallExpression
-        && call.expression(ast) == callee
-        && only_argument(ast, call).is_some()
 }
 
 /// Whether `callee` is the global `Array` by its name, in parentheses or

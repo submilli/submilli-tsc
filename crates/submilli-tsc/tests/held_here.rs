@@ -2622,6 +2622,110 @@ fn an_instance_in_an_aliased_run_is_nominal_at_the_site() {
     }
 }
 
+/// D-1392: what the union of a function's returns drops is held at each
+/// return, whichever node asks for the function's return type first: a call
+/// above it, one within it, or its own check.
+#[test]
+fn a_dropped_return_is_checked_at_the_return_whoever_asks_first() {
+    let call =
+        "function main(): string { const r = g(1); r[0] = 5; return kept.join() + r.length; }\n";
+    let kept = "const kept = [\"a\"];\n";
+    for (returned, error) in [
+        ("kept", Some(("kept", "array-invariance"))),
+        ("[\"a\"].slice()", None),
+        ("new Array(1).fill(\"a\")", None),
+    ] {
+        let function = format!(
+            "function g(n: number) {{ if (n > 0) return {returned}; const p: unknown[] = [1]; return p; }}\n"
+        );
+        checks_to(&format!("{call}{kept}{function}"), error);
+        checks_to(&format!("{kept}{function}{call}"), error);
+    }
+    // A method, an arrow and a function that calls itself.
+    for program in [
+        "function main(): string { return String(new M().g(1).length); }\nclass M { g(n: number) { if (n > 2) return [0].slice(); const p: unknown[] = [n]; return p; } }\n",
+        "function main(): string { return String(g(1).length); }\nconst g = (n: number) => { if (n > 2) return [0].slice(); const p: unknown[] = [n]; return p; };\n",
+        "function build(d: number) { if (d === 0) return new Array(2).fill(0); const p = new Array(2).fill(build(d - 1)); return p; }\n",
+    ] {
+        checks_to(program, None);
+    }
+}
+
+/// D-1393: a value that is accepted for being made at its operand vouches for no
+/// other value of its type: not at another union of the program, nor at another
+/// operand of the same union.
+#[test]
+fn a_value_made_at_one_operand_vouches_for_no_other_of_its_type() {
+    let kept =
+        "const kept = [\"k\"];\nconst t = kept.length > 0;\nconst p: (number | string)[] = [1];\n";
+    let end = "kept.join(); p.join();\n";
+    for made in ["[\"s\"].slice()", "new Array(1).fill(\"s\")"] {
+        let maker =
+            format!("function g(n: number) {{ if (n > 0) return {made}; return p; }}\ng(1);\n");
+        let holder = "function h(n: number) { if (n > 0) return kept; return p; }\nh(1);\n";
+        for program in [
+            // Another function's returns, in either order, and a conditional.
+            format!("{kept}{maker}{holder}{end}"),
+            format!("{kept}{holder}{maker}{end}"),
+            format!(
+                "{kept}const s = t ? {made} : p;\nconst r = t ? kept : p;\ns.join(); r.join();\n{end}"
+            ),
+            // The same union's: a return, an element, one of a union's type and
+            // a logical operator's left.
+            format!(
+                "{kept}function h(n: number) {{ if (n > 1) return {made}; if (n > 0) return kept; return p; }}\nh(1);\n{end}"
+            ),
+            format!("{kept}const x = [{made}, kept, p];\nx.length;\n{end}"),
+        ] {
+            checks_to(&program, Some(("kept", "array-invariance")));
+        }
+        checks_to(
+            &format!(
+                "{kept}const u: string[] | boolean = t ? kept : false;\nfunction h(n: number) {{ if (n > 1) return {made}; if (n > 0) return u; return p; }}\nh(1);\nu;\n{end}"
+            ),
+            Some(("u", "array-invariance")),
+        );
+        // Each made where it is given.
+        for program in [
+            format!(
+                "{kept}{maker}function h(n: number) {{ if (n > 1) return {made}; if (n > 0) return {made}; return p; }}\nh(1);\n{end}"
+            ),
+            format!("{kept}const x = [{made}, {made}, p];\nx.length;\n{end}"),
+            format!(
+                "{kept}const s = t ? {made} : p;\nconst r = t ? {made} : p;\ns.join(); r.join();\n{end}"
+            ),
+        ] {
+            checks_to(&program, None);
+        }
+    }
+}
+
+/// D-1392, I-1524: a local that is returned is held by its variable for the
+/// check, in a function read before its call or after it, though nothing reads
+/// the variable again.
+#[test]
+fn a_returned_local_is_held_whoever_asks_first() {
+    for (function, value) in [
+        (
+            "const mk = (c: boolean) => { if (c) { const a: number[] = []; a.push(1); return a; } return u; };\n",
+            "a",
+        ),
+        (
+            "function mk(c: boolean) { if (c) { const a: number[] = []; a.push(1); return a; } return u; }\n",
+            "a",
+        ),
+    ] {
+        let kept = "const u: unknown[] = [\"u\"];\n";
+        let call = "function main(): string { return String(mk(true).length + u.length); }\n";
+        for program in [
+            format!("{kept}{function}{call}"),
+            format!("{call}{kept}{function}"),
+        ] {
+            checks_to(&program, Some((value, "array-invariance")));
+        }
+    }
+}
+
 /// The classes of a program are read once for what they redeclare, however many
 /// views ask.
 #[test]

@@ -111,6 +111,12 @@ fixes an entry removes it in the same change. IDs are never reused.
   frames read (`get_type_at_flow_node_noted` inlined into its wrapper;
   750 passed before), the loop label's from 320 to 528. The pin's 2,000
   is a depth per walk, not of the walks nested in one another.
+- PRF-065 (review, 2026-12-29): a function's return type asked for through its calls multiplies the
+  parser's bound by the number of functions: k functions, each `return new Array(1).fill(…)` nested
+  1,000 times around a call of the next. At its base k = 300 passes and 450 overflows (so does 450 of
+  plain nested calls); with row `filled-array-element`, whose value is checked inside the resolution
+  of its array's `new`, k = 100 holds 355 MB of the stack where the base holds 248 MB, and 300
+  overflows.
 - Owner: SAF-013 (the checker's own bound), choosing its limits from frame sizes
   measured at the documented stack.
 
@@ -2247,7 +2253,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   the contract pin (`truefalse3` for `f(true, 1, 0) + f(false, 1, 0) +
   f(true, 1, 3)`); parity `1013_and_of_a_left_operand_that_may_be_falsy.ts`
   runs it.
-
 ## I-159 — Upstream note: `in` on a `Uint8Array` throws
 
 - Closed by INT-160 (2026-12-25, D-1020): fixed upstream at `f354577a` (SUB-1834,
@@ -6484,7 +6489,6 @@ INT-030.
   call packs into one member of a rest union, INT-083 lowers it (D-485).
 - Owner: INT-047 (generic values run with their type arguments, row
   `generic-value-conversions`).
-
 ## I-414 — An instantiation expression of a union of generic function types is refused
 
 - Program (INT-082's behavior review, round 2; INT-089 lowered the other
@@ -9686,7 +9690,6 @@ said:
   or written alone, told apart as in a union (`keyed`'s families,
   `join_built_in_values`, D-668 (2)), not by name only.
 - Owner: INT-098.
-
 ## I-565 — The differential fuzz counts the refusal of code no value reaches as a failure
 
 - Program (found by INT-078's long seed, 2026-12-04, `CAUSES_FUZZ=6000
@@ -14133,7 +14136,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   Where the reported run's path met no hook (forms 2 and 3), the error is
   its head and the hook's reason ("Type 'number' is not assignable to type
   'E'"). Tests: `strict_check_sites.rs`.
-
 ## I-785 — The pin resolves a call in a flow loop again at each walk, exponential in its nesting
 
 - Program (PRF-004's round-1 performance review, 2026-12-16): `function
@@ -14377,7 +14379,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   signature hooks (`profile::overloads`); both programs get the pin's
   TS2394 naming `method-parameter-variance` and `rest-and-overrides`, with
   the hook's reason. Tests: `strict_check_sites.rs`.
-
 ## I-794 — The lowering's checked view of `this` at a class no candidate is has no error-free program since O-30
 
 - Program (PRF-019's round-2 rust review, 2026-12-18):
@@ -14493,7 +14494,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   too (`MemberHooks::HeldFunction`); `field({ m: (x) => x * 2 })` is
   accepted, `field({ m: fn })` of a bound `fn` still rejected. Tests:
   `strict_check_sites.rs`.
-
 ## I-801 — Upstream note: the runtime's declarations type read-only inputs as mutable arrays
 
 - Program (PRF-020, 2026-12-18, upstream's own fixture
@@ -14610,7 +14610,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `Iterable<[K, V]>`. Left, recorded as I-818: an `entries()` iterator,
   an aliased run's views, an `Array` subclass at `ReadonlyArray`. Tests:
   `strict_check_sites.rs`.
-
 ## I-808 — Literals at two parameters of a type argument that fails its constraint alias each other
 
 - Program (PRF-020's review round 2, 2026-12-19): `function pair<T extends
@@ -14633,7 +14632,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   result keeps the pin's type or a callback parameter receives it;
   `pair([1], [2])` is accepted, `pair(xs, [2])` still rejects `xs`.
   Tests: `strict_check_sites.rs`.
-
 ## I-809 — A literal whose element or member is an assignment is aliased as a whole
 
 - Program (PRF-020's review round 3, 2026-12-19), in `submilli` mode:
@@ -14667,7 +14665,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   programs are accepted, the neighbours (`[(a = [])]` at `number[][]`,
   `[(o = { p: 1 })][0]` at a wider member) still rejected. Tests:
   `strict_check_sites.rs`, `member_variance_hooks.rs`.
-
 ## I-810 — The lowering of a deep nest of literals takes minutes before its type nesting limit
 
 - Program (PRF-020's review round 4, 2026-12-19), in `submilli` mode
@@ -14706,7 +14703,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   value is a tuple, gets STC0077 at the key; below a computed key of an
   array the assignment pattern's type is the indexed access of its
   holder's (`assigned_type`). Tests: `generic_limits.rs`.
-
 ## I-814 — One inference gets two rows' errors where the generic target has a body
 
 - Program (PRF-021's rust review, round 2, 2026-12-19): `export function
@@ -14731,7 +14727,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   O-185's TS2322 alone, `<U>(u: U) => U = pipe(id)` keeps STC0036. Left,
   recorded as I-819: a call inside the generic target's own body. Tests:
   `generic_conversions.rs`.
-
 ## I-815 — Writes through a union of many interfaces are quadratic in `submilli` mode
 
 - Program (PRF-021's rust review, round 2, 2026-12-19, a base defect):
@@ -17271,24 +17266,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Records: row `array-like-elements` (§12); parity
   `tests/lowering/1153_the_elements_of_an_array_like.ts`, in the ledger of upstream defects.
 
-## I-1134 — `new Array(n).fill(v)` with no type argument is `unknown[]`
-
-- Programs (INT-154, 2026-12-27): `const xs: number[] = new Array(3).fill(0);`,
-  `const dp = new Array(n).fill(0); dp[1] = dp[0] + 1;`, a return or an argument of
-  a `number[]`.
-- TypeScript (its `lib.d.ts`) accepts them: `new Array(n)` is an `any[]`.
-- Ours: TS2322 or TS2345 ("Type 'unknown[]' is not assignable to type
-  'number[]'"), and TS2571 ("Object is of type 'unknown'") at `dp[0]`: the prelude at `f354577a` declares `new
-  <T>(arrayLength: number): T[]` and no `any[]` signature (SUB-2628), whose `T`
-  TypeScript infers from nothing. `new Array<number>(n).fill(0)`, `(new Array(n)
-  as number[]).fill(0)` and `new Array(n).fill(0) as number[]` type check and run.
-- Since PRF-065 (D-1390) each error, and TS18046 of a variable that holds an element,
-  has the repair `new Array<number>(n).fill(0)`. The type waits for the operator.
-- What the repair misses is I-2007.
-- Fix: row `filled-array-element` (`Proposed`), the element type taken from `v`; or the
-  row dropped, and the repair is the answer.
-- Owner: PRF-065.
-
 ## I-1164 — Upstream note: codegen is exponential in nested calls that read their arguments from one array
 
 - Programs (INT-155's review, 2026-12-27, at `f354577a`; the first at its base
@@ -18214,7 +18191,14 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
     not declare, though `b` holds no such member (O-33);
   - more than 4,096 values at one site;
   - an array made there behind a cast, then sorted or filled (PRF-065): `const a: (number |
-    string)[] = (new Array(2) as number[]).fill(0);`. The repair: `new Array<number>(2)`.
+    string)[] = (new Array(2) as number[]).fill(0);`. The repair: `new Array<number>(2)`;
+  - what a union of returns, branches or elements drops, beside a wider one (PRF-065's
+    review): a local that is returned (`if (c) { const p: number[] = []; p.push(1); return
+    p; } return u;` of a `u: unknown[]`; `const p = new Map<string, string | null>(); return
+    p;` beside a `new Map<string, string>()`), a call of a function that returns one of two
+    made there (`return g(n)`), a callback's own parameter (`.map((q) => q)`). Accepted before
+    D-1392 where a caller came first, and before D-1393 beside another value of the type made
+    there (`return [0].slice()`), which hid `return kept` too.
 - STC0079 of O-38: `const s: A | B = d.s; s.k` and `(d.s && d.s).k` past `d.s instanceof
   A`.
 - TypeScript: accepts them. Repairs, one line each: write the type where the value is
@@ -19257,20 +19241,64 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-2007 — The repair of an array filled with no type argument misses some forms
 
-- Programs (PRF-065's fix checks, 2026-12-28), after `enum E { A, B }`. TypeScript accepts each;
-  ours is the TS2322 of I-1134, with this help, where the base gives none:
-  - no repair, though the type argument would do, of a value whose own type the place decides:
-    `const b: Set<number>[] = new Array(3).fill(new Set());`, `const a: (string | null)[][] = new
-    Array(3).fill("a,b".split(","));`; and of a place that is no array alone: `const z: number[] |
-    string = new Array(3).fill(0);`, `const it: Iterable<number> = new Array(3).fill(0);`;
-  - the `Note` where `<E | null>` is right: `const ys: (E | null)[] = new Array(3).fill(E.B);` (the
-    names of an enum's members are looked for);
-  - a `Rewrite` that leaves an error, TS2345 of row `nominal-enums`: `const zs: { e: E }[] = new
-    Array(3).fill({ e: 0 });` (a literal is asked by TypeScript's relation, past every row).
-- Fix (`src/hints/filled_arrays.rs`): the `Note` for a `new` or a call that does not fit; the array
-  among a union's members, and an iterable's element; an enum's member by its enum; the
-  profile's relation but for the invariance rows.
-- Owner: PRF-065.
+- Programs (PRF-065, 2026-12-29). TypeScript accepts each (an `any[]`); ours is an error of row
+  `filled-array-element`, where the type argument is the repair:
+  - in words alone (the `Note`), of a value whose own type the place decides: `const b: Set<number>[]
+    = new Array(3).fill(new Set());`;
+  - none, of an array that a function of the program's returns: `function mk() { return new
+    Array(3).fill(null); } const a = mk(); a[0] = 1;`;
+  - the type of one store in each error, where two stores, or a store and a use, ask for two types:
+    `const a = new Array(3).fill(null); a[0] = 1; a[1] = "x";`, and `a[0] = "X"; return a;` at a
+    `("X" | null)[]`, take two turns;
+  - in words alone, of an array stored in an array of arrays while its variable is read again, and of
+    two object types written out: `fill({ v: null })`, then `a[0] = o` of an `o: { v: number }`;
+  - none, of an object literal or a member stored in an array filled with one: `fill({ v: null })`, then
+    `a[0] = { v: 1 }` or `a[0]!.v = 1`;
+  - none, of a store by another form: `a[0] += "1"`, `[a[0], a[1]] = ["x", "y"]`, `for (a[0] of xs)`,
+    `a.push(...["x"])`;
+  - none, of an array reached another way: a parameter's default, a destructured name, a field that the
+    constructor sets, a row that a `const` holds (`const row = new Array(2).fill(0); const g = new
+    Array(3).fill(row); g[0]![0] = "x";`), an import;
+  - none of the uses that are no store (`a.includes("x")`, `a[0] === "x"`), nor at STC0075's write
+    through a union (`null[] | number[]`, of a function that returns one or the other), nor at a read of
+    a member of a `null` element.
+- Fix (`src/hints/filled_arrays.rs`): `v` checked again in the place's context past its kept
+  signature; a call of a function whose one return is the form; the types of every store found.
+- Owner: DIA-005.
+
+## I-2008 — A fresh object literal hides a held value of its own type in one union
+
+- Program (PRF-065's behavior review, 2026-12-29; at its base too): `type P = { v: string | null };
+  const mk = () => ({ v: "b" }); const o = mk(); const p: P = { v: null }; function h(n: number) { if
+  (n > 1) return mk(); if (n > 0) return o; return p; } const r = h(1); r.v = null; o.v.length;`, and
+  `[mk(), o, p]`.
+- TypeScript: accepts it, and JavaScript throws a TypeError at `o.v.length`.
+- Ours (`submilli`): accepted, and it traps there. Row `writable-member-invariance` refuses `return o`
+  where it comes first, or where the two returns are in two functions (D-1393).
+- Cause: `strict_check_member` (`profile/absorbed.rs`) checks no other operand where the dropped member
+  is the type of an object literal, taking the operand for the literal itself; a call that makes the
+  literal, and a variable that holds an earlier result, have that type too.
+- Fix: leave out the other operands only where the operand is the literal (`Slot::Literal`).
+- Owner: PRF-117.
+
+## I-2009 — The return type that a `nominal-classes` repair declares may not fit the member an override replaces
+
+- Program (PRF-065's landing, 2026-12-29): `class K { x = 1; } class P { m(n: number): K { return new
+  K(); } } class Q extends P { override m(n: number) { if (n) return new K(); return { x: 1 }; } }`.
+- Ours: TS2322 at `{ x: 1 }`, with the edit `: K | { x: number; }`, which leaves TS2416: `P.m` returns a
+  `K`. A function expression whose place states its result has no edit.
+- Fix (`src/hints/rows.rs`, `is_result_stated`): read the base class's and the interfaces' member too.
+- Owner: DIA-005.
+
+## I-2010 — A literal in an array that a function returns an element of has a false note
+
+- Program (PRF-065's landing, 2026-12-29): `class K { x = 1; } const v = g(1); function g(n: number) { const
+  o = [{ x: 1 }]; if (n) return new K(); return o[0]!; }`.
+- Ours: TS2322 at `{ x: 1 }` with the right note and edit (the function's return type), after a note that
+  the array gives the value the class of those beside it, which it does not: it is an `{ x: number; }[]`.
+- Fix (`src/hints/rows.rs`, `absorbed_note`): ask whether the array's element type takes the value, as is
+  asked of a conditional's type.
+- Owner: DIA-005.
 
 ## I-2034 — Upstream note: a direct call of an overload shorter than the function's merged parameters does not compile
 

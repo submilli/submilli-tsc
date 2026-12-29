@@ -53,6 +53,17 @@ const RELATION: u64 = 512;
 /// The most properties a repair compares.
 const COMPARED: usize = 200;
 
+/// A value that a function returns, and that the profile does not take for the
+/// function's result.
+struct Returned {
+    function: Node,
+    value: Node,
+    /// The value's type.
+    own: TypeId,
+    /// The type TypeScript gives the function's result.
+    result: TypeId,
+}
+
 impl Hinter<'_, '_, '_, '_> {
     /// The repairs of the error `diagnostic` of the row `row`, reported at
     /// `node`, and the row to name in its place, where another one rejects
@@ -363,6 +374,15 @@ impl Hinter<'_, '_, '_, '_> {
         {
             return None;
         }
+        // (`return c ? { x: 1 } : null` holds the value at its own type: the
+        // function's other `return` does not, `returned_value`.)
+        if whole.kind(ast) == SyntaxKind::ConditionalExpression {
+            let own = self.checker.get_type_at_location(node);
+            let held = self.checker.get_type_at_location(whole);
+            if self.relates(own, held) {
+                return None;
+            }
+        }
         let what = if whole.kind(ast) == SyntaxKind::ArrayLiteralExpression {
             "the array has no declared type, so TypeScript gives it the class of the values beside this one: declare its elements' type, a union of both (`(A | B)[]`)"
         } else {
@@ -373,81 +393,53 @@ impl Hinter<'_, '_, '_, '_> {
         })
     }
 
-    /// For a value that is the result of a call at `node`, or of the
-    /// variable `node` names, of a function that writes no return type: the
-    /// `return` whose value is not of the class TypeScript gives the result
-    /// for the other ones, and the type to write (I-784). The error is at
-    /// the place that first asks for the function's type, which says
-    /// nothing of either.
+    /// For a value of the error at `node` that a function of no written return
+    /// type returns, where the profile does not take it for the class
+    /// TypeScript gives the result for the other `return`s: the type to write
+    /// (I-784), and the `return`, where the error is not at it.
     fn returned_value(&mut self, row: &str, node: Node) -> Result<Vec<Help>, CompilerFailure> {
         let ast = self.ast;
-        let parent = node.parent(ast);
-        let call =
-            if parent.kind(ast) == SyntaxKind::VariableDeclaration && parent.name(ast) == node {
-                parent.initializer(ast)
-            } else {
-                node
-            };
-        if row != NOMINAL_CLASSES
-            || call.is_nil()
-            || call.kind(ast) != SyntaxKind::CallExpression
-            || !self.work.charge(RELATION)
+        if row != NOMINAL_CLASSES {
+            return Ok(Vec::new());
+        }
+        let Some(Returned {
+            function,
+            value,
+            own,
+            result,
+        }) = self.returned_apart(node)
+        else {
+            return Ok(Vec::new());
+        };
+        // (Each of its `return`s with an error reads the parameters' text.)
+        let head = function.body(ast).pos(ast);
+        let head = head.saturating_sub(function.pos(ast));
+        if self.is_result_stated(function, own)
+            || !self.work.charge(u64::try_from(head).unwrap_or(u64::MAX))
         {
             return Ok(Vec::new());
         }
-        let signature = self.checker.get_resolved_signature_exported(call);
-        if signature.is_nil() {
-            return Ok(Vec::new());
-        }
-        let result = self.checker.get_return_type_of_signature(signature);
-        let function = self.checker.sig(signature).declaration;
-        if function.is_nil() || !is_returning(ast, function) || function.type_(ast).is_some() {
-            return Ok(Vec::new());
-        }
-        let body = function.body(ast);
-        if body.is_nil() || body.kind(ast) != SyntaxKind::Block {
-            return Ok(Vec::new());
-        }
-        let length = body.end(ast).saturating_sub(body.pos(ast));
-        if !self.work.charge(u64::try_from(length).unwrap_or(u64::MAX)) {
-            return Ok(Vec::new());
-        }
-        let mut returned = Vec::new();
-        crate::ast::for_each_return_statement(ast, body, |statement| {
-            let value = statement.expression(ast);
-            if value.is_some() {
-                returned.push(value);
-            }
-            false
-        });
-        let mut other = None;
-        for value in returned {
-            if !self.work.charge(RELATION) {
-                return Ok(Vec::new());
-            }
-            let own = self.checker.get_type_at_location(value);
-            if !self.relates(own, result) {
-                other = Some((value, own));
-                break;
-            }
-        }
-        let Some((value, own)) = other else {
-            return Ok(Vec::new());
-        };
         let own = self.checker.get_widened_type_exported(own);
         let root = crate::ast::get_source_file_of_node(ast, function);
-        let (Some(own), Some(result), Some(written), Some(at)) = (
+        let (Some(own), Some(result), Some(at)) = (
             self.type_shown(own),
             self.type_shown(result),
-            self.short_source(root, value),
             past_parameters(ast, root, function),
         ) else {
             return Ok(Vec::new());
         };
+        let which = if skip_parentheses(ast, value) == skip_parentheses(ast, node) {
+            String::new()
+        } else {
+            let Some(written) = self.short_source(root, value) else {
+                return Ok(Vec::new());
+            };
+            format!("the value is the function's `return {written}`: ")
+        };
         let ty = format!("{result} | {own}");
         let mut helps = vec![Help::Note {
             text: format!(
-                "the value is the function's `return {written}`: the function has no declared return type, so TypeScript gives it `{result}`, the class of what its other `return`s give: declare the type of both, `{ty}`"
+                "{which}the function has no declared return type, so TypeScript gives it `{result}`, the class of what its other `return`s give: declare the type of both, `{ty}`"
             ),
         }];
         if scope::are_names_in_scope(self.checker, &mut self.work, function, &ty) {
@@ -459,6 +451,133 @@ impl Hinter<'_, '_, '_, '_> {
             )?);
         }
         Ok(helps)
+    }
+
+    /// The returned value that the error at `node` is of (D-1392): the one it
+    /// is at; or, of an object literal, which is reported where it is written,
+    /// that of the nearest function around it that returns it and whose result
+    /// does not take it.
+    fn returned_apart(&mut self, node: Node) -> Option<Returned> {
+        let ast = self.ast;
+        let mut statement = node.parent(ast);
+        while statement.kind(ast) == SyntaxKind::ParenthesizedExpression {
+            statement = statement.parent(ast);
+        }
+        let mut function = crate::ast::get_containing_function(ast, node);
+        if statement.kind(ast) == SyntaxKind::ReturnStatement
+            && let Some(result) = self.inferred_result(function)
+            && let Some(returned) = self.unrelated_return(function, node, result)
+        {
+            return Some(returned);
+        }
+        if node.kind(ast) != SyntaxKind::ObjectLiteralExpression {
+            return None;
+        }
+        while function.is_some() {
+            if let Some(result) = self.inferred_result(function) {
+                let body = function.body(ast);
+                let length = body.end(ast).saturating_sub(body.pos(ast));
+                if !self.work.charge(u64::try_from(length).unwrap_or(u64::MAX)) {
+                    return None;
+                }
+                let mut values = Vec::new();
+                crate::ast::for_each_return_statement(ast, body, |statement| {
+                    values.push(statement.expression(ast));
+                    false
+                });
+                for value in values.into_iter().filter(|value| value.is_some()) {
+                    self.work.spend(1);
+                    if self.may_be_literal(value, node)
+                        && let Some(returned) = self.unrelated_return(function, value, result)
+                    {
+                        return Some(returned);
+                    }
+                }
+            }
+            function = crate::ast::get_containing_function(ast, function);
+        }
+        None
+    }
+
+    /// The type of what `function` returns, where it writes none and has
+    /// `return`s.
+    fn inferred_result(&mut self, function: Node) -> Option<TypeId> {
+        let ast = self.ast;
+        if function.is_nil() || !is_returning(ast, function) || function.type_(ast).is_some() {
+            return None;
+        }
+        let body = function.body(ast);
+        if body.is_nil() || body.kind(ast) != SyntaxKind::Block || !self.work.charge(RELATION) {
+            return None;
+        }
+        let signature = self
+            .checker
+            .get_signature_from_declaration_exported(function);
+        signature
+            .is_some()
+            .then(|| self.checker.get_return_type_of_signature(signature))
+    }
+
+    /// The value `value` that `function` returns, where the profile does not
+    /// take it for `result`.
+    fn unrelated_return(
+        &mut self,
+        function: Node,
+        value: Node,
+        result: TypeId,
+    ) -> Option<Returned> {
+        let own = self.checker.get_type_at_location(value);
+        (!self.relates(own, result)).then_some(Returned {
+            function,
+            value,
+            own,
+            result,
+        })
+    }
+
+    /// Whether `value` is of the type of the object literal `literal`, or of a
+    /// union with it.
+    fn may_be_literal(&mut self, value: Node, literal: Node) -> bool {
+        let ty = self.checker.get_type_at_location(value);
+        let data = self.checker.ty(ty);
+        let members = if data.flags.intersects(TypeFlags::UNION) {
+            data.types_list().to_vec()
+        } else {
+            vec![ty]
+        };
+        self.work.spend(super::rank::count(members.len()));
+        members.into_iter().any(|member| {
+            let symbol = self.checker.ty(member).symbol;
+            symbol.is_some() && self.checker.sym(symbol).value_declaration == literal
+        })
+    }
+
+    /// Whether the place of the function expression `function` states a result
+    /// (`const g: () => K = () => …`) that takes no `returned`: a wider return
+    /// type there is another error.
+    fn is_result_stated(&mut self, function: Node, returned: TypeId) -> bool {
+        if !matches!(
+            function.kind(self.ast),
+            SyntaxKind::ArrowFunction
+                | SyntaxKind::FunctionExpression
+                | SyntaxKind::MethodDeclaration
+        ) {
+            return false;
+        }
+        let mut stated = self.checker.get_contextual_signature(function);
+        if stated.is_nil() {
+            return false;
+        }
+        // (A call has inferred its callback's result from what this returns.)
+        let generic = self.checker.sig(stated).target;
+        let place = function.parent(self.ast).kind(self.ast);
+        if generic.is_some() && place == SyntaxKind::CallExpression {
+            stated = generic;
+        }
+        let stated = self.checker.get_return_type_of_signature(stated);
+        // (A callback's own type parameter is what it returns.)
+        let any = TypeFlags::TYPE_VARIABLE | TypeFlags::VOID | TypeFlags::ANY_OR_UNKNOWN;
+        !self.checker.ty(stated).flags.intersects(any) && !self.relates(returned, stated)
     }
 
     /// The repairs of a guard that a callback's place does not take (I-911):

@@ -38,8 +38,11 @@
 //! (each check of it makes a new type); else where the node is one whose
 //! operands make the union, at the operand (an array literal's element or
 //! spread, a conditional's branch, a logical operator's operand, a
-//! function's return); an evolving array's member at its write, else at
-//! the read; else at the node. Every row's hooks run there, as at any
+//! function's return, whichever node asked for its return type first,
+//! `Checker::uniting_returns`); an evolving array's member at its write, else at
+//! the read; else at the node. A pair that holds only by what the value there
+//! is (one made there, that no other place holds) is checked at each other
+//! operand of the member's type too (D-1393). Every row's hooks run there, as at any
 //! site (but the predicates' where the operand is held at its context's
 //! type alone, `context_places`, D-1012). A union made where no node is being checked (after the check)
 //! is noted nowhere.
@@ -138,16 +141,17 @@ type Writes = FxHashMap<SymbolId, Vec<Node>>;
 type Operands = FxHashMap<Node, OperandIndex>;
 
 /// An owner's operands (or an evolving array's writes) in order, the
-/// position of the first of each of their types' keys, the position of
-/// the first of each key of a union's type (an operand of one gives the
+/// positions of those of each of their types' keys, the positions of
+/// those of each key of a union's type (an operand of one gives the
 /// union its members), and those keys and union keys, sorted: what places
-/// a member (a site's union keys are scanned by their chains in a base;
+/// a member (at the first, and at the others where the first holds it by
+/// what its value is, [`Met::HeldHere`]) (a site's union keys are scanned by their chains in a base;
 /// its own keys' members are checked at its operands).
 #[derive(Default)]
 struct OperandIndex {
     nodes: Vec<Node>,
-    by_key: FxHashMap<TypeId, usize>,
-    by_union: FxHashMap<TypeId, usize>,
+    by_key: FxHashMap<TypeId, Vec<usize>>,
+    by_union: FxHashMap<TypeId, Vec<usize>>,
     keys: Vec<TypeId>,
     unions: Vec<TypeId>,
 }
@@ -302,12 +306,13 @@ struct Scan {
 }
 
 /// A slot of a site: its union key's members (none: all the base's), its
-/// position among the site's union keys (none: the left or node), and its
-/// operand.
+/// position among the site's union keys (none: the left or node), its
+/// operand, and the site's place.
 struct SlotScan<'s> {
     items: Option<&'s [usize]>,
     position: Option<usize>,
     operand: Node,
+    place: &'s Place<'s>,
 }
 
 /// The union key a site's member of a key is checked at, for one site:
@@ -316,7 +321,7 @@ struct SlotScan<'s> {
 /// member of the key, found by the base's union keys that have one
 /// (`containing`) or by the site's, whichever are fewer, once per key.
 struct Claims<'s> {
-    own: Option<&'s FxHashMap<TypeId, usize>>,
+    own: Option<&'s FxHashMap<TypeId, Vec<usize>>>,
     unions: &'s [TypeId],
     keysets: Vec<Rc<FxHashSet<TypeId>>>,
     containing: &'s FxHashMap<TypeId, Vec<TypeId>>,
@@ -356,8 +361,11 @@ impl Claims<'_> {
 /// What [`Checker::strict_check_dropped`] did.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Met {
-    /// The pair holds.
+    /// The pair holds, whatever value of the member's type an operand is.
     Held,
+    /// The pair holds of the operand, by what its value is (one made there,
+    /// that no other place holds): another of the type may not.
+    HeldHere,
     /// The pair's error was reported at the operand.
     Reported,
     /// The operand's triple or error met before (an undecided pair is
@@ -369,13 +377,15 @@ enum Met {
 /// What the strict check of the dropped members keeps for the whole
 /// program, as the pin's caches that answer its sites are the program's (a
 /// union of one module's types made again in each module that imports
-/// them): the pairs that held; the notes of one reduction whose pairs all
+/// them): the pairs that held of any value, and those that only what an
+/// operand's value is made hold; the notes of one reduction whose pairs all
 /// held, by list and union; each evolving type's dropped members and final
 /// union, and those whose pairs all held; each base; each union key's
 /// members' keys.
 #[derive(Default)]
 pub(crate) struct Shared {
     held: FxHashSet<(TypeId, TypeId)>,
+    held_by_value: FxHashSet<(TypeId, TypeId)>,
     held_notes: FxHashSet<(usize, TypeId)>,
     finals: FxHashMap<TypeId, Option<(Rc<[TypeId]>, TypeId)>>,
     held_finals: FxHashSet<TypeId>,
@@ -479,11 +489,15 @@ impl<'a> Checker<'a> {
             return;
         }
         self.note_union_at(self.current_node, dropped.union);
+        let at = (self.current_node, self.type_resolutions.len());
+        let node = match self.strict_check.uniting_returns {
+            Some((function, uniting)) if uniting == at => function,
+            _ => self.current_node,
+        };
         let noted = AbsorbingUnion {
-            node: self.current_node,
+            node,
             dropped: dropped.clone(),
         };
-        let at = (self.current_node, self.type_resolutions.len());
         match &mut self.strict_check.joining {
             Some(joining) if joining.at == at => joining.noted.push(noted),
             _ => self.strict_check.absorbing.push(noted),
@@ -566,6 +580,22 @@ impl<'a> Checker<'a> {
         );
         let result = run(self);
         self.strict_check.absorbing_held = held;
+        result
+    }
+
+    /// `unite`'s result, the union of what the `function` of no written
+    /// return type returns: what it drops is noted at the function, whichever
+    /// node asked for its return type first (a call of it, written above it
+    /// or in it), so that each return is checked as the value it is.
+    pub(crate) fn uniting_returns<R>(
+        &mut self,
+        function: Node,
+        unite: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let at = (self.current_node, self.type_resolutions.len());
+        let outer = self.strict_check.uniting_returns.replace((function, at));
+        let result = unite(self);
+        self.strict_check.uniting_returns = outer;
         result
     }
 
@@ -926,7 +956,7 @@ impl<'a> Checker<'a> {
             }
             let slot = self.absorbed_slot(place, source, &mut by_member);
             let operand = slot_node(place, slot);
-            if self.strict_check_dropped(source, union, operand, checked) != Met::Held {
+            if self.strict_check_member(source, union, operand, place, checked) != Met::Held {
                 all_held = false;
             }
         }
@@ -1044,7 +1074,7 @@ impl<'a> Checker<'a> {
                     continue;
                 };
                 let operand = slot_node(place, Slot::Key(key));
-                self.scan_chain(chain, members, union, operand, checked);
+                self.scan_chain(chain, members, union, (operand, place), checked);
             }
         }
         // (A slot per union key, in their order, and the left or node:
@@ -1067,6 +1097,7 @@ impl<'a> Checker<'a> {
                 items: Some(items),
                 position: Some(position),
                 operand: slot_node(place, Slot::Union(site_union)),
+                place,
             };
             self.scan_slot(scan, &slot, members, union, &mut claims, checked);
         }
@@ -1087,6 +1118,7 @@ impl<'a> Checker<'a> {
                 items: None,
                 position: None,
                 operand: slot_node(place, rest),
+                place,
             };
             self.scan_slot(scan, &slot, members, union, &mut claims, checked);
         }
@@ -1130,7 +1162,8 @@ impl<'a> Checker<'a> {
             };
             let cut = held(members, checked, item, member)
                 || (!claims.own(key)
-                    && self.strict_check_dropped(member, union, operand, checked) == Met::Held);
+                    && self.strict_check_member(member, union, operand, slot.place, checked)
+                        == Met::Held);
             if cut {
                 members.mark(item);
                 scan.kept.cut(previous, at, next);
@@ -1166,7 +1199,8 @@ impl<'a> Checker<'a> {
                 continue;
             }
             if !claims.own(key)
-                && self.strict_check_dropped(member, union, operand, checked) == Met::Held
+                && self.strict_check_member(member, union, operand, slot.place, checked)
+                    == Met::Held
             {
                 members.mark(item);
             } else {
@@ -1183,7 +1217,7 @@ impl<'a> Checker<'a> {
         chain: &mut Chain,
         members: &mut Members,
         union: TypeId,
-        operand: Node,
+        (operand, place): (Node, &Place<'_>),
         checked: &mut Checked,
     ) {
         let mut previous: Option<usize> = None;
@@ -1198,7 +1232,7 @@ impl<'a> Checker<'a> {
             let Some(&(member, _)) = members.list.get(item) else {
                 break;
             };
-            if self.strict_check_dropped(member, union, operand, checked) == Met::Held {
+            if self.strict_check_member(member, union, operand, place, checked) == Met::Held {
                 chain.cut(previous, at, next);
                 members.mark(item);
             } else {
@@ -1226,12 +1260,75 @@ impl<'a> Checker<'a> {
         (!members.is_empty()).then(|| (members.into(), union))
     }
 
+    /// [`Checker::strict_check_dropped`] at `operand`, the first of `place`
+    /// that gives the member `source`; where what that operand's value is
+    /// made the pair hold, at each other operand that gives it too, in
+    /// order, up to the first error.
+    fn strict_check_member(
+        &mut self,
+        source: TypeId,
+        union: TypeId,
+        operand: Node,
+        place: &Place<'_>,
+        checked: &mut Checked,
+    ) -> Met {
+        let met = self.strict_check_dropped(source, union, operand, checked);
+        // (An object literal's type is its own.)
+        if met != Met::HeldHere || self.object_literal_of(source).is_some() {
+            return met;
+        }
+        for other in self.operands_of(source, place, checked) {
+            if other == operand {
+                continue;
+            }
+            match self.strict_check_dropped(source, union, other, checked) {
+                Met::HeldHere | Met::Other => {}
+                met => return met,
+            }
+        }
+        met
+    }
+
+    /// The operands of `place` whose type is `member`'s or a union with it,
+    /// in order; then a logical operator's left, where its is.
+    fn operands_of(
+        &mut self,
+        member: TypeId,
+        place: &Place<'_>,
+        checked: &mut Checked,
+    ) -> Vec<Node> {
+        let key = self.absorbed_key(member);
+        let mut operands = Vec::new();
+        if let Some(index) = place.index {
+            let mut positions = index.by_key.get(&key).cloned().unwrap_or_default();
+            for (&union, of_union) in &index.by_union {
+                if self.keyset(union, &mut checked.shared).contains(&key) {
+                    positions.extend(of_union);
+                }
+            }
+            positions.sort_unstable();
+            operands.extend(
+                positions
+                    .into_iter()
+                    .filter_map(|position| index.nodes.get(position).copied()),
+            );
+        }
+        if let Some(left) = place.left
+            && let Some(ty) = self.recorded_type(left)
+            && self.keyset(ty, &mut checked.shared).contains(&key)
+        {
+            operands.push(left);
+        }
+        operands
+    }
+
     /// The strict check of the member `source` a union dropped at the
     /// union `union`, reported at `operand`, once per triple; once per
     /// operand and union where the operand is the object literal `source`
     /// is the type of (a check of it again makes another type); not again
-    /// where the pair held (a site's own check: its operand only places
-    /// the report); none where a member was reported at the operand and
+    /// where the pair held of any value (a site's own check: its operand
+    /// only places the report), but again at another operand where what the
+    /// operand's value is made it hold; none where a member was reported at the operand and
     /// union already (its error is the operand's). (No `any` reaches
     /// here: a union with `any` is `any`, reduced by nothing.)
     fn strict_check_dropped(
@@ -1254,8 +1351,15 @@ impl<'a> Checker<'a> {
         let mut errors = Vec::new();
         match self.strict_check_value(source, union, operand, &mut errors) {
             Outcome::Held => {
-                checked.shared.held.insert((source, union));
-                return Met::Held;
+                let pair = (source, union);
+                if !checked.shared.held_by_value.contains(&pair) {
+                    if self.holds_of_any_value(source, union) {
+                        checked.shared.held.insert(pair);
+                        return Met::Held;
+                    }
+                    checked.shared.held_by_value.insert(pair);
+                }
+                return Met::HeldHere;
             }
             Outcome::Reported => {}
             Outcome::Undecided => return Met::Other,
@@ -1482,13 +1586,13 @@ impl<'a> Checker<'a> {
                 continue;
             };
             let key = self.absorbed_key(ty);
-            index.by_key.entry(key).or_insert(position);
+            index.by_key.entry(key).or_default().push(position);
             // (An operand of a union's type gives the union each of its
             // members: found by them after the operands' own types. By the
             // union's key, its literals widened, as the pin's union takes
             // an element: `1 | P` and `2 | P` are one.)
             if self.ty(ty).flags.intersects(TypeFlags::UNION) {
-                index.by_union.entry(key).or_insert(position);
+                index.by_union.entry(key).or_default().push(position);
             }
         }
         index.keys = index.by_key.keys().copied().collect();
@@ -1548,10 +1652,10 @@ fn union_chain(base: &mut Base, union: TypeId, keys: &FxHashSet<TypeId>) {
 
 /// The node of `slot` at `place`.
 fn slot_node(place: &Place<'_>, slot: Slot) -> Node {
-    let operand = |position: Option<&usize>| {
+    let operand = |positions: Option<&Vec<usize>>| {
         place
             .index
-            .and_then(|index| index.nodes.get(*position?).copied())
+            .and_then(|index| index.nodes.get(*positions?.first()?).copied())
     };
     match slot {
         Slot::Literal(literal) => Some(literal),
