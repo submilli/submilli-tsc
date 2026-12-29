@@ -59,6 +59,9 @@ enum Way {
     /// From the last to the first, by an index one past the element until the
     /// turn's step (`let i = v.length; while (i > 0) { i--; … }`).
     DownPast,
+    /// From the last to the first, by an index that the condition itself steps
+    /// (`let i = v.length; while (i--) { … }`), and nothing else.
+    DownAsked,
 }
 
 /// What ends a loop by an index, in its condition.
@@ -113,6 +116,57 @@ struct Steps {
 fn is_number(ast: &Ast, node: Node, text: &str) -> bool {
     let node = skip_parentheses(ast, node);
     node.kind(ast) == SyntaxKind::NumericLiteral && node.text(ast) == text
+}
+
+/// The name of the index that `operand`, of a loop's condition, steps down where
+/// it is true of each element's index and of no other: `i--`, `i-- > 0`, by the
+/// index before the step, or `--i >= 0`, by that past it.
+fn stepped_in(ast: &Ast, operand: Node) -> Option<Node> {
+    let step_of = |node: Node| {
+        let node = skip_parentheses(ast, node);
+        let is_past = match node.kind(ast) {
+            SyntaxKind::PrefixUnaryExpression => true,
+            SyntaxKind::PostfixUnaryExpression => false,
+            _ => return None,
+        };
+        let index = skip_parentheses(ast, node.operand(ast));
+        (node.operator(ast) == SyntaxKind::MinusMinusToken
+            && index.kind(ast) == SyntaxKind::Identifier)
+            .then_some((index, is_past))
+    };
+    if operand.kind(ast) != SyntaxKind::BinaryExpression {
+        return step_of(operand)
+            .filter(|&(_, is_past)| !is_past)
+            .map(|(index, _)| index);
+    }
+    let operator = operand.operator_token(ast).kind(ast);
+    let (left, right) = (operand.left(ast), operand.right(ast));
+    let (step, operator, end) = match (step_of(left), step_of(right)) {
+        (Some(step), None) => (step, operator, right),
+        (None, Some(step)) => (step, turned_over(operator), left),
+        _ => return None,
+    };
+    let (index, is_past) = step;
+    let is_unequal = matches!(
+        operator,
+        SyntaxKind::ExclamationEqualsEqualsToken | SyntaxKind::ExclamationEqualsToken
+    );
+    let is_more = is_unequal || operator == SyntaxKind::GreaterThanToken;
+    let is_least = operator == SyntaxKind::GreaterThanEqualsToken;
+    let is_bound = if is_past {
+        is_more && is_before_first(ast, end) || is_least && is_number(ast, end, "0")
+    } else {
+        is_more && is_number(ast, end, "0") || is_least && is_number(ast, end, "1")
+    };
+    is_bound.then_some(index)
+}
+
+/// Whether `node` is `-1`.
+fn is_before_first(ast: &Ast, node: Node) -> bool {
+    let node = skip_parentheses(ast, node);
+    node.kind(ast) == SyntaxKind::PrefixUnaryExpression
+        && node.operator(ast) == SyntaxKind::MinusToken
+        && is_number(ast, node.operand(ast), "1")
 }
 
 /// The condition of the loop `statement`.
@@ -184,6 +238,15 @@ impl Rules<'_, '_, '_> {
     fn bound_of(&mut self, members: &Members, operand: Node, statement: Node) -> Option<Bound> {
         let ast = self.ast;
         let operand = skip_parentheses(ast, operand);
+        if let Some(index) = stepped_in(ast, operand) {
+            let index = self.checker.get_resolved_symbol(index);
+            return self.is_own_variable(members, index).then_some(Bound {
+                index,
+                way: Way::DownAsked,
+                array: None,
+                is_asked_anew: false,
+            });
+        }
         if operand.kind(ast) != SyntaxKind::BinaryExpression {
             return None;
         }
@@ -200,9 +263,7 @@ impl Rules<'_, '_, '_> {
                 return None;
             }
             let end = skip_parentheses(ast, end);
-            let is_before_first = end.kind(ast) == SyntaxKind::PrefixUnaryExpression
-                && end.operator(ast) == SyntaxKind::MinusToken
-                && is_number(ast, end.operand(ast), "1");
+            let is_before_first = is_before_first(ast, end);
             let is_unequal = matches!(
                 operator,
                 SyntaxKind::ExclamationEqualsEqualsToken | SyntaxKind::ExclamationEqualsToken
@@ -224,21 +285,26 @@ impl Rules<'_, '_, '_> {
                 _ => return None,
             };
             let index = self.checker.get_resolved_symbol(index);
-            let declaration = self.checker.sym(index).value_declaration;
-            (declaration.is_some()
-                && declaration.kind(ast) == SyntaxKind::VariableDeclaration
-                && get_containing_function(ast, declaration) == members.function)
-                .then_some(Bound {
-                    index,
-                    way: match (is_down, is_past) {
-                        (true, _) => Way::Down,
-                        (_, true) => Way::DownPast,
-                        _ => Way::Up,
-                    },
-                    array,
-                    is_asked_anew: array.is_some() && !is_unequal && !self.is_kept_length(end),
-                })
+            self.is_own_variable(members, index).then_some(Bound {
+                index,
+                way: match (is_down, is_past) {
+                    (true, _) => Way::Down,
+                    (_, true) => Way::DownPast,
+                    _ => Way::Up,
+                },
+                array,
+                is_asked_anew: array.is_some() && !is_unequal && !self.is_kept_length(end),
+            })
         })
+    }
+
+    /// Whether `symbol` is a variable that the function itself declares.
+    fn is_own_variable(&self, members: &Members, symbol: SymbolId) -> bool {
+        let ast = self.ast;
+        let declaration = self.checker.sym(symbol).value_declaration;
+        declaration.is_some()
+            && declaration.kind(ast) == SyntaxKind::VariableDeclaration
+            && get_containing_function(ast, declaration) == members.function
     }
 
     /// Whether the length `end` is one that a name was given before.
@@ -342,7 +408,7 @@ impl Rules<'_, '_, '_> {
         let is_read_right = if by.bound.way == Way::DownPast {
             read_as.iter().all(|&read| {
                 self.flow_of_read(read)
-                    .is_some_and(|at| self.steps_once(at, given_at, &steps, &|_| false))
+                    .is_some_and(|at| self.steps_by(at, given_at, (&steps, true), &|_| false))
             })
         } else {
             self.are_read_first(&read_as, given_at, &steps)
@@ -354,7 +420,8 @@ impl Rules<'_, '_, '_> {
         for &end in back {
             // (Where an element is taken out, there may be none at the index.)
             let is_moved = |at| !by.bound.is_asked_anew && members.undone.moves(at);
-            if !self.steps_once(end, given_at, &steps, &is_moved) {
+            let is_stepped = by.bound.way != Way::DownAsked;
+            if !self.steps_by(end, given_at, (&steps, is_stepped), &is_moved) {
                 return None;
             }
             let data = end.get_flow(ast);
@@ -507,16 +574,20 @@ impl Rules<'_, '_, '_> {
             read_as: read_as.collect(),
         };
         for &node in assigned.into_iter().flatten() {
+            let is_asked = is_in(node, condition_of(ast, by.statement));
             if get_containing_function(ast, node) != members.function
-                || is_in(node, condition_of(ast, by.statement))
+                || is_asked && !(by.bound.way == Way::DownAsked && is_in(node, by.operand))
             {
                 return None;
+            }
+            if is_asked {
+                continue;
             }
             // (What gives it its first value is met on the way to the loop.)
             if !is_in(node, by.statement) || is_for && is_in(node, by.statement.initializer(ast)) {
                 continue;
             }
-            if !self.is_step(node, index, by.bound.way) {
+            if by.bound.way == Way::DownAsked || !self.is_step(node, index, by.bound.way) {
                 return None;
             }
             found.steps.insert(node);
@@ -537,7 +608,7 @@ impl Rules<'_, '_, '_> {
                 SyntaxKind::PlusEqualsToken,
                 SyntaxKind::PlusToken,
             ),
-            Way::Down | Way::DownPast => (
+            Way::Down | Way::DownPast | Way::DownAsked => (
                 SyntaxKind::MinusMinusToken,
                 SyntaxKind::MinusEqualsToken,
                 SyntaxKind::MinusToken,
@@ -607,13 +678,13 @@ impl Rules<'_, '_, '_> {
     }
 
     /// Whether each way to `end`, where a turn that starts at `given_at` ends,
-    /// takes one of `steps`, and no more, and passes no node that `is_ruled_out`
-    /// says of.
-    fn steps_once(
+    /// takes one of `steps`, where `is_stepped` says so, and no more, and passes
+    /// no node that `is_ruled_out` says of.
+    fn steps_by(
         &mut self,
         end: FlowNodeId,
         given_at: FlowNodeId,
-        steps: &FxHashSet<Node>,
+        (steps, is_one_taken): (&FxHashSet<Node>, bool),
         is_ruled_out: &dyn Fn(FlowNodeId) -> bool,
     ) -> bool {
         let ast = self.ast;
@@ -628,7 +699,7 @@ impl Rules<'_, '_, '_> {
                 continue;
             }
             if at == given_at {
-                if !is_stepped {
+                if is_stepped != is_one_taken {
                     return false;
                 }
                 continue;

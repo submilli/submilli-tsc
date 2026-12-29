@@ -1146,16 +1146,16 @@ export function f(v: { a: unknown }, w: { a: number }): v is { a: string } { try
 export function f(v: { a: unknown }, log: string[]): v is { a: string } { try {
   if (typeof v.a !== "string") return false; } finally { log.push("done"); } return true; }
 
-//// STC0082: finally of a list, of an array guard (I-900)
+//// ok: finally of a list, of an array guard
 export function f(v: unknown[], log: string[]): v is string[] { try {
   for (const e of v) if (typeof e !== "string") return false; } finally { log.push("done"); }
   return true; }
 
-//// STC0083: a flag past the finally (I-900)
+//// ok: a flag past the finally
 export function f(v: { a: unknown }, w: { b: number }): v is { a: string } { let ok = false;
   try { ok = typeof v.a === "string"; } finally { w.b = 5; } return ok; }
 
-//// STC0082: for of a member, right values (I-900)
+//// ok: for of a member, right values
 export function f(v: { a: unknown }, w: { a: unknown }): v is { a: string } {
   if (typeof v.a !== "string") throw new Error("x"); for (w.a of ["y", "z"]) { } return true; }
 
@@ -1335,7 +1335,7 @@ export function f(v: { u: { t: { a: unknown } } }, s: Set<string>): v is { u: { 
 export function f(v: { u: { t: { a: unknown } } }, s: Map<string, number>): v is { u: { t: { a: string } } } {
   const u = v.u; s.set("x", 1); const t = u.t; return typeof t.a === "string"; }
 
-//// ok: record of numbers
+//// STC0082: record of numbers, which may hide another member (I-2156)
 export function f(v: { u: { t: { a: unknown } } }, r: Record<string, number>, k: string): v is { u: { t: { a: string } } } {
   const u = v.u; r[k] = 1; const t = u.t; return typeof t.a === "string"; }
 
@@ -1352,15 +1352,15 @@ export function f(v: { u: { t: { a: unknown } } }, log: (s: string) => void): v 
 export function f(v: { u: { t: { a: unknown } } }, w: { u: { t: { a: unknown } } }): v is { u: { t: { a: string } } } {
   const u = v.u; w.u = { t: { a: 5 } }; const t = u.t; return typeof t.a === "string"; }
 
-//// STC0082: tested before the call, then a Set read
+//// ok: tested before the call, then a Set read
 export function f(v: { u: { t: { a: unknown } } }, s: Set<string>): v is { u: { t: { a: string } } } {
   if (typeof v.u.t.a !== "string") return false; s.has("x"); return true; }
 
-//// STC0082: tested before c.u = 1
+//// STC0082: tested before c.u = 1 (I-900)
 export function f(v: { u: { t: { a: unknown } } }, c: { u: number }): v is { u: { t: { a: string } } } {
   if (typeof v.u.t.a !== "string") return false; c.u = 1; return true; }
 
-//// ok: another object type
+//// STC0082: another object type, which one object may be of too (I-2156)
 export function f(v: { u: { t: { a: unknown } } }, c: { u: { q: number } }): v is { u: { t: { a: string } } } {
   const u = v.u; c.u = { q: 1 }; const t = u.t; return typeof t.a === "string"; }
 
@@ -1374,7 +1374,7 @@ function set<T>(c: { u: { t: T } }, x: T): void { c.u = { t: x }; }
 export function f(v: { u: { t: { a: string | number } } }): v is { u: { t: { a: string } } } {
   const u = v.u; set(v, { a: 5 }); const t = u.t; return typeof t.a === "string"; }
 
-//// ok: a wider one (O-21)
+//// STC0082: a wider one, which a test of an `unknown` gives (I-2156)
 export function f(v: { u: { t: { a: unknown } } }, c: { u: unknown }): v is { u: { t: { a: string } } } {
   const u = v.u; c.u = 1; const t = u.t; return typeof t.a === "string"; }
 
@@ -1468,7 +1468,7 @@ export function f(v: unknown[][]): v is string[][] {
 export function f(v: unknown[][]): v is string[][] {
   return v.every((r) => { if (!r.every((e) => typeof e === "string")) return false; return true; }); }
 
-//// STC0082: a flag by a flag of the row (I-900)
+//// ok: a flag by a flag of the row
 export function f(v: unknown[][]): v is string[][] {
   let ok = true;
   v.forEach((r) => { let bad = false; r.forEach((e) => { if (typeof e !== "string") bad = true; });
@@ -1562,21 +1562,27 @@ function count(o: { u: number }): void { o.u = 1; }
         (", c: { u: number }", "c.u = 1;"),
         (", log: () => void", "log();"),
     ] {
+        // (A `Set` of a script writes no `u`.)
+        let past = if write.starts_with("s.has") {
+            "ok"
+        } else {
+            "STC0082"
+        };
         for (verdict, body) in [
             (
-                "STC0082",
+                past,
                 format!("const u = v.u; {write} const t = u.t; t.a = \"x\";"),
             ),
             (
-                "STC0082",
+                past,
                 format!("const u = v.u; const t = u.t; {write} t.a = \"x\";"),
             ),
             (
-                "STC0082",
+                past,
                 format!("const u = v.u; {write} u.t = {{ a: \"x\" }};"),
             ),
             (
-                "STC0082",
+                past,
                 format!("const u = v.u; const t = u.t; t.a = \"x\"; {write}"),
             ),
             (

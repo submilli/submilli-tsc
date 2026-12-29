@@ -7,7 +7,9 @@
 //! One walk is of the guards that the same writes undo, or fewer; each is true
 //! of the value where the body returns, so the value is of all their types.
 //! So is what a discriminant or an `in` tells of a declared union, where no
-//! write takes a value from one of its types to another.
+//! write takes a value from one of its types to another. The types of two
+//! guards that are unions are joined kind by kind, where all their pairs are
+//! too many (D-1472).
 //!
 //! What it does not own: what a write undoes for one type (`writes`).
 
@@ -34,13 +36,13 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::{Asking, Level, Levels, Writes};
 use crate::predicate_rules::members::Tests;
 use crate::predicate_rules::{Rules, Subject};
-use crate::prelude::{FlowFlags, FlowNodeId, LeftOutTests, Node, TypeFlags, TypeId};
+use crate::prelude::{FlowFlags, FlowNodeId, LeftOutTests, Name, Node, TypeFlags, TypeId};
 
 /// The types of guards of one body that are asked apart: of more, only the
 /// walk of them all.
 const TYPES: usize = 16;
 /// The members of the product of two unions that is asked of: of a larger one,
-/// only what all the members of a union have in common.
+/// only the pairs of one kind, or what all the members of a union have in common.
 const PRODUCT: usize = 256;
 
 /// The calls of the guards of one type, and the writes against it.
@@ -244,7 +246,7 @@ impl Rules<'_, '_, '_> {
 
     /// The type of a value that is of each of `types`; no more is told of it
     /// than they do, and less where they are unions of too many members
-    /// ([`PRODUCT`]). `None` where one is no type.
+    /// ([`PRODUCT`]) that none tells apart. `None` where one is no type.
     pub(in crate::predicate_rules) fn joined(&mut self, mut types: Vec<TypeId>) -> Option<TypeId> {
         types.sort_by_cached_key(|&ty| self.parts_of(ty, TypeFlags::UNION).len());
         let mut types = types.into_iter();
@@ -256,19 +258,87 @@ impl Rules<'_, '_, '_> {
                 return None;
             }
             let is_small = before == 1 || parts == 1 || before.saturating_mul(parts) <= PRODUCT;
-            let mut both = if is_small {
-                vec![ty]
+            let by_kind = if is_small {
+                None
             } else {
-                self.common_parts(ty)
+                self.joined_by_kind(joined, ty)
             };
-            both.push(joined);
-            joined = self.checker.get_intersection_type(&both);
+            joined = if let Some(joined) = by_kind {
+                joined
+            } else {
+                let mut both = if is_small {
+                    vec![ty]
+                } else {
+                    self.common_parts(ty)
+                };
+                both.push(joined);
+                self.checker.get_intersection_type(&both)
+            };
             // (An error's type is of every other.)
             if self.checker.ty(joined).flags.intersects(TypeFlags::ANY) {
                 return None;
             }
         }
         Some(joined)
+    }
+
+    /// The type of a value that is of both of the unions `first` and `second`, by
+    /// a member that tells the types of each apart: a value is of two of one kind
+    /// alone. `None` where no member does, or too many are of one kind.
+    fn joined_by_kind(&mut self, first: TypeId, second: TypeId) -> Option<TypeId> {
+        let firsts = self.parts_of(first, TypeFlags::UNION);
+        let seconds = self.parts_of(second, TypeFlags::UNION);
+        let properties = self
+            .checker
+            .get_properties_of_type(*firsts.first()?)
+            .to_vec();
+        for property in properties {
+            let name = self.checker.sym(property).name;
+            if self.kind_of(*firsts.first()?, name).is_none()
+                || self.kind_of(*seconds.first()?, name).is_none()
+            {
+                continue;
+            }
+            if !self.pay(firsts.len().saturating_add(seconds.len()) / 16) {
+                return None;
+            }
+            let Some(kinds) = self.by_kinds(&seconds, name) else {
+                continue;
+            };
+            let Some(own) = self.by_kinds(&firsts, name) else {
+                continue;
+            };
+            let pairs = own.iter().fold(0_usize, |pairs, (kind, parts)| {
+                let others = kinds.get(kind).map_or(0, Vec::len);
+                pairs.saturating_add(parts.len().saturating_mul(others))
+            });
+            if pairs > PRODUCT.max(firsts.len().saturating_add(seconds.len()))
+                || !self.pay(pairs / 4)
+            {
+                return None;
+            }
+            let mut both = Vec::new();
+            // (In the order of the union.)
+            for &first in &firsts {
+                let kind = self.kind_of(first, name)?;
+                for &second in kinds.get(&kind).into_iter().flatten() {
+                    both.push(self.checker.get_intersection_type(&[first, second]));
+                }
+            }
+            return Some(self.checker.get_union_type(&both));
+        }
+        None
+    }
+
+    /// The types `parts` by the kind that the member `name` gives each; none
+    /// where one has no kind by it.
+    fn by_kinds(&mut self, parts: &[TypeId], name: Name) -> Option<FxHashMap<TypeId, Vec<TypeId>>> {
+        let mut kinds: FxHashMap<TypeId, Vec<TypeId>> = FxHashMap::default();
+        for &part in parts {
+            let kind = self.kind_of(part, name)?;
+            kinds.entry(kind).or_default().push(part);
+        }
+        Some(kinds)
     }
 
     /// The types of which every member of the union `ty` is an intersection.

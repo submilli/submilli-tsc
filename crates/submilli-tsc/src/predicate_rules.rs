@@ -72,7 +72,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
 
 use members::{Flag, Members, Tests, Told, Unshown};
-use writers::Writers;
+use writers::{Writers, is_host_module};
 use writes::{Around, Guards, Ways, Writes};
 
 use crate::ast::{
@@ -80,12 +80,14 @@ use crate::ast::{
     is_node_descendant_of, is_static, skip_parentheses,
 };
 use crate::diagnostic::{Diagnostic, Stc};
+use crate::frontend::diagnosticwriter::FileLike;
+use crate::global_scope::is_library_file;
 use crate::prelude::{
     Checker, FlowFlags, FlowNodeId, Node, ObjectFlags, SignatureKind, SymbolFlags, SymbolId,
     SyntaxKind, TypeFacts, TypeFlags, TypeId, TypePredicateId, TypePredicateKind,
     get_flow_node_of_node,
 };
-use crate::program::{CheckerPool, Program};
+use crate::program::{CheckerPool, Program, source_files};
 use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
 use crate::span_sets::Inners;
@@ -126,6 +128,7 @@ pub(crate) fn check(
         work.saturating_add(length.saturating_mul(WORK_OF_A_BYTE))
     });
     let mut writers = Writers::default();
+    let has_packages = has_packages(program);
     for root in files.roots() {
         let mut rules = Rules {
             checker: &mut *checker,
@@ -135,6 +138,7 @@ pub(crate) fn check(
             root,
             found: Vec::new(),
             is_script,
+            has_packages,
             writers: &mut writers,
             callbacks: FxHashMap::default(),
             nested: 0,
@@ -182,6 +186,21 @@ pub(crate) fn check(
         }
     }
     Ok(diagnostics)
+}
+
+/// Whether a library file of `program` declares a package that is not the
+/// runtime's own.
+fn has_packages(program: &Program) -> bool {
+    let ast = program.ast();
+    source_files(program)
+        .into_iter()
+        .filter(|&file| is_library_file(FileLike::Source(file).file_name(ast)))
+        .flat_map(|file| file.statements(ast).iter().collect::<Vec<Node>>())
+        .any(|statement| {
+            statement.kind(ast) == SyntaxKind::ModuleDeclaration
+                && statement.name(ast).kind(ast) == SyntaxKind::StringLiteral
+                && !is_host_module(ast, statement)
+        })
 }
 
 /// A finding: where it is reported, its texts, and the places in the body
@@ -287,6 +306,8 @@ struct Rules<'c, 'a, 's> {
     found: Vec<Finding>,
     /// Whether the program is a script, which no other extends a class of.
     is_script: bool,
+    /// Whether it may import a package that is not the runtime's own.
+    has_packages: bool,
     /// What the functions of the program are known to write.
     writers: &'s mut Writers,
     /// What the functions given to `every` and `some` are known to show of an

@@ -45,7 +45,10 @@ use crate::ast::{
     skip_outer_expressions, skip_parentheses,
 };
 use crate::predicate_rules::Rules;
-use crate::prelude::{FlowFlags, FlowNode, Name, Node, OuterExpressionKinds, SymbolId, SyntaxKind};
+use crate::prelude::{
+    FlowFlags, FlowNode, FlowNodeId, Name, Node, OuterExpressionKinds, SymbolId, SyntaxKind,
+    call_node_antecedent, get_flow_node_of_node,
+};
 
 /// The functions of `forEach`s, one within another, that a name is followed
 /// through.
@@ -94,6 +97,8 @@ pub(super) struct Assigned {
     tallies: FxHashMap<SymbolId, Tally>,
     /// The calls of `forEach` that give an outcome to a name of the body.
     turned: Vec<Turned>,
+    /// The places of the `break`s and `continue`s, by the function each is in.
+    jumps: FxHashMap<Node, Vec<i32>>,
 }
 
 impl Assigned {
@@ -217,7 +222,7 @@ pub(super) fn assigned_by(ast: &Ast, data: &FlowNode) -> Option<Node> {
 }
 
 /// `node` past its parentheses and `!`s, by which a target is the same one.
-fn past_marks(ast: &Ast, node: Node) -> Node {
+pub(in crate::predicate_rules) fn past_marks(ast: &Ast, node: Node) -> Node {
     let kinds =
         OuterExpressionKinds::OEK_PARENTHESES | OuterExpressionKinds::OEK_NON_NULL_ASSERTIONS;
     skip_outer_expressions(ast, node, kinds)
@@ -315,6 +320,14 @@ impl Rules<'_, '_, '_> {
         while let Some(node) = stack.pop() {
             if node.kind(ast) == SyntaxKind::Identifier {
                 names.push(node);
+            }
+            if matches!(
+                node.kind(ast),
+                SyntaxKind::BreakStatement | SyntaxKind::ContinueStatement
+            ) {
+                let function = get_containing_function(ast, node);
+                let jumps = assigned.jumps.entry(function).or_default();
+                jumps.push(node.pos(ast));
             }
             if node.kind(ast) == SyntaxKind::VariableDeclaration
                 && let Some(tally) = self.tally_declared(node)
@@ -476,7 +489,7 @@ impl Rules<'_, '_, '_> {
             if get_containing_function(ast, target) == members.function {
                 continue;
             }
-            let found = self.turned_of(members, symbol, target, assigned.tally(symbol));
+            let found = self.turned_of(members, assigned, symbol, target);
             let Some(found) = found.filter(|found| {
                 turned
                     .iter()
@@ -498,11 +511,12 @@ impl Rules<'_, '_, '_> {
     fn turned_of(
         &mut self,
         members: &Members,
+        assigned: &Assigned,
         symbol: SymbolId,
         target: Node,
-        tally: Option<Tally>,
     ) -> Option<Turned> {
         let ast = self.ast;
+        let tally = assigned.tally(symbol);
         let declaration = self.checker.sym(symbol).value_declaration;
         if declaration.is_nil() || declaration.kind(ast) != SyntaxKind::VariableDeclaration {
             return None;
@@ -526,7 +540,8 @@ impl Rules<'_, '_, '_> {
             }
             let function = get_containing_function(ast, call);
             if !self.is_run_for_each(call, at)
-                || !is_run_with_its_block(ast, call, function, declaration)
+                || !(is_run_with_its_block(ast, call, function, declaration)
+                    || self.is_run_by_ways_of_its_own(assigned, call, function))
             {
                 return None;
             }
@@ -636,6 +651,74 @@ impl Rules<'_, '_, '_> {
             && self.is_builtin_member(skip_parentheses(ast, call.expression(ast)))
     }
 
+    /// Whether the statement `call` runs in a branch or a loop of `function`
+    /// whose ways the flow tells from those that pass it by, so that no way to
+    /// the binder's node of the call is one of these: the binder has one node
+    /// for two ways that differ by nothing but their calls. A test, an
+    /// assignment or a place where ways join is before the call in its block, or
+    /// is what begins the block (the test of the `if`, the variable of the
+    /// loop); no jump leaves the block before the call, and no `try` is around
+    /// it, whose `catch` or `finally` goes on from before it.
+    fn is_run_by_ways_of_its_own(
+        &mut self,
+        assigned: &Assigned,
+        call: Node,
+        function: Node,
+    ) -> bool {
+        let ast = self.ast;
+        let statement = call.parent(ast);
+        if statement.is_nil() || statement.kind(ast) != SyntaxKind::ExpressionStatement {
+            return false;
+        }
+        let mut around = statement.parent(ast);
+        while around.is_some() && around != function {
+            if around.kind(ast) == SyntaxKind::TryStatement {
+                return false;
+            }
+            around = around.parent(ast);
+        }
+        let block = statement.parent(ast);
+        let is_in_block = block.kind(ast) == SyntaxKind::Block;
+        let branch = if is_in_block { block } else { statement };
+        let is_left = assigned.jumps.get(&function).is_some_and(|jumps| {
+            jumps
+                .iter()
+                .any(|&at| at >= branch.pos(ast) && at < statement.pos(ast))
+        });
+        let first = if is_in_block {
+            block.statements(ast).iter().next()
+        } else {
+            Some(statement)
+        };
+        let Some(first) = first.filter(|_| !is_left) else {
+            return false;
+        };
+        let start = self.past_calls(get_flow_node_of_node(ast, first));
+        let before = self.past_calls(get_flow_node_of_node(ast, statement));
+        let (Some(start), Some(before)) = (start, before) else {
+            return false;
+        };
+        start != before || is_begun_by(ast, branch, start)
+    }
+
+    /// The flow node `at` past the binder's nodes of calls; none where the work
+    /// is not paid for, or there is no flow.
+    fn past_calls(&mut self, mut at: FlowNodeId) -> Option<FlowNodeId> {
+        let ast = self.ast;
+        let mut passed = 0_usize;
+        while at.is_some() {
+            let Some(before) = call_node_antecedent(at.get_flow(ast)) else {
+                return Some(at);
+            };
+            at = before;
+            passed = passed.saturating_add(1);
+            if passed.is_multiple_of(64) && !self.pay(1) {
+                return None;
+            }
+        }
+        None
+    }
+
     /// Whether there is anything in the tally of `symbol` past `target`, the
     /// place that gives it a value: its declaration, a step, or what is added;
     /// none of what a `filter` left.
@@ -667,9 +750,7 @@ impl Rules<'_, '_, '_> {
 
 /// Whether the statement `call` runs on every way to where the name that
 /// `declaration` declares is asked about: it is one of the statements of the
-/// body of `function`, or of the block of the declaration. (The flow of a call
-/// in another block may be told of ways that pass it by: where no test of the
-/// flow tells the two apart, the binder has one node for both.)
+/// body of `function`, or of the block of the declaration.
 fn is_run_with_its_block(ast: &Ast, call: Node, function: Node, declaration: Node) -> bool {
     // (`(row) => row.forEach(…)`.)
     if function.is_some() && skip_parentheses(ast, function.body(ast)) == call {
@@ -689,4 +770,59 @@ fn is_run_with_its_block(ast: &Ast, call: Node, function: Node, declaration: Nod
 
 fn is_var_block_scoped(ast: &Ast, declaration: Node) -> bool {
     is_var_const(ast, declaration) || is_var_let(ast, declaration)
+}
+
+/// Whether the flow node `start`, at which the statement `branch` of an `if` or
+/// a loop starts, is one that only the ways into it pass: of an outcome of the
+/// statement's own test, or of the variable that the loop gives a value.
+fn is_begun_by(ast: &Ast, branch: Node, start: FlowNodeId) -> bool {
+    let of = branch.parent(ast);
+    let tested = match of.kind(ast) {
+        SyntaxKind::IfStatement | SyntaxKind::WhileStatement => of.expression(ast),
+        SyntaxKind::ForStatement => of.condition(ast),
+        SyntaxKind::ForOfStatement | SyntaxKind::ForInStatement => {
+            let data = start.get_flow(ast);
+            let given = of.initializer(ast);
+            return data.flags.intersects(FlowFlags::ASSIGNMENT)
+                && data.node.is_some()
+                && data.node.pos(ast) >= given.pos(ast)
+                && data.node.end(ast) <= given.end(ast);
+        }
+        _ => return false,
+    };
+    // (A test of its own for each operand of `&&` and `||`.)
+    let mut tests: FxHashSet<Node> = FxHashSet::default();
+    let mut stack = vec![tested];
+    while let Some(at) = stack.pop() {
+        if at.is_nil() {
+            return false;
+        }
+        let at = skip_parentheses(ast, at);
+        let kind = at.kind(ast);
+        if kind == SyntaxKind::PrefixUnaryExpression
+            && at.operator(ast) == SyntaxKind::ExclamationToken
+        {
+            stack.push(at.operand(ast));
+        } else if kind == SyntaxKind::BinaryExpression
+            && matches!(
+                at.operator_token(ast).kind(ast),
+                SyntaxKind::AmpersandAmpersandToken | SyntaxKind::BarBarToken
+            )
+        {
+            stack.extend([at.left(ast), at.right(ast)]);
+        }
+        tests.insert(at);
+    }
+    let is_outcome = |at: FlowNodeId| {
+        let data = at.get_flow(ast);
+        let conditions = FlowFlags::TRUE_CONDITION | FlowFlags::FALSE_CONDITION;
+        data.flags.intersects(conditions)
+            && data.node.is_some()
+            && tests.contains(&skip_parentheses(ast, data.node))
+    };
+    let data = start.get_flow(ast);
+    is_outcome(start)
+        || data.flags.intersects(FlowFlags::BRANCH_LABEL)
+            && !data.antecedents.is_empty()
+            && data.antecedents.iter().all(|&at| is_outcome(at))
 }

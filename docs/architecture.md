@@ -153,9 +153,11 @@ D-1012: STC0082 to STC0084 for rows `user-predicates`, `guard-false-branch` and
 flow by what is supposed of them, `predicate_rules/members/supposed` (and
 `members/assigned`, which names keep an outcome: a flag, a count, a list of what is
 wrong; D-1438, D-1439), the loops over the elements, `members/elements` and
-`members/indexed` (D-1440), and the
+`members/indexed` (D-1440), the ways through a `finally`, `members/finally`
+(D-1473), which object a write is of,
+`predicate_rules/writes/objects` (D-1471, D-1472), and the
 `catch` past what throws nothing left out, `predicate_rules/throws`, D-1358 to
-D-1361, with STC0088 for a guard TypeScript infers of a
+D-1361 and D-1476, with STC0088 for a guard TypeScript infers of a
 parameter with a default, which its body does not show, row
 `inferred-guard-default`, O-207, PRF-033) and the writes through a cast (`cast_rules`, PRF-006:
 STC0087 for row `cast-write-target`, O-150), projects

@@ -42,10 +42,14 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::assigned::{Tally, Turned, added_to, assigned_by, constant, counted, write_of};
+use super::assigned::{
+    Tally, Turned, added_to, assigned_by, constant, counted, past_marks, write_of,
+};
+use super::finally::{Past, Place, Ways};
 use super::{Members, WAYS, operands_of, past_negations};
-use crate::ast::{get_containing_function, skip_parentheses};
+use crate::ast::{get_assignment_target, get_containing_function, skip_parentheses};
 use crate::predicate_rules::Rules;
+use crate::predicate_rules::writers::given_at;
 use crate::predicate_rules::writes::Level;
 use crate::prelude::{
     FlowFlags, FlowNodeId, Name, Node, SymbolId, SyntaxKind, TypeId, call_node_antecedent,
@@ -83,6 +87,11 @@ impl Supposition {
     pub(super) const fn id(&self) -> usize {
         self.id
     }
+
+    /// Whether a walk back does anything of its own at `at`.
+    pub(super) fn ends_at(&self, at: FlowNodeId) -> bool {
+        self.ends.contains_key(&at)
+    }
 }
 
 /// What is supposed at one node of a walk.
@@ -117,7 +126,7 @@ fn without_name(held: &[Rc<Supposition>], gone: &Supposition) -> Vec<Rc<Supposit
 }
 
 /// What `held` supposes at `at`.
-pub(super) fn met(held: &[Rc<Supposition>], at: FlowNodeId) -> Met {
+pub(super) fn met_by(held: &[Rc<Supposition>], at: FlowNodeId) -> Met {
     let mut found = Met::Nothing;
     for one in held {
         found = match one.ends.get(&at) {
@@ -141,11 +150,12 @@ pub(super) fn passes_tests(held: &[Rc<Supposition>]) -> bool {
 #[derive(Default)]
 struct Region {
     ends: FxHashMap<FlowNodeId, End>,
-    /// The nodes that each node leads to.
-    after: FxHashMap<FlowNodeId, Vec<FlowNodeId>>,
-    /// The nodes a value may come from.
-    sources: Vec<FlowNodeId>,
-    met: FxHashSet<FlowNodeId>,
+    /// The places that each place leads to.
+    after: FxHashMap<Place, Vec<Place>>,
+    /// The places a value may come from.
+    sources: Vec<Place>,
+    met: FxHashSet<Place>,
+    ways: Ways,
 }
 
 impl Region {
@@ -155,23 +165,25 @@ impl Region {
         if !self.ends.values().any(|end| matches!(end, End::RuledOut)) {
             return self.ends;
         }
-        let mut reached: FxHashSet<FlowNodeId> = FxHashSet::default();
+        let mut reached: FxHashSet<Place> = FxHashSet::default();
         let mut stack = std::mem::take(&mut self.sources);
         while let Some(at) = stack.pop() {
-            if reached.insert(at)
-                && let Some(after) = self.after.get(&at)
-            {
-                stack.extend(after.iter().copied());
+            if let Some(after) = self.after.get(&at).filter(|_| !reached.contains(&at)) {
+                stack.extend(after.iter().cloned());
             }
+            reached.insert(at);
         }
+        // (A node is no value's where it is none whichever way it is passed.)
+        let nodes: FxHashSet<FlowNodeId> = reached.iter().map(|&(at, _)| at).collect();
         // (A walk meets those that lead to one it may be at, first.)
-        for &at in &self.met {
+        for place in &self.met {
+            let (at, _) = *place;
             let is_first = at == from
                 || self
                     .after
-                    .get(&at)
+                    .get(place)
                     .is_some_and(|after| after.iter().any(|next| reached.contains(next)));
-            if is_first && !reached.contains(&at) {
+            if is_first && !nodes.contains(&at) {
                 self.ends.insert(at, End::RuledOut);
             }
         }
@@ -418,16 +430,65 @@ impl Rules<'_, '_, '_> {
             stack.extend(self.before(members, at));
         }
         tested.truncate(NAMES);
-        let mut known = Vec::new();
-        for (symbol, outcome) in tested {
-            if !self.pay(met.len() / 16) {
-                break;
+        let mut known: Vec<Rc<Supposition>> = Vec::new();
+        // (What one name is may tell another: where `if (bad) ok = false` left
+        // `ok` as it was, `bad` is `false`. Asked again while one does.)
+        loop {
+            let before = known.len();
+            for &(symbol, outcome) in &tested {
+                if known.iter().any(|one| one.name == Some(symbol)) {
+                    continue;
+                }
+                if !self.pay(met.len() / 16) {
+                    return known;
+                }
+                if self.outcome_by(members, from, symbol, &known) == Some(outcome) {
+                    known.push(Rc::new(self.supposing_name(members, from, symbol, outcome)));
+                }
             }
-            if self.outcome_known(members, from, symbol) == Some(outcome) {
-                known.push(Rc::new(self.supposing_name(members, from, symbol, outcome)));
+            if known.len() == before || before == 0 && known.len() == tested.len() {
+                return known;
             }
         }
-        known
+    }
+
+    /// `held`, with what is known of other names at `from`, where the name that
+    /// is supposed was given its value: not of one that was given its own on the
+    /// way here, within a question that is still asked, which would ask itself.
+    pub(super) fn with_names(
+        &mut self,
+        members: &mut Members,
+        from: FlowNodeId,
+        held: &[Rc<Supposition>],
+    ) -> Vec<Rc<Supposition>> {
+        if members.given_names.len() > NAMES {
+            return held.to_vec();
+        }
+        // (By all that a name's outcome is told by: which writes count, and how
+        // many ways of a condition are asked apart.)
+        let floor = (!members.undone.is_ignored()).then_some(members.floor);
+        let key = (from, floor, members.apart);
+        let known = match members.names_at.get(&key) {
+            Some(known) => Rc::clone(known),
+            None => {
+                let known: Rc<[Rc<Supposition>]> = Rc::from(self.names_known(members, from));
+                members.names_at.insert(key, Rc::clone(&known));
+                known
+            }
+        };
+        let mut all = held.to_vec();
+        for one in known.iter() {
+            if one
+                .name
+                .is_some_and(|name| members.given_names.contains(&name))
+            {
+                continue;
+            }
+            if held.iter().all(|other| other.name != one.name) {
+                all.push(Rc::clone(one));
+            }
+        }
+        all
     }
 
     /// The outcome that the name of `symbol` has at `from`, where a test on every
@@ -438,14 +499,42 @@ impl Rules<'_, '_, '_> {
         from: FlowNodeId,
         symbol: SymbolId,
     ) -> Option<bool> {
+        self.outcome_by(members, from, symbol, &[])
+    }
+
+    /// [`Self::outcome_known`], on the ways that are left where `known` is
+    /// supposed at `from`.
+    fn outcome_by(
+        &mut self,
+        members: &mut Members,
+        from: FlowNodeId,
+        symbol: SymbolId,
+        known: &[Rc<Supposition>],
+    ) -> Option<bool> {
         let mut told_by = None;
-        let mut met: FxHashSet<FlowNodeId> = FxHashSet::default();
-        let mut stack = vec![from];
-        while let Some(at) = stack.pop() {
+        // (Each place, and which of the names supposed have the value there that
+        // they have at `from`.)
+        let mut met: FxHashSet<(Place, [bool; NAMES])> = FxHashSet::default();
+        let mut ways = Ways::default();
+        let mut stack = vec![((from, Past::default()), [true; NAMES])];
+        while let Some((place, holds)) = stack.pop() {
+            let (at, ref past) = place;
             if at.is_nil() {
                 return None;
             }
-            if !met.insert(at) {
+            if !met.insert((place.clone(), holds)) {
+                continue;
+            }
+            let mut holds = holds;
+            let mut is_ruled_out = false;
+            for (one, holds) in known.iter().zip(&mut holds) {
+                match one.ends.get(&at).filter(|_| *holds) {
+                    Some(End::RuledOut) => is_ruled_out = true,
+                    Some(End::Given(_) | End::Either(_)) => *holds = false,
+                    Some(End::Passes(_)) | None => {}
+                }
+            }
+            if is_ruled_out {
                 continue;
             }
             // (Paid for as it is asked, whatever is told.)
@@ -473,7 +562,8 @@ impl Rules<'_, '_, '_> {
             if is_unknown {
                 return None;
             }
-            stack.extend(self.before(members, at));
+            let before = self.places_before(members, (at, past), &mut ways);
+            stack.extend(before.into_iter().map(|before| (before, holds)));
         }
         told_by
     }
@@ -488,10 +578,14 @@ impl Rules<'_, '_, '_> {
         outcome: bool,
     ) -> Supposition {
         let mut region = Region::default();
-        let mut stack = vec![from];
-        while let Some(at) = stack.pop() {
-            if at.is_nil() || !region.met.insert(at) {
+        let mut stack = vec![(from, Past::default())];
+        while let Some((at, past)) = stack.pop() {
+            if at.is_nil() || !region.met.insert((at, past.clone())) {
                 continue;
+            }
+            // (Nothing is known where the work is not paid for.)
+            if region.met.len() % 16 == 0 && !self.pay(1) {
+                return members.supposition(Some((symbol, outcome)), FxHashMap::default());
             }
             if self
                 .name_tested(members, at)
@@ -502,7 +596,7 @@ impl Rules<'_, '_, '_> {
             }
             // (A value that is not followed.)
             if self.is_assigned_in(members, at, symbol) {
-                region.sources.push(at);
+                region.sources.push((at, past));
                 region.ends.insert(at, End::Given(self.before(members, at)));
                 continue;
             }
@@ -529,7 +623,11 @@ impl Rules<'_, '_, '_> {
             } else {
                 self.assigned_at(members, at, symbol)
             };
-            let end = if let Some(turned) = turned {
+            let given = turned.map(|turned| turned.call).or(target);
+            let end = if given.is_some_and(|given| self.is_past_no_throw(given, members.function)) {
+                // (In a `catch` that never runs.)
+                Some(End::RuledOut)
+            } else if let Some(turned) = turned {
                 Some(self.end_at_turned(members, at, turned, outcome))
             } else if let Some(target) = target {
                 Some(self.end_at(members, (at, target), symbol, outcome))
@@ -539,7 +637,7 @@ impl Rules<'_, '_, '_> {
             if let Some(end) = end {
                 match &end {
                     End::RuledOut | End::Passes(_) => {}
-                    End::Given(_) | End::Either(_) => region.sources.push(at),
+                    End::Given(_) | End::Either(_) => region.sources.push((at, past.clone())),
                 }
                 let goes_on = matches!(end, End::Passes(_) | End::Either(_));
                 region.ends.insert(at, end);
@@ -547,7 +645,7 @@ impl Rules<'_, '_, '_> {
                     continue;
                 }
             }
-            self.go_back(members, &mut region, at, &mut stack);
+            self.go_back(members, &mut region, (at, past), &mut stack);
         }
         members.supposition(Some((symbol, outcome)), region.closed(from))
     }
@@ -558,17 +656,19 @@ impl Rules<'_, '_, '_> {
         &self,
         members: &Members,
         region: &mut Region,
-        at: FlowNodeId,
-        stack: &mut Vec<FlowNodeId>,
+        place: Place,
+        stack: &mut Vec<Place>,
     ) {
-        let before = self.before(members, at);
+        let (at, ref past) = place;
+        let before = self.places_before(members, (at, past), &mut region.ways);
         let is_first = !members.conditions.contains_key(&at)
             && at.get_flow(self.ast).flags.intersects(FlowFlags::START);
-        if is_first || before.iter().any(|before| before.is_nil()) {
-            region.sources.push(at);
+        if is_first || before.iter().any(|(before, _)| before.is_nil()) {
+            region.sources.push(place.clone());
         }
         for before in before {
-            region.after.entry(before).or_default().push(at);
+            let after = region.after.entry(before.clone()).or_default();
+            after.push(place.clone());
             stack.push(before);
         }
     }
@@ -635,6 +735,15 @@ impl Rules<'_, '_, '_> {
                     _ => (Node::NIL, None),
                 }
             }
+            // (Of a pattern, only what no other part of it may change.)
+            SyntaxKind::Identifier => {
+                let write = get_assignment_target(ast, target);
+                let given = (write.is_some() && write.kind(ast) == SyntaxKind::BinaryExpression)
+                    .then(|| given_at(ast, past_marks(ast, write.left(ast)), write, target))
+                    .flatten()
+                    .filter(|&given| constant(ast, given).is_some());
+                (given.unwrap_or(Node::NIL), None)
+            }
             _ => (Node::NIL, None),
         };
         // (A `&&` is `true` where each operand is, a `||` `false` where each is.)
@@ -665,11 +774,16 @@ impl Rules<'_, '_, '_> {
         }
         // (`if (ok) ok = t` is `ok = ok && t`, `if (bad) … else bad = t` is `bad
         // = bad || t`.)
-        if every.is_none()
-            && constant(ast, value).is_none()
-            && target.kind(ast) == SyntaxKind::Identifier
-        {
-            every = self.outcome_known(members, before, symbol);
+        if every.is_none() && target.kind(ast) == SyntaxKind::Identifier {
+            let given = constant(ast, value);
+            if given.is_none_or(|given| given == outcome) {
+                let had = self.outcome_known(members, before, symbol);
+                // (`if (!ok) ok = false` leaves it as it was.)
+                if given.is_some() && had == given {
+                    return End::Passes(Vec::new());
+                }
+                every = had.filter(|_| given.is_none());
+            }
         }
         let joined = members.joined;
         let end = match every {
@@ -741,9 +855,9 @@ impl Rules<'_, '_, '_> {
     ) -> Option<Rc<Supposition>> {
         let ast = self.ast;
         let mut region = Region::default();
-        let mut stack = vec![from];
-        while let Some(at) = stack.pop() {
-            if at.is_nil() || !region.met.insert(at) {
+        let mut stack = vec![(from, Past::default())];
+        while let Some((at, past)) = stack.pop() {
+            if at.is_nil() || !region.met.insert((at, past.clone())) {
                 continue;
             }
             if !members.take() || members.undone.cuts(at, Level::Touches) {
@@ -751,7 +865,7 @@ impl Rules<'_, '_, '_> {
             }
             // (A loop's element is another before its turn.)
             if members.given_at == Some(at) {
-                region.sources.push(at);
+                region.sources.push((at, past));
                 continue;
             }
             if let Some((tested, _)) = self.test_at(members, at) {
@@ -770,7 +884,7 @@ impl Rules<'_, '_, '_> {
                     continue;
                 }
             }
-            self.go_back(members, &mut region, at, &mut stack);
+            self.go_back(members, &mut region, (at, past), &mut stack);
         }
         let ends = region.closed(from);
         (!ends.is_empty()).then(|| Rc::new(members.supposition(None, ends)))
@@ -888,16 +1002,24 @@ impl Rules<'_, '_, '_> {
                 ends.push((at, self.checker.never_type));
                 continue;
             };
-            members.supposed = held
+            let fewer = held
                 .get(index)
                 .map(|one| without_name(&held, one))
                 .unwrap_or_default();
+            let given = held.get(index).and_then(|one| one.name);
+            members.given_names.extend(given);
             // (The first that is not told ends it: the steps may be spent.)
             let parts: Option<Vec<TypeId>> = past
                 .into_iter()
-                .map(|flow| self.walked_once(members, read, types, flow))
+                .map(|flow| {
+                    members.supposed = self.with_names(members, flow, &fewer);
+                    self.walked_once(members, read, types, flow)
+                })
                 .collect();
             members.supposed.clone_from(&held);
+            if given.is_some() {
+                members.given_names.pop();
+            }
             ends.push((at, self.checker.get_union_type(&parts?)));
         }
         Some(ends)
@@ -938,24 +1060,30 @@ impl Rules<'_, '_, '_> {
         for one in self.names_known(members, way) {
             // Each node met, and whether the name still has its outcome there:
             // before it is given the value, a way may pass a test of the other.
-            let mut met: FxHashSet<(FlowNodeId, bool)> = FxHashSet::default();
-            let mut stack = vec![(way, true)];
-            while let Some((at, holds)) = stack.pop() {
-                if at.is_nil() || !met.insert((at, holds)) {
+            let mut met: FxHashSet<(Place, bool)> = FxHashSet::default();
+            let mut before_given: FxHashSet<FlowNodeId> = FxHashSet::default();
+            let mut ways = Ways::default();
+            let mut stack = vec![((way, Past::default()), true)];
+            while let Some((place, holds)) = stack.pop() {
+                let (at, ref past) = place;
+                if at.is_nil() || !met.insert((place.clone(), holds)) {
                     continue;
+                }
+                if !holds {
+                    before_given.insert(at);
                 }
                 match one.ends.get(&at).filter(|_| holds) {
                     Some(End::RuledOut) => continue,
-                    Some(End::Given(past)) => {
-                        stack.extend(past.iter().map(|&past| (past, false)));
+                    Some(End::Given(given)) => {
+                        stack.extend(given.iter().map(|&at| ((at, past.clone()), false)));
                         continue;
                     }
-                    Some(End::Either(past)) => {
-                        stack.extend(past.iter().map(|&past| (past, false)));
+                    Some(End::Either(given)) => {
+                        stack.extend(given.iter().map(|&at| ((at, past.clone()), false)));
                     }
                     Some(End::Passes(_)) | None => {}
                 }
-                let before = self.before(members, at);
+                let before = self.places_before(members, (at, past), &mut ways);
                 stack.extend(before.into_iter().map(|before| (before, holds)));
             }
             if !self.pay(met.len() / 16) {
@@ -964,7 +1092,7 @@ impl Rules<'_, '_, '_> {
             let ends = one.ends.iter();
             ruled_out.extend(
                 ends.filter(|&(&at, end)| {
-                    matches!(end, End::RuledOut) && !met.contains(&(at, false))
+                    matches!(end, End::RuledOut) && !before_given.contains(&at)
                 })
                 .map(|(&at, _)| at),
             );

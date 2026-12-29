@@ -47,6 +47,7 @@
 )]
 
 mod each_guard;
+mod objects;
 
 pub(super) use each_guard::Guards;
 
@@ -54,8 +55,8 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::members::{Flag, Tests};
-use super::writers::{Act, Doing, Effect, Key, Value};
+use super::members::{Flag, Tests, past_marks};
+use super::writers::{Act, Doing, Effect, Key, PRIMITIVE, Value};
 use super::{Rules, Subject};
 use crate::ast::{Ast, is_access_expression, is_class_like, is_function_like, skip_parentheses};
 use crate::prelude::{
@@ -170,6 +171,15 @@ struct Slots {
     over: bool,
     /// The members compared that are not paid for yet.
     unpaid: usize,
+    /// The declared type whose parts are compared, where it is a union.
+    union: Option<TypeId>,
+    /// The members of each type compared that are one value ([`Rules::kinds_of`]).
+    kinds: FxHashMap<TypeId, Rc<[(Name, TypeId)]>>,
+    /// The types of which a member that tells them from others is held, with it.
+    told_apart: FxHashSet<(TypeId, Name)>,
+    /// The types with the member by which every value of theirs is told from one
+    /// of another of the union's, where that is held.
+    told_by: FxHashSet<(TypeId, Name)>,
 }
 
 impl Slots {
@@ -239,7 +249,12 @@ struct Write {
     /// Whether it may make the value one of the type, for all that is known of
     /// the object that it writes.
     may_fill: bool,
+    /// Whether it may be of a member of the type's by what that is declared
+    /// with ([`Rules::may_be_held`]).
+    may_be_held: bool,
     doing: Doing,
+    /// [`Act::through_cast`].
+    through_cast: bool,
 }
 
 /// What the writes of a body undo, for the predicate of one type.
@@ -266,6 +281,9 @@ pub(super) struct Writes {
     enclosed: bool,
     /// The members that it deletes.
     removed: Vec<Key>,
+    /// The members assigned whose object is another by then: it is read before
+    /// what replaces it, in the value given ([`Rules::note_late`]).
+    late: FxHashSet<Node>,
     /// The types at the cuts, by the walk that asks: whether it is of the
     /// members' proof, the value's type at its writes and at the start.
     types: FxHashMap<(Asking, Node, TypeId, TypeId, FlowNodeId), TypeId>,
@@ -331,6 +349,12 @@ impl Writes {
             .is_some_and(|levels| self.counts(levels.members, floor))
     }
 
+    /// Whether the assignment to `target` may be of an object that the value no
+    /// longer holds.
+    pub(super) fn is_late(&self, target: Node) -> bool {
+        self.late.contains(&target)
+    }
+
     fn note_removed(&mut self, effect: Effect) {
         if effect.value == Value::Removed && !self.removed.contains(&effect.key) {
             self.removed.push(effect.key);
@@ -381,6 +405,25 @@ impl Writes {
             .collect();
         writers.sort_unstable();
         writers
+    }
+
+    /// Whether a write that may be of a member of the type's counts for what
+    /// `floor` and more undo.
+    pub(super) fn cuts_any(&self, floor: Level) -> bool {
+        let is_cut = self
+            .cuts
+            .values()
+            .any(|levels| self.counts(levels.members, floor));
+        is_cut
+            && (self.counts(self.everywhere.members, floor)
+                || self
+                    .writes
+                    .iter()
+                    .any(|write| write.may_be_held && self.counts(write.levels.members, floor)))
+            || self
+                .made
+                .values()
+                .any(|&(_, level)| self.counts(level, floor))
     }
 
     /// Whether every call that narrows the value itself counts where the body
@@ -447,14 +490,11 @@ impl Rules<'_, '_, '_> {
         }
         let named = self.slots(None, ty);
         let open = self.slots(Some(declared), ty);
-        let is_recast = acts.iter().any(|act| match act.doing {
-            Doing::Writes(effect) => effect.is_cast_of(tests.around.value),
-            Doing::Runs(function) => self
-                .effects_of(function)
-                .writes
+        let is_recast = acts.iter().any(|act| {
+            self.writes_of(act.doing, act.through_cast)
+                .unwrap_or_default()
                 .iter()
-                .any(|effect| effect.is_cast_of(tests.around.value)),
-            Doing::Unknown => false,
+                .any(|effect| effect.is_cast_of(tests.around.value))
         });
         let own = is_recast.then(|| self.slots(None, declared));
         let compared = Compared {
@@ -464,39 +504,23 @@ impl Rules<'_, '_, '_> {
             value: tests.around.value,
         };
         let mut leaves = FxHashMap::default();
+        let mut apart = FxHashMap::default();
+        let mut levels_known = Vec::with_capacity(acts.len());
         for act in acts.iter() {
-            let (members, _) = self.level_of(act, &compared, false);
-            let (value, fills) = if named.over || open.over {
-                (members.min(Level::May), false)
-            } else {
-                self.level_of(act, &compared, true)
-            };
-            // (An array that is none of the type is none with more elements.)
-            let adds = self.only_adds(act);
-            let never_fills = adds && named.only_grows(self.ast);
-            let levels = Levels {
-                value,
-                members,
-                fills: fills && !never_fills,
-                moves: members != Level::None && !(adds && members == Level::Touches),
-            };
+            levels_known.push(self.levels_of_act(act, &compared));
+        }
+        self.note_late(&mut undone, &acts, &mut levels_known);
+        for (act, &(levels, may_fill)) in acts.iter().zip(&levels_known) {
             if levels.is_none() {
                 continue;
             }
-            let may_fill = !never_fills
-                && (fills
-                    || matches!(value, Level::Touches | Level::May)
-                    || (act.of.is_none() || act.of != tests.around.value)
-                        && self.may_fill(act, &named));
-            match act.doing {
-                Doing::Writes(effect) => undone.note_removed(effect),
-                Doing::Runs(function) => {
-                    for &effect in &self.effects_of(function).writes {
-                        undone.note_removed(effect);
-                    }
-                }
-                Doing::Unknown => {}
+            for effect in self
+                .writes_of(act.doing, act.through_cast)
+                .unwrap_or_default()
+            {
+                undone.note_removed(effect);
             }
+            let may_be_held = self.may_be_held(act, &named, &mut apart);
             let from = act.at.and_then(|at| self.flow_before(at));
             match act.at {
                 Some(at)
@@ -513,7 +537,9 @@ impl Rules<'_, '_, '_> {
                             && !self.is_unproved_guard(act),
                         from,
                         may_fill,
+                        may_be_held,
                         doing: act.doing,
+                        through_cast: act.through_cast,
                     });
                 }
                 _ => {
@@ -525,7 +551,9 @@ impl Rules<'_, '_, '_> {
                         before_result: false,
                         from: None,
                         may_fill,
+                        may_be_held,
                         doing: act.doing,
+                        through_cast: act.through_cast,
                     });
                 }
             }
@@ -604,30 +632,60 @@ impl Rules<'_, '_, '_> {
                 || !self.checker.sym(symbol).declarations.iter().any(is_written))
     }
 
-    /// How far `act` goes against a type of the members `compared`: for what is
-    /// tested of the value itself (`of_value`), as its declared type leaves
-    /// open; or of a member, whatever the object. And whether it may make the
-    /// value one of the type ([`Levels::fills`]).
-    fn level_of(&mut self, act: &Act, compared: &Compared<'_>, of_value: bool) -> (Level, bool) {
-        let (level, fills) = match act.doing {
-            Doing::Unknown => (Level::May, false),
-            Doing::Writes(effect) => self.level_of_write(effect, compared, of_value),
+    /// How far `act` goes against a type of the members `compared`, and whether
+    /// it may make the value one of the type for all that is known of what it
+    /// writes ([`Write::may_fill`]).
+    fn levels_of_act(&mut self, act: &Act, compared: &Compared<'_>) -> (Levels, bool) {
+        let Compared { named, open, .. } = *compared;
+        let (members, _) = self.level_of(act, compared, false);
+        let (value, fills) = self.level_of(act, compared, true);
+        // (An array that is none of the type is none with more elements.)
+        let adds = self.only_adds(act);
+        let never_fills = adds && named.only_grows(self.ast);
+        let levels = Levels {
+            value,
+            members,
+            fills: fills && !never_fills,
+            moves: members != Level::None && !(adds && members == Level::Touches),
+        };
+        let may_fill = !never_fills
+            && (fills
+                || matches!(value, Level::Touches | Level::May)
+                || (act.of.is_none() || act.of != compared.value) && self.may_fill(act, named));
+        (levels, may_fill)
+    }
+
+    /// What `doing` writes, each through a cast where the call `through_cast`
+    /// gives it a value so; none where it may write anything.
+    fn writes_of(&mut self, doing: Doing, through_cast: bool) -> Option<Vec<Effect>> {
+        match doing {
+            Doing::Unknown => None,
+            Doing::Writes(effect) => Some(vec![effect]),
             Doing::Runs(function) => {
                 let effects = self.effects_of(function);
-                let mut level = if effects.is_open() {
-                    Level::May
-                } else {
-                    Level::None
-                };
-                let mut fills = false;
-                for &effect in &effects.writes {
-                    let (at, also) = self.level_of_write(effect, compared, of_value);
-                    level = level.max(at);
-                    fills |= also;
-                }
-                (level, fills)
+                let writes = effects.writes.iter().map(|&effect| Effect {
+                    through_cast: effect.through_cast || through_cast,
+                    ..effect
+                });
+                (!effects.unknown).then(|| writes.collect())
             }
+        }
+    }
+
+    /// How far `act` goes against a type of the members `compared`: for what is
+    /// tested of the value itself (`of_value`), or of a member. And whether it may
+    /// make the value one of the type ([`Levels::fills`]).
+    fn level_of(&mut self, act: &Act, compared: &Compared<'_>, of_value: bool) -> (Level, bool) {
+        let Some(writes) = self.writes_of(act.doing, act.through_cast) else {
+            return (Level::May, false);
         };
+        let mut level = Level::None;
+        let mut fills = false;
+        for effect in writes {
+            let (at, also) = self.level_of_write(effect, compared, of_value);
+            level = level.max(at);
+            fills |= also;
+        }
         // (What a function given to `every` moves in the array may never be
         // given to it.)
         if act.given && compared.named.arrays && level == Level::Touches && !self.only_adds(act) {
@@ -638,30 +696,16 @@ impl Rules<'_, '_, '_> {
 
     /// Whether all that `act` writes are elements at the end of an array.
     fn only_adds(&mut self, act: &Act) -> bool {
-        match act.doing {
-            Doing::Unknown => false,
-            Doing::Writes(effect) => effect.adds,
-            Doing::Runs(function) => {
-                let effects = self.effects_of(function);
-                !effects.is_open() && effects.writes.iter().all(|effect| effect.adds)
-            }
-        }
+        self.writes_of(act.doing, act.through_cast)
+            .is_some_and(|writes| writes.iter().all(|effect| effect.adds))
     }
 
     /// Whether `act` may give a value a member that is of the type of its own of
     /// `named`, whatever the declared types say of the object written: a cast
     /// that is not followed may say another (`set(v as Other)`).
     fn may_fill(&mut self, act: &Act, named: &Slots) -> bool {
-        let effects = match act.doing {
-            Doing::Unknown => return true,
-            Doing::Writes(effect) => vec![effect],
-            Doing::Runs(function) => {
-                let effects = self.effects_of(function);
-                if effects.is_open() {
-                    return true;
-                }
-                effects.writes.clone()
-            }
+        let Some(effects) = self.writes_of(act.doing, act.through_cast) else {
+            return true;
         };
         effects.into_iter().any(|effect| {
             let (level, fills) = self.level_against(effect, named, true);
@@ -682,7 +726,8 @@ impl Rules<'_, '_, '_> {
             || compared
                 .own
                 .is_some_and(|own| self.level_against(effect, own, false).0 != Level::Breaks);
-        let slots = if of_value && is_kept {
+        // (Past the parts compared, no declared type gives any.)
+        let slots = if of_value && is_kept && !compared.open.over {
             compared.open
         } else {
             compared.named
@@ -831,6 +876,7 @@ impl Rules<'_, '_, '_> {
             && !self.is_told_later(target)
             && !self.is_told_later(slot.wanted)
             && !self.checker.are_types_comparable(target, slot.wanted)
+            && !self.may_share_enum_value(target, slot.wanted)
         {
             return match slot.place {
                 Place::Named(_) if !slot.may_lack => (Level::None, false),
@@ -867,7 +913,7 @@ impl Rules<'_, '_, '_> {
     }
 
     /// Whether what `ty` is, is told by a caller or not at all.
-    fn is_told_later(&mut self, ty: TypeId) -> bool {
+    pub(super) fn is_told_later(&mut self, ty: TypeId) -> bool {
         self.says_all(ty) || self.checker.could_contain_type_variables(ty)
     }
 
@@ -885,12 +931,16 @@ impl Rules<'_, '_, '_> {
     /// (`User` of a `User | Bot`), whose objects keep it whatever is written
     /// (O-20, O-21), and none of one that has no value in common with it (`Bot`).
     fn slots(&mut self, declared: Option<TypeId>, ty: TypeId) -> Slots {
+        const PARTED: TypeFlags = TypeFlags::OBJECT
+            .union(TypeFlags::UNION_OR_INTERSECTION)
+            .union(TypeFlags::INSTANTIABLE);
         let mut slots = Slots::default();
         let mut met: FxHashSet<(Option<TypeId>, TypeId)> = FxHashSet::default();
         let mut stack = vec![(declared, ty)];
         while let Some((declared, ty)) = stack.pop() {
             let declared = declared.filter(|&declared| !self.says_all(declared));
-            if !met.insert((declared, ty)) {
+            // (A primitive names none.)
+            if !self.checker.ty(ty).flags.intersects(PARTED) || !met.insert((declared, ty)) {
                 continue;
             }
             if met.len() > PARTS || !self.pay(usize::from(met.len() % 16 == 0)) {
@@ -911,14 +961,30 @@ impl Rules<'_, '_, '_> {
                     }
                 }
             }
+            slots.union = (all.len() > 1).then_some(declared);
+            slots.told_apart.clear();
+            slots.told_by.clear();
             for &part in &all {
-                if self.checker.is_read_as_in_profile(part, ty)
-                    || all.len() > 1
-                        && !self.is_told_later(part)
+                if self.checker.is_read_as_in_profile(part, ty) {
+                    continue;
+                }
+                if all.len() > 1 {
+                    // (None is one of the type but by a write of the member that
+                    // says so.)
+                    let is_told = self.hold_kinds(&mut slots, (declared, part), ty);
+                    if !self.pay_for(&mut slots) {
+                        return slots;
+                    }
+                    if is_told {
+                        continue;
+                    }
+                    if !self.is_told_later(part)
                         && !self.is_told_later(ty)
                         && !self.checker.are_types_comparable(part, ty)
-                {
-                    continue;
+                    {
+                        self.hold_each_kind(&mut slots, (declared, part), ty);
+                        continue;
+                    }
                 }
                 self.slots_of(&mut slots, Some(part), &named, ty, &mut stack);
                 if slots.over {
@@ -945,7 +1011,25 @@ impl Rules<'_, '_, '_> {
         while let Some(ty) = parts.pop() {
             let flags = self.checker.ty(ty).flags;
             if flags.intersects(TypeFlags::UNION | TypeFlags::INTERSECTION) {
-                parts.extend(self.checker.ty(ty).types_list().iter().copied());
+                let is_union = flags.intersects(TypeFlags::UNION);
+                for part in self.parts_of(ty, TypeFlags::UNION | TypeFlags::INTERSECTION) {
+                    // (A value of another kind is none of the part, but by a
+                    // write of the member that says so.)
+                    if is_union
+                        && let Some(declared) = declared
+                        && let Some(union) = slots.union
+                        && let Some((name, kind)) = self.kind_told(slots, declared, part)
+                    {
+                        if slots.told_apart.insert((part, name)) {
+                            self.hold_kind(slots, union, part, name, kind);
+                        }
+                        continue;
+                    }
+                    parts.push(part);
+                }
+                if !self.pay_for(slots) {
+                    return;
+                }
                 continue;
             }
             if flags.intersects(TypeFlags::INSTANTIABLE) {
@@ -1005,12 +1089,8 @@ impl Rules<'_, '_, '_> {
             }
             let properties = self.checker.get_properties_of_type(ty).to_vec();
             slots.unpaid = slots.unpaid.saturating_add(properties.len());
-            if slots.unpaid >= 64 {
-                if !self.pay(slots.unpaid / 64) {
-                    slots.over = true;
-                    return;
-                }
-                slots.unpaid = 0;
+            if !self.pay_for(slots) {
+                return;
             }
             for property in properties {
                 let name = self.checker.sym(property).name;
@@ -1035,7 +1115,9 @@ impl Rules<'_, '_, '_> {
                 // (What the declared type gives of the type, no write takes.)
                 if (may_lack || !given_may_lack)
                     && given.is_some_and(|given| {
-                        !self.says_all(given) && self.checker.is_read_as_in_profile(given, wanted)
+                        self.says_all(wanted)
+                            || !self.says_all(given)
+                                && self.checker.is_read_as_in_profile(given, wanted)
                     })
                 {
                     continue;
@@ -1072,6 +1154,143 @@ impl Rules<'_, '_, '_> {
         }
     }
 
+    /// Pays for what was read of the types of `slots`; it is over where that is
+    /// not paid for.
+    fn pay_for(&mut self, slots: &mut Slots) -> bool {
+        if slots.unpaid >= 64 {
+            if !self.pay(slots.unpaid / 64) {
+                slots.over = true;
+                return false;
+            }
+            slots.unpaid = 0;
+        }
+        true
+    }
+
+    /// Whether a member of one value tells every value of the type `ty` from
+    /// those of the type `part` of the union `declared`. It is held in `slots`,
+    /// of any of the kinds of `ty`: a value that is written another of them is
+    /// still one of the union, and so of `ty`.
+    fn hold_kinds(
+        &mut self,
+        slots: &mut Slots,
+        (declared, part): (TypeId, TypeId),
+        ty: TypeId,
+    ) -> bool {
+        let all = self.parts_of(ty, TypeFlags::UNION);
+        let of_part = self.kinds_known(slots, part);
+        for &(name, kind) in &*of_part {
+            slots.unpaid = slots.unpaid.saturating_add(all.len());
+            let tells_all = all.iter().all(|&of| {
+                let of = self.kinds_known(slots, of);
+                of.iter()
+                    .any(|&(other, of_other)| name == other && kind != of_other)
+            });
+            if tells_all {
+                if slots.told_by.insert((ty, name)) {
+                    let kinds = self.checker.get_type_of_property_of_type(ty, &name);
+                    self.hold_kind(slots, declared, ty, name, kinds);
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    /// To the members `slots`, the one that tells each type of `ty` from the
+    /// type `part` of the union `declared`, where no one tells all.
+    fn hold_each_kind(
+        &mut self,
+        slots: &mut Slots,
+        (declared, part): (TypeId, TypeId),
+        ty: TypeId,
+    ) {
+        for of in self.parts_of(ty, TypeFlags::UNION) {
+            if let Some((name, kind)) = self.kind_told(slots, part, of)
+                && slots.told_apart.insert((of, name))
+            {
+                self.hold_kind(slots, declared, of, name, kind);
+            }
+        }
+    }
+
+    /// To the members `slots`, the one that tells the values of the type `ty` of
+    /// the union `declared` from its others: its `name`, of the type `kind`.
+    fn hold_kind(
+        &mut self,
+        slots: &mut Slots,
+        declared: TypeId,
+        ty: TypeId,
+        name: Name,
+        kind: TypeId,
+    ) {
+        let given = self.checker.get_type_of_property_of_type(declared, &name);
+        slots.held.push(Slot {
+            place: Place::Named(name),
+            wanted: kind,
+            may_lack: false,
+            is_counted: false,
+            declared: given.is_some().then_some(given),
+            declared_may_lack: false,
+        });
+    }
+
+    /// The member that tells a value of the type `declared` from one of the type
+    /// `ty`, one value in each, with that of `ty`.
+    fn kind_told(
+        &mut self,
+        slots: &mut Slots,
+        declared: TypeId,
+        ty: TypeId,
+    ) -> Option<(Name, TypeId)> {
+        let [of_declared, of_type] = [declared, ty].map(|ty| self.kinds_known(slots, ty));
+        slots.unpaid = slots.unpaid.saturating_add(1);
+        of_type.iter().copied().find(|&(name, kind)| {
+            of_declared
+                .iter()
+                .any(|&(other, of_other)| name == other && kind != of_other)
+        })
+    }
+
+    /// [`Self::kinds_of`], kept in `slots`.
+    fn kinds_known(&mut self, slots: &mut Slots, ty: TypeId) -> Rc<[(Name, TypeId)]> {
+        if let Some(known) = slots.kinds.get(&ty) {
+            return Rc::clone(known);
+        }
+        let kinds: Rc<[(Name, TypeId)]> = Rc::from(self.kinds_of(ty));
+        slots.unpaid = slots.unpaid.saturating_add(kinds.len());
+        slots.kinds.insert(ty, Rc::clone(&kinds));
+        kinds
+    }
+
+    /// The members of the type `ty` that are one string, number or boolean, each
+    /// with that.
+    fn kinds_of(&mut self, ty: TypeId) -> Vec<(Name, TypeId)> {
+        let properties = self.checker.get_properties_of_type(ty).to_vec();
+        let names = properties.iter().map(|&one| self.checker.sym(one).name);
+        let names: Vec<Name> = names.collect();
+        names
+            .into_iter()
+            .filter_map(|name| Some((name, self.kind_of(ty, name)?)))
+            .collect()
+    }
+
+    /// The one string, number or boolean that the member `name` of the type `ty`
+    /// is, if it is one: no value is two of these. (An enum's member is a number
+    /// too.)
+    fn kind_of(&mut self, ty: TypeId, name: Name) -> Option<TypeId> {
+        const LITERAL: TypeFlags = TypeFlags::STRING_LITERAL
+            .union(TypeFlags::NUMBER_LITERAL)
+            .union(TypeFlags::BOOLEAN_LITERAL);
+        let of = self.checker.get_type_of_property_of_type(ty, &name);
+        if of.is_nil() {
+            return None;
+        }
+        let of = self.checker.get_regular_type_of_literal_type(of);
+        let flags = self.checker.ty(of).flags;
+        (flags.intersects(LITERAL) && !flags.intersects(TypeFlags::ENUM_LITERAL)).then_some(of)
+    }
+
     /// The types of the elements of the array `ty` is, by their places in a
     /// tuple, and the type of them all.
     pub(super) fn elements_of(&mut self, ty: TypeId) -> Option<(Vec<TypeId>, TypeId)> {
@@ -1100,7 +1319,7 @@ impl Rules<'_, '_, '_> {
             SyntaxKind::CallExpression | SyntaxKind::NewExpression => return None,
             // (A pattern's first: the binder goes over them in order.)
             SyntaxKind::BinaryExpression => {
-                let left = skip_parentheses(ast, at.left(ast));
+                let left = past_marks(ast, at.left(ast));
                 match super::writers::members_assigned(ast, left).first() {
                     Some(&(target, _)) if target != left => {
                         return self.flow_of_root(target);
@@ -1118,14 +1337,15 @@ impl Rules<'_, '_, '_> {
             _ => return Some(FlowNodeId::NIL),
         };
         if crate::binder::is_narrowable_reference(ast, target)
-            && is_access_expression(ast, skip_parentheses(ast, target))
+            && is_access_expression(ast, past_marks(ast, target))
         {
             return None;
         }
         self.flow_of_root(target)
     }
 
-    /// The flow node of the name that the access `target` starts from.
+    /// The flow node of the name that the access `target` starts from, or that is
+    /// called for what it starts from.
     pub(super) fn flow_of_root(&self, target: Node) -> Option<FlowNodeId> {
         let ast = self.ast;
         let mut root = target;
@@ -1138,6 +1358,15 @@ impl Rules<'_, '_, '_> {
                 | SyntaxKind::AsExpression
                 | SyntaxKind::TypeAssertionExpression
                 | SyntaxKind::SatisfiesExpression => root = root.expression(ast),
+                // (Of names alone, a call tests nothing before it is run.)
+                SyntaxKind::CallExpression
+                    if root
+                        .arguments(ast)
+                        .iter()
+                        .all(|argument| argument.kind(ast) == SyntaxKind::Identifier) =>
+                {
+                    root = root.expression(ast);
+                }
                 SyntaxKind::Identifier | SyntaxKind::ThisKeyword => {
                     return Some(get_flow_node_of_node(ast, root));
                 }
@@ -1186,6 +1415,9 @@ impl Rules<'_, '_, '_> {
         if !self.pay(met.len() / 16) || undone.cuts.len() > CUTS {
             undone.everywhere = Levels::both(Level::Breaks);
             return;
+        }
+        if let Some(run) = self.reached(&met) {
+            undone.cuts.retain(|at, _| run.contains(at));
         }
         if declared.is_empty() {
             return;
@@ -1375,8 +1607,7 @@ impl Rules<'_, '_, '_> {
     /// The level, at each flow node where it has one, of the writes of `undone`
     /// that may be of a member named in `path`, whichever object holds it; none
     /// where they are too many to ask. With `held`, the members' own types where
-    /// those are told, only what may be of a member of that type counts, and no
-    /// method of a collection ([`Rules::is_of_collection`]).
+    /// those are told, only what may be of a member of that type counts.
     pub(super) fn levels_of(
         &mut self,
         undone: &Writes,
@@ -1385,17 +1616,13 @@ impl Rules<'_, '_, '_> {
     ) -> Option<FxHashMap<FlowNodeId, Level>> {
         let mut writes = Vec::new();
         for write in &undone.writes {
-            let is_one = match write.doing {
-                Doing::Unknown => held.is_none() || !self.is_of_collection(write.node),
-                Doing::Writes(effect) => self.may_be_of(effect, path, held),
-                Doing::Runs(function) => {
-                    let effects = self.effects_of(function);
-                    let mut writes = effects.writes.iter();
-                    effects.unknown
-                        || held.is_none() && effects.is_open()
-                        || writes.any(|&effect| self.may_be_of(effect, path, held))
-                }
-            };
+            let is_one = self
+                .writes_of(write.doing, write.through_cast)
+                .is_none_or(|effects| {
+                    effects
+                        .into_iter()
+                        .any(|effect| self.may_be_of(effect, path, held))
+                });
             if is_one {
                 writes.push(*write);
             }
@@ -1417,48 +1644,6 @@ impl Rules<'_, '_, '_> {
             }
         }
         Some(levels)
-    }
-
-    /// Whether `effect` may write a member named in `path`, of the type that
-    /// `held`, if given, has for it: where the types of the program tell the
-    /// members of an object, it is given no value that the member's type has not.
-    /// They do not past an `unknown` or a cast, nor of an object of two types that
-    /// are not comparable (I-2156), so that only a test by a name is asked so.
-    fn may_be_of(
-        &mut self,
-        effect: Effect,
-        path: &[Name],
-        held: Option<&[Option<TypeId>]>,
-    ) -> bool {
-        let ast = self.ast;
-        let is_told = !effect.through_cast && effect.cast_from.is_none();
-        let value = match effect.value {
-            Value::Told(value) => Some(value),
-            Value::Moved | Value::Removed | Value::Unknown => None,
-        };
-        path.iter().enumerate().any(|(at, &name)| {
-            let held = held.and_then(|held| held.get(at).copied().flatten());
-            let is_named = match effect.key {
-                Key::Named(written) => written == name,
-                Key::Element => is_index(ast.names.text(&name)),
-                Key::Any => true,
-            };
-            is_named
-                && held.filter(|_| is_told).is_none_or(|held| {
-                    [effect.target, value]
-                        .into_iter()
-                        .flatten()
-                        .all(|written| self.may_be_one(written, held))
-                })
-        })
-    }
-
-    /// Whether a value may be of both types, whatever their type parameters
-    /// stand for.
-    fn may_be_one(&mut self, first: TypeId, second: TypeId) -> bool {
-        let first = self.checker.get_permissive_instantiation(first);
-        let second = self.checker.get_permissive_instantiation(second);
-        self.checker.are_types_comparable(first, second)
     }
 
     /// The levels of the writes within the expression `tested`, by which what

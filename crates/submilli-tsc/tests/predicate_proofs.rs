@@ -876,7 +876,7 @@ class Sub extends Check { note(v: unknown): void { const n = 1; } }
 //// ok: a call that may write before the tests
 export function g(v: unknown, m: Map<string, number>): v is { a: string } { const n = m.has("x"); if (n) m.set("y", 1); return typeof v === "object" && v !== null && "a" in v && typeof v.a === "string"; }
 
-//// STC0082: the same past them
+//// ok: the same past them, of a script
 export function g(v: unknown, m: Map<string, number>): v is { a: string } { if (typeof v === "object" && v !== null && "a" in v && typeof v.a === "string") { m.has("x"); return true; } return false; }
 
 //// ok: a method of any object before the tests
@@ -1020,7 +1020,7 @@ class Kf extends Nd { y = 1; }
 //// ok: a `catch` of a test
 export function g(v: unknown): v is string { try { return typeof v === "string"; } catch { return false; } }
 
-//// STC0083: of a member's test, which a getter of an object may throw from
+//// ok: of a member's test, which no getter of the program's may throw from
 export function g(v: { a: unknown }): v is { a: string } { try { return typeof v.a === "string"; } catch { return false; } }
 
 //// STC0083: a name that is read before its declaration
@@ -1930,7 +1930,7 @@ export function is(v: unknown): v is string[] {
   try { return Array.isArray(v) && v.every((e) => typeof e === "string"); } catch { return false; }
 }
 
-//// STC0083: a member read
+//// ok: a member read
 export function is(v: unknown): v is { a: string } {
   if (typeof v !== "object" || v === null || !("a" in v)) return false;
   try { return typeof v.a === "string"; } catch { return false; }
@@ -2228,10 +2228,10 @@ export function f(v: unknown): v is string { let ok = true; const c = ok; ok = t
 //// ok: const of a flag, right
 export function f(v: unknown): v is string { let ok = true; ok = typeof v === "string"; const c = ok; return c; }
 
-//// STC0082: const of a flag, assigned after, as at the base
+//// ok: const of a flag, assigned after
 export function f(v: unknown): v is string { let ok = true; ok = typeof v === "string"; const c = ok; ok = true; return c; }
 
-//// STC0083: const that reads one assigned later
+//// ok: const that reads one assigned later
 export function f(v: unknown): v is string { let a = true; const c = a && typeof v === "string"; a = false; return c; }
 
 //// STC0082: loop

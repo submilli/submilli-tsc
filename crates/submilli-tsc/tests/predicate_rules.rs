@@ -2094,12 +2094,6 @@ fn a_call_that_may_run_what_writes_ends_the_member_proof() {
             "true",
             "it.next()",
         ),
-        (
-            ", m: Map<string, number>",
-            "m.has(\"x\");\n  return true;",
-            "true",
-            "m.has(\"x\")",
-        ),
     ] {
         let source = format!(
             "{shapes}export function f(b: V{parameters}): b is V & {{ v: string }} {{\n  {test}\n  {body}\n}}\n"
@@ -2117,6 +2111,7 @@ fn a_call_that_may_run_what_writes_ends_the_member_proof() {
     let quiet = "const KINDS = new Set([\"a\", \"b\"]);\nconst WORD = /^a$/;\nclass Refused extends Error {\n  code: string;\n  at = 0;\n  constructor(message: string, code: string) {\n    super(message);\n    this.code = code;\n  }\n}\n";
     for body in [
         "if (KINDS.has(\"a\") && WORD.test(\"a\") && [1].includes(1) && \"a\".trim() === \"a\" && Number.isFinite(1) && Object.keys(b).length > 0) return true;\n  return true;",
+        "const m = new Map<string, number>();\n  m.has(\"x\");\n  m.set(\"x\", 1);\n  return true;",
         "try {\n    throw new Refused(\"x\", \"y\");\n  } catch {\n    return true;\n  }",
     ] {
         rejected(

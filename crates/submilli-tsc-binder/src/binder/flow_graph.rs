@@ -2841,14 +2841,19 @@ fn tests_through_cast(ast: &Ast, test: Node) -> bool {
 }
 
 // SUBMILLI INTERVENTION (O-43): whether `test` compares by an order, or
-// compares or asks a `length` (`create_flow_condition`): what a loop by an
-// index ends by, and a guard that counts what is wrong; Go:
-// binder/binder.go:isNarrowingExpression
+// compares or asks a `length` or a step down (`while (i--)`)
+// (`create_flow_condition`): what a loop by an index ends by, and a guard that
+// counts what is wrong; Go: binder/binder.go:isNarrowingExpression
 fn is_condition_by_count(ast: &Ast, test: Node) -> bool {
     let is_length = |node: Node| {
         let node = skip_parentheses(ast, node);
-        node.kind(ast) == SyntaxKind::PropertyAccessExpression
-            && node.name(ast).text(ast) == "length"
+        match node.kind(ast) {
+            SyntaxKind::PropertyAccessExpression => node.name(ast).text(ast) == "length",
+            SyntaxKind::PrefixUnaryExpression | SyntaxKind::PostfixUnaryExpression => {
+                node.operator(ast) == SyntaxKind::MinusMinusToken
+            }
+            _ => false,
+        }
     };
     let mut test = skip_parentheses(ast, test);
     while test.kind(ast) == SyntaxKind::PrefixUnaryExpression

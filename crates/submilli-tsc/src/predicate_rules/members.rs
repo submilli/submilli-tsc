@@ -50,16 +50,19 @@
 mod assigned;
 mod elements;
 mod every;
+mod finally;
 mod indexed;
 mod pairs;
 mod supposed;
 
 pub(super) use assigned::Flag;
+pub(super) use assigned::past_marks;
 use assigned::{Assigned, Tally};
 use elements::Loop;
 pub(super) use elements::Told;
 pub(super) use every::Tests;
-use supposed::{Met, Supposition, TypeKey, met, passes_tests};
+use finally::{Past, Ways};
+use supposed::{Met, Supposition, TypeKey, met_by, passes_tests};
 
 use std::rc::Rc;
 
@@ -80,6 +83,9 @@ use crate::prelude::{
 /// The steps of the longest path of members read, and the depth of a
 /// condition's operators taken apart.
 const DEPTH: usize = 16;
+/// The names, each given what the one before it is, whose types are asked of
+/// what they are given.
+const NAMES: usize = 4;
 /// The ways a condition is true or false that are asked apart: past them,
 /// the ways are joined, as the flow walk joins them.
 const WAYS: usize = 64;
@@ -168,6 +174,13 @@ pub(super) struct Members {
     supposed: Vec<Rc<Supposition>>,
     suppositions: usize,
     types_supposed: FxHashMap<TypeKey, TypeId>,
+    /// What is known of the names at each place asked about where one was given
+    /// its value, by the level of the writes that count (none where they are
+    /// ignored) and the ways of a condition asked apart.
+    names_at: FxHashMap<(FlowNodeId, Option<Level>, usize), Rc<[Rc<Supposition>]>>,
+    /// The names that were given their values on the way to what is asked now,
+    /// each within the question before.
+    given_names: Vec<SymbolId>,
     /// The member of a loop's element that no test shows, of the first loop
     /// that leaves one open.
     unshown_element: Option<Unshown>,
@@ -314,6 +327,8 @@ impl Rules<'_, '_, '_> {
             supposed: Vec::new(),
             suppositions: 0,
             types_supposed: FxHashMap::default(),
+            names_at: FxHashMap::default(),
+            given_names: Vec::new(),
             unshown_element: None,
             undone,
             floor: Level::May,
@@ -506,6 +521,7 @@ impl Rules<'_, '_, '_> {
             }
             let write = data.node.parent(ast);
             if let Some(path) = members.paths.get(&data.node)
+                && !members.undone.is_late(past_marks(ast, data.node))
                 && write.kind(ast) == SyntaxKind::BinaryExpression
                 && write.left(ast) == data.node
                 && write.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
@@ -883,7 +899,13 @@ impl Rules<'_, '_, '_> {
         if asked.past[1].is_some() {
             return false;
         }
-        self.every_way(members, asked.flow, &mut |rules, members, at, tested, _| {
+        // (A loop that has ended tells of an array.)
+        let asks_loops = std::mem::replace(&mut members.asks_loops, true);
+        let held: Vec<usize> = members.supposed.iter().map(|one| one.id()).collect();
+        let is_shown = self.every_way(members, asked.flow, &mut |rules, members, at, tested, _| {
+            // (The flow asked about is asked again too: only what is supposed
+            // at both, and not what is known of a name on the way.)
+            members.supposed.retain(|one| held.contains(&one.id()));
             rules.reads(members, tested, asked.path)
                 && rules
                     .is_shown(
@@ -899,7 +921,9 @@ impl Rules<'_, '_, '_> {
                         optional,
                     )
                     .is_ok()
-        })
+        });
+        members.asks_loops = asks_loops;
+        is_shown
     }
 
     /// Whether the expression `tested` reads the member `path` of the value,
@@ -1696,15 +1720,16 @@ impl Rules<'_, '_, '_> {
     ) -> bool {
         let ast = self.ast;
         let held = members.supposed.clone();
-        // (Each node, whether it is met within the loop whose start it is, and
-        // what is supposed there.)
+        // (Each node, with the `finally`s passed, whether it is met within the
+        // loop whose start it is, and what is supposed there.)
         let mut asked: Vec<Vec<Rc<Supposition>>> = vec![held.clone()];
         let mut indexes: FxHashMap<Vec<usize>, usize> = FxHashMap::default();
-        let mut met_at: FxHashSet<(FlowNodeId, bool, usize)> = FxHashSet::default();
-        let mut stack = vec![(flow, false, 0)];
+        let mut met_at: FxHashSet<(FlowNodeId, Past, bool, usize)> = FxHashSet::default();
+        let mut ways = Ways::default();
+        let mut stack = vec![(flow, Past::default(), false, 0)];
         let mut is_told = true;
-        while let Some((at, within, index)) = stack.pop() {
-            if !met_at.insert((at, within, index)) {
+        while let Some((at, ended, within, index)) = stack.pop() {
+            if !met_at.insert((at, ended.clone(), within, index)) {
                 continue;
             }
             let known = asked.get(index).cloned().unwrap_or_default();
@@ -1717,19 +1742,22 @@ impl Rules<'_, '_, '_> {
                 }
                 index
             };
-            match met(&known, at) {
+            match met_by(&known, at) {
                 Met::RuledOut => continue,
                 // (A write right past the name's value, or in it.)
                 _ if members.undone.cuts(at, members.floor) => {}
                 Met::Nothing => {}
                 Met::Given(past, fewer) => {
-                    let fewer = index_of(fewer);
-                    stack.extend(past.into_iter().map(|past| (past, false, fewer)));
+                    for past in past {
+                        let held = index_of(self.with_names(members, past, &fewer));
+                        stack.push((past, ended.clone(), false, held));
+                    }
                     continue;
                 }
                 Met::Either(past, fewer) => {
                     let fewer = index_of(fewer);
-                    stack.extend(past.into_iter().map(|past| (past, false, fewer)));
+                    let past = past.into_iter();
+                    stack.extend(past.map(|past| (past, ended.clone(), false, fewer)));
                 }
                 Met::Passes(tests) => {
                     members.supposed.clone_from(&known);
@@ -1757,7 +1785,7 @@ impl Rules<'_, '_, '_> {
             members.supposed = known;
             if let Some(&(before, tested, outcome)) = members.conditions.get(&at) {
                 if !tells(self, members, at, tested, Some(outcome)) {
-                    stack.push((before, false, index));
+                    stack.push((before, ended, false, index));
                 }
                 continue;
             }
@@ -1770,8 +1798,6 @@ impl Rules<'_, '_, '_> {
                 is_told = false;
                 break;
             }
-            // (A reduced label's own antecedents are more than the walk
-            // past it takes, so what each of them passes, it does.)
             if flags.intersects(FlowFlags::LABEL) {
                 if !within
                     && let Some(statement) = members.loop_ended_at(at)
@@ -1779,14 +1805,10 @@ impl Rules<'_, '_, '_> {
                 {
                     continue;
                 }
-                stack.extend(
-                    data.antecedents
-                        .iter()
-                        .map(|&before| (before, false, index)),
-                );
-                if data.antecedent.is_some() {
-                    stack.push((data.antecedent, false, index));
-                }
+                let before = self
+                    .places_before(members, (at, &ended), &mut ways)
+                    .into_iter();
+                stack.extend(before.map(|(before, ended)| (before, ended, false, index)));
                 continue;
             }
             // (The way of a left operand that is falsy: its node is no test
@@ -1814,7 +1836,10 @@ impl Rules<'_, '_, '_> {
             if !told {
                 // (Of a pair, another name may be given its value between.)
                 let within = within || members.loops.iter().any(|over| over.given_at == at);
-                stack.push((data.antecedent, within, index));
+                let before = self
+                    .places_before(members, (at, &ended), &mut ways)
+                    .into_iter();
+                stack.extend(before.map(|(before, ended)| (before, ended, within, index)));
             }
         }
         members.supposed = held;
@@ -1998,6 +2023,57 @@ impl Rules<'_, '_, '_> {
     /// cast says that type; of a member, its type by what holds it; each as
     /// the tests of it narrow it.
     fn held_at(&mut self, members: &mut Members, read: Node, flow: FlowNodeId) -> Option<TypeId> {
+        self.held_past_names(members, read, flow, NAMES)
+    }
+
+    /// The type of the name `symbol` of the value where `declaration` gives it
+    /// its value, in a body with a write that counts: TypeScript's is by tests
+    /// that the write may have undone, so it is asked of what the name is given;
+    /// past `names` such names, and of a pattern's, it is what the value's
+    /// declared type says.
+    fn held_by_name(
+        &mut self,
+        members: &mut Members,
+        symbol: SymbolId,
+        declaration: Node,
+        names: usize,
+    ) -> Option<TypeId> {
+        let ast = self.ast;
+        let given = declaration.initializer(ast);
+        let is_named = declaration.kind(ast) == SyntaxKind::VariableDeclaration
+            && declaration.name(ast).kind(ast) == SyntaxKind::Identifier;
+        if let Some(names) = names.checked_sub(1)
+            && is_named
+            && members.paths.contains_key(&given)
+        {
+            let flow = get_flow_node_of_node(ast, given);
+            // (A name read of one given before a write tells of its value no
+            // more, but the member is of its declared type.)
+            if flow.is_some()
+                && let Some(ty) = self.held_past_names(members, given, flow, names)
+            {
+                return Some(ty);
+            }
+        }
+        let path = members.names.paths.get(&symbol).cloned()?;
+        let mut ty = members.subject.declared;
+        for &name in &*path {
+            let Some(member) = self.member_of(ty, name) else {
+                return Some(self.checker.unknown_type);
+            };
+            ty = member;
+        }
+        Some(ty)
+    }
+
+    /// [`Self::held_at`], through `names` names of the value.
+    fn held_past_names(
+        &mut self,
+        members: &mut Members,
+        read: Node,
+        flow: FlowNodeId,
+        names: usize,
+    ) -> Option<TypeId> {
         let ast = self.ast;
         let unknown = self.checker.unknown_type;
         if members.is_stale(read) {
@@ -2057,6 +2133,8 @@ impl Rules<'_, '_, '_> {
                                 return None;
                             }
                             declared
+                        } else if members.undone.cuts_any(members.floor) {
+                            self.held_by_name(members, symbol, declaration, names)?
                         } else {
                             self.checker.get_type_of_symbol(symbol)
                         };
@@ -2348,9 +2426,11 @@ fn ways_joined(ast: &Ast, flow: FlowNodeId, members: &Members) -> Vec<FlowNodeId
             continue;
         }
         let data = at.get_flow(ast);
+        // (A call may give a name that is supposed its outcome.)
         if data.flags.intersects(FlowFlags::BRANCH_LABEL)
             && !data.antecedents.is_empty()
             && !members.undone.cuts(at, members.floor)
+            && !members.supposed.iter().any(|one| one.ends_at(at))
         {
             stack.extend(data.antecedents.iter().copied());
         } else {
