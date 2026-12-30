@@ -1038,3 +1038,28 @@ fn a_site_met_while_a_deferred_site_is_decided_is_deferred_once_more() {
         );
     }
 }
+
+/// A constant of a module has its value before anything calls the module's functions, whatever it
+/// imports: files that import one another are an error (row `guard-false-branch`, D-1680).
+#[test]
+fn a_constant_beside_an_import_is_declared_before_it_is_read() {
+    let guard = "const KINDS = [\"a\"];\nexport function f(v: string | number): v is string {\n  try { if (KINDS.length > 9) { } } catch { return false; }\n  return typeof v === \"string\";\n}\n";
+    let other = "export const n = 1;\n";
+    let importing = format!("import {{ n }} from \"./b\";\nexport const m = n;\n{guard}");
+    let alone = package(&[("a", guard), ("b", other)], vec![], vec![]);
+    assert_eq!(alone, []);
+    let beside = package(&[("a", &importing), ("b", other)], vec![], vec![]);
+    assert_eq!(beside, []);
+
+    // (One that the module itself calls first may read it before.)
+    let called = format!("import {{ n }} from \"./b\";\nexport const m = f(n);\n{guard}");
+    let found = package(&[("a", &called), ("b", other)], vec![], vec![]);
+    let [(module, message, ..)] = found.as_slice() else {
+        panic!("{found:#?}");
+    };
+    assert_eq!(module, "a");
+    assert!(
+        message.starts_with("the guard says `v is string`"),
+        "{message}"
+    );
+}

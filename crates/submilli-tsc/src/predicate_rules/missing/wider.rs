@@ -33,6 +33,7 @@ use std::rc::Rc;
 use rustc_hash::FxHashSet;
 
 use super::bounds::is_place;
+use super::least::stepped;
 use super::stored::{Place, Reading, Store, Stored, Stores};
 use super::whole;
 use crate::ast::{Ast, is_access_expression, skip_parentheses};
@@ -127,14 +128,28 @@ impl Rules<'_, '_, '_> {
         }
         if target.kind(ast) == SyntaxKind::PropertyAccessExpression {
             // (`v.length -= 1`.)
-            let is_less = write_of(ast, target).is_some_and(|write| {
-                write.kind(ast) == SyntaxKind::BinaryExpression
-                    && write.operator_token(ast).kind(ast) == SyntaxKind::MinusEqualsToken
-                    && whole(ast, write.right(ast)).is_some()
-            });
-            return target.name(ast).text(ast) == "length"
-                && !is_less
-                && !matches!(store.stored, Stored::Value(value) if self.is_no_longer(target, value));
+            let write = write_of(ast, target);
+            let written = write
+                .filter(|write| write.kind(ast) == SyntaxKind::BinaryExpression)
+                .map(|write| (write.operator_token(ast).kind(ast), write.right(ast)));
+            let is_kept = match (written, &store.stored) {
+                // (`v.length--`.)
+                (None, _)
+                    if write
+                        .and_then(|write| stepped(ast, write))
+                        .is_some_and(|(_, by, _)| by < 0) =>
+                {
+                    true
+                }
+                (Some((SyntaxKind::MinusEqualsToken, less)), _) => {
+                    self.is_no_less_than_none(target, less)
+                }
+                (Some((SyntaxKind::EqualsToken, _)) | None, &Stored::Value(value)) => {
+                    self.is_no_longer(target, value)
+                }
+                _ => false,
+            };
+            return target.name(ast).text(ast) == "length" && !is_kept;
         }
         !self.is_next_to_an_element(target)
     }

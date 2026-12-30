@@ -51,6 +51,21 @@ use crate::prelude::{FunctionFlags, Name, Node, SymbolId, SyntaxKind, TypeId};
 /// told of each when it is run.
 pub(in crate::predicate_rules) type Shorteners = Rc<[Shortener]>;
 
+/// What may shorten an array that is held so: the calls, and each length that is given a value
+/// (`v.length = n`), which the flow has a node of.
+#[derive(Clone)]
+pub(in crate::predicate_rules) struct Shortened {
+    calls: Shorteners,
+    cuts: Rc<[Node]>,
+}
+
+/// [`Shortened`], of what one name alone holds, each with the function that runs it.
+#[derive(Clone)]
+pub(in crate::predicate_rules) struct OwnShortened {
+    calls: OwnShorteners,
+    cuts: Rc<[(Node, Node)]>,
+}
+
 /// A call that may shorten an array.
 #[derive(Clone, Copy)]
 pub(in crate::predicate_rules) struct Shortener {
@@ -95,8 +110,8 @@ pub(super) enum Part {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(in crate::predicate_rules) struct Array {
     function: Node,
-    root: SymbolId,
-    path: Rc<[Part]>,
+    pub(super) root: SymbolId,
+    pub(super) path: Rc<[Part]>,
 }
 
 /// A read by an index.
@@ -117,10 +132,13 @@ pub(super) struct Row {
     /// The calls of the function that may shorten it, and of those around it that run it in
     /// place.
     pub(super) shorteners: Shorteners,
+    /// The lengths that are given a value there, where that is asked of ([`Rules::row_cut_by`]);
+    /// elsewhere what one may be of has no row.
+    pub(super) cuts: Rc<[Node]>,
     /// What may shorten it that no call shows, there too.
     pub(super) hidden: Hidden,
     /// Whether nothing of the function itself shortens it, though those around it may.
-    is_still: bool,
+    pub(super) is_still: bool,
     /// Whether what may shorten it in each function around is among those.
     is_followed: bool,
 }
@@ -196,6 +214,13 @@ fn leaves_as_long(ast: &Ast, node: Node) -> bool {
         )
 }
 
+/// Whether `target`, which is given a value, is a length that the flow has a node of.
+fn is_length_told(ast: &Ast, target: Node) -> bool {
+    target.kind(ast) == SyntaxKind::PropertyAccessExpression
+        && target.name(ast).text(ast) == "length"
+        && is_narrowable_reference(ast, target)
+}
+
 /// How many elements the call `node`, which writes an array itself, takes.
 fn taken_by(ast: &Ast, node: Node) -> Taken {
     match method_of(ast, node) {
@@ -205,12 +230,12 @@ fn taken_by(ast: &Ast, node: Node) -> Taken {
     }
 }
 
-/// Whether `declaration`, of a pattern, is the first of a pair, with no default.
+/// Whether `declaration`, of a pattern, is the first of a pair. (Of one that lists a key, or an
+/// index, a default is never taken.)
 pub(super) fn is_first_of_pair(ast: &Ast, declaration: Node) -> bool {
     let pattern = declaration.parent(ast);
     pattern.kind(ast) == SyntaxKind::ArrayBindingPattern
         && pattern.elements(ast).iter().next() == Some(declaration)
-        && declaration.initializer(ast).is_nil()
         && declaration.dot_dot_dot_token(ast).is_nil()
 }
 
@@ -338,6 +363,14 @@ impl Rules<'_, '_, '_> {
         {
             return true;
         }
+        // (`v.slice(-1)[0]`.)
+        if let Some(count) = key
+            .and_then(|key| whole(ast, key))
+            .and_then(|place| place.checked_add(1))
+            && self.gives_as_many(array, count)
+        {
+            return true;
+        }
         let Some(row) = self.row_of(node, array, function) else {
             return false;
         };
@@ -413,7 +446,7 @@ impl Rules<'_, '_, '_> {
     /// length (or, `or_equal`, no more), though it may be no index: what a search of it gave, or
     /// one that is tested so, on each way there past which nothing shortens it. (By `-1`, or by a
     /// fraction, a member is written, and no hole is left.)
-    fn is_found_or_less(&mut self, row: &Row, key: Node, or_equal: bool) -> bool {
+    pub(super) fn is_found_or_less(&mut self, row: &Row, key: Node, or_equal: bool) -> bool {
         let ast = self.ast;
         let mut read_by = row.root.iter().chain(&row.keys);
         let is_assigned = read_by.any(|&name| self.checker.is_symbol_assigned(name));
@@ -424,12 +457,13 @@ impl Rules<'_, '_, '_> {
             return false;
         };
         let is_found = self.is_found_in(name, row);
-        if is_found && row.shorteners.is_empty() && row.hidden.is_empty() {
+        if is_found && row.shorteners.is_empty() && row.cuts.is_empty() && row.hidden.is_empty() {
             return true;
         }
         let is_kept = self.is_kept_around(row);
         self.is_told_before(row.node, is_kept, &mut |rules, passed| match passed {
             Passed::Called(call) => rules.holds_any(call, &row.shorteners).then_some(false),
+            Passed::Given(target) if row.cuts.contains(&target) => Some(false),
             Passed::Given(target) => rules
                 .is_given_to(target, name)
                 .then(|| is_found && rules.is_still_so(row, target)),
@@ -442,18 +476,40 @@ impl Rules<'_, '_, '_> {
 
     /// Whether the `const` of `name` is given what a search of what `row` reads gives.
     fn is_found_in(&mut self, name: SymbolId, row: &Row) -> bool {
-        let ast = self.ast;
         let Some(found) = self.value_of_const(name) else {
             return false;
         };
-        let found = skip_parentheses(ast, found);
-        matches!(
-            method_of(ast, found),
-            Some("findIndex" | "findLastIndex" | "indexOf" | "lastIndexOf")
-        ) && {
-            let callee = skip_parentheses(ast, found.expression(ast));
-            self.is_builtin_member(callee) && self.is_read_of(callee.expression(ast), row)
-        }
+        self.is_place_in(found, row)
+    }
+
+    /// Whether what the search `search` gives is a place of what `row` reads: not where its own
+    /// test may shorten that.
+    pub(super) fn is_place_in(&mut self, search: Node, row: &Row) -> bool {
+        let ast = self.ast;
+        // (An empty text is found past the end of another.)
+        let is_told_text = search.arguments(ast).first().is_some_and(|text| {
+            let text = skip_parentheses(ast, text);
+            text.kind(ast) == SyntaxKind::StringLiteral && !text.text(ast).is_empty()
+        });
+        self.searched_by(search)
+            .is_some_and(|of| (is_told_text || self.is_array_value(of)) && self.is_read_of(of, row))
+            && !self.holds_any(search, &row.shorteners)
+            && !row
+                .hidden
+                .iter()
+                .any(|&(place, _)| is_node_descendant_of(ast, place, search))
+    }
+
+    /// The list whose place, or `-1`, the search `call` gives.
+    pub(super) fn searched_by(&mut self, call: Node) -> Option<Node> {
+        let ast = self.ast;
+        let is_search = matches!(
+            method_of(ast, call)?,
+            "findIndex" | "findLastIndex" | "indexOf" | "lastIndexOf"
+        );
+        let callee = skip_parentheses(ast, call.expression(ast));
+        (is_search && !is_optional_chain(ast, call) && self.is_builtin_member(callee))
+            .then(|| callee.expression(ast))
     }
 
     /// Whether `test`, of the outcome `outcome`, says that `name` is less than the length of
@@ -487,39 +543,13 @@ impl Rules<'_, '_, '_> {
     }
 
     /// Whether `node` reads the length of what `row` reads.
-    fn is_length_of(&mut self, node: Node, row: &Row) -> bool {
+    pub(super) fn is_length_of(&mut self, node: Node, row: &Row) -> bool {
         let ast = self.ast;
         let node = skip_parentheses(ast, node);
         node.kind(ast) == SyntaxKind::PropertyAccessExpression
             && node.name(ast).text(ast) == "length"
             && !is_optional_chain(ast, node)
             && self.is_read_of(node.expression(ast), row)
-    }
-
-    /// Whether `value`, which the length of an array is given at `target`, is no more than that:
-    /// none, its length with some taken off, or the least of it and others.
-    pub(super) fn is_no_longer(&mut self, target: Node, value: Node) -> bool {
-        let ast = self.ast;
-        let value = skip_parentheses(ast, value);
-        if whole(ast, value) == Some(0) {
-            return true;
-        }
-        let array = past_casts(ast, target.expression(ast));
-        let function = function_around(ast, target);
-        let Some(row) = Some(function)
-            .filter(|function| function.is_some())
-            .and_then(|function| self.row_unasked(target, array, function))
-        else {
-            return false;
-        };
-        if value.kind(ast) == SyntaxKind::BinaryExpression {
-            return value.operator_token(ast).kind(ast) == SyntaxKind::MinusToken
-                && whole(ast, value.right(ast)).is_some()
-                && self.is_length_of(value.left(ast), &row);
-        }
-        self.each_given(value, "min")
-            .into_iter()
-            .any(|one| self.is_length_of(one, &row))
     }
 
     /// The path that `node` reads from a name or `this` (`NIL`).
@@ -584,6 +614,40 @@ impl Rules<'_, '_, '_> {
             return Some(row);
         }
         self.shortened_by(&mut row)?;
+        Some(row)
+    }
+
+    /// The array whose length `target` is, where that is given a value: with each other place
+    /// where its length, or that of one that may be it, is.
+    pub(super) fn row_cut_by(&mut self, target: Node) -> Option<Row> {
+        let ast = self.ast;
+        let function = function_around(ast, target);
+        function.is_some().then_some(())?;
+        let array = past_casts(ast, target.expression(ast));
+        let mut row = self.row_unasked(target, array, function)?;
+        let is_alone = !row.is_member && row.root.is_some_and(|root| self.is_kept_alone(root));
+        let mut cuts = Vec::new();
+        if let Some(root) = row.root {
+            let own = self.own_shortened(root, row.held)?;
+            let is_here = own.calls.iter().all(|&(at, _)| at == function)
+                && own.cuts.iter().all(|&(at, _)| at == function);
+            is_here.then_some(())?;
+            cuts.extend(own.cuts.iter().map(|&(_, cut)| cut));
+            row.shorteners = own.calls.iter().map(|&(_, call)| call).collect();
+        }
+        if !is_alone {
+            let shortened = self.shortened_in(function, row.held)?;
+            cuts.extend(shortened.cuts.iter());
+            row.shorteners = row
+                .shorteners
+                .iter()
+                .chain(shortened.calls.iter())
+                .copied()
+                .collect();
+            row.hidden = self.hidden_of(function, row.held)?;
+        }
+        row.is_still = false;
+        row.cuts = cuts.into();
         Some(row)
     }
 
@@ -657,8 +721,18 @@ impl Rules<'_, '_, '_> {
 
     /// [`Self::row_of`], where what may shorten it is not asked.
     pub(super) fn row_unasked(&mut self, node: Node, array: Node, function: Node) -> Option<Row> {
-        let ast = self.ast;
         let (start, path) = self.path_read(array)?;
+        self.row_by_path(node, (start, path), function)
+    }
+
+    /// [`Self::row_unasked`], of what is read by `path` from the name `start` (`NIL` for `this`).
+    pub(super) fn row_by_path(
+        &mut self,
+        node: Node,
+        (start, path): (SymbolId, Vec<Part>),
+        function: Node,
+    ) -> Option<Row> {
+        let ast = self.ast;
         let root = Some(start).filter(|&root| root != SymbolId::NIL);
         if root.is_some_and(|root| self.checker.is_symbol_assigned(root)) {
             return None;
@@ -703,6 +777,7 @@ impl Rules<'_, '_, '_> {
             held,
             is_member,
             shorteners: Rc::from([]),
+            cuts: Rc::from([]),
             hidden: Rc::from([]),
             is_still: true,
             is_followed: false,
@@ -1000,39 +1075,57 @@ impl Rules<'_, '_, '_> {
     /// or give another in its place; none where the flow does not tell when one is
     /// run, or another write may.
     pub(super) fn shorteners_of(&mut self, function: Node, held: Held) -> Option<Shorteners> {
+        self.shortened_in(function, held)
+            .filter(|shortened| shortened.cuts.is_empty())
+            .map(|shortened| shortened.calls)
+    }
+
+    /// [`Self::shorteners_of`], with the lengths that the flow tells to be given a value.
+    fn shortened_in(&mut self, function: Node, held: Held) -> Option<Shortened> {
         if let Some(known) = self.writers.shorteners.get(&(function, held)) {
             return known.clone();
         }
-        let mut found = Some(Vec::new());
+        let found = self.shortened_now(function, held);
+        self.writers
+            .shorteners
+            .insert((function, held), found.clone());
+        found
+    }
+
+    fn shortened_now(&mut self, function: Node, held: Held) -> Option<Shortened> {
+        let ast = self.ast;
+        let mut calls = Vec::new();
+        let mut cuts = Vec::new();
         let mut leaves = FxHashMap::default();
         for act in self.acts_of(function).iter() {
             if !self.may_act_shorten(act, held) {
                 continue;
             }
-            let ast = self.ast;
             let at = act.at.filter(|&at| {
                 at.kind(ast) == SyntaxKind::CallExpression
                     && !self.is_past_a_jump(at, function, &mut leaves)
             });
+            let Some(at) = at else {
+                let cut = act.target.filter(|&target| {
+                    !act.given
+                        && is_length_told(ast, target)
+                        && !self.is_past_a_jump(target, function, &mut leaves)
+                });
+                cuts.push(cut?);
+                continue;
+            };
             let taken = match act.doing {
                 Doing::Writes(_) if held != Held::Element && act.at == Some(act.node) => {
                     taken_by(ast, act.node)
                 }
                 _ => Taken::Any,
             };
-            found = found.zip(at).map(|(mut calls, at)| {
-                calls.push(Shortener { at, taken });
-                calls
-            });
-            if found.is_none() {
-                break;
-            }
+            calls.push(Shortener { at, taken });
         }
-        let found: Option<Shorteners> = found.map(Rc::from);
-        self.writers
-            .shorteners
-            .insert((function, held), found.clone());
-        found
+        Some(Shortened {
+            calls: calls.into(),
+            cuts: cuts.into(),
+        })
     }
 
     /// Whether `act` may shorten an array that is `held` so, or give another in its
@@ -1044,6 +1137,8 @@ impl Rules<'_, '_, '_> {
             || is_own
                 && held == Held::Key
                 && matches!(method_of(ast, act.node), Some("add" | "set"))
+            // (`xs.slice().pop()` takes none of `xs`.)
+            || is_own && self.is_of_a_list_made_there(act.node)
         {
             return false;
         }
@@ -1058,6 +1153,13 @@ impl Rules<'_, '_, '_> {
     /// what is written into an object that one name alone holds is no act of a function
     /// (`Rules::acts_of`). None where no call may.
     pub(super) fn own_shorteners(&mut self, symbol: SymbolId, held: Held) -> Option<OwnShorteners> {
+        self.own_shortened(symbol, held)
+            .filter(|shortened| shortened.cuts.is_empty())
+            .map(|shortened| shortened.calls)
+    }
+
+    /// [`Self::own_shorteners`], with the lengths that the flow tells to be given a value.
+    fn own_shortened(&mut self, symbol: SymbolId, held: Held) -> Option<OwnShortened> {
         let ast = self.ast;
         let is_made = self.value_of_const(symbol).is_some_and(|value| {
             matches!(
@@ -1068,7 +1170,10 @@ impl Rules<'_, '_, '_> {
             )
         });
         if !is_made {
-            return Some(Rc::from([]));
+            return Some(OwnShortened {
+                calls: Rc::from([]),
+                cuts: Rc::from([]),
+            });
         }
         let is_of_element = held == Held::Element;
         let asked = (symbol, held);
@@ -1079,6 +1184,7 @@ impl Rules<'_, '_, '_> {
         let scope = outermost_of(ast, declaration)
             .unwrap_or_else(|| get_source_file_of_node(ast, declaration));
         let mut found = self.pay_walk(scope).then(Vec::new);
+        let mut cuts = Vec::new();
         let mut leaves: FxHashMap<Node, _> = FxHashMap::default();
         for used in uses_of(ast, scope, declaration.name(ast).text(ast)) {
             let Some(calls) = &mut found else {
@@ -1107,10 +1213,22 @@ impl Rules<'_, '_, '_> {
                         calls.push((function, Shortener { at: call, taken }));
                     }
                 }
-                Written::Else => found = None,
+                Written::Length(target) if !is_of_element => {
+                    let function = function_around(ast, used);
+                    let leaves = leaves.entry(function).or_default();
+                    if self.is_past_a_jump(target, function, leaves) {
+                        found = None;
+                    } else {
+                        cuts.push((function, target));
+                    }
+                }
+                Written::Length(_) | Written::Else => found = None,
             }
         }
-        let found: Option<OwnShorteners> = found.map(Rc::from);
+        let found = found.map(|calls| OwnShortened {
+            calls: calls.into(),
+            cuts: cuts.into(),
+        });
         self.writers.own_shorteners.insert(asked, found.clone());
         found
     }
@@ -1199,7 +1317,7 @@ impl Rules<'_, '_, '_> {
     }
 
     /// [`Self::is_run_within`], of `function` alone, written in `around`.
-    fn is_run_by(&mut self, function: Node, around: Node) -> bool {
+    pub(super) fn is_run_by(&mut self, function: Node, around: Node) -> bool {
         let ast = self.ast;
         if self.is_run_in_place(function) {
             return true;
@@ -1228,7 +1346,7 @@ impl Rules<'_, '_, '_> {
 
     /// Whether each function around `used` within `around` is run in place: up to
     /// `function` itself, where it calls itself.
-    fn is_run_there(&mut self, used: Node, function: Node, around: Node) -> bool {
+    pub(super) fn is_run_there(&mut self, used: Node, function: Node, around: Node) -> bool {
         let mut at = function_around(self.ast, used);
         while at != around && at != function {
             if at.is_nil() || !self.is_run_in_place(at) {
@@ -1274,7 +1392,7 @@ impl Rules<'_, '_, '_> {
     }
 
     /// Whether `node`, and what it runs, holds no write, and no call that is not followed.
-    fn is_still(&mut self, node: Node) -> bool {
+    pub(super) fn is_still(&mut self, node: Node) -> bool {
         let ast = self.ast;
         let mut met = FxHashSet::default();
         let mut stack = vec![node];
@@ -1315,6 +1433,11 @@ impl Rules<'_, '_, '_> {
     /// or another; none where another function, or no call, may make it so.
     pub(super) fn growers_of(&mut self, row: &Row) -> Option<Shorteners> {
         let element = self.type_of(row.node);
+        self.growers_by(row, element)
+    }
+
+    /// [`Self::growers_of`], of an array of the elements `element`.
+    pub(super) fn growers_by(&mut self, row: &Row, element: Option<TypeId>) -> Option<Shorteners> {
         let asked = (row.function, row.held, row.root, element);
         if let Some(known) = self.writers.growers.get(&asked) {
             return known.clone();
@@ -1475,6 +1598,8 @@ enum Written {
     Not,
     /// This call may.
     Call(Node),
+    /// This, its length, is given a value.
+    Length(Node),
     /// Something else may.
     Else,
 }
@@ -1528,8 +1653,12 @@ fn written_by(ast: &Ast, used: Node) -> Written {
     // (`v[0] = "a"` leaves it as long, or makes it longer.)
     let is_element = at.kind(ast) == SyntaxKind::ElementAccessExpression
         && past_marks(ast, at.expression(ast)) == used;
+    let is_length =
+        !is_removed && is_length_told(ast, at) && past_marks(ast, at.expression(ast)) == used;
     if is_element && !is_removed {
         Written::Not
+    } else if is_length {
+        Written::Length(at)
     } else {
         Written::Else
     }

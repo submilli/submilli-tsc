@@ -1023,7 +1023,7 @@ export function g(v: unknown): v is string { try { return typeof v === "string";
 //// ok: of a member's test, which no getter of the program's may throw from
 export function g(v: { a: unknown }): v is { a: string } { try { return typeof v.a === "string"; } catch { return false; } }
 
-//// STC0083: a name that is read before its declaration
+//// ok: a name that is read before its declaration, which nothing runs before it
 export function g(v: "a" | "b"): v is "a" { try { return v === late; } catch { return false; } }
 const late = "a";
 
@@ -1946,7 +1946,7 @@ export function is(v: unknown): v is string {
 function t(x: unknown): boolean { return x === 1 ? t(x) : false; }
 export function f(v: unknown): v is string { try { t(v); return typeof v === "string"; } catch { return false; } }
 
-//// STC0083: a `const` before its declaration
+//// ok: a `const` before its declaration, which nothing runs before it
 export function f(v: unknown): v is string { try { return t(v); } catch { return false; } }
 const t = (x: unknown): x is string => typeof x === "string";
 

@@ -30,6 +30,7 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::bounds::{Held, outermost_of, root_of};
+use super::least::stepped;
 use super::origins::Origin;
 use super::parts::part_taken;
 use super::stored::{Place, Store, Stored};
@@ -427,6 +428,12 @@ impl Rules<'_, '_, '_> {
             }
             SyntaxKind::BinaryExpression if is_assignment_expression(ast, node, false) => {
                 self.stores_assigned(node, search);
+            }
+            // (`v.length++` leaves a hole.)
+            SyntaxKind::PrefixUnaryExpression | SyntaxKind::PostfixUnaryExpression => {
+                if let Some((target, ..)) = stepped(ast, node) {
+                    self.store_in(target, node, Stored::Typed(target), search);
+                }
             }
             SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
                 self.stores_called(node, search);

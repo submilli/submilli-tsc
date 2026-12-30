@@ -906,7 +906,7 @@ export function f(v: string | number, xs: string[][]): v is string {
   const row = same(xs[3]); try { if (row.length === 0) { } return typeof v === "string"; } catch {
     return false; } }
 
-//// STC0083: a constant list
+//// ok: a constant list
 const KINDS = ["a", "b"];
 export function f(v: string | number): v is string {
   try { if (KINDS.length === 0 || KINDS.includes("a")) { } return typeof v === "string"; } catch {
@@ -1534,7 +1534,7 @@ export function f(v: string | number, m: Record<string, string[]>): v is string 
   if (!("a" in m)) return typeof v === "string"; const p = m["a"]; try { if (p.length === 0) { } }
     catch { return false; } return typeof v === "string"; }
 
-//// STC0083: the first by a function, past a test of the length (I-2486)
+//// ok: the first by a function, past a test of the length
 function first(q: string[][]): string[] { return q[0]; }
 export function f(v: string | number, xs: string[][]): v is string {
   if (xs.length < 1) return typeof v === "string"; const p = first(xs); try { if (p.length === 0) {

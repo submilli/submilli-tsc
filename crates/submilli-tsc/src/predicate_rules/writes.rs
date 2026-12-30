@@ -583,6 +583,10 @@ impl Rules<'_, '_, '_> {
         let mut within = at;
         while within.is_some() && within != function {
             let parent = within.parent(ast);
+            // (What is in no function is within none.)
+            if parent.is_nil() {
+                return false;
+            }
             if parent.kind(ast) == SyntaxKind::TryStatement
                 && parent.finally_block(ast) == within
                 && *known.entry(parent).or_insert_with(|| {

@@ -36,8 +36,8 @@ use super::Rules;
 use super::members::past_casts;
 use super::writers::Thrower;
 use crate::ast::{
-    get_containing_function, get_function_flags, is_access_expression, is_block, is_function_like,
-    is_node_descendant_of, is_optional_chain, skip_parentheses,
+    get_containing_function, get_function_flags, get_source_file_of_node, is_access_expression,
+    is_block, is_function_like, is_node_descendant_of, is_optional_chain, skip_parentheses,
 };
 use crate::prelude::{Node, SymbolId, SyntaxKind, TypeFlags};
 
@@ -58,18 +58,27 @@ const QUIET_METHODS: [&str; 7] = [
     "map",
     "some",
 ];
-/// Those of an array that compare its elements with what they are given, and
-/// those of a string that make no other error than of an object given to them.
+/// Those of an array that compare its elements with what they are given.
 const QUIET_OF_ARRAY: [&str; 3] = ["includes", "indexOf", "lastIndexOf"];
-const QUIET_OF_STRING: [&str; 15] = [
+/// Those of an array that only copy it, by numbers.
+const COPIES_OF_ARRAY: [&str; 3] = ["at", "slice", "toReversed"];
+/// Those of a `Map` or a `Set` that only look for a key.
+const QUIET_OF_COLLECTION: [&str; 2] = ["get", "has"];
+/// Those of a string that make no other error than of an object given to them.
+const QUIET_OF_STRING: [&str; 20] = [
     "at",
     "charAt",
     "charCodeAt",
+    "codePointAt",
+    "concat",
     "endsWith",
     "includes",
     "indexOf",
     "lastIndexOf",
+    "replace",
+    "replaceAll",
     "slice",
+    "split",
     "startsWith",
     "substring",
     "toLowerCase",
@@ -328,8 +337,14 @@ impl Rules<'_, '_, '_> {
             SyntaxKind::PrefixUnaryExpression | SyntaxKind::PostfixUnaryExpression => {
                 let operand = node.operand(ast);
                 left.push(operand);
-                node.kind(ast) == SyntaxKind::PrefixUnaryExpression
-                    && node.operator(ast) == SyntaxKind::ExclamationToken
+                let is_prefix = node.kind(ast) == SyntaxKind::PrefixUnaryExpression;
+                is_prefix && node.operator(ast) == SyntaxKind::ExclamationToken
+                    || is_prefix
+                        && matches!(
+                            node.operator(ast),
+                            SyntaxKind::MinusToken | SyntaxKind::PlusToken
+                        )
+                        && self.is_number_value(operand)
                     || skip_parentheses(ast, operand).kind(ast) == SyntaxKind::Identifier
                         && self.is_number_value(operand)
             }
@@ -370,15 +385,46 @@ impl Rules<'_, '_, '_> {
                             && self.are_texts_or_numbers([one, other])
                     }
                     // (Of numbers alone: another value is made one.)
-                    SyntaxKind::LessThanToken
+                    SyntaxKind::AsteriskToken
+                    | SyntaxKind::LessThanToken
                     | SyntaxKind::LessThanEqualsToken
                     | SyntaxKind::GreaterThanToken
-                    | SyntaxKind::GreaterThanEqualsToken => {
+                    | SyntaxKind::GreaterThanEqualsToken
+                    | SyntaxKind::MinusToken
+                    | SyntaxKind::PercentToken
+                    | SyntaxKind::SlashToken => {
                         self.is_number_value(one) && self.is_number_value(other)
                     }
                     _ => false,
                 }
             }
+            SyntaxKind::ArrayLiteralExpression => {
+                let elements: Vec<Node> = node.elements(ast).iter().collect();
+                elements.into_iter().all(|element| {
+                    let is_spread = element.kind(ast) == SyntaxKind::SpreadElement;
+                    let value = if is_spread {
+                        element.expression(ast)
+                    } else {
+                        element
+                    };
+                    left.extend(
+                        Some(value).filter(|one| one.kind(ast) != SyntaxKind::OmittedExpression),
+                    );
+                    !is_spread || self.is_array_value(value) && !self.may_be_missing(value, within)
+                })
+            }
+            SyntaxKind::ObjectLiteralExpression => node.properties(ast).iter().all(|member| {
+                let is_plain = member.kind(ast) == SyntaxKind::PropertyAssignment
+                    && member.name(ast).kind(ast) != SyntaxKind::ComputedPropertyName;
+                left.extend(
+                    Some(member)
+                        .filter(|_| is_plain)
+                        .map(|one| one.initializer(ast)),
+                );
+                is_plain
+            }),
+            // (A function that is made is not run.)
+            SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression => true,
             SyntaxKind::Identifier => self.is_read_quietly(node),
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
                 let of = node.expression(ast);
@@ -470,7 +516,9 @@ impl Rules<'_, '_, '_> {
         }
         match declaration.kind(ast) {
             SyntaxKind::Parameter => !is_node_descendant_of(ast, node, declaration),
-            SyntaxKind::VariableDeclaration => self.is_past_declaration(node, declaration),
+            SyntaxKind::VariableDeclaration => {
+                self.is_past_declaration(node, declaration) || self.is_declared_first(declaration)
+            }
             // (`const { w: { rows } } = o`, and a parameter's.)
             SyntaxKind::BindingElement => {
                 let mut whole = declaration;
@@ -485,6 +533,109 @@ impl Rules<'_, '_, '_> {
             }
             _ => false,
         }
+    }
+
+    /// Whether nothing of the program is run before the `const` that `declaration` declares has
+    /// its value: one of the file itself, past none but types, functions, and values that are
+    /// written there. (No file that it imports calls it: files that import one another are an error.)
+    fn is_declared_first(&mut self, declaration: Node) -> bool {
+        let ast = self.ast;
+        let statement = declaration.parent(ast).parent(ast);
+        let file = get_source_file_of_node(ast, declaration);
+        if statement.kind(ast) != SyntaxKind::VariableStatement || statement.parent(ast) != file {
+            return false;
+        }
+        if !self.pay_walk(file) {
+            return false;
+        }
+        for before in file.statements(ast).iter() {
+            let is_still = match before.kind(ast) {
+                SyntaxKind::VariableStatement => before
+                    .declaration_list(ast)
+                    .declarations(ast)
+                    .nodes(ast)
+                    .iter()
+                    .all(|one| {
+                        let value = one.initializer(ast);
+                        one.name(ast).kind(ast) == SyntaxKind::Identifier
+                            && (value.is_nil() || self.is_written_there(value))
+                    }),
+                SyntaxKind::EmptyStatement
+                | SyntaxKind::ExportDeclaration
+                | SyntaxKind::FunctionDeclaration
+                | SyntaxKind::ImportDeclaration
+                | SyntaxKind::ImportEqualsDeclaration
+                | SyntaxKind::InterfaceDeclaration
+                | SyntaxKind::TypeAliasDeclaration => true,
+                _ => false,
+            };
+            if !is_still {
+                return false;
+            }
+            if before == statement {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether `value` is written there, of literals, names and functions, so that nothing is run
+    /// to make it: a `Map` or a `Set` of such a list too.
+    fn is_written_there(&mut self, value: Node) -> bool {
+        let ast = self.ast;
+        let mut stack = vec![value];
+        while let Some(node) = stack.pop() {
+            let node = past_casts(ast, node);
+            match node.kind(ast) {
+                SyntaxKind::ArrayLiteralExpression => stack.extend(node.elements(ast).iter()),
+                SyntaxKind::ObjectLiteralExpression => {
+                    for member in node.properties(ast).iter() {
+                        if member.kind(ast) != SyntaxKind::PropertyAssignment
+                            || member.name(ast).kind(ast) == SyntaxKind::ComputedPropertyName
+                        {
+                            return false;
+                        }
+                        stack.push(member.initializer(ast));
+                    }
+                }
+                SyntaxKind::NewExpression => {
+                    let class = skip_parentheses(ast, node.expression(ast));
+                    let is_collection =
+                        self.is_global(class) && matches!(class.text(ast), "Map" | "Set");
+                    if !is_collection {
+                        return false;
+                    }
+                    if node.argument_list(ast).is_some() {
+                        for list in node.arguments(ast).iter() {
+                            if past_casts(ast, list).kind(ast) != SyntaxKind::ArrayLiteralExpression
+                            {
+                                return false;
+                            }
+                            stack.push(list);
+                        }
+                    }
+                }
+                SyntaxKind::PrefixUnaryExpression => {
+                    let operand = skip_parentheses(ast, node.operand(ast));
+                    if operand.kind(ast) != SyntaxKind::NumericLiteral {
+                        return false;
+                    }
+                }
+                SyntaxKind::ArrowFunction
+                | SyntaxKind::FalseKeyword
+                | SyntaxKind::FunctionExpression
+                | SyntaxKind::Identifier
+                | SyntaxKind::NoSubstitutionTemplateLiteral
+                | SyntaxKind::NullKeyword
+                | SyntaxKind::NumericLiteral
+                | SyntaxKind::OmittedExpression
+                | SyntaxKind::RegularExpressionLiteral
+                | SyntaxKind::StringLiteral
+                | SyntaxKind::TrueKeyword => {}
+                _ => return false,
+            }
+        }
+        true
     }
 
     /// Whether `node` is run only once the variable `declaration` declares has
@@ -553,7 +704,10 @@ impl Rules<'_, '_, '_> {
                     .iter()
                     .all(|&argument| self.is_number_value(argument)),
                 "Object" => {
-                    matches!(method, "hasOwn" | "keys")
+                    // (What lists the values reads each, by a getter too.)
+                    let is_quiet = matches!(method, "hasOwn" | "keys")
+                        || matches!(method, "entries" | "values") && !self.may_have_getter(None);
+                    is_quiet
                         && self.are_primitives(arguments.get(1..).unwrap_or_default())
                         && arguments.first().is_some_and(|&object| {
                             self.is_object_value(object) && !self.may_be_missing(object, within)
@@ -579,6 +733,28 @@ impl Rules<'_, '_, '_> {
                 && arguments
                     .iter()
                     .all(|argument| argument.kind(ast) != SyntaxKind::SpreadElement);
+        }
+        if COPIES_OF_ARRAY.contains(&method) && self.is_array_value(of) {
+            left.extend(arguments.iter().copied());
+            return arguments
+                .iter()
+                .all(|&argument| self.is_number_value(argument));
+        }
+        if method == "join" && self.is_array_value(of) {
+            left.extend(arguments.iter().copied());
+            // (An object is made a text by its own code.)
+            return self.are_primitives(&arguments) && self.are_elements_primitive(of);
+        }
+        if QUIET_OF_COLLECTION.contains(&method) && self.is_collection(of) {
+            left.extend(arguments.iter().copied());
+            let is_plain = arguments
+                .iter()
+                .all(|argument| argument.kind(ast) != SyntaxKind::SpreadElement);
+            // (Another program's class may be one, and one of this may extend it.)
+            return is_plain
+                && self.is_script
+                && !self.has_packages
+                && self.doings_of_call(node).is_empty();
         }
         let [callback] = arguments.as_slice() else {
             return false;
@@ -659,6 +835,16 @@ impl Rules<'_, '_, '_> {
             .all(|node| self.is_number_value(node) || self.is_string_value(node))
     }
 
+    /// Whether each element of the array `of` is a primitive.
+    fn are_elements_primitive(&mut self, of: Node) -> bool {
+        let elements = self.type_of(of).and_then(|list| self.elements_of(list));
+        elements.is_some_and(|(_, of_all)| {
+            self.parts_of(of_all, TypeFlags::UNION)
+                .into_iter()
+                .all(|part| self.checker.ty(part).flags.intersects(TypeFlags::PRIMITIVE))
+        })
+    }
+
     /// Whether each of `arguments` is a primitive, none of them a spread.
     fn are_primitives(&mut self, arguments: &[Node]) -> bool {
         arguments.iter().all(|&argument| {
@@ -698,7 +884,7 @@ impl Rules<'_, '_, '_> {
         made.kind(ast) == SyntaxKind::RegularExpressionLiteral
     }
 
-    fn is_number_value(&mut self, node: Node) -> bool {
+    pub(super) fn is_number_value(&mut self, node: Node) -> bool {
         self.is_all(node, |rules, part| {
             let flags = rules.checker.ty(part).flags;
             flags.intersects(TypeFlags::NUMBER_LIKE)

@@ -37,6 +37,9 @@ use crate::predicate_rules::members::{past_casts, past_negations};
 use crate::predicate_rules::throws::Within;
 use crate::prelude::{Name, Node, SymbolId, SyntaxKind, TypeFlags, TypeId};
 
+/// The methods of an array that give an element of it.
+const GIVES_ONE: &[&str] = &["at", "find", "findLast", "pop", "shift"];
+
 impl Rules<'_, '_, '_> {
     /// What a mark or a cast is written on in `node`, itself one, whose type lets it be missing
     /// where that of the mark does not.
@@ -64,7 +67,7 @@ impl Rules<'_, '_, '_> {
     }
 
     /// Whether the type of `node` says that it may be `null`.
-    fn is_of_null(&mut self, node: Node) -> bool {
+    pub(super) fn is_of_null(&mut self, node: Node) -> bool {
         self.type_of(node).is_some_and(|ty| self.is_null_of(ty))
     }
 
@@ -116,6 +119,9 @@ impl Rules<'_, '_, '_> {
             };
             read = past_casts(ast, value);
         }
+        if self.lacks_of_cast(read).1 {
+            return true;
+        }
         is_access_expression(ast, read) && {
             let of = read.expression(ast);
             let stores = self.stores_for(of, within);
@@ -151,7 +157,7 @@ impl Rules<'_, '_, '_> {
     }
 
     /// Whether the type of `node` says that it may be `undefined`.
-    fn is_of_undefined(&mut self, node: Node) -> bool {
+    pub(super) fn is_of_undefined(&mut self, node: Node) -> bool {
         let undefined = TypeFlags::UNDEFINED.union(TypeFlags::VOID);
         self.type_of(node).is_some_and(|ty| {
             self.parts_of(ty, TypeFlags::UNION)
@@ -161,21 +167,56 @@ impl Rules<'_, '_, '_> {
     }
 
     /// Whether what `node` gives, which may be missing, is `null` then: what a mark hides, that
-    /// is a member or what a method of the prelude's gives, whose type names no `undefined`.
+    /// is a member or what a method of the prelude's gives, whose type names no `undefined`; or an
+    /// element that a cast of its list hides.
     pub(super) fn is_null_alone(&mut self, node: Node, within: &Within) -> bool {
-        self.marked_within(node)
-            .is_some_and(|marked| self.is_only_null(marked, within))
+        if let Some(marked) = self.marked_within(node) {
+            return self.is_only_null(marked, within);
+        }
+        // (`(xs as string[][])[0]` of a list of `string[] | null`.)
+        let read = past_casts(self.ast, node);
+        read.kind(self.ast) == SyntaxKind::ElementAccessExpression
+            && self.lacks_of_cast(read) == (false, true)
+            && self.is_within_bounds(read)
+            && !self.may_hold_missing(read, within)
+    }
+
+    /// [`Self::lacks_hidden`] of the list that `node` reads an element of, by an index or by a
+    /// method.
+    fn lacks_of_cast(&mut self, node: Node) -> (bool, bool) {
+        let ast = self.ast;
+        match node.kind(ast) {
+            SyntaxKind::ElementAccessExpression => self.lacks_hidden(node.expression(ast)),
+            SyntaxKind::CallExpression
+                if method_of(ast, node).is_some_and(|method| GIVES_ONE.contains(&method)) =>
+            {
+                let callee = skip_parentheses(ast, node.expression(ast));
+                self.lacks_hidden(callee.expression(ast))
+            }
+            _ => (false, false),
+        }
     }
 
     /// Whether `marked`, whose type lets it be missing, is `null` then.
     fn is_only_null(&mut self, marked: Node, within: &Within) -> bool {
         let ast = self.ast;
-        let is_null = self.is_of_null(marked) && !self.is_of_undefined(marked);
+        let is_null = (self.is_of_null(marked) || {
+            let read = past_casts(ast, marked);
+            read.kind(ast) == SyntaxKind::CallExpression && self.lacks_of_cast(read).1
+        }) && (!self.is_of_undefined(marked)
+            || self.is_element_given(marked, within));
         let marked = past_casts(ast, marked);
         is_null
             && match marked.kind(ast) {
                 SyntaxKind::PropertyAccessExpression => {
                     self.is_of_declared_member(marked) && !self.may_hold_missing(marked, within)
+                }
+                // (`xs[0]!` past a test of the length.)
+                SyntaxKind::ElementAccessExpression => {
+                    self.is_array_value(marked.expression(ast))
+                        && self.is_within_bounds(marked)
+                        && self.lacks_hidden(marked.expression(ast)) == (false, false)
+                        && !self.may_hold_missing(marked, within)
                 }
                 SyntaxKind::CallExpression => {
                     let callee = skip_parentheses(ast, marked.expression(ast));
@@ -183,6 +224,44 @@ impl Rules<'_, '_, '_> {
                 }
                 _ => false,
             }
+    }
+
+    /// Whether `marked` is a call that gives an element of an array (`xs.pop()`) where there is one,
+    /// which is not `undefined`.
+    fn is_element_given(&mut self, marked: Node, within: &Within) -> bool {
+        let ast = self.ast;
+        let call = past_casts(ast, marked);
+        if call.kind(ast) != SyntaxKind::CallExpression || is_optional_chain(ast, call) {
+            return false;
+        }
+        let callee = skip_parentheses(ast, call.expression(ast));
+        let undefined = TypeFlags::UNDEFINED.union(TypeFlags::VOID);
+        self.is_builtin_member(callee) && {
+            let of = callee.expression(ast);
+            self.gives_an_element(call, callee) == Some(true)
+                && !self.has_elements_of(past_casts(ast, of), undefined)
+                && !self.may_an_element_be_missing(of, within)
+        }
+    }
+
+    /// Whether `call` of `callee`, a method of the prelude's that gives an element of an array,
+    /// is where there is one; none of another method.
+    fn gives_an_element(&mut self, call: Node, callee: Node) -> Option<bool> {
+        let ast = self.ast;
+        let of = callee.expression(ast);
+        let method = method_of(ast, call)?;
+        let first = call.arguments(ast).first();
+        if !GIVES_ONE.contains(&method) || !self.is_array_value(of) {
+            return None;
+        }
+        Some(match (method, first) {
+            ("pop" | "shift", None) => self.has_one(callee, of),
+            ("at", Some(index)) => self.is_at_told(callee, of, index),
+            ("find" | "findLast", Some(test)) => {
+                call.arguments(ast).len() == 1 && self.is_find_told(call, of, test)
+            }
+            _ => false,
+        })
     }
 
     /// Whether what is stored so may be `null`, by its type or by what a mark of it hides.
@@ -321,13 +400,20 @@ impl Rules<'_, '_, '_> {
         };
         let of = callee.expression(ast);
         let first = call.arguments(ast).first();
+        if let Some(is_told) = self.gives_an_element(call, callee) {
+            // (What no list is made for is asked of what its type says alone.)
+            let list = past_casts(ast, of);
+            let is_untold = matches!(method, "find" | "findLast")
+                || matches!(
+                    list.kind(ast),
+                    SyntaxKind::ArrayLiteralExpression | SyntaxKind::CallExpression
+                );
+            let lacking = TypeFlags::NULLABLE.union(TypeFlags::VOID);
+            let lacks = self.has_elements_of(list, lacking)
+                || is_untold && (self.may_lack_an_element(list) || self.hides_an_element(of));
+            return !is_told || lacks || self.may_an_element_be_missing(of, within);
+        }
         let is_told = match (method, first) {
-            ("pop" | "shift", None) if self.is_array_value(of) => {
-                self.has_one(callee, of) && !self.may_an_element_be_missing(of, within)
-            }
-            ("at", Some(index)) if self.is_array_value(of) => {
-                self.is_at_told(callee, of, index) && !self.may_an_element_be_missing(of, within)
-            }
             ("get", Some(key)) => {
                 self.is_key_told(callee, of, key) && !self.may_a_value_be_missing(call, of, within)
             }
@@ -340,8 +426,8 @@ impl Rules<'_, '_, '_> {
 
     /// Whether what is read of `of` has an element where `callee`, a method of it, is read.
     fn has_one(&mut self, callee: Node, of: Node) -> bool {
-        // (One that is made there: `s.split(",").pop()`.)
-        if self.count_made(of).is_some_and(|count| count > 0) {
+        // (One that is made there: `s.split(",").pop()`, `xs.slice(-1).pop()`.)
+        if self.count_made(of).is_some_and(|count| count > 0) || self.gives_as_many(of, 1) {
             return true;
         }
         let function = function_around(self.ast, callee);
@@ -382,6 +468,12 @@ impl Rules<'_, '_, '_> {
         let of = past_casts(ast, of);
         if function.is_nil() {
             return false;
+        }
+        if self
+            .key_asked(key)
+            .is_some_and(|asked| self.is_key_written(of, asked))
+        {
+            return true;
         }
         let (Some(asked), Some(mut row)) =
             (self.key_asked(key), self.row_unasked(callee, of, function))
@@ -466,7 +558,7 @@ impl Rules<'_, '_, '_> {
 
     /// What `key` is, where the same one is told again: a text or a number that is written, or
     /// a name.
-    fn key_asked(&mut self, key: Node) -> Option<Key> {
+    pub(super) fn key_asked(&mut self, key: Node) -> Option<Key> {
         let ast = self.ast;
         let key = skip_parentheses(ast, key);
         match key.kind(ast) {
@@ -580,7 +672,7 @@ impl Rules<'_, '_, '_> {
 
 /// A key that is asked for.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Key {
+pub(super) enum Key {
     Text(Name),
     Number(Name),
     By(SymbolId),

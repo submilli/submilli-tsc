@@ -121,6 +121,32 @@ impl Rules<'_, '_, '_> {
         is_one
     }
 
+    /// Whether `function`, or what it runs, runs anything with no call.
+    pub(super) fn runs_unshown(&mut self, function: Node) -> bool {
+        if let Some(&known) = self.writers.runs_unshown.get(&function) {
+            return known;
+        }
+        let mut met: FxHashSet<Node> = FxHashSet::default();
+        let mut left = vec![function];
+        let mut is_one = false;
+        while let Some(function) = left.pop() {
+            if !met.insert(function) {
+                continue;
+            }
+            is_one = !self.pay(1) || !self.unshown_of(function).is_empty();
+            if is_one {
+                break;
+            }
+            for act in self.acts_of(function).iter() {
+                if let Doing::Runs(called) = act.doing {
+                    left.push(called);
+                }
+            }
+        }
+        self.writers.runs_unshown.insert(function, is_one);
+        is_one
+    }
+
     /// Whether what `unshown` runs may shorten an array that is `held` so.
     fn shortens_unshown(&mut self, unshown: &Unshown, held: Held) -> bool {
         let ast = self.ast;

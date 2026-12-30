@@ -292,7 +292,7 @@ impl Rules<'_, '_, '_> {
     }
 
     /// Whether `node` is a `Map` or a `Set`.
-    pub(super) fn is_collection(&mut self, node: Node) -> bool {
+    pub(in crate::predicate_rules) fn is_collection(&mut self, node: Node) -> bool {
         self.type_of(node).is_some_and(|ty| {
             self.is_prelude_type(ty, &["Map", "ReadonlyMap", "ReadonlySet", "Set"])
         })
@@ -406,19 +406,31 @@ impl Rules<'_, '_, '_> {
     /// that is run past the test may put what is missing there.
     ///
     /// Asked once, through at most `names` values given: while it is, what asks it again
-    /// (`m.a = m.a`) is not told by it.
-    pub(super) fn is_read_told(&mut self, node: Node, names: usize, within: &Within) -> bool {
-        let asked = (node, names, within.clone());
+    /// (`m.a = m.a`) is not told by it. Of `lacks`, whether it may be `undefined`, and `null`.
+    pub(super) fn is_read_told(
+        &mut self,
+        node: Node,
+        names: usize,
+        lacks: (bool, bool),
+        within: &Within,
+    ) -> bool {
+        let asked = (node, names, lacks, within.clone());
         if let Some(&known) = self.writers.told.get(&asked) {
             return known;
         }
         self.writers.told.insert(asked.clone(), false);
-        let is_told = self.is_read_told_now(node, names, within);
+        let is_told = self.is_read_told_now(node, names, lacks, within);
         self.writers.told.insert(asked, is_told);
         is_told
     }
 
-    fn is_read_told_now(&mut self, node: Node, names: usize, within: &Within) -> bool {
+    fn is_read_told_now(
+        &mut self,
+        node: Node,
+        names: usize,
+        (may_be_undefined, is_null_hidden): (bool, bool),
+        within: &Within,
+    ) -> bool {
         let ast = self.ast;
         let of = past_casts(ast, node.expression(ast));
         let function = function_around(ast, node);
@@ -430,6 +442,7 @@ impl Rules<'_, '_, '_> {
         };
         if let Part::By(key) = part
             && self.checker.is_symbol_assigned(key)
+            && !(self.is_stepped_here_alone(key) && self.is_whole_in(key, function))
         {
             return false;
         }
@@ -457,10 +470,20 @@ impl Rules<'_, '_, '_> {
                 let is_plain = write.kind(ast) == SyntaxKind::BinaryExpression
                     && write.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
                     && write.left(ast) == target;
+                // (What is given to a pattern has no value of its own.)
                 let is_there = is_plain
-                    && names.checked_sub(1).is_some_and(|names| {
-                        !rules.may_be_missing_by(write.right(ast), names, within)
-                    })
+                    && {
+                        let value = write.right(ast);
+                        // (By its own type, whatever it is of.)
+                        let is_lacking = match lack {
+                            Lack::Undefined => rules.is_of_undefined(value),
+                            Lack::Null => rules.is_of_null(value) || rules.is_null_hidden(value),
+                        };
+                        !is_lacking
+                            && names.checked_sub(1).is_some_and(|names| {
+                                !rules.may_be_missing_by(value, names, within)
+                            })
+                    }
                     // (The write itself is no other's.)
                     && {
                         let others: Vec<(Node, bool)> = between
@@ -472,10 +495,17 @@ impl Rules<'_, '_, '_> {
                     };
                 Some(is_there)
             }
-            Passed::Given(target) => row
-                .root
-                .is_some_and(|root| rules.is_given_to(target, root))
-                .then_some(false),
+            Passed::Given(target) => {
+                let key = Some(part).and_then(|part| match part {
+                    Part::By(key) => Some(key),
+                    Part::Member(_) | Part::Place(_) => None,
+                });
+                row.root
+                    .into_iter()
+                    .chain(key)
+                    .any(|name| rules.is_given_to(target, name))
+                    .then_some(false)
+            }
             Passed::Called(_) | Passed::Grown(_) | Passed::Case(_) => None,
         };
         let mut is_there = |rules: &mut Self, lack: Lack| {
@@ -483,7 +513,8 @@ impl Rules<'_, '_, '_> {
                 is_told(rules, lack, passed)
             })
         };
-        is_there(self, Lack::Undefined) && (!may_be_null || is_there(self, Lack::Null))
+        (!may_be_undefined || is_there(self, Lack::Undefined))
+            && (!(may_be_null || is_null_hidden) || is_there(self, Lack::Null))
     }
 
     /// What may put a missing value where `node` reads, of `of`, but into a new object: each

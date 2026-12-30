@@ -6,7 +6,9 @@
 //! `Array.isArray(row)`, `row.length`).
 //!
 //! Whether an index is within what it reads is asked in `bounds`, of the indices and
-//! lengths that `least` follows, past what runs with no call (`hidden`); whether what is
+//! lengths that `least` follows, past what runs with no call (`hidden`), what a closure
+//! steps (`steps`) and where the function is called (`calls`), by the length of another
+//! list (`lengths`) or what a method makes of one (`gives`); whether what is
 //! there was given a missing value, in `stored`, of the stores that `search` finds and the
 //! objects that `origins` tells apart, and by a wider type, in `wider`; what a pattern takes
 //! apart, in `parts`; what a mark or a cast says of a value that its type lets be missing,
@@ -34,19 +36,25 @@
 )]
 
 mod bounds;
+mod calls;
+mod gives;
 mod hidden;
 mod least;
+mod lengths;
 mod marks;
 mod origins;
 mod parts;
 mod search;
+mod steps;
 mod stored;
 mod wider;
 
-pub(super) use bounds::{Held, OwnShorteners, Shorteners};
+pub(super) use bounds::{Held, OwnShortened, Shortened, Shorteners};
 pub(super) use hidden::{Hidden, Unshown};
-pub(super) use least::Answers;
+pub(super) use least::{Added, Answers};
+pub(super) use lengths::Lengths;
 pub(super) use search::Implicit;
+pub(super) use steps::Steps;
 pub(super) use stored::Stores;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -262,9 +270,13 @@ impl Rules<'_, '_, '_> {
                         && (self.is_builtin_member(node)
                             || !self.is_stranger(node.expression(ast)))
                         || self.is_within_bounds(node);
-                    if (!is_there || self.may_hold_missing(node, within))
-                        && !self.is_read_told(node, names, within)
-                    {
+                    let hidden = self.lacks_hidden(node.expression(ast));
+                    let lacks = if !is_there || self.may_hold_missing(node, within) {
+                        (true, hidden.1)
+                    } else {
+                        hidden
+                    };
+                    if lacks != (false, false) && !self.is_read_told(node, names, lacks, within) {
                         return true;
                     }
                 }

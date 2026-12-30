@@ -16337,7 +16337,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-900 — A guard whose body calls something the member proof cannot follow is rejected
 
-- What is left of it since PRF-249 (D-1565 to D-1568, D-1642), each a right guard refused as STC0082 with its
+- What is left of it since PRF-277 (D-1565 to D-1568, D-1642, D-1680), each a right guard refused as STC0082 with its
   repair unless it says otherwise. `crates/submilli-tsc/tests/predicate_indices.rs`, `predicate_lists.rs`, `predicate_ways.rs`,
   `predicate_proofs.rs` and `predicate_outcomes.rs` state most ("(I-900)" in a case's name).
 - TypeScript: accepted, as it holds a guard to nothing.
@@ -16378,7 +16378,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   guards of a union.
 - **A `catch` past what may throw** (STC0083, D-1476): a member read in a package or beside one, a function
   that calls itself or is called through more than 8 others (it may run out of stack), a call of the
-  library but those of `throws.rs`, a constant list of the module (it may be read before it is declared), a read
+  library but those of `throws.rs` (`push`, which a frozen array throws from; `repeat`; `bigint` arithmetic), a constant
+  of the module past anything that is run (it may be read before it is declared), a read
   of an element or a key in place that no test tells is there (`xs[3] === 1`; row `missing-value`, I-2486), and a name
   of a pattern whose part no type names.
 - **`v.u = v.u`** of the value itself past a test of `v.u.t`, and `w.u = v.u` where the predicate names a `u` at
@@ -16386,7 +16387,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   own flow ends what was told of `v.u`; of the others, `w` may be the object of the other place: owner PRF-214 (D-1568).
 - STC0083, rightly: `function has<K extends string>(o: unknown, k: K): o is Record<K,
   unknown>`: `K` may be a union, of which `k` is one name.
-- Owner: PRF-277; which object a write is of, PRF-214.
+- Owner: PRF-293; which object a write is of, PRF-214; `assert`, PRF-134.
 
 ## I-901 — The predicate rules take a flow walk for each question of a long or nested guard
 
@@ -20583,20 +20584,26 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-2486 — A row within its array, by what the proof does not follow, is taken as one that may be missing
 
-- What is left of it since PRF-249 (D-1565, D-1640), each a right guard refused as STC0083 with its repair (test the row,
+- What is left of it since PRF-277 (D-1676 to D-1678), each a right guard refused as STC0083 with its repair (test the row,
   `if (row !== undefined) { … }`). Of a row beside a `try` that reads it, whose `catch` returns `false`:
-  - a function that gives the first of what it is given, past a test of the length where it is called (`const p =
-    first(xs)`), and an index that another function gives (`f(xs, i)`). *Why:* what is told of an argument is not told of
-    the parameter: each call would be asked with its facts;
-  - `if (xs.length !== ys.length) return …;` and `ys[i]` in a loop over `xs`. *Why:* what is asked is of one array's length;
-  - an index that a closure steps, or that a name does (`i += n`). *Why:* no way of the flow says how often the one is run, nor
-    a number what the other adds;
-  - one of a pattern with a default (`const [i = 3] of xs.entries()`). *Why:* the default is a number that nothing tests;
-  - a call between the test and the read that may write anything (`h(xs)`). *Why:* the caller's function may have shortened it.
-- TypeScript: accepted. JavaScript: the `catch` never runs.
-- `crates/submilli-tsc/tests/predicate_lists.rs` ("(I-2486)" in a case's name), `predicate_indices.rs`,
+  - a function that gives a row of what it is given, past a test where it is called, where it is exported, a method, given to
+    another (`xs.map(first)`), given a pattern (`first({ q: xs })`), or called once more with no test. *Why:* each run of it
+    is asked, and not every one is in the text, or tells;
+  - `at(q, n - 1)` of itself with the same list. *Why:* the names of the function are of two runs, and the row is asked by both;
+  - a guard called by a function that writes no predicate: `for (let i = 0; i < xs.length; i++) { if (g(v, xs, i)) … }` in a
+    `h(): boolean`. *Why:* the binder makes no condition of an order test there (O-43, an intervention that is of the
+    functions that write one);
+  - `xs.length === ys.length && ys.length === zs.length`, and `xs.length === n` with a loop to `n`. *Why:* a demand names one other
+    length, and none of the caller's numbers, which may be no whole one;
+  - a closure that is called past the test and also given on (`h(g)`). *Why:* `h` may keep it and call it later;
+  - `xs.pop(); c[0]` of a `const c = xs.slice()`, `c.pop(); xs[0]` of the same, and `ys.concat(xs)[0]`. *Why:* a copy is told from its list
+    in place, not by its name; of two lists that make one, neither has to have the row;
+  - a call between the test and the read that may write anything (`h(xs)`). *Why:* the caller's function may have shortened it:
+    refused rightly, as such an `h` makes the guard `false`.
+- TypeScript: accepted. JavaScript: the `catch` never runs, but of the last.
+- `crates/submilli-tsc/tests/predicate_calls.rs` (`a_right_guard_that_the_proof_does_not_follow_stays_refused`),
   `predicate_reads.rs`.
-- Owner: PRF-277.
+- Owner: PRF-293.
 
 ## I-2726 — A store of what may be missing into an object that may be another refuses a right guard
 
@@ -20632,7 +20639,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
     and by a pattern where the cast is reached another way: what a function gives (`cast(o)`), a `let` that is assigned it, a tuple (`const t = xs as
     [string[], string[]]; const [r] = t;`), a rest (`const { a, ...z } = o as …; z.r`);
   - a store through `satisfies`: `(o.r satisfies string[]) = xs[5]`, where `o.r = xs[5]` is refused;
-  - an index that a search gave whose own callback shortens the list: `const i = xs.findIndex((y) => { xs.length = 0; return true; }); xs[i] = [];`;
   - what a generic function hides: `nn(o.r)` of a `nn<T>(x: T): NonNullable<T> { return x!; }`; `put(o, "r", xs[5])` of an `o[k] = x`;
   - what a function of the caller's does, by a name: `h(); const r = o.r;`, and `if (o.r === undefined) return …; h(); const r = o.r;`,
     whose `h` takes `r` away by a wider name of `o` (by a pattern the guard is refused, D-1636);
@@ -20640,34 +20646,45 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   - `null` that a mark hides, past a test for `undefined` alone, where it comes through what a function gives (`g(o)` that gives `o.r!`) or is
     given (`g(o.r!)`), a `b ? o.r! : []`, an assignment to a `let` (`r = o.r!`), a mark of a value of any type (`x!` of a `T`), or a getter whose
     type allows `undefined`;
-  - `xs.length++` and `++xs.length` before a loop over `xs`, though `xs.length += 1` is refused;
-  - a field `r: string[] = null!;` of a class.
+  - a field `r: string[] = null!;` of a class;
+  - a list made longer by a type that is not one's own: `function grow(q: { length: number }): void { q.length++; }`, or `q.length = 5`, and
+    `grow(xs)` before a loop over `xs` (PRF-277's behavior review; accepted at its base too);
+  - a list put in another order past a test of an element: `if (xs[0] !== undefined) { xs.reverse(); const r = (xs as string[][])[0]; … }` of a
+    `(string[] | undefined)[]`, called with `[["a"], undefined]`; `xs[0]!`, a `sort` and a `let` index the same (PRF-277's reviews);
+  - a copy of a cast that hides a `null`, past a test for `undefined` alone: `const r = (xs as string[][]).slice(-1).pop()!; if (r === undefined)
+    return …;` of a `(string[] | null)[]` (PRF-277's search);
+  - `(m as Record<string, string[]>)["a"]` past `"a" in m`, called with `{ a: undefined }`.
 - TypeScript: accepted, as it takes a mark, a cast and a written type for what they say.
 - Repair in the program: test the row for `undefined` and `null`.
 - Owner: PRF-278.
 
 ## I-2728 — A right guard is refused beside a value that is there by what the proof does not ask
 
-- Each accepted at PRF-249's review base, which asked nothing of a mark or of a written index, and STC0083 since (D-1639, D-1636), with its repair;
-  JavaScript never runs the `catch`:
-  - a mark or a cast: `new Map([["a", []]]).get("a")!` by a `const`; `xs.slice(-1).pop()!` past a test of the length; `xs.find((x) => x.length > 0)!`
-    past an `xs.some` of the same test; `o.r as string[]` past `"r" in o`; `s.r` of a union that its `kind` tells apart; a `pop` in a function
-    that is called past the test (`const g = () => xs.pop()!;`);
-  - a write that leaves no hole: `if (n < xs.length) xs.length = n;`, `if (xs.length > 1) xs.length = 1;`, `xs.length -= n;`; `[xs[n + 1], xs[n]] =
-    [a, b]` of an `n = xs.length`; `if (i >= 0 && i < xs.length) xs[i] = xs.pop()!;`, and with an `i` that `findIndex` gave, where no test of the
-    length itself says that `pop` gives one (accepted with one, with `xs.pop() ?? []`, and of a popped row that is tested);
-    a write by an index that nothing tests;
-  - `xs[0]!` of a `(string[] | null)[]` past a test of the length, tested for `null` alone;
-  - a pattern of an object that goes by more than eight names (`const p1 = p0; … const { r } = p9;`), or by a cast to a type that lets the member be
-    missing and one back (`(o as { r?: string[] }) as { r: string[] }`);
+- What is left of it since PRF-277 (D-1678, D-1679), each accepted at PRF-249's review base, which asked nothing of a mark or of a written
+  index, and STC0083 since (D-1639, D-1636), with its repair; JavaScript never runs the `catch`:
+  - `xs.filter(t)[0]` past `xs.some(t)`. *Why:* a count of what a test leaves is asked nowhere;
+  - `[xs[n], xs[n + 1]] = [a, b]` of an `n = xs.length`. *Why:* each target of a pattern is asked by the length before all of them;
+  - a pattern of an object that goes by more than eight names (`const p1 = p0; … const { r } = p9;`), or by a cast to a type that lets the
+    member be missing and one back (`(o as { r?: string[] }) as { r: string[] }`). *Why:* the limit; the cast is read as what a caller could
+    have written;
   - a default of a pattern beside a mark or a cast anywhere in the program that may hide a `null`, with a needless test of the name for
-    `undefined` (the base refused each default without that test);
+    `undefined`. *Why:* a `null` is what the default does not replace, and the type does not say whose it is (PRF-214);
   - a getter that reads by a key of a union: `get g(): string[] { return this[this.k]; }` of a `k: "a" | "b"` (the same read in the guard, or
-    in a function, is refused at the base too);
-  - more than 32 getters, each of which gives what the next gives (`RUNS`).
+    in a function, is refused at the base too). *Why:* a key that the type names is not looked up member by member;
+  - more than 32 getters, each of which gives what the next gives (`RUNS`);
+  - beside `ys.length++`, a read of another list of the type (D-1681), as beside `ys.length += 1`: PRF-214;
+  - a mark on `xs.pop()!`, `xs.shift()!` or `xs.at(-1)!`, or `(xs as string[][])[0]`, of a list whose type lets an element be `undefined` or
+    `null`, where something else than a test of the element tells that none is: past `xs.includes(undefined)`, `xs.some((x) => x === null)` or
+    `xs.every(…)`, by a test or a store by another name of the list (`zs[i] === null` of a `const zs = xs`), by a store in a pattern
+    (`[xs[0]] = [["b"]]`), or of a list of one's own (`const xs: (string[] | undefined)[] = [["a"], ["b"]]`). The base accepted each, and the wrong ones
+    with them (D-1681). *Why:* what a search says of all the elements is asked nowhere, and no other name is followed. Repair: test the row for what the type of
+    the list lets it be;
+  - `if (i < 0 || i >= xs.length) return …;` of an `i` that is a difference, or a sum of what grows and what falls, of names that are each doubled
+    in a loop (`a = a + a`), where it is no `NaN` for how few turns there are, or by an order that is met past it where `i` is given again (D-1677). Repair: `if (i >= 0
+    && i < xs.length)`.
 - TypeScript: accepted.
-- Why: each is told by a fact of a value (a key of a literal, what a search found, a kind) that no step of the proof holds.
-- Owner: PRF-277.
+- `"r" in o` beside `o.r as string[]` is refused rightly: `{ r: undefined }`.
+- Owner: PRF-293.
 
 ## I-2729 — Each guard of one function asks of the stores of all of it
 
@@ -20682,6 +20699,16 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepted, in time that grows with the source.
 - Why: what is the caller's is so of one guard (D-1637); the search of the function around is made again for each. It ends, and is paid for.
 - Owner: HRD-002.
+
+## I-2846 — Many reads by an index that a closure steps are each asked of all that is before them
+
+- Program (PRF-277): `let i = 0; const g = () => { i++; };` and n times `if (i < xs.length) { const r = xs[i]; try { r.length; } catch { return
+  false; } } g();` in one guard: 0.07 s for 100, 0.29 s for 200, 0.72 s for 300; and one helper `first(xs)` called n times: 0.03, 0.08 and
+  0.17 s. The review base stops at the limit of one check (STC0082) from some 100 on.
+- And n rows, each read past a test of its own length by another (`const r0 = xs[0]; if (a > r0.length) return …;`): 0.08 s for 100 and 0.7 s for
+  400 (the base 0.04 and 0.4 s), as each read passes the tests of all before it. No more than 16 lengths of a function are asked so (D-1678).
+- Why: each read walks back to the start of the guard, and each call is asked at each.
+- The check's budget ends it. Owner: HRD-002.
 
 ## I-2576 — Writes onto an `Object.assign`'s value with an array that TypeScript rejects, and that are taken
 

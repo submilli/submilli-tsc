@@ -43,7 +43,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::Rules;
 use super::members::past_marks;
-use super::missing::{Answers, Held, Hidden, Implicit, OwnShorteners, Shorteners, Stores, Unshown};
+use super::missing::{
+    Added, Answers, Held, Hidden, Implicit, Lengths, OwnShortened, Shortened, Shorteners, Steps,
+    Stores, Unshown,
+};
 use super::throws::Within;
 use crate::ast::{
     Ast, get_class_extends_heritage_element, get_combined_modifier_flags, get_containing_function,
@@ -79,6 +82,15 @@ const COLLECTION: [&str; 9] = [
     "add", "clear", "delete", "set", "entries", "get", "has", "keys", "values",
 ];
 const RESIZES: usize = 4;
+
+/// Whether a method of the name `method` may change the array or the collection it is called on.
+pub(super) fn may_change_its_own(method: &str) -> bool {
+    WRITERS.contains(&method)
+        || COLLECTION
+            .iter()
+            .take(RESIZES)
+            .any(|&resizing| resizing == method)
+}
 
 /// Whether `method` is one of [`WRITERS`].
 pub(super) fn is_writer(method: &str) -> bool {
@@ -252,14 +264,26 @@ pub(super) struct Writers {
     pub(super) quiet: FxHashSet<(Node, bool)>,
     /// The calls of each function asked about that may shorten an array that is held so,
     /// or give another in its place (`missing`).
-    pub(super) shorteners: FxHashMap<(Node, Held), Option<Shorteners>>,
+    pub(super) shorteners: FxHashMap<(Node, Held), Option<Shortened>>,
     /// Those that shorten what one name alone holds, by how what is read of it is held.
-    pub(super) own_shorteners: FxHashMap<(SymbolId, Held), Option<OwnShorteners>>,
+    pub(super) own_shorteners: FxHashMap<(SymbolId, Held), Option<OwnShortened>>,
     /// Where each function runs what may shorten an array with no call, what each runs so,
     /// and whether what it calls does.
     pub(super) hidden: FxHashMap<(Node, Held), Option<Hidden>>,
     pub(super) unshown: FxHashMap<Node, Rc<[Unshown]>>,
     pub(super) runs_hidden: FxHashMap<(Node, Held), bool>,
+    /// Whether each function asked about runs anything with no call.
+    pub(super) runs_unshown: FxHashMap<Node, bool>,
+    /// The calls of each function asked about, where nothing else is done with it.
+    pub(super) calls: FxHashMap<Node, Option<Rc<[Node]>>>,
+    /// Whether each call asked about is given what is evaluated with nothing run.
+    pub(super) plain_calls: FxHashMap<Node, bool>,
+    /// The names that each function asked about writes a member or an element of.
+    pub(super) roots_written: FxHashMap<Node, Option<Rc<FxHashSet<SymbolId>>>>,
+    /// How the functions within the one that declares each name asked about step it.
+    pub(super) steps: FxHashMap<SymbolId, Option<Rc<Steps>>>,
+    /// The arrays whose lengths others are compared with.
+    pub(super) lengths: Lengths,
     /// The functions of the program that are run with no call.
     pub(super) implicit: Option<Rc<Implicit>>,
     /// Whether each function asked about, called where it is written, calls itself.
@@ -272,6 +296,14 @@ pub(super) struct Writers {
     /// Whether each variable asked about holds whole numbers alone, and what is told of
     /// the indices and the lengths asked about (`missing`).
     pub(super) whole: FxHashMap<SymbolId, bool>,
+    /// Those of them that may grow until they are no number a list has as many of (`i += i`).
+    pub(super) grown: FxHashSet<SymbolId>,
+    /// Those of them that something is taken from.
+    pub(super) falls: FxHashSet<SymbolId>,
+    /// And those that may be `NaN`, of what grew.
+    pub(super) no_number: FxHashSet<SymbolId>,
+    /// The values that each such variable is given.
+    pub(super) given: FxHashMap<SymbolId, Option<Rc<[Added]>>>,
     pub(super) least: Answers,
     /// Whether the value of each name, or what each function gives back, may be
     /// missing, of those asked about: through so many names more, in the functions
@@ -292,7 +324,7 @@ pub(super) struct Writers {
     pub(super) asked_returns: Vec<(Node, bool, usize)>,
     pub(super) is_assumed: bool,
     /// Whether the ways to each read asked about tell that what it reads is there.
-    pub(super) told: FxHashMap<(Node, usize, Within), bool>,
+    pub(super) told: FxHashMap<(Node, usize, (bool, bool), Within), bool>,
     /// Where each guard asked about stores what may be missing (`missing`), and where the whole
     /// program does (`NIL`); and whether that is what is being asked.
     pub(super) stores: FxHashMap<Node, Stores>,

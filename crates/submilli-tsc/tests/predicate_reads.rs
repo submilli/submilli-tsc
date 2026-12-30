@@ -1295,38 +1295,11 @@ export function f(v: string | number, xs: string[][], { r }: { r: string[] }, d:
 fn a_right_guard_that_the_proof_does_not_follow_stays_refused() {
     check_verdicts_of_iterators(
         r#"
-//// STC0083: the first by a function past a test (I-2486)
-function first(xs: string[][]): string[] { return xs[0]; }
-export function f(v: string | number, xs: string[][]): v is string { if (xs.length < 1)
-    return typeof v === "string"; const p = first(xs); try { p.length; } catch { return false;
-    } return typeof v === "string"; }
-
 //// STC0083: an index that another function gives (I-2486)
 function g(v: string | number, xs: string[][], i: number): v is string { const r = xs[i]; try {
     r.length; } catch { return false; } return typeof v === "string"; }
 export function h(v: string | number, xs: string[][]): boolean { for (let i = 0; i < xs.length;
     i++) { if (g(v, xs, i)) return true; } return false; }
-
-//// STC0083: two lists as long as one another (I-2486)
-export function f(v: string | number, xs: string[][], ys: string[][]): v is string { if
-    (xs.length !== ys.length) return typeof v === "string"; for (let i = 0; i < xs.length; i++)
-    { const r = ys[i]; try { r.length; } catch { return false; } } return typeof v ===
-    "string"; }
-
-//// STC0083: an index that a closure steps (I-2486)
-export function f(v: string | number, xs: string[][]): v is string { let i = 0; const g = () =>
-    { i++; }; while (i < xs.length) { const r = xs[i]; try { r.length; } catch { return false;
-    } g(); } return typeof v === "string"; }
-
-//// STC0083: an index stepped by a name (I-2486)
-export function f(v: string | number, xs: string[][]): v is string { const n = 2; for (let i =
-    0; i < xs.length; i += n) { const r = xs[i]; try { r.length; } catch { return false; } }
-    return typeof v === "string"; }
-
-//// STC0083: an index of a pattern with a default (I-2486)
-export function f(v: string | number, xs: string[][]): v is string { for (const [i = 3] of
-    xs.entries()) { const r = xs[i]; try { r.length; } catch { return false; } } return typeof
-    v === "string"; }
 
 //// STC0083: a call of the caller's past the test (I-2486)
 export function f(v: string | number, xs: string[][], h: (xs: readonly string[][]) => void):
@@ -1370,7 +1343,7 @@ export function f(v: string | number, xs: string[][], i: number): v is string { 
     xs.pop()!; } for (const r of xs) { try { if (r.length > 3) { } } catch { return false; } }
     return typeof v === "string"; }
 
-//// STC0083: a row popped by an index that is found
+//// ok: a row popped by an index that is found
 export function f(v: string | number, xs: string[][]): v is string { const i =
     xs.findIndex((x) => x.length === 0); if (i !== -1) { xs[i] = xs.pop()!; } for (const r of
     xs) { try { if (r.length > 3) { } } catch { return false; } } return typeof v === "string";
