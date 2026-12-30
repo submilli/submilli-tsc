@@ -538,6 +538,67 @@ fn what_follows_a_key_read_of_an_object_assign_is_typescripts_in_both_modes() {
     }
 }
 
+/// `make`, which gives an `Object.assign`'s value of a member `z` whose type
+/// takes the `Record`'s and more, and `body` as what `f` returns.
+fn of_a_records_name(body: &str) -> String {
+    format!(
+        "type Rec = Record<string, number>;\ntype Modes = Record<string, \"on\" | \"off\">;\nconst m: Rec = {{ q: 4 }};\nconst s: Modes = {{ a: \"on\" }};\nconst k: string = \"z\";\nconst make = () => Object.assign({{ z: \"a\" as string | number }}, m);\nfunction f() {{ {body} }}\nconsole.log(f(), k, make(), s);\n"
+    )
+}
+
+#[test]
+fn what_a_records_name_reads_of_an_object_assign_is_typescripts_in_both_modes() {
+    // Row `object-assign-record-name` (O-797) is dropped: the operator keeps
+    // TypeScript's behavior, the wrong reads with it (I-2877, D-1746).
+    // JavaScript's result, by Node, is beside each.
+    for body in [
+        // Wrong, `NaN` of what the type calls a number: a name, a parameter,
+        // what a function gives, a member, a copy.
+        "const v: Rec = make(); return v[k]! * 2;",
+        "const v: Rec = make(); return v.z! * 2;",
+        "const g = (v: Rec): number => v[k]! * 2; return g(make());",
+        "const g = (): Rec => make(); return g()[k]! * 2;",
+        "const o: { t: Rec } = { t: make() }; return o.t[k]! * 2;",
+        "const v: Rec = { ...make() }; return v[k]! * 2;",
+        "const v: Readonly<Rec> = make(); return v[k]! * 2;",
+        // Wrong: the text `0a4`, and 0 of a `null`.
+        "const v: Rec = make(); let t = 0; for (const p in v) { t += v[p]!; } return t;",
+        "const v: Rec = Object.assign({ z: null as number | null }, m); return v[k]! * 2;",
+        // Right, though the value is given to the narrower signature:
+        // `z,q`, the value's text, 8, 8, `on` and 4.
+        "const v: Rec = make(); return Object.keys(v).join();",
+        "const v: Rec = make(); return JSON.stringify(v);",
+        "const v: Rec = make(); return v.q! * 2;",
+        "const v: Rec = Object.assign({ q: \"a\" as string | number }, m); return v.q! * 2;",
+        "const g = (v: Modes) => v[\"a\"]; return g(Object.assign({ title: \"t\" }, s));",
+        "const v: Rec = make(); let t = 0; for (const p in v) { const x: unknown = v[p]; if (typeof x === \"number\") { t += x; } } return t;",
+        // Right, and sound: 2, an optional member of the signature's own type.
+        "const t: { z?: number } = { z: 1 }; const v: Rec = Object.assign(t, m); return v[k]! * 2;",
+        // The repairs: `a`, `a`, 8 and `b`.
+        "const v: Readonly<Record<string, string | number>> = make(); return v[k];",
+        "const v: Record<string, string | number> = { ...make() }; return v[k];",
+        "const r = make(); const v: typeof r = r; return v.q! * 2;",
+        "const r = make(); const v: typeof r = Object.assign({ z: \"b\" as string | number }, m); return [r, v][1]![k];",
+    ] {
+        let source = of_a_records_name(body);
+        assert_eq!(codes(&source), (Vec::new(), Vec::new()), "{source}");
+    }
+    let none: [&str; 0] = [];
+    // No repair: a mutable `Record` of the wider type may be written a string
+    // where `m`'s type is read (row `index-variance`, O-47).
+    let source =
+        of_a_records_name("const v: Record<string, string | number> = make(); return v[k];");
+    let (ours, pin) = codes(&source);
+    assert_eq!(pin, none, "{source}");
+    assert_eq!(ours, ["TS2322"], "{source}");
+    // A member that takes no value of the `Record`'s type is an error at the
+    // call, whatever reads the value (row `object-assign-index-source`, O-581).
+    rejected_by_its_row_alone(
+        "STC0175",
+        &of_a_records_name("const v: Rec = Object.assign({ title: \"t\" }, m); return v.q;"),
+    );
+}
+
 #[test]
 fn a_declaration_beside_a_catch_variable_is_its_rows_or_typescripts_error() {
     // Row `catch-block-declaration` (O-653): of a class, beside the refusal
