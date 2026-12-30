@@ -138,6 +138,19 @@ impl Rules<'_, '_, '_> {
         found
     }
 
+    /// [`Self::calls_of`], where none may be told too: of a function that nothing names.
+    pub(super) fn calls_or_none_of(&mut self, function: Node) -> Option<Rc<[Node]>> {
+        if let Some(calls) = self.calls_of(function) {
+            return Some(calls);
+        }
+        let ast = self.ast;
+        let declaration = declaration_of(ast, function)?;
+        let symbol = Some(declaration.symbol(ast)).filter(|&symbol| symbol != SymbolId::NIL)?;
+        self.uses_told(symbol, declaration)?
+            .is_empty()
+            .then(|| Rc::from([]))
+    }
+
     fn calls_found(&mut self, function: Node) -> Option<Vec<Node>> {
         let ast = self.ast;
         let declaration = declaration_of(ast, function)

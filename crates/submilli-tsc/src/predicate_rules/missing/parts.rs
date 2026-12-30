@@ -26,7 +26,7 @@
 
 use std::rc::Rc;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::bounds::Held;
 use super::function_around;
@@ -35,7 +35,7 @@ use super::least::loop_of;
 use super::origins::Origin;
 use super::stored::{Place, Reading, Stored, Stores};
 use super::through::Step;
-use crate::ast::{Ast, for_each_return_statement, skip_parentheses};
+use crate::ast::{Ast, for_each_return_statement, is_assignment_target, skip_parentheses};
 use crate::predicate_rules::Rules;
 use crate::predicate_rules::members::{past_casts, past_marks};
 use crate::predicate_rules::throws::Within;
@@ -141,7 +141,7 @@ impl Rules<'_, '_, '_> {
     /// Whether `null` may be stored where the member `name` of what `whole` takes apart is read:
     /// where something is stored there that may be missing, and any store of the guard, or of what
     /// it runs, is of a `null`. Whichever store a copy is of, as what a literal is given is told
-    /// in part (I-2906).
+    /// in part (D-1696).
     fn may_part_hold_null(&mut self, whole: Node, name: Name, within: &Within) -> bool {
         let stores = match self.taken_from(whole) {
             Some(from) => self.stores_for(from, within),
@@ -160,8 +160,10 @@ impl Rules<'_, '_, '_> {
         };
         let reading = self.as_callers(&stores, reading);
         all().any(|store| {
-            !matches!(store.stored, Stored::Nothing | Stored::HoleOf(_))
-                && self.may_reach(store, &reading)
+            !matches!(
+                store.stored,
+                Stored::Nothing | Stored::Taken(_) | Stored::HoleOf(_)
+            ) && self.may_reach(store, &reading)
         })
     }
 
@@ -230,7 +232,7 @@ impl Rules<'_, '_, '_> {
             let is_deep = whole.kind(ast) == SyntaxKind::BindingElement;
             return Lacks::UNDEFINED
                 | Lacks::NULL.when(is_null || is_deep)
-                | Lacks::EITHER.when(self.is_past_call(whole, taken_of, within));
+                | self.lacks_past_call(whole, taken_of, within);
         };
         // (A test may have told more than the type of the whole says: `if (o.r) { const { r } = o; }`.)
         let named = if default.is_nil() && declaration.name(ast).kind(ast) == SyntaxKind::Identifier
@@ -260,11 +262,11 @@ impl Rules<'_, '_, '_> {
         // (An object that a pattern within one names may be another too.)
         lacks
             | narrowed.when(is_moved)
-            | self.lacks_stored(&stores, reading, from)
+            | self.lacks_stored(&stores, reading, (from, None))
             | self.lacks_got_by_name(name, Some(ty), within)
             | lacks_of_field
             | Lacks::UNDEFINED.when(is_stranger)
-            | Lacks::EITHER.when(self.is_past_call(whole, taken_of, within))
+            | self.lacks_past_call(whole, taken_of, within)
             | Lacks::UNDEFINED.when(self.may_a_whole_be_another(whole, from, (&stores, within)))
     }
 
@@ -310,7 +312,7 @@ impl Rules<'_, '_, '_> {
                 of: of.ty,
                 ..of
             };
-            if self.lacks_by_wider(stores, reading, from).any() {
+            if self.lacks_by_wider(stores, reading, (from, None)).any() {
                 return true;
             }
         }
@@ -488,11 +490,11 @@ impl Rules<'_, '_, '_> {
         let stores = self.stores_for(of, within);
         let place = Place::named(self.ast, name);
         let reading = self.reading((place, Some(ty)), of, of, (&stores, within));
-        self.lacks_stored(&stores, reading, Some(of))
+        self.lacks_stored(&stores, reading, (Some(of), Some(within)))
             | self.lacks_got_by_name(name, Some(ty), within)
             | self.lacks_through(of, vec![Step::Member(name)], within)
             | self.lacks_of_field(of, name)
-            | Lacks::EITHER.when(self.is_past_call(of, Some(of), within))
+            | self.lacks_past_call(of, Some(of), within)
     }
 
     /// What the class of `of` gives its member `name` where it is declared, though its type there
@@ -508,8 +510,8 @@ impl Rules<'_, '_, '_> {
 
     /// Whether `of` is an object that a literal makes, which is of no class.
     fn is_made_as_literal(&mut self, of: Node) -> bool {
-        let made = self.origin_of(of, None);
-        matches!(made, Origin::Made(made) if made.kind(self.ast) == SyntaxKind::ObjectLiteralExpression)
+        let made = self.origin_of(of, None).made();
+        made.is_some_and(|made| made.kind(self.ast) == SyntaxKind::ObjectLiteralExpression)
     }
 
     fn lacks_of_field_typed(&mut self, of: Option<TypeId>, name: Name) -> Lacks {
@@ -518,7 +520,7 @@ impl Rules<'_, '_, '_> {
             return Lacks::NONE;
         };
         let fields = self.fields_marked();
-        let Some(fields) = fields.get(&name) else {
+        let Some(named) = fields.named.get(&name) else {
             return Lacks::NONE;
         };
         let mut lacks = Lacks::NONE;
@@ -528,47 +530,58 @@ impl Rules<'_, '_, '_> {
                 continue;
             }
             let declared = self.checker.sym(member).value_declaration;
-            for &field in fields {
+            for &field in named {
                 if lacks == Lacks::EITHER {
                     break;
                 }
+                let classes = fields.made_with(ast, field);
                 // (An object of a class may be read by an interface, or by a class that it extends.)
-                if field == declared || self.is_field_of(field, part) {
-                    lacks = lacks | self.lacks_first_given(field, name);
+                let is_one = !classes.is_empty()
+                    && (field == declared || self.is_field_of(field, &classes, (part, &fields)));
+                if is_one {
+                    lacks = lacks | self.lacks_first_given(field);
                 }
             }
         }
         lacks
     }
 
-    /// Whether an object of the class that declares `field` may be read at the type `ty`.
-    fn is_field_of(&mut self, field: Node, ty: TypeId) -> bool {
-        let ast = self.ast;
-        if !self.pay(COMPARING) {
-            return true;
-        }
+    /// Whether an object of one of `classes`, which each have `field`, may be read at the type `ty`.
+    fn is_field_of(
+        &mut self,
+        field: Node,
+        classes: &[Node],
+        (ty, fields): (TypeId, &Fields),
+    ) -> bool {
         // (No other type has a member that is `private`.)
-        if crate::ast::has_syntactic_modifier(ast, field, ModifierFlags::PRIVATE) {
+        if crate::ast::has_syntactic_modifier(self.ast, field, ModifierFlags::PRIVATE) {
             return false;
         }
-        let class = field.parent(ast).symbol(ast);
-        if class == SymbolId::NIL {
-            return true;
-        }
-        let made = self.checker.get_declared_type_of_symbol(class);
-        self.may_be_both(made, ty) && self.has_each_member_of(made, ty)
+        classes.iter().any(|class| {
+            let class = class.symbol(self.ast);
+            if class == SymbolId::NIL || !self.pay(COMPARING) {
+                return true;
+            }
+            let made = self.checker.get_declared_type_of_symbol(class);
+            self.may_be_both(made, ty) && self.has_each_member_of(made, ty, fields)
+        })
     }
 
-    /// Whether the class `made` has each member that `ty` says is there, but where a literal is what
-    /// `ty` is the type of: no object of the class is one.
-    fn has_each_member_of(&mut self, made: TypeId, ty: TypeId) -> bool {
+    /// Whether `ty` is what the checker says of a literal that is written.
+    fn is_type_of_literal(&self, ty: TypeId) -> bool {
         let symbol = self.checker.ty(ty).symbol;
-        let is_literal = symbol != SymbolId::NIL
+        symbol != SymbolId::NIL
             && self
                 .checker
                 .sym(symbol)
                 .flags
-                .intersects(SymbolFlags::OBJECT_LITERAL);
+                .intersects(SymbolFlags::OBJECT_LITERAL)
+    }
+
+    /// Whether the class `made` has each member that `ty` says is there, but where a literal is what
+    /// `ty` is the type of: no object of the class is one, where nothing gives one of another type.
+    fn has_each_member_of(&mut self, made: TypeId, ty: TypeId, fields: &Fields) -> bool {
+        let is_literal = self.is_type_of_literal(ty) && !fields.mixed.contains(&ty);
         let members = self.checker.get_properties_of_type(ty).to_vec();
         !is_literal
             && (!self.pay(members.len())
@@ -582,28 +595,39 @@ impl Rules<'_, '_, '_> {
     }
 
     /// The fields of the classes of the program that are given what a mark or a cast is written on,
-    /// or what is read elsewhere, by their names.
-    fn fields_marked(&mut self) -> Rc<FxHashMap<Name, Vec<Node>>> {
+    /// or what is read elsewhere, where they are declared or by the constructor.
+    pub(super) fn fields_marked(&mut self) -> Rc<Fields> {
         if let Some(known) = &self.writers.fields_marked {
             return Rc::clone(known);
         }
         let ast = self.ast;
-        let mut found: FxHashMap<Name, Vec<Node>> = FxHashMap::default();
+        let mut found = Fields::default();
         let mut stack: Vec<Node> = self.files.roots().collect();
         while let Some(node) = stack.pop() {
-            if node.kind(ast) == SyntaxKind::PropertyDeclaration
-                && may_give_none(ast, node.initializer(ast))
-            {
-                let name = node.name(ast);
-                if matches!(
-                    name.kind(ast),
-                    SyntaxKind::Identifier
-                        | SyntaxKind::PrivateIdentifier
-                        | SyntaxKind::StringLiteral
-                ) {
-                    let member = self.checker.sym(node.symbol(ast)).name;
-                    found.entry(member).or_default().push(node);
+            if let Some(name) = name_used(ast, node) {
+                found.uses.entry(name).or_default().push(node);
+            }
+            match node.kind(ast) {
+                SyntaxKind::PropertyDeclaration => self.find_field(node, &mut found),
+                SyntaxKind::ClassDeclaration | SyntaxKind::ClassExpression => {
+                    if let Some(base) = self.base_of(node) {
+                        found.extending.entry(base).or_default().push(node);
+                    }
+                    if is_given_out(ast, node) {
+                        found.made.insert(node);
+                    }
                 }
+                // (A type names a class, and makes none.)
+                SyntaxKind::Identifier if !is_name_in_type(ast, node) => {
+                    found.names.insert(node.text_name(ast));
+                }
+                // (`new this()`.)
+                SyntaxKind::NewExpression
+                    if node.expression(ast).kind(ast) != SyntaxKind::Identifier =>
+                {
+                    found.is_any_made = true;
+                }
+                _ => self.find_mixed(node, &mut found),
             }
             node.for_each_child(ast, |child| {
                 stack.push(child);
@@ -615,17 +639,88 @@ impl Rules<'_, '_, '_> {
         found
     }
 
-    /// What `field`, of a class, is given where it is declared that is missing, but where the
-    /// constructor gives it another value, whatever it is given. Asked once, of the whole program:
-    /// any function of it may have made the object.
-    fn lacks_first_given(&mut self, field: Node, name: Name) -> Lacks {
+    /// Adds to `found` the field `field`, where what it is given may be missing.
+    fn find_field(&mut self, field: Node, found: &mut Fields) {
         let ast = self.ast;
+        let mut name = field.name(ast);
+        // (`["r"]`.)
+        if name.kind(ast) == SyntaxKind::ComputedPropertyName {
+            name = skip_parentheses(ast, name.expression(ast));
+        }
+        let is_named = matches!(
+            name.kind(ast),
+            SyntaxKind::Identifier
+                | SyntaxKind::NoSubstitutionTemplateLiteral
+                | SyntaxKind::NumericLiteral
+                | SyntaxKind::PrivateIdentifier
+                | SyntaxKind::StringLiteral
+        );
+        if !is_named {
+            return;
+        }
+        let member = self.checker.sym(field.symbol(ast)).name;
+        let class = field.parent(ast);
+        let mut values = values_when_made(ast, class, member);
+        if !is_given_when_made(ast, class, member) {
+            values.push(field.initializer(ast));
+        }
+        values.retain(|&value| may_give_none(ast, value));
+        if !values.is_empty() {
+            found.named.entry(member).or_default().push(field);
+            found.given.insert(field, values);
+        }
+    }
+
+    /// Adds to `found` the type of a literal of which `node` puts another object in the place, by an
+    /// assignment or a method of a list.
+    fn find_mixed(&mut self, node: Node, found: &mut Fields) {
+        let ast = self.ast;
+        let (held, given): (Option<TypeId>, Vec<Node>) = match node.kind(ast) {
+            SyntaxKind::BinaryExpression
+                if node.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken =>
+            {
+                (self.type_of(node.left(ast)), vec![node.right(ast)])
+            }
+            SyntaxKind::CallExpression
+                if node.expression(ast).kind(ast) == SyntaxKind::PropertyAccessExpression =>
+            {
+                let list = self.type_of(node.expression(ast).expression(ast));
+                let held = list.and_then(|list| self.elements_of(list));
+                (
+                    held.map(|(_, of_all)| of_all),
+                    node.arguments(ast).iter().collect(),
+                )
+            }
+            _ => return,
+        };
+        let Some(held) = held else {
+            return;
+        };
+        let literals: Vec<TypeId> = self
+            .parts_of(held, TypeFlags::UNION)
+            .into_iter()
+            .filter(|&part| self.is_type_of_literal(part))
+            .collect();
+        if literals.is_empty() {
+            return;
+        }
+        let is_other = given.into_iter().any(|value| {
+            self.type_of(past_casts(ast, value)).is_none_or(|ty| {
+                self.parts_of(ty, TypeFlags::UNION)
+                    .into_iter()
+                    .any(|part| !self.is_type_of_literal(part))
+            })
+        });
+        if is_other {
+            found.mixed.extend(literals);
+        }
+    }
+
+    /// What `field`, of a class, is given where its object is made that is missing. Asked once, of
+    /// the whole program: any function of it may have made the object.
+    fn lacks_first_given(&mut self, field: Node) -> Lacks {
         if let Some(&known) = self.writers.fields.get(&field) {
             return known;
-        }
-        if is_given_when_made(ast, field.parent(ast), name) {
-            self.writers.fields.insert(field, Lacks::NONE);
-            return Lacks::NONE;
         }
         // (A field that is given what it holds itself, or through too many others, may be.)
         let open = self.writers.fields_open;
@@ -634,16 +729,135 @@ impl Rules<'_, '_, '_> {
         }
         self.writers.fields_open = open.saturating_add(1);
         self.writers.fields.insert(field, Lacks::EITHER);
+        let fields = self.fields_marked();
         let lacks = self.of_program(|rules| {
-            rules.lacks_of(
-                field.initializer(ast),
-                &Within::of(vec![(Node::NIL, Given::THERE)]),
-            )
+            let values = fields.given.get(&field).into_iter().flatten();
+            let within = Within::of(vec![(Node::NIL, Given::THERE)]);
+            values
+                .map(|&value| rules.lacks_of(value, &within))
+                .collect()
         });
         self.writers.fields_open = open;
         self.writers.fields.insert(field, lacks);
         lacks
     }
+}
+
+/// The fields of the classes of the program that may be given what is missing where an object is
+/// made, and which classes have them.
+#[derive(Default)]
+pub(in crate::predicate_rules) struct Fields {
+    /// By their names.
+    named: FxHashMap<Name, Vec<Node>>,
+    /// What each is given that is no literal.
+    given: FxHashMap<Node, Vec<Node>>,
+    /// The classes that extend each class.
+    extending: FxHashMap<Node, Vec<Node>>,
+    /// The classes that are given out of their file, or have no name.
+    made: FxHashSet<Node>,
+    /// The names that are read as values: a class that none of them is of is made by no one.
+    names: FxHashSet<Name>,
+    /// Whether an object is made of a class that is not named (`new this()`).
+    is_any_made: bool,
+    /// The types of literals that the program gives another object too.
+    mixed: FxHashSet<TypeId>,
+    /// The accesses, and the parts of patterns, by the name of what each reads or writes.
+    uses: FxHashMap<Name, Vec<Node>>,
+}
+
+impl Fields {
+    /// Each access, and each part of a pattern, of a member of the name `name`.
+    pub(super) fn uses_of(&self, name: Name) -> &[Node] {
+        self.uses.get(&name).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether an object is made of a class that is not named.
+    pub(super) const fn is_any_made(&self) -> bool {
+        self.is_any_made
+    }
+
+    /// The classes that are made somewhere and have `field`: its own, and those that extend it.
+    fn made_with(&self, ast: &Ast, field: Node) -> Vec<Node> {
+        let mut met: FxHashSet<Node> = FxHashSet::default();
+        let mut classes = Vec::new();
+        let mut left = vec![field.parent(ast)];
+        while let Some(class) = left.pop() {
+            if !met.insert(class) {
+                continue;
+            }
+            let name = class.name(ast);
+            let is_made = self.is_any_made
+                || self.made.contains(&class)
+                || name.is_some() && self.names.contains(&name.text_name(ast));
+            classes.extend(Some(class).filter(|_| is_made));
+            left.extend(self.extending.get(&class).into_iter().flatten().copied());
+        }
+        classes
+    }
+}
+
+/// Whether `class` may be made by what its own name does not tell: a class with none, or one that is
+/// exported.
+pub(super) fn is_given_out(ast: &Ast, class: Node) -> bool {
+    class.kind(ast) == SyntaxKind::ClassExpression
+        || class.name(ast).is_nil()
+        || crate::ast::has_syntactic_modifier(ast, class, ModifierFlags::EXPORT)
+}
+
+/// Whether the name `node` is one that a declaration of a class gives, or that a type is written
+/// with.
+fn is_name_in_type(ast: &Ast, node: Node) -> bool {
+    let around = node.parent(ast);
+    match around.kind(ast) {
+        SyntaxKind::ClassDeclaration => around.name(ast) == node,
+        SyntaxKind::TypeReference => true,
+        _ => false,
+    }
+}
+
+/// The name of the member that `node`, an access or a part of a pattern, reads or writes.
+fn name_used(ast: &Ast, node: Node) -> Option<Name> {
+    match node.kind(ast) {
+        SyntaxKind::PropertyAccessExpression => Some(node.name(ast).text_name(ast)),
+        SyntaxKind::ElementAccessExpression => {
+            let key = skip_parentheses(ast, node.argument_expression(ast));
+            matches!(
+                key.kind(ast),
+                SyntaxKind::NoSubstitutionTemplateLiteral | SyntaxKind::StringLiteral
+            )
+            .then(|| key.text_name(ast))
+        }
+        SyntaxKind::BindingElement
+            if node.parent(ast).kind(ast) == SyntaxKind::ObjectBindingPattern =>
+        {
+            part_named(ast, node).map(|(name, _)| name)
+        }
+        SyntaxKind::PropertyAssignment | SyntaxKind::ShorthandPropertyAssignment
+            if is_assignment_target(ast, node.parent(ast)) =>
+        {
+            let name = node.name(ast);
+            matches!(
+                name.kind(ast),
+                SyntaxKind::Identifier | SyntaxKind::StringLiteral
+            )
+            .then(|| name.text_name(ast))
+        }
+        _ => None,
+    }
+}
+
+/// What the constructor of `class` gives its object's member `name`, wherever it does.
+fn values_when_made(ast: &Ast, class: Node, name: Name) -> Vec<Node> {
+    let mut values = Vec::new();
+    let mut stack: Vec<Node> = constructor_of(ast, class).into_iter().collect();
+    while let Some(node) = stack.pop() {
+        values.extend(value_given_to(ast, node, name));
+        node.for_each_child(ast, |child| {
+            stack.push(child);
+            false
+        });
+    }
+    values
 }
 
 /// Whether `value`, that a field is given, is no literal, which is there.
@@ -663,31 +877,36 @@ fn may_give_none(ast: &Ast, value: Node) -> bool {
         )
 }
 
+/// The constructor of `class` that has a body.
+fn constructor_of(ast: &Ast, class: Node) -> Option<Node> {
+    class
+        .members(ast)
+        .iter()
+        .find(|member| member.kind(ast) == SyntaxKind::Constructor && member.body(ast).is_some())
+}
+
+/// What `write` gives the member `name` of a `this`, if it is an assignment to it.
+fn value_given_to(ast: &Ast, write: Node, name: Name) -> Option<Node> {
+    let is_plain = write.kind(ast) == SyntaxKind::BinaryExpression
+        && write.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken;
+    let target = is_plain.then(|| past_casts(ast, write.left(ast)))?;
+    let is_own = target.kind(ast) == SyntaxKind::PropertyAccessExpression
+        && past_casts(ast, target.expression(ast)).kind(ast) == SyntaxKind::ThisKeyword
+        && target.name(ast).text_name(ast) == name;
+    is_own.then(|| write.right(ast))
+}
+
 /// Whether the constructor of `class` gives its object's member `name` a value, by a statement of
 /// its own that nothing returns before.
 fn is_given_when_made(ast: &Ast, class: Node, name: Name) -> bool {
-    let constructor = class
-        .members(ast)
-        .iter()
-        .find(|member| member.kind(ast) == SyntaxKind::Constructor && member.body(ast).is_some());
-    constructor.is_some_and(|constructor| {
+    constructor_of(ast, class).is_some_and(|constructor| {
         let mut statements = constructor.body(ast).statements(ast).iter();
         statements
             .by_ref()
             .take_while(|&statement| !for_each_return_statement(ast, statement, |_| true))
             .any(|statement| {
-                if statement.kind(ast) != SyntaxKind::ExpressionStatement {
-                    return false;
-                }
-                let write = statement.expression(ast);
-                write.kind(ast) == SyntaxKind::BinaryExpression
-                    && write.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
-                    && {
-                        let target = write.left(ast);
-                        target.kind(ast) == SyntaxKind::PropertyAccessExpression
-                            && target.expression(ast).kind(ast) == SyntaxKind::ThisKeyword
-                            && target.name(ast).text_name(ast) == name
-                    }
+                statement.kind(ast) == SyntaxKind::ExpressionStatement
+                    && value_given_to(ast, statement.expression(ast), name).is_some()
             })
     })
 }

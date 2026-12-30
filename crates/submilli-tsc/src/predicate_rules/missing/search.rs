@@ -30,10 +30,12 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::bounds::{Held, outermost_of, root_of};
+use super::generics::Invocation;
 use super::lacks::Lacks;
-use super::least::stepped;
+use super::least::{is_plain_parameter, stepped};
 use super::origins::Origin;
 use super::parts::part_taken;
+use super::place_of;
 use super::stored::{Called, Place, Store, Stored};
 use super::wider::is_written_on;
 use crate::ast::{
@@ -82,6 +84,14 @@ impl Implicit {
         !self.setters.is_empty()
     }
 
+    /// Whether there is a getter or a setter of the name `name`, or of any.
+    pub(super) fn has_accessor(&self, name: Option<Name>) -> bool {
+        name.map_or_else(
+            || !self.getters.is_empty() || !self.setters.is_empty(),
+            |name| self.getters.contains_key(&name) || self.setters.contains_key(&name),
+        )
+    }
+
     /// What is run by an operator, a loop or a function of the library: the functions, or the
     /// members that hold one.
     pub(super) fn others(&self) -> &[Node] {
@@ -119,7 +129,7 @@ fn all_of(members: &FxHashMap<Name, Vec<Node>>, name: Option<Name>) -> Vec<Node>
 pub(super) struct Search {
     pub(super) stores: Vec<Store>,
     /// Each function that is called, and what it is given.
-    pub(super) calls: Vec<(Node, Rc<[Node]>)>,
+    pub(super) calls: Vec<Invocation>,
     /// Whether a function is run that no name or class tells, and that no caller of the guard
     /// gave it.
     pub(super) is_untold: bool,
@@ -140,10 +150,27 @@ pub(super) struct Search {
     node: Node,
     /// Whether that is in its own flow, and no function's within it.
     is_own: bool,
+    /// The calls of a parameter of a function of the program (`g(x)`), which each call of that says.
+    handed: Vec<Handed>,
     /// Whether a call makes one of pairs, whose elements are its members then.
     of_entries: bool,
     /// As `of_entries`, a `Map`.
     of_pairs: bool,
+}
+
+/// A call of what a function of the program is given.
+#[derive(Clone)]
+struct Handed {
+    /// The function, and the place of the parameter in it.
+    function: Node,
+    place: usize,
+    call: Node,
+    arguments: Rc<[Node]>,
+    /// As those of [`Search`], where the call is.
+    node: Node,
+    owner: Node,
+    at: i32,
+    is_own: bool,
 }
 
 impl Search {
@@ -181,6 +208,29 @@ impl Search {
         self.is_untold |= !is_callers;
     }
 
+    /// Notes that `call`, where the search is, runs with `arguments` what `function` is given at
+    /// `place` (`NIL`: that something does).
+    fn hand(&mut self, (function, place): (Node, usize), call: Node, arguments: Rc<[Node]>) {
+        self.handed.push(Handed {
+            function,
+            place,
+            call,
+            arguments,
+            node: self.node,
+            owner: self.owner,
+            at: self.at,
+            is_own: self.is_own,
+        });
+    }
+
+    /// Puts the search where `handed` is.
+    const fn go_to(&mut self, handed: &Handed) {
+        self.node = handed.node;
+        self.owner = handed.owner;
+        self.at = handed.at;
+        self.is_own = handed.is_own;
+    }
+
     fn run(&mut self, ast: &Ast, function: Node, at: i32) {
         // (One that is written in the function that is searched is searched with it.)
         if !is_node_descendant_of(ast, function, self.owner) {
@@ -203,6 +253,19 @@ fn holds_this(ast: &Ast, node: Node) -> bool {
         });
     }
     false
+}
+
+/// Whether an operator, a loop or a function of the library may run the member `member`, by its name.
+pub(super) fn is_run_unseen(ast: &Ast, member: Node) -> bool {
+    let name = member.name(ast);
+    match name.kind(ast) {
+        SyntaxKind::Identifier | SyntaxKind::StringLiteral => RUN_UNSEEN.contains(&name.text(ast)),
+        // (`[Symbol.toPrimitive]`.)
+        SyntaxKind::ComputedPropertyName => {
+            is_access_expression(ast, skip_parentheses(ast, name.expression(ast)))
+        }
+        _ => false,
+    }
 }
 
 /// The values that `function` gives back.
@@ -280,6 +343,10 @@ impl Rules<'_, '_, '_> {
         while let Some(node) = stack.pop() {
             let kind = node.kind(ast);
             if matches!(kind, SyntaxKind::GetAccessor | SyntaxKind::SetAccessor) {
+                // (One that a type declares has none.)
+                if node.body(ast).is_nil() {
+                    continue;
+                }
                 let symbol = node.symbol(ast);
                 let name = self.checker.sym(symbol).name;
                 let accessors = if kind == SyntaxKind::GetAccessor {
@@ -294,17 +361,7 @@ impl Rules<'_, '_, '_> {
                     | SyntaxKind::PropertyAssignment
                     | SyntaxKind::PropertyDeclaration
             ) {
-                let name = node.name(ast);
-                let is_one = match name.kind(ast) {
-                    SyntaxKind::Identifier | SyntaxKind::StringLiteral => {
-                        RUN_UNSEEN.contains(&name.text(ast))
-                    }
-                    // (`[Symbol.toPrimitive]`.)
-                    SyntaxKind::ComputedPropertyName => {
-                        is_access_expression(ast, skip_parentheses(ast, name.expression(ast)))
-                    }
-                    _ => false,
-                };
+                let is_one = is_run_unseen(ast, node);
                 let held = match kind {
                     SyntaxKind::MethodDeclaration => node,
                     _ if node.initializer(ast).is_nil() => Node::NIL,
@@ -346,28 +403,16 @@ impl Rules<'_, '_, '_> {
             None => self.files.roots().collect(),
         };
         let mut met: FxHashSet<Node> = FxHashSet::default();
-        while let Some(function) = search.functions.pop() {
-            if !met.insert(function) || !self.pay_walk(function) {
-                continue;
+        let mut handed: FxHashSet<(Node, bool, Option<Node>)> = FxHashSet::default();
+        loop {
+            while let Some(function) = search.functions.pop() {
+                if met.insert(function) && self.pay_walk(function) {
+                    self.stores_in(function, &mut search);
+                }
             }
-            search.owner = function;
-            // Each node, with whether it may be run before its place, and whether in the
-            // function's own flow.
-            let mut stack = vec![(function, false, true)];
-            while let Some((node, is_early, is_own)) = stack.pop() {
-                search.at = if is_early { 0 } else { node.pos(ast) };
-                search.is_own = is_own;
-                search.node = node;
-                self.stores_at(node, &mut search);
-                let is_early = is_early || node != function && is_hoisted(ast, node);
-                let is_own = is_own
-                    && (node == function
-                        || !is_function_like(ast, node) && !is_class_like(ast, node)
-                        || is_function_like(ast, node) && self.is_run_where_written(node));
-                node.for_each_child(ast, |child| {
-                    stack.push((child, is_early, is_own));
-                    false
-                });
+            // (What a function is given is told once each call of it is.)
+            if !self.run_handed(around, &mut handed, &mut search) {
+                break;
             }
         }
         // (What a pair holds is then of the object, or the `Map`, that is made of pairs.)
@@ -392,6 +437,30 @@ impl Rules<'_, '_, '_> {
         search
     }
 
+    /// Adds to `search` what each node of `function` stores, and what it runs.
+    fn stores_in(&mut self, function: Node, search: &mut Search) {
+        let ast = self.ast;
+        search.owner = function;
+        // Each node, with whether it may be run before its place, and whether in the function's own
+        // flow.
+        let mut stack = vec![(function, false, true)];
+        while let Some((node, is_early, is_own)) = stack.pop() {
+            search.at = if is_early { 0 } else { node.pos(ast) };
+            search.is_own = is_own;
+            search.node = node;
+            self.stores_at(node, search);
+            let is_early = is_early || node != function && is_hoisted(ast, node);
+            let is_own = is_own
+                && (node == function
+                    || !is_function_like(ast, node) && !is_class_like(ast, node)
+                    || is_function_like(ast, node) && self.is_run_where_written(node));
+            node.for_each_child(ast, |child| {
+                stack.push((child, is_early, is_own));
+                false
+            });
+        }
+    }
+
     /// Whether `node` is a function whose flow is that of the one around it.
     fn is_run_where_written(&self, node: Node) -> bool {
         super::function_around(self.ast, node.parent(self.ast))
@@ -403,6 +472,9 @@ impl Rules<'_, '_, '_> {
         let ast = self.ast;
         self.find_read(node, search);
         self.run_getters(node, search);
+        if self.runs_unseen(node) {
+            search.run_other(ast, true);
+        }
         match node.kind(ast) {
             SyntaxKind::DeleteExpression => {
                 let target = skip_parentheses(ast, node.expression(ast));
@@ -413,12 +485,13 @@ impl Rules<'_, '_, '_> {
             SyntaxKind::SpreadAssignment => {
                 let into = node.parent(ast);
                 let from = node.expression(ast);
+                let origin = self.made_at(into, search.guard);
                 self.stores_copied(from, search, |place, stored, search| {
                     let is_gone = matches!(place, Place::Member(name)
                         if is_written_again(ast, node, name));
                     if !is_gone {
                         let store = Store {
-                            origin: Origin::Made(into),
+                            origin,
                             into: Some(into),
                             ..search.found(place, stored)
                         };
@@ -434,7 +507,7 @@ impl Rules<'_, '_, '_> {
                 };
                 let into = node.parent(ast);
                 let store = Store {
-                    origin: Origin::Made(into),
+                    origin: self.made_at(into, search.guard),
                     held: self.held_alone_as(into),
                     into: Some(into),
                     ..search.found(place_of_member(ast, node), Stored::Value(value))
@@ -487,7 +560,7 @@ impl Rules<'_, '_, '_> {
                 continue;
             }
             let store = Store {
-                origin: Origin::Made(node),
+                origin: self.made_at(node, search.guard),
                 held,
                 into: Some(node),
                 index: Some(index).filter(|_| !is_past_spread),
@@ -518,7 +591,11 @@ impl Rules<'_, '_, '_> {
     /// declares.
     fn is_known_name(&mut self, node: Node) -> bool {
         let ast = self.ast;
+        // (The name of an exported class is, in its own module, a symbol without the declaration.)
         let symbol = self.held_symbol(node);
+        let symbol = self
+            .checker
+            .get_export_symbol_of_value_symbol_if_exported(symbol);
         let declaration = self.checker.sym(symbol).value_declaration;
         declaration.is_nil()
             || get_containing_function(ast, declaration).is_some()
@@ -752,7 +829,12 @@ impl Rules<'_, '_, '_> {
             self.functions_run(callee)
         };
         let is_untold = run.is_none() && !self.is_global(callee);
-        if is_untold {
+        let handed = is_untold
+            .then(|| self.handed_by(callee, search.guard))
+            .flatten();
+        if let Some((function, place)) = handed {
+            search.hand((function, place), call, Rc::clone(&arguments));
+        } else if is_untold {
             self.untold_call(callee, &arguments, search);
         } else if run.is_none() && call.kind(ast) == SyntaxKind::NewExpression {
             self.stores_of_collection(call, arguments.first().copied(), search);
@@ -773,7 +855,11 @@ impl Rules<'_, '_, '_> {
         });
         for function in run {
             search.run(ast, function, search.at);
-            search.calls.push((function, Rc::clone(&arguments)));
+            search.calls.push(Invocation {
+                function,
+                arguments: Rc::clone(&arguments),
+                call,
+            });
             // (A class gives them to its constructor, or to that of its base.)
             let given = if is_class_like(ast, function) {
                 self.constructor_of(function, search)
@@ -789,7 +875,7 @@ impl Rules<'_, '_, '_> {
 
     /// The functions that a call of `callee` runs, one that names itself (`function g() { g(); }`,
     /// a value) too.
-    fn functions_run(&mut self, callee: Node) -> Option<Vec<Node>> {
+    pub(super) fn functions_run(&mut self, callee: Node) -> Option<Vec<Node>> {
         let ast = self.ast;
         if let Some(symbol) = self.symbol_named(callee) {
             let declaration = self.checker.sym(symbol).value_declaration;
@@ -906,6 +992,128 @@ impl Rules<'_, '_, '_> {
         }
     }
 
+    /// The function whose parameter `node` names, one that is given no other value, and its place
+    /// there; none of the guard `guard`, nor of one around it.
+    fn handed_by(&mut self, node: Node, guard: Option<Node>) -> Option<(Node, usize)> {
+        let ast = self.ast;
+        let symbol = self.symbol_named(past_casts(ast, node))?;
+        let parameter = self.checker.sym(symbol).value_declaration;
+        let is_one = parameter.is_some()
+            && parameter.kind(ast) == SyntaxKind::Parameter
+            && is_plain_parameter(ast, parameter)
+            && !self.checker.is_symbol_assigned(symbol);
+        let function = is_one.then(|| parameter.parent(ast))?;
+        let is_told = matches!(
+            function.kind(ast),
+            SyntaxKind::ArrowFunction
+                | SyntaxKind::FunctionDeclaration
+                | SyntaxKind::FunctionExpression
+                | SyntaxKind::MethodDeclaration
+        ) && !guard.is_some_and(|guard| is_node_descendant_of(ast, guard, function));
+        is_told
+            .then(|| place_of(ast, function, parameter))
+            .flatten()
+            .map(|place| (function, place))
+    }
+
+    /// Adds to `search` the functions that its calls give to each parameter that is called, each once
+    /// (`met`); whether there is one more. Where one is not told, any may be run.
+    fn run_handed(
+        &mut self,
+        around: Option<Node>,
+        met: &mut FxHashSet<(Node, bool, Option<Node>)>,
+        search: &mut Search,
+    ) -> bool {
+        let ast = self.ast;
+        let mut given: FxHashMap<Node, Vec<usize>> = FxHashMap::default();
+        for (at, run) in search.calls.iter().enumerate() {
+            given.entry(run.function).or_default().push(at);
+        }
+        let mut has_more = false;
+        let mut untold = Vec::new();
+        for handed in search.handed.clone() {
+            let Some(functions) = self.functions_handed(&handed, &given, search) else {
+                untold.push(handed);
+                continue;
+            };
+            search.go_to(&handed);
+            for function in functions {
+                if !met.insert((handed.node, handed.call.is_some(), Some(function))) {
+                    continue;
+                }
+                has_more = true;
+                // (One that is written in what is searched is searched with it.)
+                if around.is_none_or(|around| is_node_descendant_of(ast, function, around)) {
+                    search.runs.push((search.owner, function, search.at));
+                } else {
+                    search.run(ast, function, search.at);
+                }
+                if handed.call.is_some() {
+                    search.calls.push(Invocation {
+                        function,
+                        arguments: Rc::clone(&handed.arguments),
+                        call: handed.call,
+                    });
+                    self.stores_given(function, &handed.arguments, None, search);
+                }
+            }
+        }
+        // (One more function may tell what another is given.)
+        for handed in untold.into_iter().filter(|_| !has_more) {
+            if !met.insert((handed.node, handed.call.is_some(), None)) {
+                continue;
+            }
+            search.go_to(&handed);
+            search.run_other(ast, false);
+            let place = Place::Parameter(Node::NIL, None);
+            for &argument in handed.arguments.iter() {
+                let store = search.found(place, stored_as(ast, argument));
+                search.stores.push(store);
+            }
+        }
+        has_more
+    }
+
+    /// The functions that the calls of `search`, by the functions that they run (`given`), say that
+    /// `handed` runs; none where one is not told.
+    fn functions_handed(
+        &mut self,
+        handed: &Handed,
+        given: &FxHashMap<Node, Vec<usize>>,
+        search: &Search,
+    ) -> Option<Vec<Node>> {
+        let ast = self.ast;
+        let mut functions = Vec::new();
+        let mut met: FxHashSet<(Node, usize)> = FxHashSet::default();
+        let mut left = vec![(handed.function, handed.place)];
+        while let Some((function, place)) = left.pop() {
+            if !met.insert((function, place)) {
+                continue;
+            }
+            // (Of the whole program, one that is given away is called with any.)
+            let is_told = search.guard.is_some() || self.calls_of(function).is_some();
+            let calls = given.get(&function).filter(|_| is_told)?;
+            self.pay(calls.len()).then_some(())?;
+            for run in calls.iter().filter_map(|&at| search.calls.get(at)) {
+                let mut before = run.arguments.iter().take(place.saturating_add(1));
+                let is_told = run.call.is_some()
+                    && before.all(|one| one.kind(ast) != SyntaxKind::SpreadElement);
+                is_told.then_some(())?;
+                // (None is given: it is not called.)
+                let Some(&argument) = run.arguments.get(place) else {
+                    continue;
+                };
+                let argument = past_casts(ast, argument);
+                if let Some(told) = self.functions_given(argument) {
+                    functions.extend(told);
+                } else {
+                    left.push(self.handed_by(argument, search.guard)?);
+                }
+            }
+        }
+        Some(functions)
+    }
+
     /// Adds to `search` the functions that `arguments` name: what they are given to runs them.
     fn run_arguments(&mut self, arguments: &[Node], search: &mut Search) {
         let ast = self.ast;
@@ -924,6 +1132,11 @@ impl Rules<'_, '_, '_> {
                     }
                     None if self.is_global(argument) => {}
                     None => {
+                        // (What it is given to calls it, or gives it on.)
+                        if let Some(handed) = self.handed_by(argument, search.guard) {
+                            search.hand(handed, Node::NIL, Rc::from([]));
+                            continue;
+                        }
                         let root = root_of(ast, argument);
                         search.run_other(ast, self.is_given_to_guard(root, search.guard));
                     }
@@ -933,7 +1146,7 @@ impl Rules<'_, '_, '_> {
     }
 
     /// Whether the value `node` may be a function, which what it is given to may run.
-    fn may_be_called(&mut self, node: Node) -> bool {
+    pub(super) fn may_be_called(&mut self, node: Node) -> bool {
         let Some(ty) = self.type_of(node) else {
             return true;
         };
@@ -955,7 +1168,7 @@ impl Rules<'_, '_, '_> {
         search: &mut Search,
     ) {
         let ast = self.ast;
-        let origin = made.map_or(Origin::Unknown, Origin::Made);
+        let origin = made.map_or(Origin::Unknown, |made| self.made_at(made, search.guard));
         let parameters: Vec<Node> = function.parameters(ast).iter().collect();
         for &parameter in &parameters {
             let value = parameter.initializer(ast);
@@ -1180,7 +1393,7 @@ impl Rules<'_, '_, '_> {
             return;
         };
         let store = Store {
-            origin: Origin::Made(made),
+            origin: self.made_at(made, search.guard),
             held: self.held_alone_as(made),
             into: Some(made),
             ..search.found(Place::Kept, Stored::ElementOf(list))
@@ -1242,7 +1455,11 @@ impl Rules<'_, '_, '_> {
             }
             for function in run.unwrap_or_default() {
                 search.run(ast, function, search.at);
-                search.calls.push((function, Rc::from([])));
+                search.calls.push(Invocation {
+                    function,
+                    arguments: Rc::from([]),
+                    call: Node::NIL,
+                });
                 let Some(listed) = listed.filter(|&listed| listed != argument) else {
                     continue;
                 };
@@ -1262,18 +1479,20 @@ impl Rules<'_, '_, '_> {
                 search.stores.push(search.found(place, element));
                 if matches!(method, "map" | "flatMap" | "from") {
                     let origin = self.origin_of(call, search.guard);
-                    // (What a list lacks, the one that is made of it does.)
-                    let copied = Store {
-                        origin,
-                        ..search.found(Place::Element, Stored::HoleOf(listed))
-                    };
-                    search.stores.push(copied);
-                    // (And an element that is taken away before its turn is left out.)
-                    if self.may_take_within(function, listed) {
-                        search.stores.push(Store {
-                            stored: Stored::Nothing,
-                            ..copied
-                        });
+                    // (What a list lacks, the one that `map` makes of it does; and an element that is
+                    // taken away before its turn is left out. The others leave no hole.)
+                    if method == "map" {
+                        let copied = Store {
+                            origin,
+                            ..search.found(Place::Element, Stored::HoleOf(listed))
+                        };
+                        search.stores.push(copied);
+                        if self.may_take_within(function, listed) {
+                            search.stores.push(Store {
+                                stored: Stored::Taken(call),
+                                ..copied
+                            });
+                        }
                     }
                     for value in given_back(ast, function) {
                         let store = Store {

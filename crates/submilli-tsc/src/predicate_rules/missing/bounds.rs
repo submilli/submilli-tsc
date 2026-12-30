@@ -711,11 +711,14 @@ impl Rules<'_, '_, '_> {
                 return None;
             }
         }
+        let is_alone = !row.is_member
+            && row.held == Held::Key
+            && row.root.is_some_and(|root| self.is_map_alone(root));
         let own = match row.root {
             Some(root) => self.own_shorteners(root, row.held)?,
             None => Rc::from([]),
         };
-        self.shortened_with(row, &own, false)
+        self.shortened_with(row, &own, is_alone)
     }
 
     /// [`Self::shortened_by`], where `own` are the calls by its own name, and, where that alone
@@ -727,7 +730,7 @@ impl Rules<'_, '_, '_> {
         is_alone: bool,
     ) -> Option<()> {
         let function = row.function;
-        row.is_alone = is_alone;
+        row.is_alone = is_alone && row.held == Held::Name;
         row.shorteners = Rc::from([]);
         row.hidden = Rc::from([]);
         if !is_alone {
@@ -748,6 +751,18 @@ impl Rules<'_, '_, '_> {
             row.shorteners = row.shorteners.iter().copied().chain(own).collect();
         }
         Some(())
+    }
+
+    /// Whether one name alone holds the `Map` or the `Set` that the `const` of `symbol` is given.
+    fn is_map_alone(&mut self, symbol: SymbolId) -> bool {
+        let Some(value) = self.value_of_const(symbol) else {
+            return false;
+        };
+        let value = past_casts(self.ast, value);
+        let declaration = self.checker.sym(symbol).value_declaration;
+        value.kind(self.ast) == SyntaxKind::NewExpression
+            && self.is_collection(value)
+            && self.is_held_alone(symbol, declaration, value)
     }
 
     /// Gives `row`, whose function shortens nothing, what may shorten what it reads in each

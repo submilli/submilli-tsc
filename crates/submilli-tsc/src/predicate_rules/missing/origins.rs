@@ -34,8 +34,8 @@ use super::least::loop_of;
 use super::search::{NESTED, first_within, given_back};
 use super::{NAMES, function_around};
 use crate::ast::{
-    is_access_expression, is_function_like, is_iteration_statement, is_node_descendant_of,
-    skip_parentheses,
+    get_containing_function, is_access_expression, is_function_like, is_iteration_statement,
+    is_node_descendant_of, skip_parentheses,
 };
 use crate::predicate_rules::Rules;
 use crate::predicate_rules::members::past_casts;
@@ -44,8 +44,11 @@ use crate::prelude::{Node, SymbolId, SyntaxKind};
 /// Which object an expression is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Origin {
-    /// One that is made where this node is run.
+    /// One that the guard, or what it runs, makes where this node is run.
     Made(Node),
+    /// One that was made where this node is, by a module, or by a function that the guard is
+    /// written in: the caller may have it too.
+    Older(Node),
     /// One that the guard's caller had before it called the guard.
     Callers,
     Unknown,
@@ -55,14 +58,45 @@ impl Origin {
     /// Whether it is surely another object than `other`.
     pub(super) fn is_another(self, other: Self) -> bool {
         match (self, other) {
-            (Self::Made(one), Self::Made(other)) => one != other,
+            (Self::Made(one) | Self::Older(one), Self::Made(other) | Self::Older(other)) => {
+                one != other
+            }
             (Self::Made(_), Self::Callers) | (Self::Callers, Self::Made(_)) => true,
             _ => false,
         }
     }
+
+    /// Where it is made, if that is told.
+    pub(super) const fn made(self) -> Option<Node> {
+        match self {
+            Self::Made(made) | Self::Older(made) => Some(made),
+            Self::Callers | Self::Unknown => None,
+        }
+    }
+
+    /// Whether it is made by `into`, a literal or a `new`, itself.
+    pub(super) fn is_made_by(self, into: Option<Node>) -> bool {
+        into.is_some() && self.made() == into
+    }
 }
 
 impl Rules<'_, '_, '_> {
+    /// The object that is made at `node`, of a guard `guard`; none of the whole program.
+    pub(super) fn made_at(&self, node: Node, guard: Option<Node>) -> Origin {
+        let ast = self.ast;
+        let Some(guard) = guard.filter(|guard| guard.is_some()) else {
+            return Origin::Older(node);
+        };
+        let around = get_containing_function(ast, node);
+        let is_older =
+            around.is_nil() || around != guard && is_node_descendant_of(ast, guard, around);
+        if is_older {
+            Origin::Older(node)
+        } else {
+            Origin::Made(node)
+        }
+    }
+
     /// Which object the value of `node` is, in the guard `guard` or what it runs.
     pub(super) fn origin_of(&mut self, node: Node, guard: Option<Node>) -> Origin {
         self.origin_by(node, guard, NAMES)
@@ -73,9 +107,9 @@ impl Rules<'_, '_, '_> {
         let node = past_casts(ast, node);
         match node.kind(ast) {
             SyntaxKind::ArrayLiteralExpression | SyntaxKind::ObjectLiteralExpression => {
-                Origin::Made(node)
+                self.made_at(node, guard)
             }
-            SyntaxKind::NewExpression if self.is_new_object(node) => Origin::Made(node),
+            SyntaxKind::NewExpression if self.is_new_object(node) => self.made_at(node, guard),
             SyntaxKind::Identifier => {
                 if self.is_given_to_guard(node, guard) {
                     return Origin::Callers;
@@ -86,7 +120,7 @@ impl Rules<'_, '_, '_> {
                 if declaration.is_some() && declaration.kind(ast) == SyntaxKind::ClassDeclaration {
                     return self
                         .first_base(declaration)
-                        .map_or(Origin::Unknown, Origin::Made);
+                        .map_or(Origin::Unknown, Origin::Older);
                 }
                 match (self.value_of_const(symbol), names.checked_sub(1)) {
                     (Some(value), Some(names)) => self.origin_by(value, guard, names),
@@ -100,7 +134,7 @@ impl Rules<'_, '_, '_> {
                     let is_map = super::bounds::method_of(ast, node) == Some("map")
                         && self.is_array_value(callee.expression(ast));
                     return if is_map {
-                        Origin::Made(node)
+                        self.made_at(node, guard)
                     } else {
                         Origin::Unknown
                     };
@@ -115,12 +149,12 @@ impl Rules<'_, '_, '_> {
                 let &[value] = values.as_slice() else {
                     return Origin::Unknown;
                 };
-                match self.origin_by(value, None, names) {
-                    // (One of a module is the same at each call.)
-                    Origin::Made(made) if is_node_descendant_of(ast, made, function) => {
-                        Origin::Made(made)
-                    }
-                    _ => Origin::Unknown,
+                let made = self.origin_by(value, None, names).made();
+                // (One of a module is the same at each call.)
+                match made.filter(|&made| is_node_descendant_of(ast, made, function)) {
+                    Some(made) if guard.is_some_and(|guard| guard.is_some()) => Origin::Made(made),
+                    Some(made) => Origin::Older(made),
+                    None => Origin::Unknown,
                 }
             }
             _ => Origin::Unknown,
@@ -233,15 +267,19 @@ impl Rules<'_, '_, '_> {
             let is_run_again =
                 is_iteration_statement(ast, at, false) && !is_gone_over || self.runs_itself(at);
             // (What a loop goes over is evaluated before what it declares.)
-            if matches!(
-                at.kind(ast),
-                SyntaxKind::ForInStatement | SyntaxKind::ForOfStatement
-            ) {
+            if !is_gone_over
+                && matches!(
+                    at.kind(ast),
+                    SyntaxKind::ForInStatement | SyntaxKind::ForOfStatement
+                )
+            {
                 bound = bound.max(at.expression(ast).end(ast));
             }
             // (A turn that makes the object reads one that no other turn wrote.)
             if is_run_again
-                && !matches!(origin, Origin::Made(made) if is_node_descendant_of(ast, made, at))
+                && !origin
+                    .made()
+                    .is_some_and(|made| is_node_descendant_of(ast, made, at))
             {
                 bound = bound.max(at.end(ast));
             }

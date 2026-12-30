@@ -44,8 +44,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::Rules;
 use super::members::{past_marks, past_written};
 use super::missing::{
-    Added, Answers, Apart, Ends, Given, Held, Hidden, Implicit, Lacks, Lengths, OwnShortened, Runs,
-    Shortened, Shorteners, Steps, Stores, Unshown,
+    Added, Answers, Apart, Ends, Fields, Given, Held, Hidden, Implicit, Lacks, Lengths,
+    OwnShortened, Reached, Runs, Shortened, Shorteners, Steps, Stores, Unshown,
 };
 use super::throws::Within;
 use crate::ast::{
@@ -106,7 +106,7 @@ const FOLLOWED: usize = 16;
 
 /// The methods of an array, a `Set` or a `Map` that return the object they
 /// are called on.
-const RETURNS_ITSELF: [&str; 7] = [
+pub(super) const RETURNS_ITSELF: [&str; 7] = [
     "add",
     "copyWithin",
     "fill",
@@ -259,6 +259,11 @@ pub(super) struct Writers {
     alone: FxHashMap<SymbolId, bool>,
     /// [`Rules::held_alone_by`], by the name.
     pub(super) kept: FxHashMap<SymbolId, bool>,
+    /// What each object that a guard reads may be, by what declares it or reads it, and the guard.
+    pub(super) makers: FxHashMap<(Node, Node), Option<Rc<Reached>>>,
+    /// Whether what an expression is, or copies, may hold what no type says, for the same guards;
+    /// none where what it copies is not told.
+    pub(super) hiding: FxHashMap<(Node, Node), Option<bool>>,
     /// The functions that throw nothing, of those asked about (`throws`), each
     /// with what it is given that may be missing.
     pub(super) quiet: FxHashSet<(Node, Given)>,
@@ -324,8 +329,20 @@ pub(super) struct Writers {
     pub(super) fields: FxHashMap<Node, Lacks>,
     /// How many of them, each given by the one before it, are being asked of.
     pub(super) fields_open: usize,
+    /// Whether what each copy asked about is of may be missing, and how many of them, each of what the
+    /// one before it copies, are being asked of.
+    pub(super) copies: FxHashMap<(Node, Node, Within), Option<bool>>,
+    pub(super) copies_open: usize,
+    /// Whether one of them was asked of while it was, and taken not to be.
+    pub(super) is_copy_assumed: bool,
+    /// The uses of `this` of a function, or none where it reads its base's by `super`.
+    pub(super) uses_of_this: FxHashMap<Node, Option<Rc<[Node]>>>,
+    /// Whether a function is given to nothing that keeps it, or that is not told.
+    pub(super) called_alone: FxHashMap<Node, bool>,
+    /// The types that what is given to each parameter is cast from.
+    pub(super) casts_given: Option<Rc<FxHashMap<SymbolId, Vec<TypeId>>>>,
     /// The fields of the program's classes that are given no literal, by their names (`missing`).
-    pub(super) fields_marked: Option<Rc<FxHashMap<Name, Vec<Node>>>>,
+    pub(super) fields_marked: Option<Rc<Fields>>,
     /// Whether what a type of the program says is there is (`trusted`), and the types of the texts
     /// that it stores, each by the name of the member, if one is told.
     pub(super) types_kept: Option<bool>,
@@ -342,7 +359,7 @@ pub(super) struct Writers {
     pub(super) keeps_functions: FxHashMap<SymbolId, bool>,
     /// What a member of an object that the guard, or what it runs, stores where one of the type is
     /// read may be that is missing.
-    pub(super) another: FxHashMap<(Node, TypeId), Lacks>,
+    pub(super) another: FxHashMap<(Node, TypeId, Option<Name>), Lacks>,
     /// The functions whose values are being asked about, each with what it is given that may be
     /// missing, how many around it are not, and what runs it; and whether one was taken to give
     /// what is there as it was asked again.
@@ -375,12 +392,22 @@ impl Writers {
         }
     }
 
+    /// Keeps what is known so far of the stores that `key` asks of, for what is told of one call too:
+    /// they are found while such calls are asked of, and one of these may store what is missing.
+    pub(super) fn keep_stores(&mut self, key: Node, stores: &Stores) {
+        self.stores.insert(key, stores.clone());
+        if let Some(apart) = &mut self.apart {
+            apart.stores.insert(key, stores.clone());
+        }
+    }
+
     /// Forgets each value that is told not to be missing, or to be one of the two alone.
     pub(super) fn forget_what_is_there(&mut self) {
         let is_kept = |lacks: Lacks| lacks == Lacks::EITHER;
         self.missing.retain(|_, &mut lacks| is_kept(lacks));
         self.marked.retain(|_, &mut lacks| is_kept(lacks));
         self.fields.retain(|_, &mut lacks| is_kept(lacks));
+        self.copies.retain(|_, &mut is_one| is_one != Some(false));
         self.told
             .retain(|(_, _, asked, _), &mut lacks| lacks == *asked);
     }
@@ -392,6 +419,8 @@ impl Writers {
         other.is_cut = std::mem::take(&mut self.is_cut);
         other.is_whole = self.is_whole;
         other.fields_open = self.fields_open;
+        other.copies_open = self.copies_open;
+        other.is_copy_assumed = std::mem::take(&mut self.is_copy_assumed);
         other.thrower = self.thrower.take();
     }
 }

@@ -1570,11 +1570,6 @@ export function f(v: string | number, o: { r?: string[] }): v is string { if (o.
     return typeof v === "string"; const { r } = o as { r: string[] }; try { if (r.length > 3) {
     } } catch { return false; } return typeof v === "string"; }
 
-//// STC0083: own map past h
-export function f(v: string | number, h: () => void): v is string { const m = new Map<string,
-    string[]>(); m.set("a", []); h(); const r = m.get("a")!; try { if (r.length > 3) { } } catch
-    { return false; } return typeof v === "string"; }
-
 //// STC0083: list pattern
 export function f(v: string | number, w: [string[]], l: { length: number }): v is string {
     l.length = 5; const [r] = w; try { if (r.length > 3) { } } catch { return false; }

@@ -325,10 +325,13 @@ impl Places {
                     } else {
                         node.name(ast)
                     };
-                    places.any |= matches!(
-                        property.kind(ast),
-                        SyntaxKind::Identifier | SyntaxKind::StringLiteral
-                    ) && writes_members(property.text(ast));
+                    // (An element that a pattern leaves out has no name: `[, x]`.)
+                    places.any |= property.is_some()
+                        && matches!(
+                            property.kind(ast),
+                            SyntaxKind::Identifier | SyntaxKind::StringLiteral
+                        )
+                        && writes_members(property.text(ast));
                 }
                 // (A subclass's member may stand where the base class's is
                 // typed.)

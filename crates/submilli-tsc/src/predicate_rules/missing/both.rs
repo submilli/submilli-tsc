@@ -88,7 +88,6 @@ impl Rules<'_, '_, '_> {
         deep: usize,
         left: &mut usize,
     ) -> bool {
-        let untold = TypeFlags::ANY_OR_UNKNOWN | TypeFlags::INSTANTIABLE;
         let (of_one, of_other) = (self.checker.ty(one).flags, self.checker.ty(other).flags);
         // (Of two classes, an object is of one that extends the other, or of neither.)
         if let (Some(one), Some(other)) = (self.class_of(one), self.class_of(other)) {
@@ -96,7 +95,7 @@ impl Rules<'_, '_, '_> {
                 || self.is_of(other, one)
                 || self.may_be_of_one_class((one, other), deep, left);
         }
-        if one == other || of_one.intersects(untold) || of_other.intersects(untold) {
+        if one == other || self.is_of_any_object(one) || self.is_of_any_object(other) {
             return true;
         }
         if of_one.intersects(TypeFlags::PRIMITIVE) || of_other.intersects(TypeFlags::PRIMITIVE) {

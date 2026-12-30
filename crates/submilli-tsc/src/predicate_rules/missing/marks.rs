@@ -47,12 +47,19 @@ impl Rules<'_, '_, '_> {
         while super::wider::is_written_on(ast, at) {
             let inner = skip_parentheses(ast, at.expression(ast));
             let hidden = self.lacks_by_type(inner).without(self.lacks_by_type(at));
-            if hidden.any() {
+            if hidden.any() || self.is_mark_of_generic(inner, at) {
                 return Some(inner);
             }
             at = inner;
         }
         None
+    }
+
+    /// Whether `mark`, written on `inner`, says that a value of a type parameter is there.
+    fn is_mark_of_generic(&self, inner: Node, mark: Node) -> bool {
+        self.type_of(inner)
+            .zip(self.type_of(mark))
+            .is_some_and(|(inner, mark)| inner != mark && self.is_of_parameter(inner))
     }
 
     /// Whether the type of `node` says that it may be `undefined` or `null`.
@@ -164,7 +171,9 @@ impl Rules<'_, '_, '_> {
             }
             // (A part whose own type says that it is there.)
             if !self.is_nullable(node) {
-                lacks = lacks | self.lacks_by(node, names, within);
+                lacks = lacks
+                    | self.lacks_by(node, names, within)
+                    | self.lacks_of_generic(node, within);
                 continue;
             }
             let node = past_casts(ast, node);
@@ -437,9 +446,9 @@ impl Rules<'_, '_, '_> {
         let stores = self.stores_for(of, within);
         let reading = self.reading((Place::Kept, Some(ty)), of, call, (&stores, within));
         self.lacks_typed(ty)
-            | self.lacks_stored(&stores, reading, Some(of))
+            | self.lacks_stored(&stores, reading, (Some(of), Some(within)))
             | self.lacks_through(of, vec![Step::Kept], within)
-            | Lacks::EITHER.when(self.is_past_call(call, Some(of), within))
+            | self.lacks_past_call(call, Some(of), within)
     }
 
     /// Whether a test on each way to `call` tells that the regular expression `by` matches the

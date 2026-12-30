@@ -15,7 +15,9 @@
 //! objects that `origins` tells apart, and by another type, in `wider`, where one object may
 //! be of `both`; what a cast says of an object on the way there, in `through`; what a pattern
 //! takes apart, in `parts`; what a mark or a cast says of a value that its type lets be missing,
-//! in `marks`. Each answers with what the value may be, `undefined` or `null` (`lacks`), as a
+//! in `marks`, and of a type parameter's, in `generics`; whether a function of the caller's may have
+//! the object, in `reach` and `leaks`, and what of the caller's is run that no call names, in
+//! `unseen`. Each answers with what the value may be, `undefined` or `null` (`lacks`), as a
 //! test for the one tells nothing of the other.
 //!
 //! What it does not own: what else throws (`throws`), and what a missing value is
@@ -42,9 +44,11 @@
 mod both;
 mod bounds;
 mod calls;
+mod generics;
 mod gives;
 mod hidden;
 mod lacks;
+mod leaks;
 mod least;
 mod lengths;
 mod marks;
@@ -52,12 +56,14 @@ mod numbers;
 mod origins;
 mod parts;
 mod patterns;
+mod reach;
 mod runs;
 mod search;
 mod steps;
 mod stored;
 mod through;
 mod trusted;
+mod unseen;
 mod wider;
 
 pub(super) use bounds::{Apart, Held, OwnShortened, Shortened, Shorteners};
@@ -65,6 +71,8 @@ pub(super) use hidden::{Hidden, Unshown};
 pub(super) use lacks::{Given, Lacks};
 pub(super) use least::{Added, Answers, Ends};
 pub(super) use lengths::Lengths;
+pub(super) use parts::Fields;
+pub(super) use reach::Reached;
 pub(super) use runs::Runs;
 pub(super) use search::Implicit;
 pub(super) use steps::Steps;
@@ -541,7 +549,7 @@ impl Rules<'_, '_, '_> {
                 start | self.lacks_unknown()
             };
         };
-        let given = Given::each(start | self.lacks_of_elements(of, within));
+        let given = Given::each(start | self.lacks_of_elements_given(of, within));
         run.into_iter().fold(start, |lacks, function| {
             lacks | self.lacks_of_function((function, given), None, names, within)
         })

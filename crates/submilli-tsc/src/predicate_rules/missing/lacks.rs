@@ -224,4 +224,13 @@ impl Rules<'_, '_, '_> {
             .into_iter()
             .any(|part| self.checker.ty(part).flags.intersects(untold))
     }
+
+    /// Whether `part`, no union, says nothing of which object a value of it is: `NonNullable<T>`
+    /// (`T & {}`) says no more than that there is one.
+    pub(super) fn is_of_any_object(&self, part: TypeId) -> bool {
+        let untold = TypeFlags::ANY_OR_UNKNOWN | TypeFlags::INSTANTIABLE;
+        self.parts_of(part, TypeFlags::INTERSECTION)
+            .into_iter()
+            .any(|one| self.checker.ty(one).flags.intersects(untold))
+    }
 }

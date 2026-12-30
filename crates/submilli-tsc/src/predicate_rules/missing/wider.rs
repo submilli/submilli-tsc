@@ -31,12 +31,12 @@
 
 use std::rc::Rc;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::bounds::is_place;
+use super::generics::Invocation;
 use super::lacks::{Given, Lacks};
 use super::least::stepped;
-use super::origins::Origin;
 use super::stored::{Place, Reading, Store, Stored, Stores};
 use super::whole;
 use crate::ast::{Ast, is_access_expression, skip_parentheses};
@@ -75,7 +75,8 @@ fn place_in_guard(ast: &Ast, declaration: Node, within: &Within) -> Option<usize
 impl Rules<'_, '_, '_> {
     /// Those of `stores` that store what may be missing by its own type, or leave nothing where
     /// there was something.
-    pub(super) fn lacking_of(&mut self, stores: &[Store]) -> Rc<[Store]> {
+    pub(super) fn lacking_of(&mut self, stores: &[Store], guard: Option<Node>) -> Rc<[Store]> {
+        let within = Within::of(vec![(guard.unwrap_or(Node::NIL), Given::THERE)]);
         let mut lacking = Vec::new();
         for store in stores {
             if matches!(store.place, Place::Parameter(..)) {
@@ -83,6 +84,11 @@ impl Rules<'_, '_, '_> {
             }
             let lacks = match store.stored {
                 Stored::Nothing => Lacks::UNDEFINED,
+                Stored::Taken(map) => {
+                    let list = skip_parentheses(self.ast, map.expression(self.ast));
+                    let list = list.expression(self.ast);
+                    Lacks::UNDEFINED.when(self.may_be_taken_from(list, map, &within))
+                }
                 stored => self.type_stored(stored).map_or(Lacks::NONE, |ty| {
                     self.lacks_typed(ty) | Lacks::EITHER.when(self.is_untold_type(ty))
                 }),
@@ -118,13 +124,23 @@ impl Rules<'_, '_, '_> {
     }
 
     /// Those of `stores` that may leave an array with a hole.
-    pub(super) fn holes_of(&mut self, stores: &[Store]) -> Rc<[Store]> {
+    pub(super) fn holes_of(&mut self, stores: &[Store], calls: &[Invocation]) -> Rc<[Store]> {
         let mut holes = Vec::new();
         for store in stores {
             if self.may_leave_a_hole(store) {
                 holes.push(Store {
                     place: Place::Element,
                     index: None,
+                    lacks: Lacks::UNDEFINED,
+                    ..*store
+                });
+            } else if self.may_be_into_a_list(store, calls) {
+                // (Of which array, the call says.)
+                holes.push(Store {
+                    place: Place::Element,
+                    into: None,
+                    target: None,
+                    held: None,
                     lacks: Lacks::UNDEFINED,
                     ..*store
                 });
@@ -141,11 +157,16 @@ impl Rules<'_, '_, '_> {
             return self.may_copy_a_length(store);
         };
         let of = target.expression(ast);
-        if matches!(store.stored, Stored::Nothing) {
+        if matches!(store.stored, Stored::Nothing | Stored::Taken(_)) {
             return false;
         }
         // (By a type of its own, an array is any object with a length, or with a number for a key.)
-        let is_array = self.is_array_value(of);
+        let is_array = self.is_array_value(of)
+            || self.types_of_object(of).is_some_and(|types| {
+                types
+                    .into_iter()
+                    .any(|ty| self.checker.is_array_or_tuple_type(ty))
+            });
         if !is_array && self.type_of(of).is_none_or(|ty| self.is_untold_type(ty)) {
             return false;
         }
@@ -196,7 +217,7 @@ impl Rules<'_, '_, '_> {
         let Some(into) = store.into.filter(|_| ast.names.text(&name) == "length") else {
             return false;
         };
-        !matches!(store.origin, Origin::Made(made) if store.into == Some(made))
+        !store.origin.is_made_by(store.into)
             && self
                 .type_of(past_casts(ast, into))
                 .is_some_and(|ty| !self.is_untold_type(ty))
@@ -207,7 +228,7 @@ impl Rules<'_, '_, '_> {
         &mut self,
         stores: &Stores,
         reading: Reading,
-        of: Option<Node>,
+        (of, within): (Option<Node>, Option<&Within>),
     ) -> Lacks {
         let said = reading.ty.map_or(Lacks::NONE, |ty| self.lacks_typed(ty));
         if said == Lacks::EITHER || reading.ty.is_some_and(|ty| self.is_untold_type(ty)) {
@@ -219,59 +240,109 @@ impl Rules<'_, '_, '_> {
             if store.lacks.without(said).without(lacks).any()
                 && self.may_reach(store, &reading)
                 && self.is_into_what(store, &reading)
+                && !self.is_into_another_literal(store, of, within)
             {
                 lacks = lacks | store.lacks;
             }
         }
-        lacks | self.lacks_of_another(stores, &reading, of)
+        // (What a pattern takes of what it is given is told in part, D-1696; and of what holds more than
+        // its type says, any member may be the one.)
+        let is_told = of
+            .zip(within)
+            .is_some_and(|(of, within)| self.is_hiding(of, within) != Some(true));
+        let name = match reading.place {
+            Place::Member(name) if is_told => Some(name),
+            _ => None,
+        };
+        lacks | self.lacks_of_another(stores, (&reading, name), of)
     }
 
     /// Whether what `store` stores into may be what `reading` reads of, by the types of both.
     fn is_into_what(&mut self, store: &Store, reading: &Reading) -> bool {
-        let into = store
-            .into
-            .and_then(|into| self.type_of(past_casts(self.ast, into)));
-        let Some((into, of)) = into.zip(reading.of) else {
+        let Some((into, of)) = self.types_into(store).zip(reading.of) else {
             return true;
         };
-        if self.is_of(of, into) || self.is_of(into, of) {
+        if into
+            .iter()
+            .any(|&into| self.is_of(of, into) || self.is_of(into, of))
+        {
             return true;
         }
         // (What is made there is of its own type; and what a parameter's type is of, no more is
         // told.)
-        let is_made = matches!(store.origin, Origin::Made(made) if store.into == Some(made));
+        let is_made = store.origin.is_made_by(store.into);
         let is_untold = self
             .type_stored(store.stored)
             .is_some_and(|ty| self.is_untold_type(ty));
-        !is_made && !is_untold && self.may_be_one(into, of)
+        !is_made && !is_untold && into.into_iter().any(|into| self.may_be_one(into, of))
+    }
+
+    /// The types of the object that `store` is into: its own, and that of what each cast is
+    /// written on that a `const` which holds it is given (`const p = o as unknown as P;`). None where
+    /// one is not told.
+    pub(super) fn types_into(&mut self, store: &Store) -> Option<Vec<TypeId>> {
+        self.types_of_object(store.into?)
+    }
+
+    /// [`Self::types_into`], of the object that `of` is.
+    fn types_of_object(&mut self, of: Node) -> Option<Vec<TypeId>> {
+        let ast = self.ast;
+        let mut of = past_casts(ast, of);
+        let mut types = vec![self.type_of(of)?];
+        for _ in 0..super::NAMES {
+            let Some(symbol) = self.symbol_named(of) else {
+                break;
+            };
+            let Some(value) = self.value_of_const(symbol) else {
+                types.extend(self.casts_given().get(&symbol).into_iter().flatten());
+                break;
+            };
+            of = past_casts(ast, value);
+            let ty = self.type_of(of)?;
+            if of != value && !self.is_untold_type(ty) && !types.contains(&ty) {
+                types.push(ty);
+            }
+        }
+        Some(types)
     }
 
     /// What the value that `reading` reads may be, where an object on the way there from `of` is one
     /// that is stored there by a type that asks for less.
-    fn lacks_of_another(&mut self, stores: &Stores, reading: &Reading, of: Option<Node>) -> Lacks {
+    fn lacks_of_another(
+        &mut self,
+        stores: &Stores,
+        (reading, name): (&Reading, Option<Name>),
+        of: Option<Node>,
+    ) -> Lacks {
         if stores.held_as.is_empty() {
             return Lacks::NONE;
         }
         let ast = self.ast;
-        let mut read = vec![reading.of];
+        // Each type of an object on the way, with the member that is read of it, where it is told.
+        let mut name = name;
+        let mut read = vec![(reading.of, name)];
         let mut at = of;
         while let Some(node) = at {
-            read.push(self.type_of(node));
+            read.push((self.type_of(node), name));
             let inner = past_casts(ast, node);
-            read.push(self.type_of(inner));
+            read.push((self.type_of(inner), name));
             at = is_access_expression(ast, inner).then(|| inner.expression(ast));
+            name = match name.and(at).map(|_| self.place_read(inner)) {
+                Some(Place::Member(name)) => Some(name),
+                _ => None,
+            };
         }
         read.dedup();
         read.into_iter()
-            .flatten()
+            .filter_map(|(read, name)| Some((read?, name)))
             .map(|read| self.lacks_put_at(stores, read))
             .collect()
     }
 
-    /// What a member of what `stores` store where a value of the type `read` is read may be, which is
-    /// none: asked once of each type.
-    fn lacks_put_at(&mut self, stores: &Stores, read: TypeId) -> Lacks {
-        let asked = (stores.key, read);
+    /// What the member `name`, or any where none is told, of what `stores` store where a value of the
+    /// type `read` is read may be, which is none of that type: asked once of each type and name.
+    fn lacks_put_at(&mut self, stores: &Stores, (read, name): (TypeId, Option<Name>)) -> Lacks {
+        let asked = (stores.key, read, name);
         if let Some(&known) = self.writers.another.get(&asked) {
             return known;
         }
@@ -280,10 +351,20 @@ impl Rules<'_, '_, '_> {
             let is_put = held.is_none_or(|held| self.is_of(read, held))
                 && stored.is_none_or(|stored| !self.is_of(stored, read));
             if is_put {
-                let of_each = stored
-                    .and_then(|stored| self.type_of_each(stored))
-                    .map_or(Lacks::NONE, |each| self.lacks_typed(each));
-                lacks = lacks | Lacks::UNDEFINED | of_each;
+                // (One that has the member is asked what that is, whatever else it has not.)
+                let of_member = stored
+                    .zip(name)
+                    .and_then(|(stored, name)| self.member_type(stored, name));
+                lacks = lacks
+                    | match of_member {
+                        Some(ty) if self.is_untold_type(ty) => Lacks::EITHER,
+                        Some(ty) => self.lacks_typed(ty),
+                        None => {
+                            let each = stored.and_then(|stored| self.type_of_each(stored));
+                            Lacks::UNDEFINED
+                                | each.map_or(Lacks::NONE, |each| self.lacks_typed(each))
+                        }
+                    };
             }
             if lacks == Lacks::EITHER {
                 break;
@@ -309,7 +390,9 @@ impl Rules<'_, '_, '_> {
     /// written on, each with what the place may hold.
     fn add_put(&mut self, store: &Store, puts: &mut Puts) {
         let ast = self.ast;
-        if matches!(store.place, Place::Parameter(..)) || matches!(store.stored, Stored::Nothing) {
+        if matches!(store.place, Place::Parameter(..))
+            || matches!(store.stored, Stored::Nothing | Stored::Taken(_))
+        {
             return;
         }
         let held = if let Some(target) = store.target {
@@ -322,6 +405,14 @@ impl Rules<'_, '_, '_> {
             // (What is made there is of its own type where nothing asks for another.)
             match self.checker.get_contextual_type(value, ContextFlags::NONE) {
                 TypeId::NIL => return,
+                // (A pattern asks for no type: `const [a, b] = [1, 2]`. Of an object there, what the
+                // pattern takes is told in part.)
+                asked
+                    if self.checker.ty(asked).flags.intersects(TypeFlags::ANY)
+                        && self.holds_nothing(value) =>
+                {
+                    return;
+                }
                 asked => Some(asked),
             }
         } else {
@@ -342,6 +433,51 @@ impl Rules<'_, '_, '_> {
             value = value.expression(ast);
             let stored = self.type_of(value);
             self.add_put_within((stored, held), puts);
+        }
+    }
+
+    /// The types of what the casts of the program are written on that its calls give each parameter
+    /// (`clear(o as unknown as P)`).
+    fn casts_given(&mut self) -> Rc<FxHashMap<SymbolId, Vec<TypeId>>> {
+        if let Some(known) = &self.writers.casts_given {
+            return Rc::clone(known);
+        }
+        let ast = self.ast;
+        let mut found: FxHashMap<SymbolId, Vec<TypeId>> = FxHashMap::default();
+        let mut stack: Vec<Node> = self.files.roots().collect();
+        while let Some(node) = stack.pop() {
+            if node.kind(ast) == SyntaxKind::CallExpression {
+                self.find_casts_given(node, &mut found);
+            }
+            node.for_each_child(ast, |child| {
+                stack.push(child);
+                false
+            });
+        }
+        let found = Rc::new(found);
+        self.writers.casts_given = Some(Rc::clone(&found));
+        found
+    }
+
+    /// Adds to `found` the types of what the arguments of `call` are cast from.
+    fn find_casts_given(&mut self, call: Node, found: &mut FxHashMap<SymbolId, Vec<TypeId>>) {
+        let ast = self.ast;
+        let arguments: Vec<Node> = call.arguments(ast).iter().collect();
+        if !arguments.iter().any(|&one| past_casts(ast, one) != one) {
+            return;
+        }
+        let callee = skip_parentheses(ast, call.expression(ast));
+        for function in self.functions_called(callee).unwrap_or_default() {
+            for (&argument, parameter) in arguments.iter().zip(function.parameters(ast).iter()) {
+                let of = past_casts(ast, argument);
+                let symbol = parameter.symbol(ast);
+                if of == argument || symbol == SymbolId::NIL {
+                    continue;
+                }
+                let ty = self.type_of(of).filter(|&ty| !self.is_untold_type(ty));
+                let types = found.entry(symbol).or_default();
+                types.extend(ty.filter(|ty| !types.contains(ty)));
+            }
         }
     }
 
@@ -425,8 +561,9 @@ impl Rules<'_, '_, '_> {
         let stores = self.stores_of(within);
         // (What nothing tells may be the guard.)
         stores.is_untold()
-            || stores.calls.iter().any(|(called, arguments)| {
-                *called == function
+            || stores.calls.iter().any(|run| {
+                let arguments = &run.arguments;
+                run.function == function
                     && (arguments
                         .iter()
                         .any(|one| one.kind(ast) == SyntaxKind::SpreadElement)

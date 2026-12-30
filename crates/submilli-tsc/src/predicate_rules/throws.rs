@@ -878,7 +878,7 @@ impl Rules<'_, '_, '_> {
         }
         let given = match *run {
             Run::With(arguments) => self.given_by_call(function, arguments, within),
-            Run::Over(list) => Given::each(self.lacks_of_elements(list, within)),
+            Run::Over(list) => Given::each(self.lacks_of_elements_given(list, within)),
         };
         let thrower = self.writers.thrower;
         if self.is_quiet_run((function, given), None, &within.of_any()) {

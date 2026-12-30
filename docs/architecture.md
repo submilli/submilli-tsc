@@ -157,7 +157,8 @@ wrong; D-1438, D-1439), the loops over the elements, `members/elements` and
 (D-1473), which object a write is of,
 `predicate_rules/writes/objects` (D-1471, D-1472), and the
 `catch` past what throws nothing left out, `predicate_rules/throws`, D-1358 to
-D-1361 and D-1476, with STC0088 for a guard TypeScript infers of a
+D-1361 and D-1476, where what may be missing is asked by `predicate_rules/missing`, D-1561 to
+D-1745, with STC0088 for a guard TypeScript infers of a
 parameter with a default, which its body does not show, row
 `inferred-guard-default`, O-207, PRF-033) and the writes through a cast (`cast_rules`, PRF-006:
 STC0087 for row `cast-write-target`, O-150), projects

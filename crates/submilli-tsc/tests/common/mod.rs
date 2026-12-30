@@ -4,8 +4,8 @@
 
 use submilli_front_end::compiler_error::CompileError;
 use submilli_front_end::{
-    CheckedScript, Diagnostic, FileId, FrontEnd, MangledName, PackageDeclaration, ScriptRequest,
-    TypedAst, mangle,
+    CheckedScript, Diagnostic, FileId, FrontEnd, MangledName, ModulePath, PackageDeclaration,
+    PackageModule, PackageRequest, PackageSurface, ScriptRequest, Sources, TypedAst, mangle,
 };
 use submilli_tsc::{FeaturedFrontEnd, Features};
 
@@ -78,6 +78,50 @@ fn verdicts(cases: &str, is_pin_asked: bool) {
             let (_, lowered) = typecheck_to_typed_ast(source, FileId(4));
             assert!(lowered.is_empty(), "{head}\n{source}\n{lowered:#?}");
         } else if codes != [wanted] {
+            wrong.push(format!("{head}\n{source}{found:#?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// [`check_verdicts`], each of the one module of a package; `pin` mode is not asked.
+pub fn check_verdicts_of_package(cases: &str) {
+    let [prelude, host, stdlib] = runtime_groups();
+    let prelude: Vec<&PackageDeclaration> = prelude.iter().collect();
+    let host: Vec<&PackageDeclaration> = host.iter().collect();
+    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+    let mut wrong = Vec::new();
+    for case in cases.split("//// ").skip(1) {
+        let (head, source) = case.split_once('\n').expect("a program");
+        let (wanted, _) = head.split_once(": ").expect("a verdict");
+        let mut sources = Sources::new();
+        let path = ModulePath::from("lib");
+        let file = sources.add("lib", source).unwrap();
+        let modules = [PackageModule { path: &path, file }];
+        let request = PackageRequest {
+            name: "@acme/guards",
+            root_module: &path,
+            modules: &modules,
+            sources: &sources,
+            prelude: &prelude,
+            host: &host,
+            stdlib: &stdlib,
+            dependencies: &[],
+            transitive: &[],
+            config: None,
+            surface: PackageSurface::Public,
+        };
+        let found = submilli_tsc::oracle::check_submilli_package(&request)
+            .unwrap()
+            .unwrap_or_else(|| panic!("a syntax error: {head}"));
+        let mut codes: Vec<String> = found.iter().map(|one| one.code.to_string()).collect();
+        codes.dedup();
+        let is_wanted = if wanted == "ok" {
+            codes.is_empty()
+        } else {
+            codes == [wanted]
+        };
+        if !is_wanted {
             wrong.push(format!("{head}\n{source}{found:#?}"));
         }
     }

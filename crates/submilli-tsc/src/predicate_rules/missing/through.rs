@@ -29,15 +29,17 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::bounds::{GIVES_ONE, Held, Part, method_of, outermost_of};
-use super::lacks::Lacks;
+use super::lacks::{Given, Lacks};
 use super::least::loop_of;
-use super::parts::part_named;
+use super::parts::{part_named, part_taken};
 use super::runs::Runs;
 use super::search::given_back;
 use super::stored::{Place, Stored};
 use super::wider::is_written_on;
-use super::{function_around, place_of};
-use crate::ast::{Ast, get_source_file_of_node, is_assignment_target, skip_parentheses};
+use super::{function_around, place_of, within_run};
+use crate::ast::{
+    Ast, get_source_file_of_node, is_assignment_target, is_function_like, skip_parentheses,
+};
 use crate::predicate_rules::Rules;
 use crate::predicate_rules::members::{past_casts, uses_of, write_of};
 use crate::predicate_rules::throws::Within;
@@ -53,6 +55,13 @@ const STEPS: usize = 64;
 /// meets one place with a step more, of the types of the turns before.
 const TURNS: usize = 2;
 
+/// Those of a name of any type, which each call of its function gives another object.
+const TURNS_OF_ANY: usize = 8;
+
+/// The copies that are asked of, each of what the one before it copies: past them, what is copied
+/// may be missing.
+const COPIES: usize = 16;
+
 /// The methods of a list that give a new one with its elements.
 pub(super) const NEW_COPIES: &[&str] = &[
     "concat",
@@ -66,7 +75,7 @@ pub(super) const NEW_COPIES: &[&str] = &[
 ];
 
 /// Those that give the list itself, or go over it.
-const SAME: &[&str] = &["reverse", "sort", "values"];
+pub(super) const SAME: &[&str] = &["reverse", "sort", "values"];
 
 /// A step from an object to what it holds.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -88,11 +97,13 @@ enum Said {
     Nothing,
     /// That it names no such value.
     None,
+    /// That it names nothing on the way that would hold one.
+    Unheld,
 }
 
-/// A place on the way: what is read of it, by which steps, and what a test on the way from it
-/// tells that it is not (`xs.filter((x) => x !== undefined)`).
-type On = (Node, Vec<Step>, Lacks);
+/// A place on the way: what is read of it, by which steps, what a test on the way from it tells that
+/// it is not (`xs.filter((x) => x !== undefined)`), and the call that gave it back, or `NIL`.
+type On = (Node, Vec<Step>, Lacks, Node);
 
 /// What is given each place that a value comes by, with the steps to it from there.
 type Ways<'w> = &'w mut dyn FnMut(Node, Vec<Step>);
@@ -109,14 +120,14 @@ impl Rules<'_, '_, '_> {
     /// What the value that `steps` lead to from `of` may be, though its type there says not,
     /// by a cast on the way that it came, or by what is stored in the place of what is on it.
     pub(super) fn lacks_through(&mut self, of: Node, steps: Vec<Step>, within: &Within) -> Lacks {
-        self.lacks_on(vec![(of, steps, Lacks::NONE)], within)
+        self.lacks_on(vec![(of, steps, Lacks::NONE, Node::NIL)], within)
     }
 
     /// [`Self::lacks_through`], of what the pattern of `declaration` gives its name.
     pub(super) fn lacks_through_part(&mut self, declaration: Node, within: &Within) -> Lacks {
         let mut left = Vec::new();
         self.ways_to_part(declaration, &[], within, &mut |node, steps| {
-            left.push((node, steps, Lacks::NONE));
+            left.push((node, steps, Lacks::NONE, Node::NIL));
         });
         self.lacks_on(left, within)
     }
@@ -126,18 +137,28 @@ impl Rules<'_, '_, '_> {
         let mut lacks = Lacks::NONE;
         let mut met: FxHashSet<On> = FxHashSet::default();
         let mut turns: FxHashMap<Node, Vec<Vec<Step>>> = FxHashMap::default();
-        while let Some((node, steps, told)) = left.pop() {
+        while let Some((node, steps, told, call)) = left.pop() {
             if lacks == Lacks::EITHER {
                 break;
             }
-            if !met.insert((node, steps.clone(), told)) {
+            if !met.insert((node, steps.clone(), told, call)) {
+                continue;
+            }
+            let is_met_again = turns.contains_key(&node);
+            if is_met_again && self.is_no_way(node, &steps) {
                 continue;
             }
             // (The steps of one turn end with those of the turn before.)
             let before = turns.entry(node).or_default();
             let count = before.iter().filter(|&of| steps.ends_with(of)).count();
             before.push(steps.clone());
-            if count > TURNS || self.returns_to_its_type(node, &steps) > TURNS {
+            // (What a type parameter is of is another at each call.)
+            let turns = if self.is_untold_node(node) {
+                TURNS_OF_ANY
+            } else {
+                TURNS
+            };
+            if count > turns || is_met_again && self.returns_to_its_type(node, &steps) > TURNS {
                 continue;
             }
             if steps.len() > STEPS || met.len() > PLACES || !self.pay(1) {
@@ -176,13 +197,283 @@ impl Rules<'_, '_, '_> {
                     | self
                         .lacks_by_put(at, *first, (rest, within), &mut put)
                         .without(told);
-                left.extend(put.into_iter().map(|(node, steps)| (node, steps, told)));
+                left.extend(
+                    put.into_iter()
+                        .map(|(node, steps)| (node, steps, told, Node::NIL)),
+                );
+            }
+            lacks = lacks | self.lacks_by_copy((at, call), &steps, within).without(told);
+            let runs = |node: Node| {
+                node.kind(ast) == SyntaxKind::CallExpression
+                    && method_of(ast, node) != Some("assign")
+            };
+            let of_call = if runs(at) {
+                at
+            } else if call.is_some() && self.is_of_one_run(at) {
+                call
+            } else {
+                Node::NIL
+            };
+            // (What gives what it reads is not told: any of it may be missing.)
+            if at.kind(ast) == SyntaxKind::CallExpression && self.functions_giving(at).is_none() {
+                return Lacks::EITHER;
             }
             self.ways_to(at, &steps, within, &mut |node, steps| {
-                left.push((node, steps, told));
+                let call = if runs(past_casts(ast, node)) {
+                    Node::NIL
+                } else {
+                    of_call
+                };
+                left.push((node, steps, told, call));
             });
         }
         lacks
+    }
+
+    /// Whether `node`, within a function, is given what it is by the run of that which reads it: a
+    /// variable of its own, or what is no name and no member. (What another holds, one run may leave
+    /// for the next; what a parameter is given stands at the call.)
+    fn is_of_one_run(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        match node.kind(ast) {
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => false,
+            SyntaxKind::Identifier => self.symbol_named(node).is_some_and(|name| {
+                let mut declared = self.checker.sym(name).value_declaration;
+                while declared.is_some() && declared.kind(ast) == SyntaxKind::BindingElement {
+                    declared = declared.parent(ast).parent(ast);
+                }
+                declared.is_some()
+                    && declared.kind(ast) == SyntaxKind::VariableDeclaration
+                    && function_around(ast, declared) == function_around(ast, node)
+            }),
+            _ => true,
+        }
+    }
+
+    /// Whether the type of `node` says nothing of what it is.
+    fn is_untold_node(&self, node: Node) -> bool {
+        self.type_of(node).is_none_or(|ty| self.is_untold_type(ty))
+    }
+
+    /// Whether `node` is of a type that names nothing where `steps` lead: they came there from
+    /// another call than that which gives it.
+    fn is_no_way(&mut self, node: Node, steps: &[Step]) -> bool {
+        self.type_of(node)
+            .is_some_and(|ty| matches!(self.type_through(ty, steps), Said::None | Said::Unheld))
+    }
+
+    /// What the member that `steps` start with may be of the object that `node` makes, where it is a
+    /// copy of what may be missing: that has none (`{ ...xs[5]! }.r`), nor has a member that is not
+    /// written beside it. `call` gave it, if one did.
+    fn lacks_by_copy(
+        &mut self,
+        (node, call): (Node, Node),
+        steps: &[Step],
+        within: &Within,
+    ) -> Lacks {
+        let ast = self.ast;
+        let Some(&Step::Member(name)) = steps.first() else {
+            return Lacks::NONE;
+        };
+        let (copied, written) = self.copied_into(node);
+        if copied.is_empty() || written.iter().any(|&own| own == Some(name)) {
+            return Lacks::NONE;
+        }
+        let mut is_there = false;
+        let mut is_one = false;
+        for from in copied {
+            // (Of a type that does not name it, or lets it be missing, the type of the copy says so.)
+            let ty = self.type_of(past_casts(ast, from));
+            let ty = ty.and_then(|ty| self.type_there(ty));
+            let is_named = ty.is_none_or(|ty| {
+                self.member_type(ty, name)
+                    .is_none_or(|ty| !self.lacks_typed(ty).undefined)
+            });
+            let is_gone = is_named && self.may_copy_nothing(from, call, within);
+            is_one |= is_gone;
+            is_there |=
+                is_named && !is_gone && ty.is_some_and(|ty| self.member_type(ty, name).is_some());
+        }
+        Lacks::UNDEFINED.when(is_one && !is_there)
+    }
+
+    /// What `node`, a literal or a call of `Object.assign`, copies the members of, and the names of
+    /// those that it writes itself (`None`: of one that is not told).
+    fn copied_into(&mut self, node: Node) -> (Vec<Node>, Vec<Option<Name>>) {
+        let ast = self.ast;
+        let mut copied = Vec::new();
+        let mut written = Vec::new();
+        let mut literals = Vec::new();
+        if node.kind(ast) == SyntaxKind::ObjectLiteralExpression {
+            literals.push(node);
+        } else if self.is_assign(node) {
+            for argument in node.arguments(ast).iter() {
+                let past = past_casts(ast, argument);
+                if past.kind(ast) == SyntaxKind::ObjectLiteralExpression {
+                    literals.push(past);
+                } else {
+                    copied.push(argument);
+                }
+            }
+        }
+        for literal in literals {
+            for member in literal.properties(ast).iter() {
+                if member.kind(ast) == SyntaxKind::SpreadAssignment {
+                    copied.push(member.expression(ast));
+                } else {
+                    let name = member.name(ast);
+                    let is_told = matches!(
+                        name.kind(ast),
+                        SyntaxKind::Identifier | SyntaxKind::StringLiteral
+                    );
+                    written.push(is_told.then(|| name.text_name(ast)));
+                }
+            }
+        }
+        (copied, written)
+    }
+
+    /// Whether `node` is a call of `Object.assign`.
+    fn is_assign(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        method_of(ast, node) == Some("assign") && {
+            let of = skip_parentheses(ast, node.expression(ast)).expression(ast);
+            self.is_global(skip_parentheses(ast, of))
+        }
+    }
+
+    /// What a pattern gives the name `node` of a literal that is written there: `x`, of the `b` of
+    /// `const { a: b } = { a: x }`.
+    fn value_in_pattern(&mut self, node: Node) -> Option<Node> {
+        let ast = self.ast;
+        let symbol = self.symbol_named(node)?;
+        let mut at = self.checker.sym(symbol).value_declaration;
+        if at.is_nil() || self.checker.is_symbol_assigned(symbol) {
+            return None;
+        }
+        let mut parts = Vec::new();
+        while at.kind(ast) == SyntaxKind::BindingElement {
+            parts.push(part_taken(ast, at)?);
+            at = at.parent(ast).parent(ast);
+        }
+        (!parts.is_empty() && at.kind(ast) == SyntaxKind::VariableDeclaration).then_some(())?;
+        let mut value = Some(at.initializer(ast)).filter(|value| value.is_some())?;
+        for (name, place) in parts.into_iter().rev() {
+            let literal = skip_parentheses(ast, value);
+            value = match (literal.kind(ast), place) {
+                (SyntaxKind::ArrayLiteralExpression, Some(place)) => {
+                    let mut before = literal.elements(ast).iter().take(place.saturating_add(1));
+                    before
+                        .all(|one| one.kind(ast) != SyntaxKind::SpreadElement)
+                        .then_some(())?;
+                    literal.elements(ast).iter().nth(place)?
+                }
+                (SyntaxKind::ObjectLiteralExpression, None) => {
+                    let mut found = None;
+                    for member in literal.properties(ast).iter() {
+                        // (Another may give the member too.)
+                        matches!(
+                            member.kind(ast),
+                            SyntaxKind::PropertyAssignment
+                                | SyntaxKind::ShorthandPropertyAssignment
+                        )
+                        .then_some(())?;
+                        let named = member.name(ast);
+                        (named.kind(ast) == SyntaxKind::Identifier).then_some(())?;
+                        if named.text_name(ast) == name {
+                            found = Some(if member.kind(ast) == SyntaxKind::PropertyAssignment {
+                                member.initializer(ast)
+                            } else {
+                                named
+                            });
+                        }
+                    }
+                    found?
+                }
+                _ => return None,
+            };
+        }
+        Some(value)
+    }
+
+    /// Whether `from`, whose members are copied, may be missing, though a mark, a cast or its type
+    /// says not, where `call` gave the copy, if one did. Asked once; while it is, it is not.
+    fn may_copy_nothing(&mut self, from: Node, call: Node, within: &Within) -> bool {
+        let mut name = from;
+        while matches!(
+            name.kind(self.ast),
+            SyntaxKind::NonNullExpression | SyntaxKind::ParenthesizedExpression
+        ) {
+            name = name.expression(self.ast);
+        }
+        let from = self
+            .value_in_pattern(name)
+            // (A mark says more than such a type.)
+            .filter(|&value| name == from || !self.is_nullable(value))
+            .unwrap_or(from);
+        // (Its own type says so: that of the copy does too.)
+        if self.is_nullable(from) {
+            return false;
+        }
+        let asked = (from, call, within.clone());
+        match self.writers.copies.get(&asked) {
+            Some(&Some(known)) => return known,
+            Some(None) => {
+                self.writers.is_copy_assumed = true;
+                return false;
+            }
+            None => {}
+        }
+        let open = self.writers.copies_open;
+        if open >= COPIES {
+            return true;
+        }
+        self.writers.copies_open = open.saturating_add(1);
+        self.writers.copies.insert(asked.clone(), None);
+        let is_one = self.may_run_without(from, call, within);
+        self.writers.copies_open = open;
+        self.writers.copies.insert(asked, Some(is_one));
+        // (What was told while it was taken not to be is not told any more.)
+        if is_one && self.writers.is_copy_assumed {
+            self.forget_what_is_there();
+        }
+        self.writers.is_copy_assumed &= open > 0;
+        is_one
+    }
+
+    /// Whether `from` may be missing where `call` runs the function that it is in, if that is told:
+    /// by what is so at any call, or by what is told before this one.
+    fn may_run_without(&mut self, from: Node, call: Node, within: &Within) -> bool {
+        let ast = self.ast;
+        let function = function_around(ast, from);
+        let is_run = |function: Node| within.iter().any(|&(one, _)| one == function);
+        // (What it is given is read in the function that the call is in.)
+        let is_told = call.is_some()
+            && function.is_some()
+            && !is_run(function)
+            && is_run(function_around(ast, call))
+            && {
+                let functions = self.functions_called(skip_parentheses(ast, call.expression(ast)));
+                functions.is_some_and(|functions| functions.as_slice() == [function])
+            };
+        if !is_told {
+            // (What a parameter of it is given is not by the guard's caller: `{ ...g() }`.)
+            let is_other = function.is_some() && !is_run(function);
+            let run = is_other
+                .then(|| within_run(ast, (function, Given::THERE), None, within))
+                .unwrap_or_else(|| within.clone());
+            return self.lacks_of(from, &run).any();
+        }
+        let arguments: Vec<Node> = call.arguments(ast).iter().collect();
+        let given = self.given_by_call(function, &arguments, within);
+        let any = within_run(ast, (function, given), None, &within.of_any());
+        self.lacks_of(from, &any).any()
+            && self
+                .where_told(function, call, within, |rules, call| {
+                    let within = within_run(ast, (function, given), Some(call), within);
+                    rules.lacks_of(from, &within).any()
+                })
+                .unwrap_or(true)
     }
 
     /// How many of `steps` lead to one more object of the type of `node`, from which they started: a
@@ -225,14 +516,14 @@ impl Rules<'_, '_, '_> {
         }
         let said = match self.type_through(cast, steps) {
             Said::Type(ty) => self.lacks_typed(ty),
-            Said::Nothing | Said::None => return Lacks::NONE,
+            Said::Nothing | Said::None | Said::Unheld => return Lacks::NONE,
         };
         let hidden = match self.type_through(of, steps) {
             Said::Type(ty) => self.lacks_typed(ty),
             Said::Nothing => Lacks::NONE,
             // (What a key of a record reads is told by a test of the key.)
             Said::None if self.is_by_a_key(cast, steps) => Lacks::NONE,
-            Said::None => Lacks::UNDEFINED,
+            Said::None | Said::Unheld => Lacks::UNDEFINED,
         };
         // (Of an index signature, a type that names the member says that it is there.)
         let is_keyed = self.is_by_a_key(of, steps) && !self.is_by_a_key(cast, steps);
@@ -318,17 +609,21 @@ impl Rules<'_, '_, '_> {
     }
 
     /// The type of the value that `steps` lead to from one of the type `ty`: none where the last of
-    /// them reads what is not there. (What is read of one that is not there throws where it is
-    /// read: nothing is said of what it gives.)
+    /// them reads what is not there, and what another reads is not held.
     fn type_through(&mut self, ty: TypeId, steps: &[Step]) -> Said {
         let mut at = ty;
         for (place, &step) in steps.iter().enumerate() {
             let Some(of) = self.type_there(at).filter(|&of| !self.is_untold_type(of)) else {
                 return Said::Nothing;
             };
-            match self.type_at_step(of, step) {
+            let is_last = place.saturating_add(1) == steps.len();
+            let said = if is_last {
+                self.type_at_step(of, step)
+            } else {
+                self.type_on_the_way(of, step)
+            };
+            match said {
                 Said::Type(ty) => at = ty,
-                Said::None if place.saturating_add(1) < steps.len() => return Said::Nothing,
                 other => return other,
             }
         }
@@ -343,6 +638,24 @@ impl Rules<'_, '_, '_> {
             .filter(|&part| !self.checker.ty(part).flags.intersects(TypeFlags::NULLABLE))
             .collect();
         (!there.is_empty()).then(|| self.checker.get_union_type(&there))
+    }
+
+    /// The type of what `step` reads of those of the values of the type `of` that have it: of another,
+    /// the next step throws.
+    fn type_on_the_way(&mut self, of: TypeId, step: Step) -> Said {
+        let mut types = Vec::new();
+        for part in self.parts_of(of, TypeFlags::UNION) {
+            match self.type_at_step(part, step) {
+                Said::Type(ty) => types.push(ty),
+                Said::Nothing => return Said::Nothing,
+                Said::None | Said::Unheld => {}
+            }
+        }
+        if types.is_empty() {
+            Said::Unheld
+        } else {
+            Said::Type(self.checker.get_union_type(&types))
+        }
     }
 
     fn type_at_step(&mut self, of: TypeId, step: Step) -> Said {
@@ -455,7 +768,7 @@ impl Rules<'_, '_, '_> {
             .into_iter()
             .map(|ty| match self.type_through(ty, steps) {
                 Said::Type(ty) => self.lacks_typed(ty),
-                Said::Nothing => Lacks::NONE,
+                Said::Nothing | Said::Unheld => Lacks::NONE,
                 Said::None => Lacks::UNDEFINED,
             })
             .collect()
@@ -553,13 +866,42 @@ impl Rules<'_, '_, '_> {
         }
     }
 
+    /// The functions of the program that give the value of the call `call`: of one of what its
+    /// function is given (`g()`), each that the calls of the program give. None where such a call
+    /// is not told of; empty where it is of no function of the program.
+    fn functions_giving(&mut self, call: Node) -> Option<Vec<Node>> {
+        let ast = self.ast;
+        let callee = skip_parentheses(ast, call.expression(ast));
+        if let Some(functions) = self.functions_called(callee) {
+            return Some(functions);
+        }
+        if is_function_like(ast, callee) {
+            return Some(vec![callee]);
+        }
+        let is_given = callee.kind(ast) == SyntaxKind::Identifier
+            && self.symbol_named(callee).is_some_and(|name| {
+                let declaration = self.checker.sym(name).value_declaration;
+                declaration.is_some() && declaration.kind(ast) == SyntaxKind::Parameter
+            });
+        if !is_given {
+            return Some(Vec::new());
+        }
+        // (Of the whole program: what gives the value read need not be run by the guard.)
+        let stores = self.stores_of_program();
+        if stores.is_untold() || !self.pay(stores.calls.len() / 16) {
+            return None;
+        }
+        let functions = stores.calls.iter().filter(|run| run.call == call);
+        let functions: Vec<Node> = functions.map(|run| run.function).collect();
+        Some(functions).filter(|functions| !functions.is_empty())
+    }
+
     /// [`Self::ways_to`], of the value of the call `call`.
     fn ways_to_call(&mut self, call: Node, steps: &[Step], left: Ways<'_>) {
         let ast = self.ast;
         let callee = skip_parentheses(ast, call.expression(ast));
         if !self.is_builtin_member(callee) {
-            let functions = self.functions_called(callee).unwrap_or_default();
-            for function in functions {
+            for function in self.functions_giving(call).unwrap_or_default() {
                 for value in given_back(ast, function) {
                     left(value, steps.to_vec());
                 }
@@ -571,7 +913,12 @@ impl Rules<'_, '_, '_> {
         };
         let of = callee.expression(ast);
         let arguments = || call.arguments(ast).iter();
-        if method == "get" && self.is_collection(past_casts(ast, of)) {
+        if self.is_assign(call) {
+            // (The first is what it gives, and it has the members of each.)
+            for from in arguments() {
+                left(from, steps.to_vec());
+            }
+        } else if method == "get" && self.is_collection(past_casts(ast, of)) {
             left(of, past(Step::Kept, steps));
         } else if method == "values" && self.is_collection(past_casts(ast, of)) {
             left(of, past(Step::Kept, rest));
@@ -597,12 +944,13 @@ impl Rules<'_, '_, '_> {
             // (What the function gives is an element, or a list of them.)
             let steps = if method == "map" { rest } else { steps };
             let function = arguments().next().map(|one| skip_parentheses(ast, one));
-            let given = function
+            let functions = function
                 .filter(|_| !steps.is_empty())
-                .filter(|&one| crate::ast::is_function_like(ast, one))
-                .map(|function| given_back(ast, function));
-            for value in given.into_iter().flatten() {
-                left(value, steps.to_vec());
+                .and_then(|one| self.functions_given(one));
+            for function in functions.into_iter().flatten() {
+                for value in given_back(ast, function) {
+                    left(value, steps.to_vec());
+                }
             }
         }
     }
@@ -726,8 +1074,9 @@ impl Rules<'_, '_, '_> {
             left(parameter, Vec::new());
             return;
         }
-        for (called, arguments) in stores.calls.iter() {
-            if *called != function {
+        for run in stores.calls.iter() {
+            let arguments = &run.arguments;
+            if run.function != function {
                 continue;
             }
             if is_rest {
@@ -763,7 +1112,11 @@ fn way_to_put(ast: &Ast, stored: Stored, steps: &[Step]) -> Option<(Node, Vec<St
         }
         Stored::ElementOf(of) => Some((of, past(Step::Element, steps))),
         Stored::Member(of, name) => Some((of, past(Step::Member(name), steps))),
-        Stored::EachOf(_) | Stored::Typed(_) | Stored::Nothing | Stored::HoleOf(_) => None,
+        Stored::EachOf(_)
+        | Stored::Typed(_)
+        | Stored::Nothing
+        | Stored::Taken(_)
+        | Stored::HoleOf(_) => None,
     }
 }
 
@@ -776,6 +1129,11 @@ fn given_by_target(ast: &Ast, used: Node, values: &mut Vec<(Node, Vec<Step>)>) {
         let around = at.parent(ast);
         match around.kind(ast) {
             SyntaxKind::ShorthandPropertyAssignment => {
+                // (`({ q = e } = z)`.)
+                let default = around.object_assignment_initializer(ast);
+                if default.is_some() {
+                    values.push((default, steps.clone()));
+                }
                 steps = past(Step::Member(around.name(ast).text_name(ast)), &steps);
                 at = around.parent(ast);
             }
