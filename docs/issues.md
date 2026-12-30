@@ -21456,7 +21456,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
      string } function f<T>(p: Readonly<T & Foo>): string { return p.foo; }`. JavaScript: `f({ a: 1, foo: "x" })` is `"x"`. With `T
      extends object` it lowers. It is the conformance's one refusal of the kind (`this.props.foo` of the pin's
      `keyofAndIndexedAccess.ts`, stage `typed`).
-- Owner: INT-430.
+- Owner: INT-430; of form 5, INT-158 (D-1749).
 
 ## I-2938 — An empty object of a `Partial` over an array's bound traps
 
