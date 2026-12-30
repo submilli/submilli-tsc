@@ -44,7 +44,13 @@ impl<'a> Checker<'a> {
                     {
                         let no_type_predicate = self.no_type_predicate;
                         self.sig_mut(sig).resolved_type_predicate = no_type_predicate; // avoid infinite loop
-                        let p = self.get_type_predicate_from_body(declaration);
+                        // SUBMILLI INTERVENTION (D-1668): the function is noted
+                        // while its predicate is being inferred, as the one that
+                        // it has till then, against a loop, is no answer
+                        // (`hook_predicate_from_body`, row
+                        // `object-assign-record-source`, O-596); Go:
+                        // checker/relater.go:getTypePredicateOfSignature
+                        let p = self.hook_predicate_from_body(declaration);
                         self.sig_mut(sig).resolved_type_predicate = p;
                     }
                 }

@@ -408,6 +408,18 @@ impl Checker<'_> {
             return false;
         }
         let declarations = data.declarations.to_vec();
+        self.are_inferred_apart(&declarations)
+    }
+
+    /// Whether the expression `node` may be checked here though a type is being
+    /// inferred: none that is may be inferred from it.
+    pub(super) fn is_checked_apart(&mut self, node: Node) -> bool {
+        self.type_resolutions.is_empty() || self.are_inferred_apart(&[node])
+    }
+
+    /// Whether none of the types that are being inferred may be inferred from
+    /// that of one of `asked`, declarations or expressions.
+    fn are_inferred_apart(&mut self, asked: &[Node]) -> bool {
         let mut resolving = Vec::with_capacity(self.type_resolutions.len());
         for at in 0..self.type_resolutions.len() {
             let Some(target) = self.type_resolutions.get(at).map(|asked| asked.target) else {
@@ -432,8 +444,8 @@ impl Checker<'_> {
             resolving.extend(found);
         }
         let ast = self.ast;
-        declarations.into_iter().all(|declaration| {
-            let reached = self.reached_from(declaration);
+        asked.iter().all(|&asked| {
+            let reached = self.reached_from(asked);
             !resolving
                 .iter()
                 .any(|&node| reached.declarations.contains(&node) || reached.checks(ast, node))

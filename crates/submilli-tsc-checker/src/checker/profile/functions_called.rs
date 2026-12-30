@@ -251,9 +251,14 @@ impl Checker<'_> {
         let class = match object.kind(ast) {
             SyntaxKind::Identifier => {
                 let symbol = self.get_resolved_symbol(object);
-                let is_variable = self.sym(symbol).flags.intersects(SymbolFlags::VARIABLE);
-                return (is_variable && self.may_be_asked(symbol))
-                    .then(|| self.get_type_of_symbol(symbol));
+                if !self.sym(symbol).flags.intersects(SymbolFlags::VARIABLE) {
+                    return None;
+                }
+                if !self.may_be_asked_by_a_text(symbol) {
+                    self.note_not_asked();
+                    return None;
+                }
+                return Some(self.get_type_of_symbol(symbol));
             }
             SyntaxKind::ThisKeyword => {
                 let class = holder_of_this(ast, object).filter(|&held| is_class_like(ast, held))?;

@@ -9,7 +9,8 @@
 //! where each of its uses is one of these:
 //!
 //! - a read or write of a named member, or by a key of which the type is no
-//!   literal's, where the value is of the call's own type;
+//!   literal's or that is a text put together there (`texts_of_keys`), where the
+//!   value is of the call's own type;
 //! - one that reads no member by a type: a list of it, `in`, `typeof`, a test, a
 //!   comparison;
 //! - a variable, a copy `{ ...r }`, a choice (`c ? r : r`), a member of a
@@ -47,6 +48,7 @@ use super::held_arrays::is_null_or_undefined_expression;
 use super::held_reads::Narrowed;
 use super::inferred_from::{literal_name, name_written};
 use super::record_makers::Makers;
+use super::texts_of_keys::is_by_a_text;
 use super::written_records::Steps;
 use crate::prelude::*;
 
@@ -148,6 +150,17 @@ enum Part {
     Value(Node, Holding),
 }
 
+/// Where a value goes.
+#[derive(Debug, Clone)]
+pub(super) enum Followed {
+    /// To someone who may read it by its signature.
+    ToAReader,
+    /// To none; these accesses read or write it by a text of a key.
+    ToKeys(Rc<FxHashSet<Node>>),
+    /// This is not told now, as a type is being inferred.
+    NotTold,
+}
+
 /// What is still to be followed.
 struct Walk {
     makers: Makers,
@@ -165,6 +178,8 @@ struct Walk {
     given_back: FxHashMap<SymbolId, FxHashSet<GivenBack>>,
     /// What may narrow the keys that something does.
     keys: FxHashMap<SymbolId, Narrowed>,
+    /// The accesses by a text of a key.
+    texts: FxHashSet<Node>,
     steps: Steps,
 }
 
@@ -179,6 +194,7 @@ impl Walk {
             given: FxHashMap::default(),
             given_back: FxHashMap::default(),
             keys: FxHashMap::default(),
+            texts: FxHashSet::default(),
             steps: Steps::default(),
         };
         for value in walk.makers.values.clone() {
@@ -236,42 +252,66 @@ impl Checker<'_> {
     /// one reads by TypeScript's signature. Found once for each value.
     pub(super) fn is_read_by_keys_alone(&mut self, node: Node) -> bool {
         let symbol = self.get_resolved_symbol(node);
-        let known = &self.typed_facts.object_assign.read_by_keys_alone;
-        if let Some(&known) = known.get(&symbol) {
-            return known;
-        }
-        let mut steps = Steps::default();
-        let is_alone = match self.makers_of(symbol, &mut steps) {
-            Some(makers) => {
-                let held = self.get_type_of_symbol(symbol);
-                let held = self.get_non_nullable_type(held);
-                self.are_read_by_keys_alone(makers, held)
-            }
-            None => false,
-        };
-        let known = &mut self.typed_facts.object_assign.read_by_keys_alone;
-        known.insert(symbol, is_alone);
-        is_alone
+        let held = self.get_type_of_symbol(symbol);
+        let held = self.get_non_nullable_type(held);
+        matches!(self.followed_from(symbol, held, true), Followed::ToKeys(_))
     }
 
-    /// [`Self::is_read_by_keys_alone`], of the values of `makers`, which are of
-    /// the type `held`.
-    fn are_read_by_keys_alone(&mut self, makers: Makers, held: TypeId) -> bool {
+    /// Where the value of the variable `symbol` goes, whose type is `held`; kept
+    /// unless that is another name's type (`is_kept`).
+    pub(super) fn followed_from(
+        &mut self,
+        symbol: SymbolId,
+        held: TypeId,
+        is_kept: bool,
+    ) -> Followed {
+        let known = &self.typed_facts.object_assign.read_by_keys_alone;
+        if let Some(known) = known.get(&symbol) {
+            return followed_as(known.clone());
+        }
+        let not_asked = self.typed_facts.object_assign.not_asked;
+        let mut steps = Steps::default();
+        let texts = match self.makers_of(symbol, &mut steps) {
+            Some(makers) => self.are_read_by_keys_alone(makers, held, is_kept),
+            None => None,
+        };
+        if texts.is_none() && self.typed_facts.object_assign.not_asked != not_asked {
+            return Followed::NotTold;
+        }
+        if is_kept {
+            let known = &mut self.typed_facts.object_assign.read_by_keys_alone;
+            known.insert(symbol, texts.clone());
+        }
+        followed_as(texts)
+    }
+
+    /// The accesses by a text of a key of the values of `makers`, which are of
+    /// the type `held`, where no one reads one by TypeScript's signature.
+    fn are_read_by_keys_alone(
+        &mut self,
+        makers: Makers,
+        held: TypeId,
+        is_kept: bool,
+    ) -> Option<Rc<FxHashSet<Node>>> {
         // (A name of one value is each other name's of it.)
         let made = match makers.made.as_slice() {
             &[made] => Some(made),
             _ => None,
         };
         let known = &self.typed_facts.object_assign.read_by_keys_alone;
-        if let Some(&known) = made.and_then(|made| known.get(&made)) {
-            return known;
+        if let Some(known) = made.and_then(|made| known.get(&made)) {
+            return known.clone();
         }
-        let is_alone = self.are_uses_by_keys(&mut Walk::of(makers, held));
-        if let Some(made) = made {
+        let not_asked = self.typed_facts.object_assign.not_asked;
+        let mut walk = Walk::of(makers, held);
+        let is_alone = self.are_uses_by_keys(&mut walk);
+        let texts = is_alone.then(|| Rc::new(walk.texts));
+        let is_told = is_alone || self.typed_facts.object_assign.not_asked == not_asked;
+        if let Some(made) = made.filter(|_| is_kept && is_told) {
             let known = &mut self.typed_facts.object_assign.read_by_keys_alone;
-            known.insert(made, is_alone);
+            known.insert(made, texts.clone());
         }
-        is_alone
+        texts
     }
 
     /// [`only_returned`], found once for each function.
@@ -420,9 +460,15 @@ impl Checker<'_> {
         if let Some(name) = literal_name(ast, key) {
             return self.is_member_followed(access, name, holding, walk);
         }
-        holding.reading == Reading::Itself
-            && holding.members.is_empty()
-            && self.is_key_of_no_literal(key, &mut walk.keys)
+        if holding.reading != Reading::Itself || !holding.members.is_empty() {
+            return false;
+        }
+        // (It is of what a key may have written there: `may_be_of_a_write`.)
+        if is_by_a_text(ast, access) {
+            walk.texts.insert(access);
+            return true;
+        }
+        self.is_key_of_no_literal(key, &mut walk.keys)
     }
 
     /// Whether the value held as `holding` may be read by its member `name`: one
@@ -1029,6 +1075,12 @@ fn is_copy_followed(ast: &Ast, spread: Node, holding: &Holding, walk: &mut Walk)
         return walk.value(copy, holding.clone());
     }
     walk.value(copy, holding.read_by(holding.reading_of_a_part()))
+}
+
+/// What `texts`, the accesses by a text of a value that no one reads by its
+/// signature, say of it.
+fn followed_as(texts: Option<Rc<FxHashSet<Node>>>) -> Followed {
+    texts.map_or(Followed::ToAReader, Followed::ToKeys)
 }
 
 /// What the object literal `node` copies, where it is `{ ...value }`.

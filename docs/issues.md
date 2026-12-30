@@ -20989,7 +20989,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: such a read is of what a key may have written too, where one does; or the write is refused where such a read is met, which
   refuses programs that run (`` typeof r[`k${n}`] `` in a loop).
 - Owner: PRF-281.
-- Status: open.
+- Status: closed. Fixed by PRF-281 (D-1666): the read is of both types where a key may have written there.
 
 ## I-2758 — A text of a key that a test of another name leaves one literal reads by the signature
 
@@ -21002,6 +21002,77 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   others narrows is taken for a whole `string`: a test of a constant and a guard may leave a literal too.
 - Fix: with I-2757's, whose read is by the signature for the like reason.
 - Owner: PRF-281.
+- Status: closed. Fixed by PRF-281 (D-1666), and the write past `i === "y"` is taken.
+
+## I-2816 — Reads by a text of a key that are wider than any run of the program needs
+
+- Programs (PRF-281), of an `r = Object.assign({ z: "a" as string | number }, m)` with an `m: Record<string, number>`:
+  1. `r[j] = r[k]; return r[`x${i}`] * 2;`, where no call gives a `j` that starts with `x` and a `k` of `"z"`;
+  2. `r[j] = r[j]; return r[`x${i}`] * 2;`, whose write puts nothing new there;
+  3. `const g = () => r[`x${i}`] * 2; const v = g(); r[j] = r[k];`, and `const v = { r }.r[`x${i}`] * 2; r[j] = r[k];`, whose
+     reads are done before the write;
+  4. `let p = Object.assign(…); const v = p[`x${i}`] * 2; p[j] = p[k];` where `p` is assigned again, and `if (c) { r[j] = r[k]; return; }
+     const v = r[`x${i}`] * 2;`, whose write no run has before the read.
+- TypeScript: accepts each; JavaScript: `6`. Ours: TS2362, the read being a `number | string`; PRF-281's base ran them, as it ran
+  (and threw a `TypeError` in) the same programs with the keys that put a text there.
+- Why kept: the text does not tell the keys apart, as with every read by a `string` key of O-596 (D-1667).
+- Owner: PRF-281.
+- Status: closed. Kept (D-1667, O-596).
+
+## I-2817 — A read by a text is given the wider type where the type of what is written may not be asked for yet
+
+- Program (PRF-281's generator, `gen2.py 2 6000`, 01658), with an `r` and a `q` of `Object.assign({ z: "a" as string | number }, m)` of an
+  `m: Record<string, number>`, and an `out` of a `string`:
+
+  ```ts
+  function f0(a: string, b: string, n: number) { if (n < 0) { return 5; } r[a] = [q[`x${a}`]].map((e) => e)[0] ?? 1; return r[`x${a}`]; }
+  function f1(a: string, b: string, n: number): string | number | undefined { if (n < 0) { return 5; } const c0 = f0(a, b, n - 1); r[a] = c0 ?? 3; out += `,${(q[`x${b}`] ?? 0) * 2}`; return r[a]; }
+  function f2(a: string, b: string, n: number): string | number | undefined { if (n < 0) { return 5; } out += `,${(r[`x${a}`] ?? 0) * 2}`; return r[`x${a}`]; }
+  ```
+
+- TypeScript: accepts it. Ours: TS2362 at the second `* 2`, though no write puts a text at such a key; accepted with `f2` first, and at
+  PRF-281's base in each order. 2 of 3,000 generated programs of functions of inferred types hang on their order so, and 7 at the base.
+- Cause: `[…].map(…)[0]` is told by no text (`texts_read_in`), and its type may not be asked for where `f0` is being inferred. The read
+  is then given the wider type, which is right whatever is written, and keeps it, as others may be inferred from it. An unchecked call
+  that may not be asked about is taken for a test of its argument in the same way (`guard_of_call`).
+- Fix: give the reads their types after the program's check, as a rule of the layer.
+- Owner: PRF-289.
+- Status: open.
+
+## I-2818 — A parameter of the type `typeof r` is taken for a reader by the signature
+
+- Programs (PRF-281; the same at its base), of an `r = Object.assign({ z: "a" as string | number }, m)`, beside `r[j] = r[k];`: `const get =
+  (v: typeof r, p: string) => v[p]; get(r, i);`, and `(v: typeof r) => Object.keys(v).length`.
+- TypeScript: accepts it. JavaScript: runs. Ours: TS2322 at the write. In a closure of `r` itself it is accepted.
+- Cause: `typeof r` is a written type whose signature is a `number`'s, and the uses of a parameter of a written type are not
+  followed (`record_uses.rs`); a read of it by a key is of both types, as it is `r`'s own type.
+- Fix: a parameter written `typeof` a name of the value is followed as one of an inferred type.
+- Owner: PRF-289.
+- Status: open.
+
+## I-2819 — A getter's or a method's type may ask for the next one's through what a text of a key reads
+
+- Programs (PRF-281's fix check 1), of a `count` of such values:
+  1. `const r0 = Object.assign({ z0: "a" as string | number, get w0() { return n(n(r1[`x${s()}`])); } }, m);`, an `r1` of a `w1` that
+     reads `r2`, and so on, each beside `function g0(j: string, k: string): void { r0[j] = r0[k]; }`;
+  2. with an `m: Record<string, () => number>`, `const r0 = Object.assign({ z0: "a" as string | (() => number), w0: () => { return n(n(typeof
+     r1[`x${s()}`])); } }, m);`, each beside ``function g0(i: string, k: string): void { r0[`x${i}`] = r0[`w${k}`]; }``.
+- TypeScript: accepts both. Ours: the first is TS2322 at the writes and the second runs, as at PRF-281's base, on a stack that grows with
+  the values: 73 MB for 50 of 500 nested calls (1.5 MB and 6.4 MB at the base), of the 1 GiB there is. No program overflows it: past
+  `NODES_OF_A_SCOPE` a value is not followed. A read by a `string` key takes as much at the base.
+- Cause: `may_name` (`texts_of_keys.rs`) and `members_a_key_names` (`read_by_keys.rs`) ask for a member's type with no regard to
+  `MAX_DEPTH`. It would matter on the runtime's 16 MiB (D-005, D-043).
+- Owner: HRD-002.
+- Status: open.
+
+## I-2820 — Many functions that each make, write and read such a value take time that grows with their square
+
+- Program (PRF-281's fix check 1): `function f0(j: string, k: string, i: string): void { const r = make(); r[j] = r[k];
+  console.log(r[`x${i}`], size(j)); }`, repeated: 0.33 s for 300 and 1.8 s for 1,200 (0.21 s and 0.47 s at PRF-281's base).
+- TypeScript: accepts it. The time ends.
+- Cause: each read by a text goes through every name of its source that a key writes (`given_where_a_text_reads`, `texts_of_keys.rs`),
+  though a name of another function's block holds nothing that it reads.
+- Owner: HRD-002.
 - Status: open.
 
 ## I-2606 — Refusals beside an error that INT-117 leaves

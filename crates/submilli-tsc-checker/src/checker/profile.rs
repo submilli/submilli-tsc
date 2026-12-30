@@ -262,6 +262,7 @@ mod stability;
 mod stated_types;
 mod stored_reads;
 mod sure_functions;
+mod texts_of_keys;
 mod told_walks;
 mod undetermined;
 mod values_apart;

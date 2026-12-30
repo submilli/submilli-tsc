@@ -644,7 +644,10 @@ fn a_reader_by_another_signature_than_a_functions_own_is_found() {
             "function g<T extends Wide>(v: T): { v: T } { return { v }; }",
             "console.log(g(r).v.y);",
         ),
-        // A text of a key that a test leaves a literal.
+    ]);
+    // A text of a key that a test leaves a literal reads what a key wrote
+    // (`texts_of_keys.rs`).
+    all_accepted(&[
         ("", "if (j === \"y\") { console.log(r[`${j}`]); }"),
         (
             "",
@@ -661,7 +664,7 @@ fn a_reader_by_another_signature_than_a_functions_own_is_found() {
 }
 
 #[test]
-fn a_text_of_a_key_is_no_literal_past_a_test_that_leaves_none() {
+fn a_text_of_a_key_reads_what_a_key_wrote_past_any_test() {
     all_accepted(&[
         (
             "",
@@ -683,8 +686,6 @@ fn a_text_of_a_key_is_no_literal_past_a_test_that_leaves_none() {
             "",
             "const at = (i: string, o: string) => { if (i === o) { console.log(i); } console.log(typeof r[`k${i}`]); }; at(\"a\", \"b\");",
         ),
-    ]);
-    all_refused(&[
         (
             "",
             "const at = (n: number) => { switch (n) { case 1: console.log(r[`${n}`]); } }; at(1);",

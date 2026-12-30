@@ -4466,8 +4466,6 @@ fn a_records_value_that_a_key_reads_by_its_signature_takes_no_read() {
         // A number reads no member of another name.
         "r[j] = r[k]; const v: number = r[n] ?? 0; console.log(v);",
         "r[j] = r[k]; console.log(r[n + 1]);",
-        // A template of constants is a literal.
-        "r[j] = r[k]; const v: number = r[`${c}`] ?? 0; console.log(v);",
         // The key is narrowed by a test that has a name, or by a call.
         "r[j] = r[k]; const isq = j === \"q\"; if (isq) { console.log(r[j]); }",
         "r[j] = r[k]; const a = j === \"q\"; const b = a; if (b) { console.log(r[j]); }",
@@ -4477,6 +4475,14 @@ fn a_records_value_that_a_key_reads_by_its_signature_takes_no_read() {
     ] {
         mistyped(&program(&format!("{VALUE}{body}")), "r[j]", UNION);
     }
+    // A template of constants is a literal, by which a key may have written.
+    mistyped(
+        &program(&format!(
+            "{VALUE}r[j] = r[k]; const v: number = r[`${{c}}`] ?? 0; console.log(v);"
+        )),
+        "v",
+        UNION,
+    );
     // A function of another `case` reads it.
     mistyped(
         &program(&format!(

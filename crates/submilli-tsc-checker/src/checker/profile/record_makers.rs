@@ -144,6 +144,11 @@ impl Checker<'_> {
         self.makers_of_parts(vec![part], steps)
     }
 
+    /// Whether an `Object.assign` made what the expression `value` is, by the text.
+    pub(super) fn is_a_made_value(&mut self, value: Node) -> bool {
+        self.makers_of_value(value, &mut Steps::default()).is_some()
+    }
+
     fn makers_of_parts(&mut self, parts: Vec<Part>, steps: &mut Steps) -> Option<Makers> {
         let mut found = Makers::default();
         let mut seen = FxHashSet::default();
@@ -263,7 +268,7 @@ impl Checker<'_> {
     /// known gives: what the function returns, by its one `return` and of no
     /// written type, or the argument that it gives back; and whether the type may be
     /// another at each call, by a type parameter of the function or of its class.
-    fn value_of_a_call(&mut self, call: Node) -> Option<(Node, bool)> {
+    pub(super) fn value_of_a_call(&mut self, call: Node) -> Option<(Node, bool)> {
         let ast = self.ast;
         let function = self.function_of_a_callee(call.expression(ast))?;
         let returned = self.returned_alone(function)?;
@@ -294,7 +299,11 @@ impl Checker<'_> {
 
     /// The values that the variable `symbol` may hold, where its type is that of
     /// the first: no type is written and nothing exports it.
-    fn values_of_a_variable(&mut self, symbol: SymbolId, steps: &mut Steps) -> Option<Vec<Node>> {
+    pub(super) fn values_of_a_variable(
+        &mut self,
+        symbol: SymbolId,
+        steps: &mut Steps,
+    ) -> Option<Vec<Node>> {
         let ast = self.ast;
         let mut values = vec![self.initializer_of_a_name(symbol)?];
         if self.is_constant_variable(symbol) {
@@ -332,7 +341,7 @@ impl Checker<'_> {
     }
 
     /// Whether `call` is of the library's `Object.assign`.
-    fn is_call_of_object_assign(&mut self, call: Node) -> bool {
+    pub(super) fn is_call_of_object_assign(&mut self, call: Node) -> bool {
         match self.recorded_signature(call) {
             Some(signature) => self.is_object_assign(signature),
             None => self.is_call_of_the_library(call, &[("Object", "assign")]),

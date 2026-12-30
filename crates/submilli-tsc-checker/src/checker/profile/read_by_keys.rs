@@ -51,6 +51,7 @@
 
 use super::functions_called::MembersNamed;
 use super::inferred_from::{InferredFrom, is_written};
+use super::texts_of_keys::TextsOfKeys;
 use super::written_records::is_target_of_a_sum;
 use crate::prelude::*;
 
@@ -146,9 +147,18 @@ pub(crate) struct ReadByKeys {
     /// By a type, that of the same members of which each signature is what a
     /// key writes (`Checker::type_as_written`).
     pub(super) as_written: FxHashMap<TypeId, TypeId>,
-    /// By a variable that a write by a key asks about, whether nothing reads
-    /// its value by its signature (`Checker::is_read_by_keys_alone`).
-    pub(super) read_by_keys_alone: FxHashMap<SymbolId, bool>,
+    /// By a variable that a write by a key asks about, the accesses of its value
+    /// by a text of a key, where nothing reads it by its signature
+    /// (`Checker::is_read_by_keys_alone`).
+    pub(super) read_by_keys_alone: FxHashMap<SymbolId, Option<Rc<FxHashSet<Node>>>>,
+    /// How often the type of a name was not asked for, as it may be what is being
+    /// inferred, or what a call tells of its arguments, before its check: what
+    /// that decides may be another later.
+    pub(super) not_asked: usize,
+    /// The functions whose type predicates are being inferred: each has none till
+    /// then (`Checker::hook_predicate_from_body`).
+    pub(super) guards_in_progress: Vec<Node>,
+    pub(super) texts: TextsOfKeys,
     /// By a function that returns such a value, what its one `return` gives
     /// (`Checker::returned_alone`).
     pub(super) returned_alone: FxHashMap<Node, Option<Node>>,
@@ -470,6 +480,12 @@ impl Checker<'_> {
             || self.is_inferred_apart(property)
     }
 
+    /// Notes that what is told now may be told otherwise once a type is known.
+    pub(super) const fn note_not_asked(&mut self) {
+        let not_asked = &mut self.typed_facts.object_assign.not_asked;
+        *not_asked = not_asked.saturating_add(1);
+    }
+
     /// Row `object-assign-record-source` (O-596), and an array's elements
     /// (O-217, I-1736): the type of a read by a key of the type `key`, no
     /// property's name, of a value of the type `object` (`whole`: before its
@@ -517,10 +533,12 @@ impl Checker<'_> {
                         beside_text: self.member_beside_a_text(access_node, &members),
                     })
                 };
-                if let Some(held) = held {
-                    let known = &mut self.typed_facts.object_assign.written;
-                    known.insert(access_node, held);
-                }
+                // (What was not told where a type was inferred may be told now.)
+                let known = &mut self.typed_facts.object_assign.written;
+                match held {
+                    Some(held) => known.insert(access_node, held),
+                    None => known.remove(&access_node),
+                };
             }
             return written;
         }
@@ -530,6 +548,14 @@ impl Checker<'_> {
         let mut values = vec![value];
         let held = self.values_of_assign(object);
         let is_assigns = !held.is_empty();
+        let written = self.written_by_key(object, key, value);
+        // (What a key wrote there may be any that a `string` reads.)
+        let key = if is_assigns && written == value && self.is_read_of_a_write(access_node, object)
+        {
+            self.string_type
+        } else {
+            key
+        };
         for held in held {
             values.extend(self.members_a_key_names(held, key, (access_node, value)));
             let flags = self.ty(key).flags;
@@ -559,7 +585,6 @@ impl Checker<'_> {
         } else {
             self.get_union_type(&values)
         };
-        let written = self.written_by_key(object, key, value);
         if is_assigns || written != value {
             let types = WiderRead { ty: read, written };
             let known = &mut self.typed_facts.object_assign.read;

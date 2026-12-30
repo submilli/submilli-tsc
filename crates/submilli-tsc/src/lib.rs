@@ -134,6 +134,8 @@ mod sources;
 mod span_sets;
 mod spread_rules;
 mod syntax_tree;
+#[cfg(test)]
+mod texts_of_keys_stack_tests;
 mod this_construct;
 mod type_parts;
 #[cfg(test)]

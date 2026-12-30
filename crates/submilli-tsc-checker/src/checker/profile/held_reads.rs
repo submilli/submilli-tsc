@@ -56,6 +56,9 @@ struct Walk {
     seen: FxHashSet<Part>,
     pending: Vec<Part>,
     steps: usize,
+    /// The reads by a text of a key of an `Object.assign`'s value, where they are
+    /// asked for beside the others.
+    texts: Option<Vec<Node>>,
 }
 
 impl Walk {
@@ -295,8 +298,26 @@ impl Checker<'_> {
     /// a key gave whose type is wider than TypeScript's, or its type one that is
     /// inferred from such a read.
     pub(super) fn may_hold_a_read(&mut self, sources: &[Node]) -> bool {
+        self.walk_holds_a_read(sources, &mut Walk::default())
+    }
+
+    /// The reads by a text of a key of an `Object.assign`'s value that the value
+    /// of one of the expressions `sources` may be; none where it may be another
+    /// read whose type is wider than TypeScript's ([`Self::may_hold_a_read`]).
+    pub(super) fn texts_read_in(&mut self, sources: &[Node]) -> Option<Vec<Node>> {
+        let mut walk = Walk {
+            texts: Some(Vec::new()),
+            ..Walk::default()
+        };
+        if self.walk_holds_a_read(sources, &mut walk) {
+            None
+        } else {
+            walk.texts
+        }
+    }
+
+    fn walk_holds_a_read(&mut self, sources: &[Node], walk: &mut Walk) -> bool {
         // An explicit stack: a source nests as deep as the parser allows.
-        let mut walk = Walk::default();
         walk.values(sources.iter().copied());
         while let Some(part) = walk.pending.pop() {
             if !walk.seen.insert(part) {
@@ -306,9 +327,9 @@ impl Checker<'_> {
                 return true;
             }
             let may_hold = match part {
-                Part::Value(node) => self.value_may_hold(node, &mut walk),
-                Part::Type(node) => self.type_may_hold(node, &mut walk),
-                Part::Members(node) => self.class_may_hold(node, &mut walk),
+                Part::Value(node) => self.value_may_hold(node, walk),
+                Part::Type(node) => self.type_may_hold(node, walk),
+                Part::Members(node) => self.class_may_hold(node, walk),
             };
             if may_hold {
                 return true;
@@ -545,7 +566,18 @@ impl Checker<'_> {
     fn call_may_hold(&mut self, node: Node, walk: &mut Walk) -> bool {
         let ast = self.ast;
         let Some(signature) = self.recorded_signature(node) else {
-            return true;
+            // (A question that comes before the call's place asks its text.)
+            let function = walk.texts.is_some().then(|| {
+                let known = self.function_called(node);
+                known.or_else(|| self.function_of_a_callee(node.expression(ast)))
+            });
+            let Some(function) = function.flatten() else {
+                return true;
+            };
+            if function.type_parameters(ast).iter().next().is_some() {
+                Self::arguments_of_call(ast, node, walk);
+            }
+            return self.returned_may_hold(function, walk);
         };
         // (Its value has a wider signature.)
         if self.is_object_assign(signature) {
@@ -576,14 +608,19 @@ impl Checker<'_> {
         self.returned_may_hold(declaration, walk)
     }
 
-    /// Adds to `walk` what the type arguments of the call `node` are inferred
-    /// from.
-    fn values_of_call(&mut self, node: Node, walk: &mut Walk) {
-        let ast = self.ast;
+    /// Adds to `walk` what the call `node` is given.
+    fn arguments_of_call(ast: &Ast, node: Node, walk: &mut Walk) {
         walk.values(node.arguments(ast).iter());
         for argument in node.type_arguments(ast).iter() {
             walk.ty(argument);
         }
+    }
+
+    /// Adds to `walk` what the type arguments of the call `node` are inferred
+    /// from.
+    fn values_of_call(&mut self, node: Node, walk: &mut Walk) {
+        let ast = self.ast;
+        Self::arguments_of_call(ast, node, walk);
         let callee = skip_parentheses(ast, node.expression(ast));
         walk.value(match callee.kind(ast) {
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
@@ -645,6 +682,13 @@ impl Checker<'_> {
     /// a read's.
     fn access_may_hold(&mut self, node: Node, walk: &mut Walk) -> bool {
         let ast = self.ast;
+        // (No test narrows what is read by such a key.)
+        if let Some(texts) = &mut walk.texts
+            && self.is_by_a_text_of_a_made_value(node)
+        {
+            texts.push(node);
+            return false;
+        }
         if self.is_wider_read(node) {
             return true;
         }
@@ -882,7 +926,7 @@ impl Checker<'_> {
     }
 
     /// What the call `node` may tell of its arguments. Nothing is inferred for
-    /// it, as the walk may be a part of what a type is being inferred from.
+    /// it that the walk may be a part of.
     fn guard_of_call(&mut self, node: Node) -> Guard {
         let ast = self.ast;
         // (A statement asserts by a function whose type is written.)
@@ -903,7 +947,13 @@ impl Checker<'_> {
             None => self.function_called(node).unwrap_or(Node::NIL),
         };
         if declaration.is_nil() {
-            return Guard::Unknown;
+            if recorded.is_some() {
+                return Guard::Unknown;
+            }
+            return self.guard_of_a_callee(node).unwrap_or_else(|| {
+                self.note_not_asked();
+                Guard::Unknown
+            });
         }
         let written = declaration.type_(ast);
         if written.is_some() {
@@ -915,6 +965,12 @@ impl Checker<'_> {
         }
         if is_statement {
             return Guard::None;
+        }
+        // (While one is being inferred the function has none.)
+        let in_progress = &self.typed_facts.object_assign.guards_in_progress;
+        if in_progress.contains(&declaration) {
+            self.note_not_asked();
+            return Guard::Unknown;
         }
         // (TypeScript infers one of a function that returns a `boolean`.)
         let mut signature = recorded.unwrap_or_default();
@@ -939,7 +995,46 @@ impl Checker<'_> {
             }
             signature = target;
         }
-        Guard::Unknown
+        if !may_be_inferred_a_predicate(ast, declaration) {
+            return Guard::None;
+        }
+        match self.is_inferred_a_guard(declaration) {
+            Some(true) => Guard::Of(declaration),
+            Some(false) => Guard::None,
+            None => {
+                self.note_not_asked();
+                Guard::Unknown
+            }
+        }
+    }
+
+    /// What the call `node`, whose check has not ended and whose function its text
+    /// does not tell, tells of its arguments by the type of what it calls: a
+    /// method's, `xs.includes(j)`. None where that may not be asked for here.
+    fn guard_of_a_callee(&mut self, node: Node) -> Option<Guard> {
+        let ast = self.ast;
+        let callee = self.type_checked_now(node.expression(ast))?;
+        let signatures = self.get_signatures_of_type(callee, SignatureKind::CALL);
+        if signatures.is_empty() {
+            return None;
+        }
+        for &signature in signatures.iter() {
+            let declaration = self.sig(signature).declaration;
+            if declaration.is_nil() {
+                return None;
+            }
+            let written = declaration.type_(ast);
+            let is_guard = if written.is_some() {
+                is_type_predicate_node(ast, written)
+            } else {
+                may_be_inferred_a_predicate(ast, declaration)
+                    && self.is_inferred_a_guard(declaration)?
+            };
+            if is_guard {
+                return Some(Guard::Of(declaration));
+            }
+        }
+        Some(Guard::None)
     }
 
     /// The function that the call `node`, whose check has not ended, calls by
@@ -1031,6 +1126,41 @@ impl Checker<'_> {
             is_alone,
         })
     }
+}
+
+/// Whether TypeScript may infer a type predicate for `function`, which writes no
+/// return type, by its text: it does for a function of one `return`
+/// (`get_type_predicate_from_body`), of a `boolean`.
+fn may_be_inferred_a_predicate(ast: &Ast, function: Node) -> bool {
+    let body = function.body(ast);
+    if body.is_nil() {
+        return true;
+    }
+    let mut returned = Node::NIL;
+    if is_block(ast, body) {
+        let has_another = for_each_return_statement(ast, body, |statement| {
+            let is_first = returned.is_nil();
+            returned = statement.expression(ast);
+            !is_first || returned.is_nil()
+        });
+        if has_another || returned.is_nil() {
+            return false;
+        }
+    } else {
+        returned = body;
+    }
+    !matches!(
+        skip_parentheses(ast, returned).kind(ast),
+        SyntaxKind::NumericLiteral
+            | SyntaxKind::StringLiteral
+            | SyntaxKind::NoSubstitutionTemplateLiteral
+            | SyntaxKind::TemplateExpression
+            | SyntaxKind::ArrayLiteralExpression
+            | SyntaxKind::ObjectLiteralExpression
+            | SyntaxKind::ArrowFunction
+            | SyntaxKind::FunctionExpression
+            | SyntaxKind::NewExpression
+    )
 }
 
 /// What a part of a pattern is given.
