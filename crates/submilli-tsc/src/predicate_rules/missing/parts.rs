@@ -635,7 +635,10 @@ impl Rules<'_, '_, '_> {
         self.writers.fields_open = open.saturating_add(1);
         self.writers.fields.insert(field, Lacks::EITHER);
         let lacks = self.of_program(|rules| {
-            rules.lacks_of(field.initializer(ast), &vec![(Node::NIL, Given::THERE)])
+            rules.lacks_of(
+                field.initializer(ast),
+                &Within::of(vec![(Node::NIL, Given::THERE)]),
+            )
         });
         self.writers.fields_open = open;
         self.writers.fields.insert(field, lacks);

@@ -491,7 +491,9 @@ impl Rules<'_, '_, '_> {
             if ty.is_none_or(|ty| self.is_of(given, ty) || self.is_of(ty, given)) {
                 lacks = lacks
                     | match names.checked_sub(1) {
-                        Some(names) => self.lacks_of_function(getter, Given::THERE, names, within),
+                        Some(names) => {
+                            self.lacks_of_function((getter, Given::THERE), None, names, within)
+                        }
                         None => self.lacks_unknown(),
                     };
             }
@@ -523,7 +525,7 @@ impl Rules<'_, '_, '_> {
             && self.is_string_value(key)
             && !self.is_told_apart(key)
             && !self.is_array_value(holder)
-            && !self.is_within_bounds(of)
+            && !self.is_within_bounds(of, &Within::default())
     }
 
     /// Whether `key` is of a type that names each string that it may be.

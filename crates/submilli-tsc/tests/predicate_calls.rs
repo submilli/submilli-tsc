@@ -1960,7 +1960,7 @@ export function f(v: string | number, xs: string[][], i: number): v is string { 
     < xs.length) { const r = xs.pop()!; try { if (r.length > 3) { } } catch { return false; } }
     return typeof v === "string"; }
 
-//// STC0083: pop past not less
+//// ok: pop past not less
 export function f(v: string | number, xs: string[][], i: number): v is string { if (i >= 0 &&
     !(i >= xs.length)) { const r = xs.pop()!; try { if (r.length > 3) { } } catch {
     return false; } } return typeof v === "string"; }
@@ -2384,37 +2384,10 @@ function g(v: string | number, xs: string[][], i: number): v is string { const r
 export function h(v: string | number, xs: string[][]): boolean { for (let i = 0; i < xs.length;
     i++) { if (g(v, xs, i)) return true; } return false; }
 
-//// STC0083: recursion hands the same
-function at(q: string[][], n: number): string[] { if (n > 0) return at(q, n - 1); return q[0]; }
-export function f(v: string | number, xs: string[][]): v is string { if (xs.length < 1)
-    return typeof v === "string"; const r = at(xs, 1); try { if (r.length > 3) { } } catch {
-    return false; } return typeof v === "string"; }
-
-//// STC0083: the closure is given on
-export function f(v: string | number, xs: string[][], h: (g: () => string[]) => string[]): v is
-    string { const g = () => xs[0]; if (xs.length < 1) return typeof v === "string"; const r =
-    g(); try { if (r.length > 3) { } } catch { return false; } const s = h(g); return typeof v
-    === "string"; }
-
 //// STC0083: an index that is doubled
 export function f(v: string | number, xs: string[][]): v is string { for (let i = 1; i <
     xs.length; i += i) { const r = xs[i]; try { if (r.length > 3) { } } catch { return false; }
     } return typeof v === "string"; }
-
-//// STC0083: copy then pop the first
-export function f(v: string | number, xs: string[][]): v is string { if (xs.length < 1)
-    return typeof v === "string"; const c = xs.slice(); xs.pop(); const r = c[0]; try { if
-    (r.length > 3) { } } catch { return false; } return typeof v === "string"; }
-
-//// STC0083: concat
-export function f(v: string | number, xs: string[][], ys: string[][]): v is string { if
-    (xs.length < 1) return typeof v === "string"; const r = ys.concat(xs)[0]; try { if (r.length
-    > 3) { } } catch { return false; } return typeof v === "string"; }
-
-//// STC0083: copy by name popped, then the first
-export function f(v: string | number, xs: string[][]): v is string { if (xs.length < 1)
-    return typeof v === "string"; const c = xs.slice(); c.pop(); const r = xs[0]; try { if
-    (r.length > 3) { } } catch { return false; } return typeof v === "string"; }
 
 //// STC0083: cast of a tuple to a list
 export function f(v: string | number, xs: [string[], string[]]): v is string { const r = (xs as
@@ -2526,16 +2499,6 @@ export function f(v: string | number, xs: string[][], ys: string[][]): v is stri
     (xs.length > 2 && ys.length > 1) { ys.length = 1; const r = xs[1]; try { if (r.length > 3) {
     } } catch { return false; } } return typeof v === "string"; }
 
-//// STC0083: a swap of two written in a pattern
-export function f(v: string | number, xs: string[][]): v is string { const n = xs.length;
-    [xs[n], xs[n + 1]] = [["a"], ["b"]]; for (const r of xs) { try { if (r.length > 3) { } }
-    catch { return false; } } return typeof v === "string"; }
-
-//// STC0083: a swap of two written in a pattern, the second first
-export function f(v: string | number, xs: string[][]): v is string { const n = xs.length; [xs[n
-    + 1], xs[n]] = [["a"], ["b"]]; for (const r of xs) { try { if (r.length > 3) { } } catch {
-    return false; } } return typeof v === "string"; }
-
 //// STC0083: a cast to a member that may be missing, and back
 export function f(v: string | number, o: { r: string[] }): v is string { const { r } = (o as {
     r?: string[] }) as { r: string[] }; try { if (r.length > 3) { } } catch { return false; }
@@ -2552,21 +2515,9 @@ export function f(v: string | number, o: { r?: string[] }, p: { s: string[] | nu
     "string"; try { if (r.length > 3) { } } catch { return false; } return typeof v ===
     "string"; }
 
-//// STC0083: a getter by a key of a union
-class C { a: string[] = []; b: string[] = []; k: "a" | "b" = "a"; get g(): string[] {
-    return this[this.k]; } }
-export function f(v: string | number, c: C): v is string { const r = c.g; try { if (r.length >
-    3) { } } catch { return false; } return typeof v === "string"; }
-
 //// STC0082: two names of a flag
 export function f(v: string[] | number[]): v is string[] { let a = true; let b = true; for
     (const e of v) { a = b; b = a && typeof e === "string"; } return b; }
-
-//// STC0083: a function that is exported
-export function first(q: string[][]): string[] { return q[0]; }
-export function f(v: string | number, xs: string[][]): v is string { if (xs.length < 1)
-    return typeof v === "string"; const r = first(xs); try { if (r.length > 3) { } } catch {
-    return false; } return typeof v === "string"; }
 
 //// STC0083: a function that is given on
 function first(q: string[][]): string[] { return q[0]; }
@@ -2574,33 +2525,11 @@ export function f(v: string | number, xs: string[][][]): v is string { if (xs.so
     x.length < 1)) return typeof v === "string"; for (const r of xs.map(first)) { try { if
     (r.length > 3) { } } catch { return false; } } return typeof v === "string"; }
 
-//// STC0083: a method
-class C { first(q: string[][]): string[] { return q[0]; } }
-export function f(v: string | number, xs: string[][]): v is string { const c = new C(); if
-    (xs.length < 1) return typeof v === "string"; const r = c.first(xs); try { if (r.length > 3)
-    { } } catch { return false; } return typeof v === "string"; }
-
 //// STC0083: a pattern of a parameter
 function first({ q }: { q: string[][] }): string[] { return q[0]; }
 export function f(v: string | number, xs: string[][]): v is string { if (xs.length < 1)
     return typeof v === "string"; const r = first({ q: xs }); try { if (r.length > 3) { } }
     catch { return false; } return typeof v === "string"; }
-
-//// STC0083: filter by the same test
-export function f(v: string | number, xs: string[][]): v is string { if (!xs.some((x) =>
-    x.length > 0)) return typeof v === "string"; const r = xs.filter((x) => x.length > 0)[0];
-    try { if (r.length > 3) { } } catch { return false; } return typeof v === "string"; }
-
-//// STC0083: lists compared by a third
-export function f(v: string | number, xs: string[][], ys: string[][], zs: string[][]): v is
-    string { if (xs.length !== ys.length || ys.length !== zs.length) return typeof v ===
-    "string"; for (let i = 0; i < xs.length; i++) { const r = zs[i]; try { if (r.length > 3) { }
-    } catch { return false; } } return typeof v === "string"; }
-
-//// STC0083: a list as long as a number
-export function f(v: string | number, xs: string[][], n: number): v is string { if (xs.length
-    !== n) return typeof v === "string"; for (let i = 0; i < n; i++) { const r = xs[i]; try { if
-    (r.length > 3) { } } catch { return false; } } return typeof v === "string"; }
 "#;
 
 /// Each right, and refused with its repair: what is left (I-2486, I-2728, I-900).

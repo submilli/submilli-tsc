@@ -69,7 +69,7 @@ impl Rules<'_, '_, '_> {
 
     /// Whether `call` of `callee`, a method of the prelude's that gives an element of an array,
     /// is where there is one; none of another method.
-    fn gives_an_element(&mut self, call: Node, callee: Node) -> Option<bool> {
+    fn gives_an_element(&mut self, call: Node, callee: Node, within: &Within) -> Option<bool> {
         let ast = self.ast;
         let of = callee.expression(ast);
         let method = method_of(ast, call)?;
@@ -78,8 +78,8 @@ impl Rules<'_, '_, '_> {
             return None;
         }
         Some(match (method, first) {
-            ("pop" | "shift", None) => self.has_one(callee, of),
-            ("at", Some(index)) => self.is_at_told(callee, of, index),
+            ("pop" | "shift", None) => self.has_one(callee, of, within),
+            ("at", Some(index)) => self.is_at_told(callee, of, index, within),
             ("find" | "findLast", Some(test)) => {
                 call.arguments(ast).len() == 1 && self.is_find_told(call, of, test)
             }
@@ -233,7 +233,7 @@ impl Rules<'_, '_, '_> {
         };
         let of = callee.expression(ast);
         let first = call.arguments(ast).first();
-        if let Some(is_told) = self.gives_an_element(call, callee) {
+        if let Some(is_told) = self.gives_an_element(call, callee, within) {
             // (What no list is made for is asked of what its type says alone.)
             let list = past_casts(ast, of);
             let is_untold = matches!(method, "find" | "findLast")
@@ -263,9 +263,11 @@ impl Rules<'_, '_, '_> {
     }
 
     /// Whether what is read of `of` has an element where `callee`, a method of it, is read.
-    fn has_one(&mut self, callee: Node, of: Node) -> bool {
+    fn has_one(&mut self, callee: Node, of: Node, within: &Within) -> bool {
         // (One that is made there: `s.split(",").pop()`, `xs.slice(-1).pop()`.)
-        if self.count_made(of).is_some_and(|count| count > 0) || self.gives_as_many(of, 1) {
+        if self.count_made(of).is_some_and(|count| count > 0)
+            || self.gives_as_many(of, 1, &within.runs)
+        {
             return true;
         }
         let function = function_around(self.ast, callee);
@@ -273,11 +275,11 @@ impl Rules<'_, '_, '_> {
         function.is_some()
             && self
                 .row_of(callee, of, function)
-                .is_some_and(|row| self.has_as_many(&row, 1))
+                .is_some_and(|row| self.has_as_many(&row.run_by(&within.runs), 1))
     }
 
     /// Whether `of.at(index)` meets an element.
-    fn is_at_told(&mut self, callee: Node, of: Node, index: Node) -> bool {
+    fn is_at_told(&mut self, callee: Node, of: Node, index: Node, within: &Within) -> bool {
         let ast = self.ast;
         let function = function_around(ast, callee);
         let of = past_casts(ast, of);
@@ -287,6 +289,7 @@ impl Rules<'_, '_, '_> {
         let Some(row) = self.row_of(callee, of, function) else {
             return false;
         };
+        let row = row.run_by(&within.runs);
         let index = skip_parentheses(ast, index);
         let from_end = (index.kind(ast) == SyntaxKind::PrefixUnaryExpression
             && index.operator(ast) == SyntaxKind::MinusToken)
@@ -514,17 +517,28 @@ impl Rules<'_, '_, '_> {
         }
         let arguments: Vec<Node> = call.arguments(ast).iter().collect();
         let given = self.given_to(function, &arguments, names, within);
-        let within = within_run(ast, function, given, within);
         let own = self.lacks_by_type(call);
-        let mut lacks = Lacks::NONE;
-        for value in super::search::given_back(ast, function) {
-            lacks = lacks | self.lacks_marked(value, names, &within);
-            // (What is of a type parameter is what the call says of it: `xs[0]` of an `xs: T[]`.)
-            if self.is_untold_value(value, function) {
-                lacks = lacks | self.lacks_by_call(call, value).unwrap_or(own);
+        // (What it reads may be there by what is told before this call alone.)
+        let lacks_by = |rules: &mut Self, told: Option<Node>, within: &Within| {
+            let within = within_run(ast, (function, given), told, within);
+            let mut lacks = Lacks::NONE;
+            for value in super::search::given_back(ast, function) {
+                lacks = lacks | rules.lacks_marked(value, names, &within);
+                // (What is of a type parameter is what the call says of it: `xs[0]` of an `xs: T[]`.)
+                if rules.is_untold_value(value, function) {
+                    lacks = lacks | rules.lacks_by_call(call, value).unwrap_or(own);
+                }
             }
+            lacks
+        };
+        let lacks = lacks_by(self, None, &within.of_any());
+        if !lacks.any() {
+            return Some(lacks);
         }
-        Some(lacks)
+        let told = self.where_told(function, call, within, |rules, call| {
+            lacks_by(rules, Some(call), within)
+        });
+        Some(told.map_or(lacks, |told| lacks & told))
     }
 
     /// What `value`, which the function that `call` runs gives back, may be by what the call gives for

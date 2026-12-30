@@ -44,8 +44,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::Rules;
 use super::members::{past_marks, past_written};
 use super::missing::{
-    Added, Answers, Given, Held, Hidden, Implicit, Lacks, Lengths, OwnShortened, Shortened,
-    Shorteners, Steps, Stores, Unshown,
+    Added, Answers, Apart, Ends, Given, Held, Hidden, Implicit, Lacks, Lengths, OwnShortened, Runs,
+    Shortened, Shorteners, Steps, Stores, Unshown,
 };
 use super::throws::Within;
 use crate::ast::{
@@ -264,7 +264,7 @@ pub(super) struct Writers {
     pub(super) quiet: FxHashSet<(Node, Given)>,
     /// The calls of each function asked about that may shorten an array that is held so,
     /// or give another in its place (`missing`).
-    pub(super) shorteners: FxHashMap<(Node, Held), Option<Shortened>>,
+    pub(super) shorteners: FxHashMap<(Node, Held, Apart), Option<Shortened>>,
     /// Those that shorten what one name alone holds, by how what is read of it is held.
     pub(super) own_shorteners: FxHashMap<(SymbolId, Held), Option<OwnShortened>>,
     /// Where each function runs what may shorten an array with no call, what each runs so,
@@ -302,9 +302,14 @@ pub(super) struct Writers {
     pub(super) falls: FxHashSet<SymbolId>,
     /// And those that may be `NaN`, of what grew.
     pub(super) no_number: FxHashSet<SymbolId>,
+    /// Whether a name of any number is told to be no `NaN` where something is read.
+    pub(super) numbers_told: FxHashMap<(Node, SymbolId), bool>,
     /// The values that each such variable is given.
     pub(super) given: FxHashMap<SymbolId, Option<Rc<[Added]>>>,
     pub(super) least: Answers,
+    pub(super) ends: Ends,
+    /// Whether a limit, or a question that asks itself, may have made the last answer `false`.
+    pub(super) is_cut: bool,
     /// What the value of each name, or what each function gives back, may be that is
     /// missing, of those asked about: through so many names more, in the functions
     /// that are being run (`missing`).
@@ -321,6 +326,17 @@ pub(super) struct Writers {
     pub(super) fields_open: usize,
     /// The fields of the program's classes that are given no literal, by their names (`missing`).
     pub(super) fields_marked: Option<Rc<FxHashMap<Name, Vec<Node>>>>,
+    /// Whether what a type of the program says is there is (`trusted`), and the types of the texts
+    /// that it stores, each by the name of the member, if one is told.
+    pub(super) types_kept: Option<bool>,
+    pub(super) texts_stored: Vec<(Option<Name>, TypeId)>,
+    /// The calls that each function asked about is told to be run by.
+    pub(super) runs_told: FxHashMap<Node, FxHashSet<Runs>>,
+    /// What is told of those alone, and whether this is that; and the work left of what asking of
+    /// them has, once it was begun.
+    pub(super) apart: Option<Box<Writers>>,
+    pub(super) is_apart: bool,
+    pub(super) told_left: Option<usize>,
     /// Whether the functions of the literal that each `const` asked about is given are those
     /// that it is written with.
     pub(super) keeps_functions: FxHashMap<SymbolId, bool>,
@@ -328,9 +344,9 @@ pub(super) struct Writers {
     /// read may be that is missing.
     pub(super) another: FxHashMap<(Node, TypeId), Lacks>,
     /// The functions whose values are being asked about, each with what it is given that may be
-    /// missing, and how many around it are not; and whether one was taken to give
+    /// missing, how many around it are not, and what runs it; and whether one was taken to give
     /// what is there as it was asked again.
-    pub(super) asked_returns: Vec<(Node, Given, usize)>,
+    pub(super) asked_returns: Vec<(Node, Given, usize, Runs)>,
     pub(super) is_assumed: bool,
     /// Which of what each read asked about may be that is missing the ways to it leave untold.
     pub(super) told: FxHashMap<(Node, usize, Lacks, Within), Lacks>,
@@ -345,6 +361,39 @@ pub(super) struct Writers {
     pub(super) loud_tries: FxHashMap<Node, Thrower>,
     /// The last of it that was found.
     pub(super) thrower: Option<Thrower>,
+}
+
+impl Writers {
+    /// What is told of the calls that are told apart, before any is asked of.
+    pub(super) fn new_apart(&self) -> Self {
+        Self {
+            is_apart: true,
+            types_kept: self.types_kept,
+            texts_stored: self.texts_stored.clone(),
+            stores: self.stores.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// Forgets each value that is told not to be missing, or to be one of the two alone.
+    pub(super) fn forget_what_is_there(&mut self) {
+        let is_kept = |lacks: Lacks| lacks == Lacks::EITHER;
+        self.missing.retain(|_, &mut lacks| is_kept(lacks));
+        self.marked.retain(|_, &mut lacks| is_kept(lacks));
+        self.fields.retain(|_, &mut lacks| is_kept(lacks));
+        self.told
+            .retain(|(_, _, asked, _), &mut lacks| lacks == *asked);
+    }
+
+    /// Gives `other` what is of the question that is being asked, not of the program.
+    pub(super) fn hand_over(&mut self, other: &mut Self) {
+        other.asked_returns = std::mem::take(&mut self.asked_returns);
+        other.is_assumed = std::mem::take(&mut self.is_assumed);
+        other.is_cut = std::mem::take(&mut self.is_cut);
+        other.is_whole = self.is_whole;
+        other.fields_open = self.fields_open;
+        other.thrower = self.thrower.take();
+    }
 }
 
 /// What may throw, and the row that it reads of where that may be missing.

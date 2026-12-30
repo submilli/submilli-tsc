@@ -32,6 +32,7 @@ use super::bounds::{GIVES_ONE, Held, Part, method_of, outermost_of};
 use super::lacks::Lacks;
 use super::least::loop_of;
 use super::parts::part_named;
+use super::runs::Runs;
 use super::search::given_back;
 use super::stored::{Place, Stored};
 use super::wider::is_written_on;
@@ -295,7 +296,7 @@ impl Rules<'_, '_, '_> {
             && self
                 .shorteners_of(function, Held::Name)
                 .is_some_and(|calls| calls.is_empty());
-        !is_kept || !self.gives_as_many(from, count)
+        !is_kept || !self.gives_as_many(from, count, &Runs::default())
     }
 
     /// Whether the last of `steps` reads a value of `ty` by an index signature.

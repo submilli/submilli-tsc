@@ -12,7 +12,8 @@
 //! holds each time. One that asks for more at each turn is refused.
 //!
 //! Each name asked about holds whole numbers alone ([`Rules::whole_name`]), so that
-//! `i < n` is `i <= n - 1`.
+//! `i < n` is `i <= n - 1`; but a number of the caller's that something is compared with
+//! may be none (`numbers`).
 //!
 //! What it does not own: what is read by the index, and what may shorten it
 //! (`bounds`).
@@ -41,6 +42,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::bounds::{Array, Part, Row, Taken};
 use super::lengths::Far;
+use super::runs::Runs;
 use super::{Case, Passed, What, equality, function_around, sides};
 use crate::ast::{
     Ast, is_assignment_target, is_iteration_statement, is_node_descendant_of, is_optional_chain,
@@ -51,7 +53,7 @@ use crate::predicate_rules::members::{past_casts, past_marks, past_negations, us
 use crate::prelude::{FlowNodeId, Node, SymbolId, SyntaxKind};
 
 /// The questions asked one within another: of what an index is compared with.
-const NESTED: usize = 4;
+pub(super) const NESTED: usize = 4;
 /// The numbers and names that one index is written with.
 const TERMS: usize = 8;
 /// The times that more is asked at one place of a flow than before: a way round a
@@ -60,10 +62,12 @@ const AGAIN: usize = 8;
 
 /// What holds a number that is compared with the length of the array that is read.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Holder {
+pub(in crate::predicate_rules) enum Holder {
     /// The value of this name: a whole number, or ([`Rules::name_of_number`]) the whole number
     /// no more than it.
     Symbol(SymbolId),
+    /// Of such a name, the whole number no less than it.
+    Above(SymbolId),
     /// The length of another array.
     Far(Far),
 }
@@ -71,7 +75,7 @@ pub(super) enum Holder {
 impl Holder {
     const fn symbol(self) -> Option<SymbolId> {
         match self {
-            Self::Symbol(symbol) => Some(symbol),
+            Self::Symbol(symbol) | Self::Above(symbol) => Some(symbol),
             Self::Far(_) => None,
         }
     }
@@ -79,7 +83,7 @@ impl Holder {
     pub(super) const fn far(self) -> Option<Far> {
         match self {
             Self::Far(far) => Some(far),
-            Self::Symbol(_) => None,
+            Self::Symbol(_) | Self::Above(_) => None,
         }
     }
 }
@@ -130,7 +134,7 @@ pub(super) enum Fact {
 
 /// What is asked of a place in the flow.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Asked {
+pub(in crate::predicate_rules) enum Asked {
     /// The length less the name.
     Room(Holder),
     /// The name.
@@ -155,9 +159,33 @@ pub(in crate::predicate_rules) struct Demand {
 pub(super) type At = (FlowNodeId, Node);
 
 /// The questions that have an answer, each by the read's array, the place and what is
-/// asked there, and by the read, where its own place tells.
+/// asked there, by the read, where its own place tells, and by what runs its function.
 pub(in crate::predicate_rules) type Answers =
-    FxHashMap<(Array, FlowNodeId, Demand, Option<Node>), bool>;
+    FxHashMap<(Array, FlowNodeId, Demand, Option<Node>, Runs), Answer>;
+
+/// What a question was answered.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::predicate_rules) enum Answer {
+    Met,
+    Unmet,
+    /// Not met as far as it was asked: a limit, or that it asked itself, ended it.
+    Cut,
+}
+
+/// Of what is asked so at each place, the most that it is told to be no less than, and the least
+/// that it is not, but by a limit: more than that is told by nothing either.
+pub(in crate::predicate_rules) type Ends =
+    FxHashMap<(Array, FlowNodeId, Asked, Option<Node>, Runs), (Option<i64>, Option<i64>)>;
+
+/// How the questions of one walk back are asked.
+#[derive(Clone, Copy)]
+pub(super) struct Nested {
+    /// The questions that may be asked within them.
+    pub(super) left: usize,
+    /// Whether the walk starts from the read itself. (What is told of another place is so of each
+    /// read past it.)
+    pub(super) is_from_read: bool,
+}
 
 /// What one fact makes of a demand.
 enum Left {
@@ -203,7 +231,7 @@ impl Demand {
     }
 
     /// Whether it is about names alone, which no write of an array changes.
-    const fn is_of_names(self) -> bool {
+    pub(super) const fn is_of_names(self) -> bool {
         matches!(self.asked, Asked::Least(_) | Asked::Past(..))
     }
 
@@ -414,31 +442,36 @@ impl Rules<'_, '_, '_> {
     /// each way to the read.
     pub(super) fn is_index_within(&mut self, row: &Row, key: Node) -> bool {
         let demands = self.demands_of(row, key, true);
-        self.are_met(row, demands)
+        self.are_met(row, demands, NESTED)
     }
 
     /// Whether `key` is no more than the length of what `row` reads.
     pub(super) fn is_index_up_to_end(&mut self, row: &Row, key: Node) -> bool {
         let demands = self.demands_of(row, key, false);
-        self.are_met(row, demands)
+        self.are_met(row, demands, NESTED)
     }
 
     /// Whether what `row` reads has `count` elements at least, where it is read.
     pub(super) fn has_as_many(&mut self, row: &Row, count: usize) -> bool {
+        self.has_as_many_within(row, count, NESTED)
+    }
+
+    /// [`Self::has_as_many`], asked `nested` within others.
+    pub(super) fn has_as_many_within(&mut self, row: &Row, count: usize, nested: usize) -> bool {
         let demands = i64::try_from(count)
             .ok()
             .map(|count| vec![Demand::new(Asked::Length, count)]);
-        self.are_met(row, demands)
+        self.are_met(row, demands, nested)
     }
 
-    fn are_met(&mut self, row: &Row, demands: Option<Vec<Demand>>) -> bool {
+    fn are_met(&mut self, row: &Row, demands: Option<Vec<Demand>>, nested: usize) -> bool {
         let (Some(demands), Some(from)) = (demands, self.flow_of_root(row.node)) else {
             return false;
         };
         let at = (from, function_around(self.ast, row.node));
         demands
             .into_iter()
-            .all(|demand| self.is_met(row, at, demand, NESTED))
+            .all(|demand| self.is_met(row, at, demand, nested))
     }
 
     /// What is asked for `key` to be an index within what `row` reads, or (not `is_within`)
@@ -464,7 +497,7 @@ impl Rules<'_, '_, '_> {
             // (Where both grew to `Infinity`, it is `NaN`.)
             let has_grown = |base: Base| match base {
                 Base::Name(Holder::Symbol(name)) => self.writers.grown.contains(&name),
-                Base::Name(Holder::Far(_)) | Base::Length | Base::Zero => false,
+                Base::Name(_) | Base::Length | Base::Zero => false,
             };
             if has_grown(from.base) && has_grown(Base::Name(less)) {
                 return None;
@@ -600,28 +633,70 @@ impl Rules<'_, '_, '_> {
             return true;
         }
         let Some(nested) = nested.checked_sub(1).filter(|_| self.pay(1)) else {
+            self.writers.is_cut = true;
             return false;
         };
+        let is_from_read = at.1 == row.function && self.flow_of_row(row) == Some(at.0);
         // (What is told by the place of the read in the text is told of it alone, as is what an
-        // order that is met past a test tells of a name that may be `NaN`.)
-        let read = (!row.hidden.is_empty()
+        // order that is met past a test tells of a name that may be `NaN`; what is asked again
+        // where it is read, of each read of the array at that place, here the function.)
+        let is_of_read = !row.hidden.is_empty()
             || !self.writers.no_number.is_empty()
-            || self.is_run_again(row.node))
-        .then_some(row.node);
-        let key = (row.array.clone(), at.0, demand, read);
+            || self.is_run_again(row.node);
+        let read = if is_of_read {
+            Some(row.node)
+        } else {
+            is_from_read.then_some(row.function)
+        };
+        let key = (row.array.clone(), at.0, demand, read, row.runs.clone());
         if let Some(&known) = self.writers.least.get(&key) {
-            return known;
+            self.writers.is_cut |= known == Answer::Cut;
+            return known == Answer::Met;
+        }
+        let of_asked = (
+            row.array.clone(),
+            at.0,
+            demand.asked,
+            read,
+            row.runs.clone(),
+        );
+        if let Some(&(most, least)) = self.writers.ends.get(&of_asked) {
+            if most.is_some_and(|most| demand.least <= most) {
+                return true;
+            }
+            if least.is_some_and(|least| demand.least >= least) {
+                return false;
+            }
         }
         // (One that asks itself is told by nothing.)
-        self.writers.least.insert(key.clone(), false);
-        let is_met = self.is_met_before(row, at, demand, nested);
-        self.writers.least.insert(key, is_met);
+        self.writers.least.insert(key.clone(), Answer::Cut);
+        let was_cut = std::mem::take(&mut self.writers.is_cut);
+        let asking = Nested {
+            left: nested,
+            is_from_read,
+        };
+        let is_met = self.is_met_before(row, at, demand, asking);
+        let is_cut = std::mem::replace(&mut self.writers.is_cut, was_cut);
+        let answer = match (is_met, is_cut) {
+            (true, _) => Answer::Met,
+            (false, true) => Answer::Cut,
+            (false, false) => Answer::Unmet,
+        };
+        self.writers.least.insert(key, answer);
+        let (most, least) = self.writers.ends.entry(of_asked).or_default();
+        match answer {
+            Answer::Met => *most = (*most).max(Some(demand.least)),
+            Answer::Unmet => {
+                *least = Some(least.map_or(demand.least, |least| least.min(demand.least)));
+            }
+            // (What asks for more may be told where this was not.)
+            Answer::Cut => self.writers.is_cut = true,
+        }
         is_met
     }
 
     /// [`Self::is_met`], by the ways to `at`.
-    fn is_met_before(&mut self, row: &Row, at: At, demand: Demand, nested: usize) -> bool {
-        let ast = self.ast;
+    fn is_met_before(&mut self, row: &Row, at: At, demand: Demand, asking: Nested) -> bool {
         // The most that was asked at each place, and how many times more was.
         let mut most: FxHashMap<(FlowNodeId, Asked), (i64, usize)> = FxHashMap::default();
         let mut steps = 0_usize;
@@ -638,7 +713,7 @@ impl Rules<'_, '_, '_> {
                 let Some(demand) = self.asked_before_method(function, demand, row) else {
                     continue;
                 };
-                if self.is_met_at_calls(function, demand, row, nested) {
+                if self.is_met_at_calls(function, demand, row, asking.left) {
                     continue;
                 }
                 let Some(before) = self.around_kept(function, demand, row) else {
@@ -654,6 +729,7 @@ impl Rules<'_, '_, '_> {
             *known = demand.least;
             *times = times.saturating_add(1);
             if *times > AGAIN {
+                self.writers.is_cut = true;
                 return false;
             }
             steps = steps.saturating_add(1);
@@ -662,7 +738,7 @@ impl Rules<'_, '_, '_> {
             }
             let before = match self.passed_at(at) {
                 Some(passed) => {
-                    let before = self.asked_before(row, (at, function), passed, demand, nested);
+                    let before = self.asked_before(row, (at, function), passed, demand, asking);
                     let is_told = !matches!(before, Ok(Some(before)) if before == demand);
                     if is_told && !self.is_told_for(row, passed, demand) {
                         return false;
@@ -770,7 +846,7 @@ impl Rules<'_, '_, '_> {
         (at, function): At,
         passed: Passed,
         demand: Demand,
-        nested: usize,
+        nested: Nested,
     ) -> Result<Option<Demand>, Untold> {
         let ast = self.ast;
         if let Passed::Called(node) = passed
@@ -834,13 +910,13 @@ impl Rules<'_, '_, '_> {
                 Ok(self.left_by_facts(row, (at, function), facts, demand, nested))
             }
             Passed::Given(target) => {
-                self.asked_before_given(row, (at, function), target, demand, nested)
+                self.asked_before_given(row, (at, function), target, demand, nested.left)
             }
             Passed::Test(test, outcome) => {
                 let mut facts = self.facts_of(test, outcome, (at, function), row);
                 facts.retain(|&fact| self.is_told_past_steps(test, fact));
                 for fact in facts.clone() {
-                    facts.extend(self.next_past(row, (at, function), fact, demand, nested));
+                    facts.extend(self.next_past(row, (at, function), fact, demand, nested.left));
                 }
                 Ok(self.left_by_facts(row, (at, function), facts, demand, nested))
             }
@@ -854,14 +930,16 @@ impl Rules<'_, '_, '_> {
         at: At,
         facts: Vec<Fact>,
         demand: Demand,
-        nested: usize,
+        nested: Nested,
     ) -> Option<Demand> {
         let mut demand = demand;
         for fact in facts {
             match demand.left_by(fact) {
                 Left::Nothing => return None,
                 Left::Other(other)
-                    if self.is_worth_asking(other) && self.is_met(row, at, other, nested) =>
+                    if self.is_worth_asking(other)
+                        && (self.is_met(row, at, other, nested.left)
+                            || self.is_met_at_read(row, at, other, nested)) =>
                 {
                     return None;
                 }
@@ -951,6 +1029,10 @@ impl Rules<'_, '_, '_> {
             }
         } else if let Some(name) = name {
             let given = Holder::Symbol(name);
+            // (One that is no whole number is told of from its declaration on alone.)
+            if demand.holders().any(|one| one == Holder::Above(name)) {
+                return Err(Untold);
+            }
             if let Some(value) = self.sum_given(target, name, row) {
                 return demand.before_given(given, value);
             }
@@ -1009,6 +1091,14 @@ impl Rules<'_, '_, '_> {
             .filter(|_| !row.is_member && target.kind(ast) == SyntaxKind::VariableDeclaration)
             .map(|target| target.initializer(ast))
             .filter(|made| made.is_some());
+        // (One of the lists that it is made of may have as many.)
+        if demand.asked == Asked::Length
+            && let Some((made, count)) = made.zip(usize::try_from(demand.least).ok())
+            && self.are_types_kept()
+            && self.is_made_as_long(made, count, (&row.runs, nested))
+        {
+            return Ok(None);
+        }
         if let Some(made) = made
             && let Some(length) = self.length_made(made, row)
         {
@@ -1380,7 +1470,7 @@ impl Rules<'_, '_, '_> {
 
     /// The sum that `node` is, of a test: one that a name was given steps nothing, as
     /// its names are what they were.
-    fn sum_tested(&mut self, node: Node, row: &Row, is_named: bool) -> Option<Sum> {
+    pub(super) fn sum_tested(&mut self, node: Node, row: &Row, is_named: bool) -> Option<Sum> {
         let is_step = stepped(self.ast, skip_parentheses(self.ast, node)).is_some();
         (!(is_named && is_step))
             .then(|| self.sum_of(node, row, Read::Past))
@@ -1416,6 +1506,10 @@ impl Rules<'_, '_, '_> {
         if let Some((is_equal, _)) = equality(operator, outcome) {
             if let Some((one, other)) = self.sums_compared((left, right), steps, row, is_named) {
                 facts.extend(compared(one, other, is_equal));
+            } else if is_equal && steps == 0 && self.are_types_kept() {
+                for sides in [(left, right), (right, left)] {
+                    facts.extend(self.facts_of_number(sides, false, row, is_named));
+                }
             }
             return;
         }
@@ -1451,42 +1545,14 @@ impl Rules<'_, '_, '_> {
                 if let Some((low, high)) = self.sums_compared((low, high), steps, row, is_named) {
                     let next = low.add.checked_add(i64::from(is_less));
                     facts.extend(next.map(|add| Fact::Most(Sum { add, ..low }, high)));
-                } else if operator_is_met(operator, outcome) && steps == 0 {
-                    facts.extend(self.fact_of_number((low, high), is_less, row, is_named));
+                } else if steps == 0
+                    && (operator_is_met(operator, outcome)
+                        || self.are_numbers_told([low, high], row))
+                {
+                    facts.extend(self.facts_of_number((low, high), is_less, row, is_named));
                 }
             }
         }
-    }
-
-    /// What it tells that `low` is no more than `high`, or (`is_less`) less, where one of them is
-    /// a name of any number: of the whole number no more than that.
-    fn fact_of_number(
-        &mut self,
-        (low, high): (Node, Node),
-        is_less: bool,
-        row: &Row,
-        is_named: bool,
-    ) -> Option<Fact> {
-        let named = |rules: &mut Self, node: Node| {
-            rules.name_of_number(node).map(|name| Sum {
-                base: Base::Name(Holder::Symbol(name)),
-                add: 0,
-            })
-        };
-        // (`2 < x` leaves `2` no more than the whole number no more than `x`.)
-        if let Some(low) = self.sum_tested(low, row, is_named) {
-            return named(self, high).map(|name| Fact::Most(low, name));
-        }
-        let name = named(self, low)?;
-        let high = self.sum_tested(high, row, is_named)?;
-        let add = i64::from(is_less);
-        Some(Fact::Most(Sum { add, ..name }, high))
-    }
-
-    /// The name of a number, whole or not, that `node` is and nothing gives another value.
-    pub(super) fn name_of_number(&mut self, node: Node) -> Option<SymbolId> {
-        let name = self.symbol_named(skip_parentheses(self.ast, node))?;
-        (!self.checker.is_symbol_assigned(name) && self.is_number_value(node)).then_some(name)
     }
 
     /// The sums that the sides `one` and `other` of a comparison are, of which `steps` step a
@@ -1689,7 +1755,7 @@ impl Rules<'_, '_, '_> {
 
     /// The variable that `node` names, where each value that it has is a whole number
     /// that the flow of the function of `row` gives it, or that nothing gives it
-    /// again.
+    /// again; or where the call that runs that function gives it one.
     pub(super) fn whole_name(&mut self, node: Node, row: &Row) -> Option<SymbolId> {
         let ast = self.ast;
         let node = skip_parentheses(ast, node);
@@ -1697,7 +1763,8 @@ impl Rules<'_, '_, '_> {
             return None;
         }
         let symbol = self.checker.get_resolved_symbol(node);
-        self.is_whole_in(symbol, row.function).then_some(symbol)
+        (self.is_whole_in(symbol, row.function) || self.is_given_whole(symbol, &row.runs))
+            .then_some(symbol)
     }
 
     /// Whether the variable of `symbol` holds whole numbers alone, which the flow of
@@ -1729,7 +1796,7 @@ impl Rules<'_, '_, '_> {
     /// Whether the variable of `symbol` holds whole numbers alone, each given to it by
     /// the function that declares it: a number written there, a length, the index of
     /// an element, or another such variable, with numbers added.
-    fn is_whole(&mut self, symbol: SymbolId) -> bool {
+    pub(super) fn is_whole(&mut self, symbol: SymbolId) -> bool {
         if let Some(&known) = self.writers.whole.get(&symbol) {
             return known;
         }
@@ -1874,28 +1941,7 @@ impl Rules<'_, '_, '_> {
             return false;
         };
         self.may_be_no_number(base)
-            && (self.checker.is_symbol_assigned(name)
-                || !self.is_told_before(row.node, false, &mut |rules, passed| match passed {
-                    Passed::Test(test, outcome) => rules.is_order_met(test, outcome, name),
-                    // (Each turn of a loop declares another.)
-                    Passed::Given(target) => rules.is_given_to(target, name).then_some(false),
-                    Passed::Called(_) | Passed::Grown(_) | Passed::Case(_) => None,
-                }))
-    }
-
-    /// That an order of `name` and another is met where `test` has the outcome `outcome`, if it
-    /// is.
-    fn is_order_met(&mut self, test: Node, outcome: bool, name: SymbolId) -> Option<bool> {
-        let ast = self.ast;
-        let (test, Some(outcome)) = past_negations(ast, test, Some(outcome)) else {
-            return None;
-        };
-        (test.kind(ast) == SyntaxKind::BinaryExpression
-            && operator_is_met(test.operator_token(ast).kind(ast), outcome)
-            && [test.left(ast), test.right(ast)]
-                .into_iter()
-                .any(|side| self.is_name_of(skip_parentheses(ast, side), name)))
-        .then_some(true)
+            && (self.checker.is_symbol_assigned(name) || !self.is_number_told(name, row))
     }
 
     /// [`Self::names_added`], asked once.
@@ -2164,7 +2210,7 @@ impl Rules<'_, '_, '_> {
 }
 
 /// The names that `values` are made of.
-fn names_in(values: &[Added]) -> impl Iterator<Item = SymbolId> {
+pub(super) fn names_in(values: &[Added]) -> impl Iterator<Item = SymbolId> {
     values
         .iter()
         .flat_map(|value| value.names.iter().map(|&(name, _)| name))
@@ -2191,7 +2237,7 @@ fn compared(one: Sum, other: Sum, is_equal: bool) -> Vec<Fact> {
 }
 
 /// Whether `operator` of the outcome `outcome` tells an order that no `NaN` is in.
-const fn operator_is_met(operator: SyntaxKind, outcome: bool) -> bool {
+pub(super) const fn operator_is_met(operator: SyntaxKind, outcome: bool) -> bool {
     outcome
         && matches!(
             operator,

@@ -185,7 +185,8 @@ impl Rules<'_, '_, '_> {
         let (Fact::Most(one, other) | Fact::Apart(one, other)) = fact;
         [one, other].into_iter().all(|sum| match sum.base {
             Base::Name(Holder::Symbol(name)) => !self.is_stepped_in(test, name),
-            Base::Name(Holder::Far(_)) | Base::Zero | Base::Length => true,
+            // (Nothing gives a number that is not whole another value.)
+            Base::Name(Holder::Above(_) | Holder::Far(_)) | Base::Zero | Base::Length => true,
         })
     }
 

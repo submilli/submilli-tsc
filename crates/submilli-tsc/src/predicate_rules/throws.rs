@@ -34,11 +34,12 @@
 
 use super::Rules;
 use super::members::past_casts;
-use super::missing::{Given, Lacks};
+use super::missing::{Given, Lacks, NAMES, Runs};
 use super::writers::Thrower;
 use crate::ast::{
-    get_containing_function, get_function_flags, get_source_file_of_node, is_access_expression,
-    is_block, is_function_like, is_node_descendant_of, is_optional_chain, skip_parentheses,
+    Ast, get_containing_function, get_function_flags, get_source_file_of_node,
+    is_access_expression, is_block, is_function_like, is_node_descendant_of, is_optional_chain,
+    skip_parentheses,
 };
 use crate::prelude::{Node, SymbolId, SyntaxKind, TypeFlags};
 
@@ -100,8 +101,67 @@ enum Run<'r> {
 /// The nodes of a `try` that are left to ask about.
 type Left = Vec<Node>;
 /// The functions that are being run, each with what it is given that may be missing, though
-/// its parameters' types say not.
-pub(super) type Within = Vec<(Node, Given)>;
+/// its parameters' types say not; and what is told of the calls that run them.
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+pub(super) struct Within {
+    functions: Vec<(Node, Given)>,
+    pub(super) runs: Runs,
+    /// Whether what is asked is so of any call, of each function that is run too: no call is told.
+    /// (Each call is asked of so first. Were one told within that, each would be asked of twice
+    /// for each function around it.)
+    is_of_any: bool,
+}
+
+impl Within {
+    /// The functions `functions`, of whose calls nothing is told.
+    pub(super) fn of(functions: Vec<(Node, Given)>) -> Self {
+        Self {
+            functions,
+            runs: Runs::default(),
+            is_of_any: false,
+        }
+    }
+
+    /// These, of whatever call.
+    pub(super) fn of_any(&self) -> Self {
+        Self {
+            functions: self.functions.clone(),
+            runs: Runs::default(),
+            is_of_any: true,
+        }
+    }
+
+    pub(super) const fn is_of_any(&self) -> bool {
+        self.is_of_any
+    }
+
+    /// `functions`, which these run by `call` last, if that is told.
+    pub(super) fn running(
+        &self,
+        ast: &Ast,
+        functions: Vec<(Node, Given)>,
+        call: Option<Node>,
+    ) -> Self {
+        let runs = functions
+            .last()
+            .map(|&(function, _)| self.runs.within(ast, function, call))
+            .unwrap_or_default();
+        Self {
+            functions,
+            runs,
+            is_of_any: self.is_of_any,
+        }
+    }
+
+    pub(super) fn iter(&self) -> std::slice::Iter<'_, (Node, Given)> {
+        self.functions.iter()
+    }
+
+    /// The guard that they start from, or `NIL` where the whole program is asked of.
+    pub(super) fn first(&self) -> Option<&(Node, Given)> {
+        self.functions.first()
+    }
+}
 
 impl Rules<'_, '_, '_> {
     /// Whether `statement` is in the `catch` of a `try` whose block throws
@@ -114,7 +174,10 @@ impl Rules<'_, '_, '_> {
             if at.kind(ast) == SyntaxKind::CatchClause {
                 let known = self.writers.quiet_tries.get(&parent).copied();
                 let is_quiet = known.unwrap_or_else(|| {
-                    self.throws_nothing(parent.try_block(ast), &mut vec![(function, Given::THERE)])
+                    self.throws_nothing(
+                        parent.try_block(ast),
+                        &Within::of(vec![(function, Given::THERE)]),
+                    )
                 });
                 self.writers.quiet_tries.insert(parent, is_quiet);
                 if known.is_none()
@@ -227,7 +290,7 @@ impl Rules<'_, '_, '_> {
 
     /// Whether nothing in `run`, a block or the body of an arrow function,
     /// throws.
-    fn throws_nothing(&mut self, run: Node, within: &mut Within) -> bool {
+    fn throws_nothing(&mut self, run: Node, within: &Within) -> bool {
         if !self.pay_walk(run) {
             return false;
         }
@@ -311,7 +374,7 @@ impl Rules<'_, '_, '_> {
 
     /// Whether the expression `node` throws nothing where what it adds to
     /// `left` does not.
-    fn is_quiet_expression(&mut self, node: Node, left: &mut Left, within: &mut Within) -> bool {
+    fn is_quiet_expression(&mut self, node: Node, left: &mut Left, within: &Within) -> bool {
         let ast = self.ast;
         match node.kind(ast) {
             SyntaxKind::ThisKeyword
@@ -457,7 +520,8 @@ impl Rules<'_, '_, '_> {
                 // (What an index reads may be missing, wherever it goes then, but
                 // an element that is there.)
                 (self.is_element_there(node, within)
-                    || self.is_of_declared_member(node) && !self.may_run_getter(node))
+                    || self.is_of_declared_member(node) && !self.may_run_getter(node)
+                    || self.is_by_key_of_union(node, NAMES, within))
                     && (node.question_dot_token(ast).is_some()
                         || !is_optional_chain(ast, node)
                             && self.is_surely_there(of)
@@ -680,7 +744,7 @@ impl Rules<'_, '_, '_> {
 
     /// Whether the call `node` throws nothing where what it adds to `left` does
     /// not.
-    fn is_quiet_call(&mut self, node: Node, left: &mut Left, within: &mut Within) -> bool {
+    fn is_quiet_call(&mut self, node: Node, left: &mut Left, within: &Within) -> bool {
         let ast = self.ast;
         if is_optional_chain(ast, node) {
             return false;
@@ -696,7 +760,7 @@ impl Rules<'_, '_, '_> {
                     _ => false,
                 };
             }
-            return self.is_quiet_function(callee, &Run::With(&arguments), within);
+            return self.is_quiet_function(callee, &Run::With(&arguments), Some(node), within);
         }
         if callee.kind(ast) != SyntaxKind::PropertyAccessExpression {
             return false;
@@ -766,14 +830,25 @@ impl Rules<'_, '_, '_> {
             return false;
         };
         QUIET_METHODS.contains(&method) && self.is_array_value(of) && {
-            self.is_quiet_function(skip_parentheses(ast, *callback), &Run::Over(of), within)
+            self.is_quiet_function(
+                skip_parentheses(ast, *callback),
+                &Run::Over(of),
+                None,
+                within,
+            )
         }
     }
 
     /// Whether the function that `callee`, a name or a function written there,
     /// holds throws nothing whatever it is called with, but for what may be missing of
     /// what `run` gives it.
-    fn is_quiet_function(&mut self, callee: Node, run: &Run<'_>, within: &mut Within) -> bool {
+    fn is_quiet_function(
+        &mut self,
+        callee: Node,
+        run: &Run<'_>,
+        call: Option<Node>,
+        within: &Within,
+    ) -> bool {
         let ast = self.ast;
         let function = match callee.kind(ast) {
             SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression => callee,
@@ -797,7 +872,7 @@ impl Rules<'_, '_, '_> {
         if !has_plain_parameters
             || !get_function_flags(ast, function).is_empty()
             || within.iter().any(|&(one, _)| one == function)
-            || within.len() > CALLS
+            || within.iter().len() > CALLS
         {
             return false;
         }
@@ -805,16 +880,45 @@ impl Rules<'_, '_, '_> {
             Run::With(arguments) => self.given_by_call(function, arguments, within),
             Run::Over(list) => Given::each(self.lacks_of_elements(list, within)),
         };
+        let thrower = self.writers.thrower;
+        if self.is_quiet_run((function, given), None, &within.of_any()) {
+            return true;
+        }
+        // (What it reads may be there by what is told before this call alone.)
+        let is_quiet = call
+            .and_then(|call| {
+                self.where_told(function, call, within, |rules, call| {
+                    rules.is_quiet_run((function, given), Some(call), within)
+                })
+            })
+            .unwrap_or(false);
+        if is_quiet {
+            self.writers.thrower = thrower;
+        }
+        is_quiet
+    }
+
+    /// [`Self::is_quiet_function`], of `function` where `call` runs it; of each call, where none
+    /// is told.
+    fn is_quiet_run(
+        &mut self,
+        (function, given): (Node, Given),
+        call: Option<Node>,
+        within: &Within,
+    ) -> bool {
+        let ast = self.ast;
+        let mut functions: Vec<(Node, Given)> = within.iter().copied().collect();
+        functions.push((function, given));
+        let run = within.running(ast, functions, call);
         // (One written in a function that is given what may be missing reads that.)
-        let is_known_alone = within
-            .iter()
-            .all(|&(one, given)| given.is_there() || !is_node_descendant_of(ast, function, one));
+        let is_known_alone = run.runs.is_empty()
+            && within.iter().all(|&(one, given)| {
+                given.is_there() || !is_node_descendant_of(ast, function, one)
+            });
         if is_known_alone && self.writers.quiet.contains(&(function, given)) {
             return true;
         }
-        within.push((function, given));
-        let is_quiet = self.throws_nothing(function.body(ast), within);
-        within.pop();
+        let is_quiet = self.throws_nothing(function.body(ast), &run);
         // (That it throws nothing is so whoever calls it so; what may throw
         // ends the question.)
         if is_quiet && is_known_alone {

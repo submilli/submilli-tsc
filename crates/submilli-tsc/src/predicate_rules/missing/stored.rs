@@ -68,7 +68,7 @@ pub(in crate::predicate_rules) struct Stores {
     /// The types of the values that are stored, each with what its place may hold.
     pub(super) held_as: Rc<[Put]>,
     /// What is stored into an object that is not made there.
-    assigned: Rc<[Store]>,
+    pub(super) assigned: Rc<[Store]>,
     /// Those that put an object where another may be read.
     pub(super) puts: Rc<[Store]>,
     /// The calls that may give an element of a list another place in it.
@@ -1222,7 +1222,10 @@ impl Rules<'_, '_, '_> {
     }
 
     /// The stores of every function of the program, and of its modules.
-    fn stores_of_program(&mut self) -> Stores {
+    pub(super) fn stores_of_program(&mut self) -> Stores {
+        // (Whether the types are kept is asked first, which asks for these too: what is told of
+        // them does not depend on which guard asks.)
+        self.are_types_kept();
         if let Some(known) = self.writers.stores.get(&Node::NIL) {
             return known.clone();
         }
@@ -1239,12 +1242,14 @@ impl Rules<'_, '_, '_> {
         let missing = std::mem::take(&mut self.writers.missing);
         let told = std::mem::take(&mut self.writers.told);
         let marked = std::mem::take(&mut self.writers.marked);
+        let apart = self.writers.apart.take();
         let asked = std::mem::take(&mut self.writers.asked_returns);
         let is_assumed = std::mem::take(&mut self.writers.is_assumed);
         let answer = asks(self);
         self.writers.missing = missing;
         self.writers.told = told;
         self.writers.marked = marked;
+        self.writers.apart = apart;
         self.writers.asked_returns = asked;
         self.writers.is_assumed = is_assumed;
         self.writers.is_whole = false;
@@ -1368,7 +1373,7 @@ impl Rules<'_, '_, '_> {
             | Stored::HoleOf(value)
             | Stored::Member(value, _) => value,
         };
-        let mut within = match guard {
+        let mut functions = match guard {
             Some(guard) => vec![(guard, Given::THERE)],
             None => Vec::new(),
         };
@@ -1376,13 +1381,14 @@ impl Rules<'_, '_, '_> {
         while function.is_some() {
             if Some(function) != guard {
                 let given = self.given_by(function, found);
-                within.push((function, given));
+                functions.push((function, given));
             }
             function = get_containing_function(ast, function);
         }
-        if within.is_empty() {
-            within.push((Node::NIL, Given::THERE));
+        if functions.is_empty() {
+            functions.push((Node::NIL, Given::THERE));
         }
+        let within = Within::of(functions);
         match store.stored {
             Stored::ElementOf(of) => self.lacks_of_elements(of, &within),
             Stored::EachOf(of) => self.lacks_of_each(of, &within),

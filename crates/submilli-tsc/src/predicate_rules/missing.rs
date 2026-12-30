@@ -7,8 +7,10 @@
 //!
 //! Whether an index is within what it reads is asked in `bounds`, of the indices and
 //! lengths that `least` follows, past what runs with no call (`hidden`), what a closure
-//! steps (`steps`) and where the function is called (`calls`), by the length of another
-//! list (`lengths`) or what a method makes of one (`gives`); whether what is
+//! steps (`steps`) and where the function is called (`calls`), by the one call that the read
+//! is of (`runs`), by the length of another list (`lengths`), a number of the caller's
+//! (`numbers`), what a method makes of a list (`gives`) or what one pattern writes
+//! (`patterns`), as far as the types may be trusted (`trusted`); whether what is
 //! there was given a missing value, in `stored`, of the stores that `search` finds and the
 //! objects that `origins` tells apart, and by another type, in `wider`, where one object may
 //! be of `both`; what a cast says of an object on the way there, in `through`; what a pattern
@@ -46,19 +48,24 @@ mod lacks;
 mod least;
 mod lengths;
 mod marks;
+mod numbers;
 mod origins;
 mod parts;
+mod patterns;
+mod runs;
 mod search;
 mod steps;
 mod stored;
 mod through;
+mod trusted;
 mod wider;
 
-pub(super) use bounds::{Held, OwnShortened, Shortened, Shorteners};
+pub(super) use bounds::{Apart, Held, OwnShortened, Shortened, Shorteners};
 pub(super) use hidden::{Hidden, Unshown};
 pub(super) use lacks::{Given, Lacks};
-pub(super) use least::{Added, Answers};
+pub(super) use least::{Added, Answers, Ends};
 pub(super) use lengths::Lengths;
+pub(super) use runs::Runs;
 pub(super) use search::Implicit;
 pub(super) use steps::Steps;
 pub(super) use stored::Stores;
@@ -85,23 +92,28 @@ use least::loop_of;
 
 /// The names, each given what the one before it is, of which it is asked whether
 /// the value may be missing.
-const NAMES: usize = 8;
+pub(super) const NAMES: usize = 8;
 
 /// The functions, each asked of what the one before it gives back, that are followed: past
 /// them, what one gives may be missing.
 const RUNS: usize = 32;
 
-/// `within` where `function` is run in it: the guard, and those whose parameters are read
-/// there, which are around it.
-fn within_run(ast: &Ast, function: Node, given: Given, within: &Within) -> Within {
+/// `within` where `function` is run in it, by `call` if that is told: the guard, and those whose
+/// parameters are read there, which are around it.
+fn within_run(
+    ast: &Ast,
+    (function, given): (Node, Given),
+    call: Option<Node>,
+    within: &Within,
+) -> Within {
     let guard = within.iter().take(1);
     let around = within
         .iter()
         .skip(1)
         .filter(|&&(one, _)| one != function && is_node_descendant_of(ast, function, one));
-    let mut run: Within = guard.chain(around).copied().collect();
+    let mut run: Vec<(Node, Given)> = guard.chain(around).copied().collect();
     run.push((function, given));
-    run
+    within.running(ast, run, call)
 }
 
 /// What a walk back meets that may tell of a name.
@@ -324,7 +336,8 @@ impl Rules<'_, '_, '_> {
             return Lacks::NONE;
         }
         let is_there = self.is_of_declared_member(node) && !self.is_stranger(node.expression(ast))
-            || self.is_within_bounds(node);
+            || self.is_within_bounds(node, within)
+            || self.is_by_key_of_union(node, names, within);
         let lacks = Lacks::UNDEFINED.when(!is_there)
             | self.lacks_held(node, within)
             | self.lacks_moved(node, within);
@@ -371,7 +384,15 @@ impl Rules<'_, '_, '_> {
         };
         let arguments: Vec<Node> = call.arguments(ast).iter().collect();
         let given = self.given_to(function, &arguments, names, within);
-        self.lacks_of_function(function, given, names, within)
+        let lacks = self.lacks_of_function((function, given), None, names, &within.of_any());
+        if !lacks.any() {
+            return lacks;
+        }
+        // (What it reads may be there by what is told before this call alone.)
+        let told = self.where_told(function, call, within, |rules, call| {
+            rules.lacks_of_function((function, given), Some(call), names, within)
+        });
+        told.map_or(lacks, |told| lacks & told)
     }
 
     /// What `function` is given by a call with `arguments`.
@@ -435,17 +456,18 @@ impl Rules<'_, '_, '_> {
         lacks | marked.without(self.lacks_typed(ty))
     }
 
-    /// What `function`, which is given what `given` says, may give that is missing.
+    /// What `function`, which is given what `given` says, may give that is missing where `call`
+    /// runs it; where any may, if none is told.
     fn lacks_of_function(
         &mut self,
-        function: Node,
-        given: Given,
+        (function, given): (Node, Given),
+        call: Option<Node>,
         names: usize,
         within: &Within,
     ) -> Lacks {
-        let within = within_run(self.ast, function, given, within);
+        let within = within_run(self.ast, (function, given), call, within);
         let lacking = within.iter().filter(|(_, given)| !given.is_there()).count();
-        let run = (function, given, lacking);
+        let run = (function, given, lacking, within.runs.clone());
         // (What a call of itself gives is missing only where another `return` is.)
         if self.writers.asked_returns.contains(&run) {
             self.writers.is_assumed = true;
@@ -476,13 +498,10 @@ impl Rules<'_, '_, '_> {
     /// Forgets each value that is told not to be missing, or to be one of the two alone: by what
     /// is so no more.
     fn forget_what_is_there(&mut self) {
-        let is_kept = |lacks: Lacks| lacks == Lacks::EITHER;
-        self.writers.missing.retain(|_, &mut lacks| is_kept(lacks));
-        self.writers.marked.retain(|_, &mut lacks| is_kept(lacks));
-        self.writers.fields.retain(|_, &mut lacks| is_kept(lacks));
-        self.writers
-            .told
-            .retain(|(_, _, asked, _), &mut lacks| lacks == *asked);
+        self.writers.forget_what_is_there();
+        if let Some(apart) = &mut self.writers.apart {
+            apart.forget_what_is_there();
+        }
     }
 
     /// What the call `call` of `callee`, a method of the prelude's, may give back that is missing:
@@ -524,7 +543,7 @@ impl Rules<'_, '_, '_> {
         };
         let given = Given::each(start | self.lacks_of_elements(of, within));
         run.into_iter().fold(start, |lacks, function| {
-            lacks | self.lacks_of_function(function, given, names, within)
+            lacks | self.lacks_of_function((function, given), None, names, within)
         })
     }
 

@@ -1,7 +1,8 @@
 //! What each call of a function tells of what it is given (PRF-277, D-1676): where nothing is
 //! done with the function but to call it, and none calls it from outside, what is so at every
 //! call, of the arguments, is so of its parameters where it starts (`at(xs, i)` past `i <
-//! xs.length`, of `function at(q, j) { return q[j]; }`).
+//! xs.length`, of `function at(q, j) { return q[j]; }`). Of what one call gives, that call alone
+//! is asked (`runs`; PRF-293, D-1726).
 //!
 //! What it does not own: what is told from there on in the function, and before each call
 //! (`least`).
@@ -28,8 +29,10 @@ use std::rc::Rc;
 
 use super::bounds::{Part, Row, outermost_of};
 use super::least::{
-    Added, Asked, Demand, Holder, Read, is_plain_parameter, number, stepped, steps_within,
+    Added, Asked, Demand, Holder, Read, is_plain_parameter, names_in, number, stepped, steps_within,
 };
+use super::runs::{Run, Runs};
+use super::trusted::is_plain_callee;
 use super::{function_around, whole};
 use crate::ast::{
     Ast, get_combined_modifier_flags, get_function_flags, get_source_file_of_node,
@@ -203,7 +206,8 @@ impl Rules<'_, '_, '_> {
         Some(names)
     }
 
-    /// Whether `demand` is met where each call of `function` runs it: of what it is given.
+    /// Whether `demand` is met where `function` is run, of what it is given: by the call that is
+    /// told to run it, or else by each.
     pub(super) fn is_met_at_calls(
         &mut self,
         function: Node,
@@ -218,12 +222,47 @@ impl Rules<'_, '_, '_> {
         if !is_asked || function.is_nil() {
             return false;
         }
+        let ast = self.ast;
+        let mut runs = row.runs.clone();
+        while let Some((run, outer)) = runs.of(function) {
+            if !run.is_by_itself(ast) {
+                return self.is_met_at_call(run, (demand, row), &outer, nested);
+            }
+            // (Any run of it may be the one that calls.)
+            if !self.is_handed_on(run, (demand, row)) {
+                return self.is_met_at_call(run, (demand, row), &Runs::default(), nested);
+            }
+            runs = outer;
+        }
         let Some(calls) = self.calls_of(function) else {
             return false;
         };
-        calls
-            .iter()
-            .all(|&call| self.is_met_at_call(call, function, (demand, row), nested))
+        calls.iter().all(|&call| {
+            let run = Run { function, call };
+            run.is_by_itself(ast) && self.are_types_kept() && self.is_handed_on(run, (demand, row))
+                || self.is_met_at_call(run, (demand, row), &Runs::default(), nested)
+        })
+    }
+
+    /// Whether `run`, by which its function calls itself, gives it all that `demand` is about as
+    /// it is there, with nothing taken from the array: what is so of the run that calls is so of
+    /// the one that is called.
+    fn is_handed_on(&mut self, run: Run, (demand, row): (Demand, &Row)) -> bool {
+        let is_same_row = self
+            .row_given(run, row)
+            .is_some_and(|given| given.is_still && given.is_of(row));
+        is_same_row
+            && demand.names().all(|name| {
+                !self.checker.is_symbol_assigned(name)
+                    && match self.name_in(run.function, name) {
+                        Named::Around => true,
+                        Named::Within => false,
+                        Named::Parameter(place) => argument_at(self.ast, run.call, place)
+                            .is_some_and(|given| {
+                                self.is_name_of(skip_parentheses(self.ast, given), name)
+                            }),
+                    }
+            })
     }
 
     /// [`are_arguments_plain`], asked once.
@@ -238,19 +277,25 @@ impl Rules<'_, '_, '_> {
 
     fn is_met_at_call(
         &mut self,
-        call: Node,
-        function: Node,
+        run: Run,
         (demand, row): (Demand, &Row),
+        outer: &Runs,
         nested: usize,
     ) -> bool {
         let ast = self.ast;
+        let Run { function, call } = run;
         let caller = function_around(ast, call);
-        if caller.is_nil() || !self.pay(1) || !self.is_given_plainly(call) {
+        if caller.is_nil()
+            || !self.pay(1)
+            || !is_plain_callee(ast, call.expression(ast))
+            || !self.is_given_plainly(call)
+        {
             return false;
         }
-        let Some(given) = self.row_given(call, function, row) else {
+        let Some(given) = self.row_given(run, row) else {
             return false;
         };
+        let given = given.run_by(outer);
         // (One by one, a name of the call may be that of another parameter of the function.)
         if demand.names().count() > 1 && is_node_descendant_of(ast, call, function) {
             return false;
@@ -280,10 +325,14 @@ impl Rules<'_, '_, '_> {
         self.is_met(&given, (flow, caller), asked, nested)
     }
 
-    /// What `row`, which `function` reads, is where `call` runs it.
-    fn row_given(&mut self, call: Node, function: Node, row: &Row) -> Option<Row> {
+    /// What `row`, which the function of `run` reads, is where the call runs it.
+    fn row_given(&mut self, run: Run, row: &Row) -> Option<Row> {
         let ast = self.ast;
+        let Run { function, call } = run;
         let (start, mut path) = match self.name_in(function, row.array.root) {
+            Named::Within if row.array.root == SymbolId::NIL && self.are_types_kept() => {
+                self.path_read(this_given(ast, run)?)?
+            }
             Named::Parameter(place) => {
                 let given = argument_at(ast, call, place)?;
                 let is_plain = stepped(ast, skip_parentheses(ast, given)).is_none();
@@ -307,6 +356,43 @@ impl Rules<'_, '_, '_> {
         let mut given = self.row_by_path(call, (start, path), function_around(ast, call))?;
         self.shortened_by(&mut given)?;
         Some(given)
+    }
+
+    /// Whether `symbol`, a parameter of a function that `runs` run, is given a whole number by the
+    /// call that does, which nothing gives another value.
+    pub(super) fn is_given_whole(&mut self, symbol: SymbolId, runs: &Runs) -> bool {
+        let ast = self.ast;
+        if runs.is_empty() || self.checker.is_symbol_assigned(symbol) {
+            return false;
+        }
+        let mut left = vec![(symbol, runs.clone())];
+        while let Some((symbol, runs)) = left.pop() {
+            // (One that may be `NaN` tells nothing where a test of it fails.)
+            let may_grow = |rules: &Self| {
+                rules.writers.grown.contains(&symbol) || rules.writers.no_number.contains(&symbol)
+            };
+            if self.is_whole(symbol) && !may_grow(self) {
+                continue;
+            }
+            let declaration = self.checker.sym(symbol).value_declaration;
+            let is_parameter = declaration.is_some()
+                && declaration.kind(ast) == SyntaxKind::Parameter
+                && is_plain_parameter(ast, declaration);
+            if !is_parameter || self.checker.is_symbol_assigned(symbol) || !self.pay(1) {
+                return false;
+            }
+            let function = declaration.parent(ast);
+            let given = runs.of(function).and_then(|(run, outer)| {
+                let place = place_of(ast, function, declaration)?;
+                let given = argument_at(ast, run.call, place)?;
+                Some((self.names_added_to(given)?, outer))
+            });
+            let Some((values, outer)) = given else {
+                return false;
+            };
+            left.extend(names_in(&values).map(|name| (name, outer.clone())));
+        }
+        true
     }
 
     /// What `name` is to `function`.
@@ -341,6 +427,14 @@ impl Rules<'_, '_, '_> {
             .is_some_and(|value| number(ast, value).is_some());
         (!is_number && !self.checker.is_symbol_assigned(name)).then_some(Part::By(name))
     }
+}
+
+/// The object that the method of `run` is called on, its `this`.
+fn this_given(ast: &Ast, run: Run) -> Option<Node> {
+    let callee = skip_parentheses(ast, run.call.expression(ast));
+    (run.function.kind(ast) == SyntaxKind::MethodDeclaration
+        && callee.kind(ast) == SyntaxKind::PropertyAccessExpression)
+        .then(|| callee.expression(ast))
 }
 
 /// The place of `parameter` among those of `function`.

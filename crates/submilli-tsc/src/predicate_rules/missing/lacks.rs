@@ -20,7 +20,7 @@
     clippy::cast_precision_loss
 )]
 
-use std::ops::BitOr;
+use std::ops::{BitAnd, BitOr};
 
 use crate::predicate_rules::Rules;
 use crate::prelude::{Node, TypeFlags, TypeId};
@@ -66,7 +66,7 @@ impl Lacks {
         null: true,
     };
     /// It is not told which.
-    pub(super) const EITHER: Self = Self {
+    pub(in crate::predicate_rules) const EITHER: Self = Self {
         undefined: true,
         null: true,
     };
@@ -109,6 +109,17 @@ impl BitOr for Lacks {
         Self {
             undefined: self.undefined || other.undefined,
             null: self.null || other.null,
+        }
+    }
+}
+
+impl BitAnd for Lacks {
+    type Output = Self;
+
+    fn bitand(self, other: Self) -> Self {
+        Self {
+            undefined: self.undefined && other.undefined,
+            null: self.null && other.null,
         }
     }
 }

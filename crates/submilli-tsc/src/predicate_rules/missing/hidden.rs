@@ -3,7 +3,8 @@
 //! spread goes over, which is no array, text or collection of the prelude's. No node of the
 //! flow is of it: what is told before it is told apart by its place in the text.
 //!
-//! And a setter that an assignment runs, and what makes an object a primitive.
+//! And a setter that an assignment runs, and what makes an object a primitive; and whether what is
+//! run so may be a function of the guard's caller (PRF-293, D-1735).
 //!
 //! What it does not own: the calls that shorten an array (`bounds`).
 
@@ -37,8 +38,8 @@ use crate::ast::{
 };
 use crate::predicate_rules::Rules;
 use crate::predicate_rules::members::{past_casts, write_of};
-use crate::predicate_rules::writers::Doing;
-use crate::prelude::{Node, SymbolFlags, SymbolId, SyntaxKind, TypeFlags, TypeId};
+use crate::predicate_rules::writers::{Doing, PRIMITIVE};
+use crate::prelude::{Node, SignatureKind, SymbolFlags, SymbolId, SyntaxKind, TypeFlags, TypeId};
 
 /// The places in the text of a function where what may shorten an array is run with no call:
 /// each a node, or (`true`) its end.
@@ -431,6 +432,107 @@ impl Rules<'_, '_, '_> {
                 || self.checker.is_array_or_tuple_type(part)
                 || self.is_prelude_type(part, &["Map", "ReadonlyMap", "ReadonlySet", "Set"])
         })
+    }
+
+    /// Whether `node` may run, with no call of it, a function that the guard's caller gave within a
+    /// value: one that goes over an iterable, or that makes an object a text.
+    pub(super) fn may_run_given_unshown(&mut self, node: Node) -> bool {
+        let mut found = Vec::new();
+        self.unshown_at(node, None, &mut found);
+        found.iter().any(|one| one.runs.is_none()) || self.may_write_an_object(node)
+    }
+
+    /// Whether `node` makes a text of a value that may be, or hold, an object with a `toString`, a
+    /// `valueOf` or a `toJSON` of its own.
+    fn may_write_an_object(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        let given: Vec<Node> = match node.kind(ast) {
+            SyntaxKind::TemplateExpression => node
+                .template_spans(ast)
+                .nodes(ast)
+                .iter()
+                .map(|span| span.expression(ast))
+                .collect(),
+            SyntaxKind::PrefixUnaryExpression
+                if node.operator(ast) != SyntaxKind::ExclamationToken =>
+            {
+                vec![node.operand(ast)]
+            }
+            SyntaxKind::BinaryExpression
+                if matches!(
+                    node.operator_token(ast).kind(ast),
+                    SyntaxKind::PlusToken
+                        | SyntaxKind::PlusEqualsToken
+                        | SyntaxKind::EqualsEqualsToken
+                        | SyntaxKind::ExclamationEqualsToken
+                ) =>
+            {
+                vec![node.left(ast), node.right(ast)]
+            }
+            SyntaxKind::CallExpression => {
+                let callee = skip_parentheses(ast, node.expression(ast));
+                let arguments: Vec<Node> = node.arguments(ast).iter().collect();
+                let first = arguments.first().copied();
+                if self.is_global(callee) {
+                    arguments
+                } else if self.is_builtin_member(callee) {
+                    match super::bounds::method_of(ast, node) {
+                        // (`xs.map(String)`.)
+                        _ if arguments.iter().any(|&one| self.is_writing_function(one)) => {
+                            vec![callee.expression(ast)]
+                        }
+                        Some("join" | "toLocaleString" | "toString") => {
+                            vec![callee.expression(ast)]
+                        }
+                        Some("sort" | "toSorted") if first.is_none() => {
+                            vec![callee.expression(ast)]
+                        }
+                        Some("stringify") => first.into_iter().collect(),
+                        _ => return false,
+                    }
+                } else {
+                    return false;
+                }
+            }
+            _ => return false,
+        };
+        given.into_iter().any(|one| !self.is_of_primitives(one))
+    }
+
+    /// Whether `node` is a function of the library's by its name, which may make a text of what it
+    /// is given.
+    fn is_writing_function(&mut self, node: Node) -> bool {
+        let node = past_casts(self.ast, node);
+        self.is_global(node)
+            && node.text(self.ast) != "Boolean"
+            && self.type_of(node).is_none_or(|ty| {
+                let calls = self.checker.get_signatures_of_type(ty, SignatureKind::CALL);
+                !calls.is_empty()
+            })
+    }
+
+    /// Whether `node` is a primitive, or a list of them, or of such lists.
+    fn is_of_primitives(&mut self, node: Node) -> bool {
+        let plain = PRIMITIVE | TypeFlags::NEVER;
+        let mut left: Vec<TypeId> = self.type_of(node).into_iter().collect();
+        let is_told = !left.is_empty();
+        // (A list may be of itself.)
+        let mut seen = FxHashSet::default();
+        while let Some(ty) = left.pop() {
+            if !seen.insert(ty) {
+                continue;
+            }
+            for part in self.parts_of(ty, TypeFlags::UNION) {
+                if self.checker.ty(part).flags.intersects(plain) {
+                    continue;
+                }
+                let Some((_, of_all)) = self.elements_of(part).filter(|_| self.pay(1)) else {
+                    return false;
+                };
+                left.push(of_all);
+            }
+        }
+        is_told
     }
 
     /// Whether `node` may make an object a primitive: an operator, a template or a function of

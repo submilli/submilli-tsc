@@ -1,7 +1,8 @@
 //! The lengths that the length of the array that is read is told by (PRF-277, D-1678): that of
 //! another array, which nothing makes longer or shorter while the function runs (`xs.length ===
 //! ys.length`), that of a list that is made of another (`xs.map(f)`), and one that a length is
-//! cut to (`xs.length = n`).
+//! cut to (`xs.length = n`). One is told by the next of a chain of them, asked again where the row
+//! is read (PRF-293, D-1727).
 //!
 //! What it does not own: how they are compared (`least`).
 
@@ -26,24 +27,28 @@
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
 
-use super::bounds::{Part, Row, method_of, outermost_of, root_of};
+use super::bounds::{Array, Part, Row, method_of, outermost_of, root_of};
 use super::function_around;
-use super::least::{Asked, Base, Demand, Holder, Sum, Untold, is_comparison, number};
-use crate::ast::{Ast, get_source_file_of_node, is_optional_chain, skip_parentheses};
+use super::least::{Asked, At, Base, Demand, Holder, Nested, Sum, Untold, is_comparison, number};
+use crate::ast::{
+    Ast, get_source_file_of_node, is_iteration_statement, is_optional_chain, skip_parentheses,
+};
 use crate::predicate_rules::Rules;
 use crate::predicate_rules::members::{past_casts, uses_of};
-use crate::prelude::{Node, SymbolId, SyntaxKind};
+use crate::prelude::{FlowNodeId, Node, SymbolId, SyntaxKind};
 
 /// The questions asked of a length that is cut, one within another.
 const NESTED: usize = 4;
 
 /// The length of an array other than the one that is read, by its place in [`Lengths`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct Far(usize);
+pub(in crate::predicate_rules) struct Far(usize);
 
 /// The lengths of other arrays that something else is asked of in one function, each at every test
 /// that tells of it.
 const RELATED: usize = 16;
+/// What is asked at one read of what was told before it.
+const AT_READ: usize = 8;
 
 /// The arrays whose lengths others are compared with.
 #[derive(Default)]
@@ -57,6 +62,8 @@ pub(in crate::predicate_rules) struct Lengths {
     told: FxHashMap<Node, usize>,
     /// Whether each is as long all through a run of a function.
     kept: FxHashMap<(Node, Far), bool>,
+    /// What is asked at each read of what was told before it.
+    at_reads: FxHashMap<(Array, FlowNodeId), Vec<Demand>>,
 }
 
 impl Demand {
@@ -206,17 +213,102 @@ impl Rules<'_, '_, '_> {
     /// Whether `target`, which is given a value, is what one of the arrays that `demand` is about
     /// is read by: it is another past it.
     pub(super) fn is_far_given(&mut self, target: Node, demand: Demand) -> bool {
-        let mut names = Vec::new();
-        for far in demand.holders().filter_map(Holder::far) {
-            if let Some((root, path, _)) = self.writers.lengths.arrays.get(far.0) {
-                names.push(*root);
-                names.extend(path.iter().filter_map(|part| match *part {
-                    Part::By(key) => Some(key),
-                    Part::Member(_) | Part::Place(_) => None,
-                }));
-            }
-        }
+        let fars = demand.holders().filter_map(Holder::far);
+        let names: Vec<SymbolId> = fars.flat_map(|far| self.names_of_far(far)).collect();
         names.into_iter().any(|name| self.is_given_to(target, name))
+    }
+
+    /// Whether `demand`, asked at `at` on a way to the read of `row`, is met at the read itself,
+    /// where all that it is about is there what it was: a test past `at` may tell it
+    /// (`ys.length === zs.length` past `xs.length === ys.length`).
+    pub(super) fn is_met_at_read(
+        &mut self,
+        row: &Row,
+        at: At,
+        demand: Demand,
+        nested: Nested,
+    ) -> bool {
+        let from = self.flow_of_row(row).filter(|&from| from != at.0);
+        nested.is_from_read
+            && self.are_types_kept()
+            && at.1 == row.function
+            && from.is_some_and(|from| {
+                self.is_among_asked((row.array.clone(), from), demand)
+                    && self.is_same_until_read(row, demand)
+                    && self.is_met(row, (from, row.function), demand, nested.left)
+            })
+    }
+
+    /// The place in the flow that `row` is read at: of one that a call gives on, before the call.
+    pub(super) fn flow_of_row(&self, row: &Row) -> Option<FlowNodeId> {
+        let ast = self.ast;
+        self.flow_of_root(if row.node.kind(ast) == SyntaxKind::CallExpression {
+            row.node.expression(ast)
+        } else {
+            row.node
+        })
+    }
+
+    /// Whether `demand` is one of the first [`AT_READ`] that are asked at the read `read` of what
+    /// was told before it: each test on the way there may ask another.
+    fn is_among_asked(&mut self, read: (Array, FlowNodeId), demand: Demand) -> bool {
+        let asked = self.writers.lengths.at_reads.entry(read).or_default();
+        if asked.contains(&demand) {
+            return true;
+        }
+        let is_among = asked.len() < AT_READ;
+        if is_among {
+            asked.push(demand);
+        } else {
+            self.writers.is_cut = true;
+        }
+        is_among
+    }
+
+    /// Whether what `demand` is about is the same all through a run of the function of `row`:
+    /// each name is given one value there, in no loop, and the array that `row` reads, if it is
+    /// about that, is as long.
+    fn is_same_until_read(&mut self, row: &Row, demand: Demand) -> bool {
+        let mut names: Vec<SymbolId> = demand.names().collect();
+        for far in demand.holders().filter_map(Holder::far) {
+            names.extend(self.names_of_far(far));
+        }
+        let is_of_length = !demand.is_of_names();
+        if is_of_length {
+            names.extend(row.root.iter().chain(&row.keys));
+        }
+        names.into_iter().all(|name| {
+            !self.checker.is_symbol_assigned(name) && self.is_declared_once_in(name, row.function)
+        }) && (!is_of_length
+            || row.is_still
+                && self
+                    .growers_of(row)
+                    .is_some_and(|growers| growers.is_empty()))
+    }
+
+    /// Whether a run of `function` declares the variable of `name` once at most.
+    fn is_declared_once_in(&self, name: SymbolId, function: Node) -> bool {
+        let ast = self.ast;
+        let mut at = self.checker.sym(name).value_declaration;
+        while at.is_some() && at != function {
+            if is_iteration_statement(ast, at, false) {
+                return false;
+            }
+            at = at.parent(ast);
+        }
+        true
+    }
+
+    /// The names that the array of `far` is read by.
+    fn names_of_far(&self, far: Far) -> Vec<SymbolId> {
+        let Some((root, path, _)) = self.writers.lengths.arrays.get(far.0) else {
+            return Vec::new();
+        };
+        let keys = path.iter().filter_map(|part| match *part {
+            Part::By(key) => Some(key),
+            Part::Member(_) | Part::Place(_) => None,
+        });
+        std::iter::once(*root).chain(keys).collect()
     }
 
     /// The length of another array that `made`, a list that is made of that, has at least:

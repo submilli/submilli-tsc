@@ -1,7 +1,8 @@
 //! What a method of the prelude's gives where a mark says that it gives something (PRF-277,
 //! D-1679): an element of a list that is made of another there (`xs.slice(-1).pop()!`), the value
-//! of a key that a `Map` is written with (`new Map([["a", e]]).get("a")!`), and what a `find`
-//! gives past a `some` of the same test.
+//! of a key that a `Map` is written with (`new Map([["a", e]]).get("a")!`), and what a `find` or a
+//! `filter` gives past a `some` of the same test; and which list is no other, as nothing else
+//! holds what is made there (PRF-293, D-1729).
 //!
 //! What it does not own: what is stored in what it gives (`stored`), and the keys that a test
 //! tells of (`marks`).
@@ -29,8 +30,9 @@ use std::rc::Rc;
 use rustc_hash::FxHashSet;
 
 use super::bounds::{method_of, outermost_of, root_of};
-use super::least::{number, steps_within};
+use super::least::{NESTED, number, steps_within};
 use super::marks::Key;
+use super::runs::Runs;
 use super::{Passed, function_around};
 use crate::ast::{
     Ast, get_combined_modifier_flags, get_source_file_of_node, is_assignment_target, is_block,
@@ -38,7 +40,7 @@ use crate::ast::{
 };
 use crate::predicate_rules::Rules;
 use crate::predicate_rules::members::{past_casts, past_negations, uses_of};
-use crate::predicate_rules::writers::may_change_its_own;
+use crate::predicate_rules::writers::{Doing, may_change_its_own};
 use crate::prelude::{ModifierFlags, Node, SymbolId, SyntaxKind, TypeFlags};
 use crate::scanner_util::get_text_of_node;
 
@@ -63,47 +65,97 @@ const MAKES: &[&str] = &[
 const KEEPS_KEYS: &[&str] = &["entries", "forEach", "get", "has", "keys", "set", "values"];
 
 impl Rules<'_, '_, '_> {
-    /// Whether `list`, a list that is made where it is written, has `count` elements at least.
-    pub(super) fn gives_as_many(&mut self, list: Node, count: usize) -> bool {
+    /// Whether `list`, a list that is made where it is written, has `count` elements at least,
+    /// where `runs` run what makes it.
+    pub(super) fn gives_as_many(&mut self, list: Node, count: usize, runs: &Runs) -> bool {
+        self.is_made_as_long(list, count, (runs, NESTED))
+    }
+
+    /// [`Self::gives_as_many`], of a list that a name was given, asked `nested` within others: one
+    /// of the lists that it is made of has as many as are asked.
+    pub(super) fn is_made_as_long(
+        &mut self,
+        list: Node,
+        count: usize,
+        (runs, nested): (&Runs, usize),
+    ) -> bool {
         let ast = self.ast;
         let mut left = vec![(list, count, LISTS)];
         while let Some((list, count, lists)) = left.pop() {
-            if self.hides_an_element(list) {
-                return false;
-            }
-            let list = past_casts(ast, list);
+            let whole = past_casts(ast, list);
             let Some(lists) = lists.checked_sub(1).filter(|_| self.pay(1)) else {
-                return false;
+                continue;
             };
-            match list.kind(ast) {
+            if self.hides_an_element(list) {
+                continue;
+            }
+            match whole.kind(ast) {
                 SyntaxKind::ArrayLiteralExpression => {
-                    let elements: Vec<Node> = list.elements(ast).iter().collect();
+                    let elements: Vec<Node> = whole.elements(ast).iter().collect();
                     let is_spread = |one: &Node| one.kind(ast) == SyntaxKind::SpreadElement;
                     let own = elements.iter().filter(|one| !is_spread(one)).count();
                     let Some(rest) = count.checked_sub(own).filter(|&rest| rest > 0) else {
+                        return true;
+                    };
+                    let spreads = elements.iter().filter(|one| is_spread(one));
+                    // (Of several, which has them is not told of.)
+                    if spreads.clone().count() > 1 && !self.are_types_kept() {
                         continue;
-                    };
-                    // (Of one alone: which has them, another is not asked.)
-                    let mut spreads = elements.iter().filter(|one| is_spread(one));
-                    let (Some(of), None) = (spreads.next(), spreads.next()) else {
-                        return false;
-                    };
-                    left.push((of.expression(ast), rest, lists));
+                    }
+                    left.extend(spreads.map(|of| (of.expression(ast), rest, lists)));
                 }
+                SyntaxKind::CallExpression if self.is_filter_told(whole, count) => return true,
                 SyntaxKind::CallExpression => {
-                    let Some((of, count)) = self.taken_of(list, count) else {
-                        return false;
-                    };
-                    left.push((of, count, lists));
+                    if let Some((of, count)) = self.taken_of(whole, count) {
+                        left.push((of, count, lists));
+                    }
+                    let added = self.concatenated_by(whole).into_iter();
+                    left.extend(added.map(|of| (of, count, lists)));
                 }
                 _ => {
-                    if !self.is_as_long(list, count) {
-                        return false;
+                    if self.is_as_long(whole, count, (runs, nested)) {
+                        return true;
                     }
                 }
             }
         }
-        true
+        false
+    }
+
+    /// The lists that the call `call` of a `concat` of the prelude's makes one of.
+    fn concatenated_by(&mut self, call: Node) -> Vec<Node> {
+        let ast = self.ast;
+        let callee = skip_parentheses(ast, call.expression(ast));
+        let is_concat = method_of(ast, call) == Some("concat")
+            && !is_optional_chain(ast, call)
+            && self.is_builtin_member(callee)
+            && self.are_types_kept();
+        if !is_concat {
+            return Vec::new();
+        }
+        std::iter::once(callee.expression(ast))
+            .chain(call.arguments(ast).iter())
+            .filter(|&of| of.kind(ast) != SyntaxKind::SpreadElement && self.is_array_value(of))
+            .collect()
+    }
+
+    /// Whether the call `call`, a `filter` of the prelude's, gives `count` elements, none or one,
+    /// as a `some` of the same test found one ([`Self::is_find_told`]).
+    fn is_filter_told(&mut self, call: Node, count: usize) -> bool {
+        let ast = self.ast;
+        if count > 1 || method_of(ast, call) != Some("filter") || is_optional_chain(ast, call) {
+            return false;
+        }
+        let callee = skip_parentheses(ast, call.expression(ast));
+        let of = callee.expression(ast);
+        let mut given = call.arguments(ast).iter();
+        let (Some(test), None) = (given.next(), given.next()) else {
+            return false;
+        };
+        self.is_builtin_member(callee)
+            && self.is_array_value(of)
+            && self.are_types_kept()
+            && self.is_find_told(call, of, test)
     }
 
     /// Whether `call` calls a method of the prelude's of a list that is made where it is written,
@@ -120,20 +172,34 @@ impl Rules<'_, '_, '_> {
             return false;
         }
         let of = past_casts(ast, callee.expression(ast));
-        match of.kind(ast) {
-            SyntaxKind::ArrayLiteralExpression => true,
-            SyntaxKind::CallExpression => {
-                let made_by = skip_parentheses(ast, of.expression(ast));
-                method_of(ast, of).is_some_and(|method| MAKES.contains(&method))
-                    && self.is_builtin_member(made_by)
-                    && self.is_array_value(made_by.expression(ast))
-            }
-            _ => false,
+        of.kind(ast) == SyntaxKind::ArrayLiteralExpression || self.makes_a_list(of)
+    }
+
+    /// Whether `node` calls a method of the prelude's that makes a list, of another.
+    pub(super) fn makes_a_list(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        method_of(ast, node).is_some_and(|method| MAKES.contains(&method)) && {
+            let made_by = skip_parentheses(ast, node.expression(ast));
+            self.is_builtin_member(made_by) && self.is_array_value(made_by.expression(ast))
         }
     }
 
+    /// Whether one name alone, the `const` `symbol`, holds the list that it is given, which is
+    /// made there.
+    pub(super) fn is_list_alone(&mut self, symbol: SymbolId) -> bool {
+        let ast = self.ast;
+        self.is_kept_alone(symbol)
+            || self.value_of_const(symbol).is_some_and(|value| {
+                let made = past_casts(ast, value);
+                let declaration = self.checker.sym(symbol).value_declaration;
+                (made.kind(ast) == SyntaxKind::ArrayLiteralExpression || self.makes_a_list(made))
+                    && self.are_types_kept()
+                    && self.is_held_alone(symbol, declaration, value)
+            })
+    }
+
     /// Whether the array that `list` names has `count` elements where it is read there.
-    fn is_as_long(&mut self, list: Node, count: usize) -> bool {
+    fn is_as_long(&mut self, list: Node, count: usize, (runs, nested): (&Runs, usize)) -> bool {
         let function = function_around(self.ast, list);
         function.is_some()
             && self.is_array_value(list)
@@ -141,7 +207,7 @@ impl Rules<'_, '_, '_> {
             && !self.is_stranger(list)
             && self
                 .row_of(list, list, function)
-                .is_some_and(|row| self.has_as_many(&row, count))
+                .is_some_and(|row| self.has_as_many_within(&row.run_by(runs), count, nested))
     }
 
     /// The array that the call `call` of a method of the prelude's makes a list of, and how many
@@ -279,7 +345,7 @@ impl Rules<'_, '_, '_> {
         let ast = self.ast;
         let function = function_around(ast, call);
         if function.is_nil()
-            || !self.acts_of(function).is_empty()
+            || !self.acts_of_made_alone(function)
             || !self.writes_none_of(function, [of, test])
             || self.runs_unshown(function)
             || !self.is_plain_test(test)
@@ -318,6 +384,17 @@ impl Rules<'_, '_, '_> {
                 .then_some(false),
             Passed::Called(_) | Passed::Grown(_) | Passed::Case(_) => None,
         })
+    }
+
+    /// Whether all that `function` writes or runs is of lists that it makes, which nothing else
+    /// holds.
+    fn acts_of_made_alone(&mut self, function: Node) -> bool {
+        let acts = self.acts_of(function);
+        (acts.is_empty() || self.are_types_kept())
+            && acts.iter().all(|act| {
+                matches!(act.doing, Doing::Writes(_))
+                    && (self.is_of_a_list_made_there(act.node) || self.is_of_a_list_alone(act))
+            })
     }
 
     /// Whether `function` itself writes no member and no element of what `read` names, of what one
