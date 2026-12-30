@@ -113,8 +113,9 @@ def imported_from(text, name, crate):
     return None
 
 
-def measures_time(text, body, crate):
-    """The body reads the clock, itself or through a function it calls of its file or one the file imports (D-870)."""
+def measures_time(text, body, crate, panicked):
+    """The body reads the clock, itself or through a function it calls of its file, of one the file imports,
+    or of `panicked`, the text of the file whose assertion failed (a module of `tests/`; D-870)."""
     if any(t in body for t in TIMING):
         return True
     for called in sorted(set(CALLED.findall(body))):
@@ -122,6 +123,8 @@ def measures_time(text, body, crate):
         if helper is None:
             imported = imported_from(text, called, crate)
             helper = helper_body(imported, called) if imported is not None else None
+        if helper is None:
+            helper = helper_body(panicked, called)
         if helper is not None and any(t in helper for t in TIMING):
             return True
     return False
@@ -129,6 +132,10 @@ def measures_time(text, body, crate):
 
 def is_timing(root, crate, target, name, panic_file):
     short = name.rsplit("::", 1)[-1]
+    try:
+        panicked = (root / panic_file).read_text(errors="replace")
+    except OSError:
+        panicked = ""
     for path in (root / panic_file, crate / target.source):
         try:
             text = path.read_text(errors="replace")
@@ -136,7 +143,7 @@ def is_timing(root, crate, target, name, panic_file):
             continue
         body = helper_body(text, short)
         if body is not None:
-            return measures_time(text, body, crate)
+            return measures_time(text, body, crate, panicked)
     return False
 
 
@@ -212,6 +219,14 @@ def selftest():
             "fn work(n: usize) -> usize {\n    n\n}\n"
             "#[test]\nfn through_helper() {\n    assert!(timed(8) < timed(2) * 5);\n}\n"
             "#[test]\nfn through_plain_helper() {\n    assert_eq!(work(1), 2);\n}\n"
+            "mod common;\nuse common::{decided_within, refused};\n"
+            "#[test]\nfn through_module() {\n    decided_within(LIMIT, 8);\n}\n"
+            "#[test]\nfn through_plain_module() {\n    refused(8);\n}\n"
+        )
+        (crate / "tests" / "common").mkdir()
+        (crate / "tests" / "common" / "mod.rs").write_text(
+            "pub fn decided_within(limit: Duration, n: usize) {\n    let s = Instant::now();\n    assert!(s.elapsed() < limit);\n}\n"
+            "pub fn refused(n: usize) {\n    assert_eq!(n, 1);\n}\n"
         )
         (crate / "src" / "clock").mkdir(parents=True)
         (crate / "src" / "lib.rs").write_text("")
@@ -261,7 +276,11 @@ def selftest():
         plain_helper = ("through_plain_helper", "crates/c/tests/t.rs:19:5")
         imported = ("u::through_import", "crates/c/src/u.rs:5:5")
         plain_import = ("u::through_plain_import", "crates/c/src/u.rs:9:5")
+        module = ("through_module", "crates/c/tests/common/mod.rs:3:5")
+        plain_module = ("through_plain_module", "crates/c/tests/common/mod.rs:6:5")
         cases = [
+            ("timing through a module of the tests passes alone", output(module), "0", 0, 1),
+            ("a module's helper that reads no clock", output(plain_module), "0", 101, 0),
             ("timing through an imported helper passes alone", output(imported), "0", 0, 1),
             ("an imported helper that reads no clock", output(plain_import), "0", 101, 0),
             ("timing failure passes alone", output(linear), "0", 0, 1),
@@ -306,7 +325,7 @@ def selftest():
             if (got, n) != (want, want_calls):
                 print(f"selftest: {title}: exit {got} after {n} reruns, expected {want} after {want_calls}")
                 bad += 1
-        want_calls = {f"{crate.resolve()} --exact {n} --test-threads=1" for n in ("linear", "through_helper", "u::through_import")}
+        want_calls = {f"{crate.resolve()} --exact {n} --test-threads=1" for n in ("linear", "through_helper", "through_module", "u::through_import")}
         if not all_calls or any(c not in want_calls for c in all_calls):
             print(f"selftest: reruns {all_calls!r}, expected each one of {sorted(want_calls)!r}")
             bad += 1
