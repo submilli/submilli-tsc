@@ -1604,3 +1604,314 @@ fn a_literal_type_that_a_typeof_of_a_void_gives_names_the_test() {
         assert_eq!(structured(&source), [], "{source}");
     }
 }
+
+/// The variables that the notes of row `void-value-test` name at the errors of
+/// `code` in `source`, each error's in order, and whether it has the code's own
+/// note before them.
+fn untold_at_end(source: &str, code: &str) -> Vec<(bool, Vec<String>)> {
+    structured(source)
+        .iter()
+        .filter(|diagnostic| diagnostic.code.to_string() == code)
+        .map(|diagnostic| {
+            let mut texts = diagnostic.help.iter().filter_map(|help| match help {
+                Help::Note { text } => Some(text.as_str()),
+                _ => None,
+            });
+            let own = texts
+                .next()
+                .is_some_and(|text| !text.contains("void-value-test"));
+            let named = texts
+                .filter(|text| text.contains("void-value-test"))
+                .map(|text| text.split('`').nth(1).unwrap().to_string())
+                .collect();
+            (own, named)
+        })
+        .collect()
+}
+
+#[test]
+fn an_error_at_a_bodys_end_names_the_row_of_what_its_switch_tests() {
+    // I-2458. The error is at the result type, or at the function; the
+    // `switch` that leaves a value untold is a statement of the body.
+    let head = "const o = g(); if (typeof o === \"string\") {";
+    let returned =
+        format!("{{ {head} switch (o) {{ case \"ok\": return 1; }} }} else {{ return 0; }} }}");
+    let thrown = format!(
+        "{{ {head} switch (o) {{ case \"ok\": throw new Error(\"\"); }} }} else {{ throw new Error(\"\"); }} }}"
+    );
+    let of_a_const = format!(
+        "{{ {head} const k = o; switch (k) {{ case \"ok\": return 1; }} }} else {{ return 0; }} }}"
+    );
+    let g = "g: () => \"ok\" | void";
+    for (source, code) in [
+        (
+            format!("export function f({g}): number {returned}\n"),
+            "TS2366",
+        ),
+        (
+            format!("export function f({g}): number {of_a_const}\n"),
+            "TS2366",
+        ),
+        (
+            format!("export function f({g}): number {thrown}\n"),
+            "TS2355",
+        ),
+        (
+            format!("export function f({g}): never {thrown}\n"),
+            "TS2534",
+        ),
+        (format!("export const f = ({g}) => {returned};\n"), "TS7030"),
+        (
+            format!("export class C {{ m({g}): number {returned} }}\n"),
+            "TS2366",
+        ),
+        // (Its result type is of a function of its own.)
+        (
+            format!(
+                "export function f({g}): (n: number) => number {}\n",
+                returned
+                    .replace("return 1", "return (n) => n")
+                    .replace("return 0", "return (n) => n")
+            ),
+            "TS2366",
+        ),
+    ] {
+        assert_eq!(
+            untold_at_end(&source, code),
+            [(true, vec!["o".to_string()])],
+            "{source}"
+        );
+    }
+    // With the test as the related location.
+    let source = format!("export function f({g}): number {returned}\n");
+    let found = row_notes(&source, "TS2366", "void-value-test");
+    let [(_, test, message)] = found.as_slice() else {
+        panic!("{found:#?}");
+    };
+    assert_eq!(
+        (test.as_str(), message.as_str()),
+        ("typeof o", "this finds what a `void` of `o` holds too")
+    );
+}
+
+#[test]
+fn an_error_at_a_bodys_end_that_no_switch_is_the_cause_of_names_no_row() {
+    let head = "export function f(g: () => \"ok\" | void, h: () => \"ok\" | void, c: boolean): number { const o = g(); const p = h(); ";
+    let same = "declare function same(v: string): \"ok\" | \"no\";\n";
+    let both = "if (typeof o === \"string\" && typeof p === \"string\") {";
+    let of = |name: &str| format!("switch ({name}) {{ case \"ok\": return 1; }}");
+    let (o, p) = (of("o"), of("p"));
+    let assigns = "let k: 1 | 2 = 2; switch (o) { case \"ok\": k = 1; break; }";
+    let of_k = "switch (k) { case 1: return 1; }";
+    for (body, named) in [
+        // Another way reaches the end.
+        (format!("{both} {o} }} else if (c) {{ return 0; }}"), vec![]),
+        // The clause's own does.
+        (
+            format!("{both} switch (o) {{ case \"ok\": break; }} }} else {{ return 0; }}"),
+            vec![],
+        ),
+        // The `switch` has a clause for each value.
+        (
+            format!(
+                "{both} switch (o) {{ case \"ok\": return 1; default: }} }} else {{ return 0; }}"
+            ),
+            vec![],
+        ),
+        // A clause tests the read, and not the `switch`.
+        (
+            format!("{both} switch (c) {{ case o === \"ok\": return 1; }} }} else {{ return 0; }}"),
+            vec![],
+        ),
+        // A function within has the `switch`.
+        (
+            format!("{both} const k = () => {{ {o} return 0; }}; k(); }} else {{ return 0; }}"),
+            vec![],
+        ),
+        // Past the first of two the second is reached.
+        (format!("{both} {o} {p} }} else {{ return 0; }}"), vec!["p"]),
+        // One that tests a part of what it tests: the row is not why it has no
+        // clause for a value.
+        (
+            format!("{both} switch (o.length) {{ case 1: return 1; }} }} else {{ return 0; }}"),
+            vec![],
+        ),
+        (
+            format!("{both} switch (same(o)) {{ case \"ok\": return 1; }} }} else {{ return 0; }}"),
+            vec![],
+        ),
+        // A function called where it is written has the `switch`.
+        (
+            format!(
+                "{both} (() => {{ switch (o) {{ case \"ok\": throw new Error(\"\"); }} }})(); }} else {{ return 0; }}"
+            ),
+            vec!["o"],
+        ),
+        // What another `switch` tests is of what the first left: whether that
+        // one has every clause is told by its types here, in either order.
+        (
+            format!("{both} {assigns} if (c) {{ {p} }} else {{ {of_k} }} }} else {{ return 0; }}"),
+            vec![],
+        ),
+        (
+            format!("{both} {assigns} if (c) {{ {of_k} }} else {{ {p} }} }} else {{ return 0; }}"),
+            vec![],
+        ),
+        // Each of two is a way to the end.
+        (
+            format!("{both} if (c) {{ {o} }} else {{ {p} }} }} else {{ return 0; }}"),
+            vec!["o", "p"],
+        ),
+    ] {
+        let source = format!("{same}{head}{body} }}\n");
+        assert_eq!(
+            untold_at_end(&source, "TS2366"),
+            [(true, named.iter().map(ToString::to_string).collect())],
+            "{source}"
+        );
+    }
+    // The row's repair.
+    let source = "export function f(g: () => \"ok\" | undefined): number { const o = g(); if (typeof o === \"string\") { switch (o) { case \"ok\": return 1; } } else { return 0; } }\n";
+    assert_eq!(structured(source), []);
+}
+
+#[test]
+fn an_error_at_a_bodys_end_that_typescript_has_too_names_no_row() {
+    // (The `switch` lacks a clause for a value of TypeScript's narrower type.)
+    let of_void = |clauses: &str| {
+        format!(
+            "export function f(g: () => \"ok\" | \"no\" | void): number {{ const o = g(); if (typeof o === \"string\") {{ switch (o) {{ {clauses} }} }} else {{ return 0; }} }}\n"
+        )
+    };
+    assert_eq!(
+        untold_at_end(&of_void("case \"ok\": return 1;"), "TS2366"),
+        [(true, vec![])]
+    );
+    assert_eq!(
+        untold_at_end(
+            &of_void("case \"ok\": return 1; case \"no\": return 2;"),
+            "TS2366"
+        ),
+        [(true, vec!["o".to_string()])]
+    );
+    // Of row `narrowing-across-own-calls`: a value, its member and its `typeof`.
+    let across = |declared: &str, (test, first): (&str, &str), tested: &str, clauses: &str| {
+        let source = format!(
+            "let s: {declared} = {first}; export function f(n: number): number {{ if ({test}) {{ if (n > 0) {{ f(n - 1); }} switch ({tested}) {{ {clauses} }} }} else {{ s = {first}; return 0; }} }}\n"
+        );
+        row_notes(&source, "TS2366", "narrowing-across-own-calls").len()
+    };
+    let word = ("s !== \"c\"", "\"a\"");
+    // (By another member: the path `s.kind` keeps a test of its own.)
+    let object = ("s.tag !== 2", "{ tag: 1, kind: \"a\" }");
+    let kinds = "{ tag: 1, kind: \"a\" } | { tag: 1, kind: \"b\" } | { tag: 2, kind: \"c\" }";
+    let of_a = "case \"a\": s = OTHER; return 1;";
+    let (of_word, of_object) = (
+        of_a.replace("OTHER", "\"c\""),
+        of_a.replace("OTHER", "{ tag: 2, kind: \"c\" }"),
+    );
+    let of_b = "case \"b\": return 2;";
+    for (declared, test, tested, of_a) in [
+        ("\"a\" | \"b\" | \"c\"", word, "s", &of_word),
+        ("\"a\" | \"b\" | \"c\"", word, "(s)", &of_word),
+        (kinds, object, "s.kind", &of_object),
+    ] {
+        assert_eq!(across(declared, test, tested, of_a), 0, "{tested}");
+        let every = format!("{of_a} {of_b}");
+        assert_eq!(across(declared, test, tested, &every), 1, "{tested}");
+    }
+    let a_type = ("typeof s !== \"boolean\"", "1");
+    let of_number = "case \"number\": s = true; return 1;";
+    let declared = "number | string | boolean";
+    assert_eq!(across(declared, a_type, "typeof s", of_number), 0);
+    let every = format!("{of_number} case \"string\": return 2;");
+    assert_eq!(across(declared, a_type, "typeof s", &every), 1);
+}
+
+#[test]
+fn a_switch_at_the_top_level_that_tests_a_refused_read_is_of_no_body() {
+    let head = "function g(): \"ok\" | void { return; } const o = g(); ";
+    let test = "if (typeof o === \"string\") { switch (o) { case \"ok\": break; } }";
+    for body in [
+        test.to_string(),
+        format!("(() => {{ {test} }})();"),
+        format!("const v = (function () {{ {test} return 1; }})();"),
+        format!("(() => {{ (() => {{ {test} }})(); }})();"),
+        format!("class C {{ static {{ {test} }} }}"),
+    ] {
+        // (An error elsewhere, for which the refused reads are gathered.)
+        let source = format!("{head}{body} const n: number = \"x\";\n");
+        let found = structured(&source);
+        let codes: Vec<String> = found.iter().map(|found| found.code.to_string()).collect();
+        assert_eq!(codes, ["TS2322"], "{source}");
+    }
+}
+
+#[test]
+fn an_error_at_a_bodys_end_names_up_to_eight_variables() {
+    let of = |count: usize| {
+        let each = |text: &dyn Fn(usize) -> String| (0..count).map(text).collect::<String>();
+        format!(
+            "export function f(g: () => \"ok\" | void, n: number): number {{ {} {} return 0; }}\n",
+            each(&|at| format!("const o{at} = g(); ")),
+            each(&|at| format!(
+                "if (n === {at}) {{ if (typeof o{at} !== \"string\") {{ return 0; }} switch (o{at}) {{ case \"ok\": return 1; }} }} else "
+            )),
+        )
+        .replace("else  return 0;", "else { return 0; }")
+    };
+    let names = |count: usize| (0..count).map(|at| format!("o{at}")).collect::<Vec<_>>();
+    assert_eq!(untold_at_end(&of(8), "TS2366"), [(true, names(8))]);
+    // Of nine the end is reached past one that is not asked about.
+    assert_eq!(untold_at_end(&of(9), "TS2366"), [(true, vec![])]);
+}
+
+#[test]
+fn the_note_at_the_end_of_a_body_with_a_finally_takes_bounded_time() {
+    // The checker's own walk goes each way through the statements before a
+    // `finally` where none leads to the start: twice as many for each `if`.
+    let of = |statements: &str| {
+        format!(
+            "declare function q(): boolean;\nexport function f(g: () => \"ok\" | void): number {{ const o = g(); if (typeof o === \"string\") {{ switch (o) {{ case \"ok\": return 1; }} }} else {{ return 0; }}\n{statements} }}\n"
+        )
+    };
+    let ways = "if (q()) { q(); }\n".repeat(60);
+    let nested = (0..12).fold("q();".to_string(), |inner, _| {
+        format!("try {{ {inner} }} finally {{ if (q()) {{ q(); }} }}")
+    });
+    for statements in [
+        format!("{ways} try {{ q(); }} finally {{ q(); }}"),
+        format!("{ways} {nested}"),
+    ] {
+        let start = std::time::Instant::now();
+        let found = untold_at_end(&of(&statements), "TS2366");
+        let elapsed = start.elapsed();
+        assert_eq!(found, [(true, vec!["o".to_string()])]);
+        assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
+    }
+    // Past the limit of its steps the error has the code's own note.
+    let source = of(&"if (q()) { q(); }\n".repeat(60_000));
+    assert_eq!(untold_at_end(&source, "TS2366"), [(true, vec![])]);
+}
+
+#[test]
+fn the_notes_at_the_ends_of_large_bodies_take_bounded_time() {
+    let ways =
+        |count: usize| "if (c) { switch (o) { case \"ok\": return 1; } } else ".repeat(count);
+    let of = |name: usize, count: usize| {
+        format!(
+            "export function f{name}(g: () => \"ok\" | void, c: boolean): number {{ const o = g(); if (typeof o === \"string\") {{ {} {{ return 2; }} }} else {{ return 0; }} }}\n",
+            ways(count)
+        )
+    };
+    // One body of many `switch`es, and many bodies of some.
+    let one = of(0, 400);
+    let many: String = (0..400).map(|name| of(name, 9)).collect();
+    for source in [one, many] {
+        let start = std::time::Instant::now();
+        let found = structured(&source);
+        let elapsed = start.elapsed();
+        assert!(!found.is_empty());
+        assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
+    }
+}

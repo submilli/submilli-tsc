@@ -537,8 +537,8 @@ fn a_test_for_a_primitive_leaves_what_the_value_is_of_beside_void() {
         ("\"ok\"", "typeof o === \"number\"", "void"),
         ("\"ok\"", "typeof o !== \"string\"", "void"),
         ("\"ok\"", "typeof o !== \"undefined\"", "void | \"ok\""),
-        // `Proposed` rows void-narrower-value-test (O-685) and void-equal-value
-        // (O-686): TypeScript's behavior, until the operator decides.
+        // Rows void-narrower-value-test (O-685) and void-equal-value (O-686),
+        // which the operator dropped (D-1746): TypeScript's behavior.
         ("`a${string}`", "typeof o === \"string\"", "`a${string}`"),
         ("E", "typeof o === \"number\"", "E"),
         ("Id", "typeof o === \"string\"", "Id"),

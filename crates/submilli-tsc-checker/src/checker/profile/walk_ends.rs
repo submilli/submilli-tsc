@@ -130,6 +130,16 @@ pub(crate) struct WalkNote {
     call_ends: Option<(Node, Rc<[Node]>)>,
 }
 
+/// What the walks for the notes found (`Checker::settle_walk_notes`).
+#[derive(Debug, Default)]
+pub struct SettledWalks {
+    /// The reads whose walk met a loop that TypeScript may type otherwise, in
+    /// order.
+    pub grown: Vec<Node>,
+    /// TypeScript's type of each read that was noted.
+    pub pinned: FxHashMap<Node, TypeId>,
+}
+
 /// What ended a narrowing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndKind {
@@ -722,19 +732,19 @@ impl<'a> Checker<'a> {
     /// question the walks ask may meet the pin's limit of a walk: the
     /// function's flow analysis stays as the check left it, and the error
     /// is none of the program's, whose diagnostics are already taken. None
-    /// where a limit stopped the check. The reads whose walk met a loop that
-    /// TypeScript may type otherwise, in order: it may type other reads of
-    /// their functions otherwise too, by the order in which its own check
+    /// where a limit stopped the check. Where a loop is met that TypeScript
+    /// may type otherwise ([`SettledWalks::grown`]), it may type other reads
+    /// of the function otherwise too, by the order in which its own check
     /// asks them ([`Checker::note_reads_by_order`]).
-    pub fn settle_walk_notes(&mut self, files: &FxHashSet<Node>) -> Vec<Node> {
+    pub fn settle_walk_notes(&mut self, files: &FxHashSet<Node>) -> SettledWalks {
         let ast = self.ast;
-        let mut grown = Vec::new();
+        let mut settled = SettledWalks::default();
         let mut notes: Vec<(Node, WalkNote)> = std::mem::take(&mut self.walk_notes)
             .into_iter()
             .filter(|&(read, _)| files.contains(&get_source_file_of_node(ast, read)))
             .collect();
         if notes.is_empty() || ast.budget().failure().is_some() {
-            return grown;
+            return settled;
         }
         notes.sort_unstable_by_key(|&(read, _)| read);
         self.start_note_work();
@@ -746,15 +756,16 @@ impl<'a> Checker<'a> {
             if self.note_work_spent() {
                 break;
             }
-            if let Some(end) = end {
+            if let Some((end, pinned)) = end {
                 self.refused_narrowings.entry(read).or_insert(end.cause());
+                settled.pinned.insert(read, pinned);
             }
             if note.grown {
-                grown.push(read);
+                settled.grown.push(read);
             }
         }
         self.end_note_work();
-        grown
+        settled
     }
 
     /// Notes each of `reads` that has no note and whose narrowed type holds a
@@ -856,8 +867,8 @@ impl<'a> Checker<'a> {
     }
 
     /// The end that gives the read `read` of `note` its type where
-    /// TypeScript gives another, if one does.
-    fn end_of_note(&mut self, read: Node, note: &WalkNote) -> Option<WalkEnd> {
+    /// TypeScript gives another, if one does, and that other.
+    fn end_of_note(&mut self, read: Node, note: &WalkNote) -> Option<(WalkEnd, TypeId)> {
         // (TypeScript's type of a loop is what the first question of it found:
         // in the walk's own order, or else in the check's.)
         let (mut pinned, _) = self.walk_again(note, WalkKind::Pinned);
@@ -874,17 +885,16 @@ impl<'a> Checker<'a> {
         self.members_beyond(evolved, pinned)?;
         let (_, ends) = self.walk_again(note, WalkKind::Noted);
         if let Some(end) = self.end_beyond(&ends, note.evolved, pinned) {
-            return Some(end);
+            return Some((end, pinned));
         }
         // (A read in a loop, whose own question kept no finished type.)
         let at = enclosing_loop(self.ast, read);
         (note.grown && at.is_some())
             .then(|| self.members_beyond(note.evolved, pinned))
             .flatten()
-            .map(|reach| WalkEnd {
-                at,
-                kind: EndKind::Loop,
-                reach,
+            .map(|reach| {
+                let kind = EndKind::Loop;
+                (WalkEnd { at, kind, reach }, pinned)
             })
     }
 

@@ -298,9 +298,11 @@ fn holding_const(ast: &Ast, read: Node) -> Option<Node> {
 }
 
 /// A refused read as the notes of a statement name it.
-struct RefusedRead {
+pub(super) struct RefusedRead {
     /// The read in the statement, or a read of the `const` that holds it.
-    at: Node,
+    pub(super) at: Node,
+    /// TypeScript's type of it, where the walk for its note told one.
+    pub(super) pinned: Option<TypeId>,
     cause: RefusedNarrowing,
     /// The refused read's source text.
     name: String,
@@ -311,6 +313,9 @@ struct RefusedRead {
 /// The refused reads of a program, by the statement that holds each.
 pub(super) struct Refused {
     by_statement: FxHashMap<Node, Vec<RefusedRead>>,
+    /// The `switch`es that test one, by each function whose control they are
+    /// of: that they are in, and that calls this one where it is written.
+    switches: FxHashMap<Node, Vec<Node>>,
     /// The source files that hold one.
     files: FxHashSet<Node>,
 }
@@ -397,6 +402,10 @@ fn is_of_the_value(ast: &Ast, node: Node, read: Node) -> bool {
 /// The reads of a `const` that holds a refused read's value that a
 /// statement's diagnostics are asked about.
 const HELD_READS: usize = 8;
+
+/// Most functions, each called where it is written in the next, whose control a
+/// `switch` is of.
+const CALLED_IN_PLACE: usize = 8;
 
 /// The longest source text of a refused read that a note names.
 const NAMED_TEXT: usize = 60;
@@ -512,7 +521,13 @@ fn source_text(ast: &Ast, read: Node) -> Option<String> {
 }
 
 impl Refused {
-    pub(super) fn new(ast: &Ast, checker: &mut Checker<'_>) -> Refused {
+    /// The refused reads of the checker, whose types are `pinned` in
+    /// TypeScript.
+    pub(super) fn new(
+        ast: &Ast,
+        checker: &mut Checker<'_>,
+        pinned: &FxHashMap<Node, TypeId>,
+    ) -> Refused {
         let mut by_statement: FxHashMap<Node, Vec<RefusedRead>> = FxHashMap::default();
         let mut files = FxHashSet::default();
         let reached = reached_reads(ast, checker);
@@ -538,6 +553,7 @@ impl Refused {
                     .or_default()
                     .push(RefusedRead {
                         at,
+                        pinned: pinned.get(&read).copied(),
                         cause,
                         name,
                         held_by: held.then(|| text_of(at.text(ast))),
@@ -558,8 +574,19 @@ impl Refused {
                 *count == 1 || read.held_by.is_some() && *count <= HELD_READS
             });
         }
+        let mut switches: FxHashMap<Node, Vec<Node>> = FxHashMap::default();
+        for (&statement, reads) in &by_statement {
+            if statement.kind(ast) == SyntaxKind::SwitchStatement
+                && reads.iter().any(|read| is_tested(ast, statement, read))
+            {
+                for function in controlled(ast, statement) {
+                    switches.entry(function).or_default().push(statement);
+                }
+            }
+        }
         Refused {
             by_statement,
+            switches,
             files,
         }
     }
@@ -568,6 +595,43 @@ impl Refused {
     pub(super) fn holds(&self, root: Node) -> bool {
         self.files.contains(&root)
     }
+
+    /// The `switch`es of the function `function` that test a refused read.
+    pub(super) fn switches_of(&self, function: Node) -> &[Node] {
+        self.switches.get(&function).map_or(&[], Vec::as_slice)
+    }
+
+    /// The refused reads that the `switch` statement `switch` tests.
+    pub(super) fn tested_by(&self, ast: &Ast, switch: Node) -> impl Iterator<Item = &RefusedRead> {
+        let reads = self.by_statement.get(&switch).into_iter().flatten();
+        reads.filter(move |read| is_tested(ast, switch, read))
+    }
+}
+
+/// The functions whose control the statement `statement` is of: the one that
+/// holds it, and, where that is called where it is written, the one that calls
+/// it, up to [`CALLED_IN_PLACE`] of them; none at the top level of a file.
+fn controlled(ast: &Ast, statement: Node) -> Vec<Node> {
+    let mut functions = Vec::new();
+    let mut at = statement;
+    while functions.len() < CALLED_IN_PLACE {
+        let function = crate::ast::get_containing_function(ast, at);
+        if function.is_nil() {
+            break;
+        }
+        functions.push(function);
+        at = crate::ast::get_immediately_invoked_function_expression(ast, function);
+        if at.is_nil() {
+            break;
+        }
+    }
+    functions
+}
+
+/// Whether the `switch` statement `switch` tests the value of `read`, and no
+/// clause of it does.
+fn is_tested(ast: &Ast, switch: Node, read: &RefusedRead) -> bool {
+    read.at.pos(ast) < switch.expression(ast).end(ast)
 }
 
 /// The value of a condition that may be the one a left operand had
@@ -636,18 +700,40 @@ impl Hinter<'_, '_, '_, '_> {
         related: &mut Vec<Related>,
     ) -> Result<Vec<Help>, CompilerFailure> {
         let ast = self.ast;
-        let Some(reads) =
-            statement_of(ast, node).and_then(|statement| refused.by_statement.get(&statement))
-        else {
-            return Ok(Vec::new());
-        };
+        let reads = statement_of(ast, node)
+            .and_then(|statement| refused.by_statement.get(&statement))
+            .into_iter()
+            .flatten()
+            // (Narrowing the `const` changes only what takes its value.)
+            .filter(|read| read.held_by.is_none() || is_of_the_value(ast, node, read.at));
+        self.notes_of(reads, related)
+    }
+
+    /// The notes of the refused reads that the `switch`es test past which
+    /// control reaches the end of a body, where the error of `code` at `node` is
+    /// of that end (`body_ends`).
+    pub(super) fn refused_at_end(
+        &mut self,
+        refused: &Refused,
+        code: i32,
+        node: Node,
+        related: &mut Vec<Related>,
+    ) -> Result<Vec<Help>, CompilerFailure> {
+        let reads = self.reads_before_end(code, node, refused);
+        self.notes_of(reads.into_iter(), related)
+    }
+
+    /// The notes of `reads`, one per variable, and the related location of
+    /// each one's cause.
+    fn notes_of<'r>(
+        &mut self,
+        reads: impl Iterator<Item = &'r RefusedRead>,
+        related: &mut Vec<Related>,
+    ) -> Result<Vec<Help>, CompilerFailure> {
+        let ast = self.ast;
         let mut named = FxHashSet::default();
         let mut helps = Vec::new();
         for read in reads {
-            // (Narrowing the `const` changes only what takes its value.)
-            if read.held_by.is_some() && !is_of_the_value(ast, node, read.at) {
-                continue;
-            }
             let (cause, name) = (read.cause, read.name.clone());
             if !named.insert(name.clone()) {
                 continue;

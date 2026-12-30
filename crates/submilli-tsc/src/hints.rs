@@ -85,6 +85,7 @@
 mod advice;
 mod assign;
 mod assigned_values;
+mod body_ends;
 mod bounds;
 mod calls;
 mod casts;
@@ -390,10 +391,10 @@ pub(crate) fn attach(
     // The reads whose narrowing a row refused (`narrowing`), of the files a
     // diagnostic is in.
     let files_reported = reported.iter().map(|diagnostic| diagnostic.file).collect();
-    let grown = pool.checker().settle_walk_notes(&files_reported);
-    narrowing::note_reads_by_order(program, pool.checker(), &grown, reported);
+    let settled = pool.checker().settle_walk_notes(&files_reported);
+    narrowing::note_reads_by_order(program, pool.checker(), &settled.grown, reported);
     narrowing::note_pattern_reads(ast, pool.checker());
-    let refused = narrowing::Refused::new(ast, pool.checker());
+    let refused = narrowing::Refused::new(ast, pool.checker(), &settled.pinned);
     // The diagnostics of each file to hint, by index.
     let mut by_file: BTreeMap<Node, Vec<usize>> = BTreeMap::new();
     for (index, diagnostic) in reported.iter().enumerate() {
@@ -531,6 +532,14 @@ pub(crate) fn attach(
                     helps.clear();
                 }
                 helps.extend(causes);
+                // (Beside what the code's note says to do: a `return` at the
+                // end is a repair too.)
+                helps.extend(hinter.refused_at_end(
+                    &refused,
+                    diagnostic.code,
+                    node,
+                    &mut related,
+                )?);
             }
             let mut named = None;
             if let Some(row) = diagnostic.submilli_rule

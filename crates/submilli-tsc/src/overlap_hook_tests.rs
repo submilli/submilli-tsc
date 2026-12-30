@@ -617,3 +617,111 @@ fn void_leaves_a_type_that_nothing_tests_as_in_typescript() {
         assert_eq!(pin(&source).diagnostics.len(), 1, "{source}");
     }
 }
+
+#[test]
+fn a_guards_type_with_void_stays_itself_past_a_test() {
+    // `isP(o)` leaves `void & P` of the `void`. No test wraps it in another
+    // type (`NonNullable<…>`), of which a loop would find one more each turn.
+    let guard = "function isP(v: unknown): v is P { return typeof v === \"object\"; } function f(g: () => Q | void, c: boolean): void { const o = g(); ";
+    for (test, pinned) in [
+        ("isP(o) && o", "Q & P"),
+        ("isP(o) && o && o", "Q & P"),
+        ("isP(o) && o !== undefined", "Q & P"),
+        ("isP(o) && o != null", "Q & P"),
+        ("isP(o) && typeof o !== \"undefined\"", "Q & P"),
+    ] {
+        changed(
+            &with_types(&format!(
+                "{guard}if ({test}) {{ const n: number = o.a; const p: P = o; const probe = o; }} }}"
+            )),
+            pinned,
+            "(void | Q) & P",
+        );
+    }
+    // The test that `void` passes as `undefined` does.
+    kept(
+        &with_types(&format!(
+            "{guard}if (isP(o) && !o) {{ const probe = o; }} }}"
+        )),
+        "void & P",
+    );
+    // What does not pass a test is left out, and nothing takes its place.
+    let nullable = guard.replace("Q | void", "Q | void | null");
+    for (body, left) in [
+        ("if (isP(o) && o === null) { const probe = o; }", "never"),
+        (
+            "if (c || isP(o)) { if (o === null) { const probe = o; } }",
+            "null",
+        ),
+        (
+            "if (c || isP(o)) { if (o !== null) { const probe = o; } }",
+            "void | Q",
+        ),
+    ] {
+        kept(&with_types(&format!("{nullable}{body} }}")), left);
+    }
+    for body in [
+        "while (isP(o)) { while (o) { if (c) { break; } } }",
+        "while (isP(o)) { while (o !== undefined) { if (c) { break; } } }",
+        "while (isP(o)) { if (o) { c; } while (c) { if (o) { c; } } }",
+    ] {
+        let source = with_types(&format!("{guard}{body} const probe = o; }}"));
+        kept(&source, "void | Q");
+        let (_, elapsed) = timed(source);
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}: {body}");
+    }
+}
+
+#[test]
+fn an_initialized_variable_that_may_be_void_is_unassigned_past_a_test_of_its_type() {
+    // Row `void-variable-unassigned` (O-741), which PRF-269 builds: until then
+    // this is what both modes report. TypeScript takes the `undefined` that
+    // `typeof o === "undefined"` leaves of a `void` for that of a variable with no
+    // value yet (TS2454), and which reads it does so at follows here from what
+    // row `void-member-narrowing` leaves.
+    let unassigned = ["TS2454: Variable 'o' is used before being assigned."];
+    for (body, in_pin, in_ours) in [
+        // In both modes.
+        (
+            "if (typeof o === \"undefined\") { return o; } return;",
+            true,
+            true,
+        ),
+        // TypeScript's alone (I-2459).
+        (
+            "if (typeof o === \"undefined\") { if (c) { o = true; } } return o;",
+            true,
+            false,
+        ),
+        // Ours alone.
+        (
+            "if (o && typeof o !== \"undefined\") { c; } return o;",
+            false,
+            true,
+        ),
+        (
+            "if (!o) { return; } if (typeof o !== \"undefined\") { c; } return o;",
+            false,
+            true,
+        ),
+        // The repair, and a test that leaves no `undefined`.
+        ("if (o && o !== undefined) { c; } return o;", false, false),
+    ] {
+        // (A `const`, which nothing in the body may assign, as well.)
+        for word in ["let", "const"] {
+            if word == "const" && body.contains("o = ") {
+                continue;
+            }
+            let source = format!(
+                "function f(g: () => true | void, c: boolean): true | void {{ {word} o = g(); {body} }}"
+            );
+            let expected = |has: bool| if has { unassigned.to_vec() } else { Vec::new() };
+            assert_eq!(pin(&source).diagnostics, expected(in_pin), "pin: {source}");
+            assert_eq!(submilli(&source).diagnostics, expected(in_ours), "{source}");
+        }
+    }
+    kept(
+        "function f(g: () => true | undefined, c: boolean): void { let o = g(); if (o && typeof o !== \"undefined\") { c; } const probe = o; }",
+        "true | undefined",
+    );
+}

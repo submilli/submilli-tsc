@@ -34,7 +34,8 @@
 //!   the clause's variable has no written type (TS2492), which is then the
 //!   error alone, and never a class. (A `var` is the gate's, STC0007, and a
 //!   `using` its feature's, STC0017. An `enum` is no declaration of
-//!   JavaScript: row `catch-block-enum`, O-677.)
+//!   JavaScript, and is TypeScript's here: row `catch-block-enum`, O-677,
+//!   which the operator dropped, D-1746.)
 
 #![deny(
     clippy::unwrap_used,

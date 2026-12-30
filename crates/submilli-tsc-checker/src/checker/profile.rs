@@ -297,7 +297,7 @@ pub(crate) use stability::{own_call_in, ran_own_call, written_target};
 pub use told_again::ToldValues;
 pub use void_members::VoidTests;
 pub(crate) use walk_ends::WalkNote;
-pub use walk_ends::{EndKind, WalkEnds, WalkKind};
+pub use walk_ends::{EndKind, SettledWalks, WalkEnds, WalkKind};
 pub(crate) use written_types::WrittenNames;
 
 use self::empty_object_route::MappedInstance;

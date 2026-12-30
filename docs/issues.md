@@ -21017,24 +21017,18 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   at the type `{ a: number }` past `n === null`.
 - Owner: none (decided).
 
-## I-2458 — An error at a body's end does not say which row left a value of the `switch` untold
+## I-2459 — A variable that may be `void` is "used before being assigned" (TS2454) at other reads than TypeScript's
 
-- Program (PRF-229's review): `export function f6(g: () => "ok" | void): number { const o = g(); if (typeof o ===
-  "string") { switch (o) { case "ok": return 1; } } else { return 0; } }`.
-- TypeScript: accepted. Ours: TS2366 at the result type, as `o` is any `string` there (row `void-value-test`, O-661), with
-  the note of the code alone. So with each row that gives a read a wider type (`Checker::refused_narrowings`): the notes are
-  of a read within the error's place, and the `switch` is not.
-- Fix: at TS2366, TS7030 and TS2355, the note of the refused read that the body's last `switch` tests.
-- Owner: PRF-241.
-
-## I-2459 — A read past a `typeof` for `undefined` of a `void` lacks TypeScript's TS2454
-
-- Program (PRF-229's review, at the base too): `export function f(g: () => true | void, c: boolean): true | void { let o =
-  g(); if (typeof o === "undefined") { if (c) { o = true; } } return o; }`.
-- TypeScript: TS2454 at `return o` (`o` is used before it is assigned), though `o` has its initializer. Ours in `submilli`
-  mode: no error, and the program is right in JavaScript.
-- Cause, not verified: TypeScript takes the `undefined` that the test leaves for that of a variable not assigned yet.
-- Owner: PRF-241 (record it as a row, or report it).
+- Fix: row `void-variable-unassigned` (O-741), approved by the operator on 2026-12-30 (D-1746), with its programs; found by PRF-229's review and PRF-241, at the base of each too.
+- (1) `export function f(g: () => true | void, c: boolean): true | void { let o = g(); if (typeof o === "undefined") { if (c) { o =
+  true; } } return o; }`. TypeScript: TS2454 at `return o`, though `o` has its initializer. Ours in `submilli` mode: no error.
+- (2) `if (o && typeof o !== "undefined") { c; } return o;` of the same `o`. TypeScript: no error. Ours: TS2454, at a right program. So
+  of a `const o`, whose hint says to give it its value where it is declared, which it has: the hint is wrong until the row is built.
+- Cause: TypeScript's `typeof o === "undefined"` leaves `undefined` of a `void`, and TS2454 takes any `undefined` in the type for that of
+  a variable with no value yet. (1) `o = true` gives the join a fresh `true`, so it is reduced by subtypes, and the `void` that
+  row `void-member-narrowing` (O-254) keeps on the other way takes the `undefined` in. (2) The `void` that O-254 keeps past `o &&` is
+  there for the `typeof` to make an `undefined` of.
+- Owner: PRF-269 (D-1747: after the switch).
 
 ## I-2460 — Loops within loops whose variables take their values from one another reach the work limit one level earlier
 
@@ -21556,3 +21550,38 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepts it, and no value is of `U & { a: 1 }`. Ours: an internal compiler failure, "a cast that is no view of an
   instantiated value": the validator's `holds_no_present_value` knows a written `null`, `undefined` or `never` alone.
 - Owner: INT-430.
+
+## I-2666 — Whether the end of a body with a `finally` is reached takes time exponential in the statements before it
+
+- Program (PRF-241's rust review, at its review base too): `export function f(g: () => "ok" | undefined): number { const o = g(); if (typeof
+  o === "string") { switch (o) { case "ok": return 1; } } else { return 0; } … try { q(); } finally { q(); } }` with `if (q()) { q(); }`
+  n times at the `…`: n = 20 0.11 s, 22 0.42 s, 24 1.7 s, 40 over 50 s.
+- TypeScript's result: no error; its algorithm is the same, read in the source (`isReachableFlowNodeWorker`), not run.
+- Cause: below a `REDUCE_LABEL` the walk keeps no answers, and where no way leads to the start it takes both ways of each join.
+- Owner: HRD-002. `FlowWalks` (`crates/submilli-tsc/src/flow_walks.rs`) keeps them by the stack of labels.
+
+## I-2667 — A cold question whether a function's end is reached recurs once per join of its body
+
+- Program (PRF-241's rust review, at its review base too): `declare function q(): boolean; export const r = f(1); export function f(n:
+  number) { … }` with `if (n) q(); else q();` 3,200,000 times at the `…` (61 MB): "thread has overflowed its stack", and the process
+  aborts. A million such statements take 375 MB of the 1 GiB stack.
+- TypeScript's result: not run; its walk recurs so too, on Go's growing stack.
+- Cause: the result of `f` is inferred before its statements are checked, so `flow_node_reachable` holds none of its joins.
+- Owner: HRD-002.
+
+## I-2668 — The error at a body's end does not say that a `void` is what the `switch` leaves
+
+- Program (PRF-241's behavior review, at its review base too): `export function f(g: () => "ok" | void): number { const o = g(); switch
+  (typeof o) { case "string": return 1; case "undefined": return 0; } }`.
+- TypeScript: no error. Ours: TS2366 with the code's own note alone. Rows `void-member-narrowing` (O-254) and `void-object-test`
+  (O-586) keep the `void`, which may be any value; they are none of the refused reads that `hints/narrowing.rs` notes.
+- Owner: PRF-269.
+
+## I-2669 — The note at a body's end misses a `switch` that tests a refused read's value a further step away
+
+- Programs (PRF-241's reviews; the first form at its review base too), of an `o` that is `"ok" | void` past `typeof o === "string"`:
+  1. `const k = o; const j = k; switch (j) { case "ok": return 1; }`, and `switch (c ? o : o)`, a literal's member or a pattern that
+     holds it: the notes follow one `const` (`reached_reads`). So `switch (o!)`, whose type `pinned_type` does not tell.
+  2. `let k: 1 | 2 = 2; switch (o) { case "ok": k = 1; break; } switch (k) { case 1: return 1; }`: in TypeScript `k` is `1` there.
+- TypeScript: no error. Ours: TS2366 with the code's own note alone.
+- Owner: PRF-269.

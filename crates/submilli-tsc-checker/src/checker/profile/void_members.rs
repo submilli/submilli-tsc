@@ -10,7 +10,7 @@
 //!   `if (v)`, `v || d` and a default (`{ a = d }`) leave `void` in the type.
 //! - `hook_void_kept`: such a test leaves the member `void` itself, where
 //!   the pin's code for a type that may be `undefined` would make it
-//!   `void & {}`.
+//!   `void & {}`, and an intersection with it (`void & P`, of a guard).
 //!
 //! - `hook_void_left_out` and `hook_for_in_object`: where TypeScript asks
 //!   the same facts and nothing is tested, `void` leaves the type as at the
@@ -180,25 +180,67 @@ impl<'a> Checker<'a> {
     /// The type `t` holds where a test for `facts` passes
     /// (`get_adjusted_type_with_facts`), where `t` is `void` or a union with
     /// it: `void` itself if it passes, beside what the test makes of the
-    /// others; `None` for any other type, and in `pin` mode.
+    /// others; `None` for any other type, and in `pin` mode. So too of an
+    /// intersection with `void`, which a guard leaves (`void & P`): the pin's
+    /// code would make it another type at each test (`NonNullable<void & P>`,
+    /// then that of this one), and the types of a loop would grow without end.
     pub(crate) fn hook_void_kept(&mut self, t: TypeId, facts: TypeFacts) -> Option<TypeId> {
         if self.compiler_options.submilli_scope().is_none() {
             return None;
         }
-        let void = self.void_type;
-        let rest = self.remove_type(t, void);
-        if rest == t {
+        let voids = self.voids_of(t);
+        if voids.is_empty() {
             return None;
         }
-        let narrowed = self.get_adjusted_type_with_facts(rest, facts);
-        if !self.has_type_facts(void, facts) {
-            return Some(narrowed);
+        let mut kept: Vec<TypeId> = Vec::with_capacity(voids.len().saturating_add(1));
+        for &void in &voids {
+            if self.has_type_facts(void, facts) {
+                kept.push(void);
+            }
         }
-        if narrowed == rest {
+        let rest = if voids == [self.void_type] {
+            self.remove_type(t, self.void_type)
+        } else {
+            self.filter_type(t, &mut |checker: &mut Checker, member: TypeId| {
+                !checker.is_a_void(member)
+            })
+        };
+        let narrowed = self.get_adjusted_type_with_facts(rest, facts);
+        if narrowed == rest && kept.len() == voids.len() {
             return Some(t);
         }
-        Some(self.get_union_type(&[narrowed, void]))
+        kept.push(narrowed);
+        Some(self.get_union_type(&kept))
     }
+
+    /// The members of `t`, or `t` itself, that are `void` or an intersection
+    /// with it.
+    fn voids_of(&self, t: TypeId) -> Vec<TypeId> {
+        let read = self.ty(t);
+        if !read.flags.intersects(TypeFlags::UNION) {
+            return self.is_a_void(t).then_some(t).into_iter().collect();
+        }
+        let members = read.types();
+        if read
+            .object_flags
+            .intersects(ObjectFlags::CONTAINS_INTERSECTIONS)
+        {
+            let voids = members.iter().copied();
+            return voids.filter(|&member| self.is_a_void(member)).collect();
+        }
+        // (No scan of a large union: its members are in order.)
+        let has_void = self.contains_type(members, self.void_type);
+        has_void.then_some(self.void_type).into_iter().collect()
+    }
+
+    /// Whether `t` is `void` or an intersection with it.
+    fn is_a_void(&self, t: TypeId) -> bool {
+        let read = self.ty(t);
+        read.flags.intersects(TypeFlags::VOID)
+            || read.flags.intersects(TypeFlags::INTERSECTION)
+                && read.types().contains(&self.void_type)
+    }
+
     /// What `typeof v === type_name` leaves of a `t` that is `void` or a union
     /// with it: what it leaves of the others, and `void` unless the value is
     /// one of theirs; `None` for any other type, for the name `undefined`,
@@ -234,7 +276,7 @@ impl<'a> Checker<'a> {
     /// primitive type of which `tested` has literal types alone is there in
     /// their place: an end of the walk. An `enum`'s member, a template literal
     /// type, a brand and a type parameter stay as they are, and the literal
-    /// types beside one (O-685).
+    /// types beside one, as in TypeScript (O-685, dropped, D-1746).
     #[inline(never)]
     pub(crate) fn hook_void_value_test(
         &mut self,

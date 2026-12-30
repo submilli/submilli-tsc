@@ -520,8 +520,8 @@ fn a_declaration_beside_a_catch_variable_is_its_rows_or_typescripts_error() {
         assert_eq!(pin, ["TS2492"], "{source}");
         assert_eq!(ours, ["TS2492"], "{source}");
     }
-    // An `enum`, TypeScript's behavior (O-677, which the operator has not
-    // decided).
+    // An `enum`, TypeScript's behavior (O-677, which the operator dropped,
+    // D-1746).
     for variable in ["e", "e: unknown"] {
         let source = format!(
             "try {{ console.log(1); }} catch ({variable}) {{ enum e {{ A }} console.log(e.A); }}\n"
