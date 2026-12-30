@@ -170,7 +170,7 @@ pub struct TypedFacts {
     /// Whether the check of the program is over: a check a question after
     /// it runs (the lowering's, the rules') records only what nothing
     /// recorded, and replaces no record of the program's check.
-    check_over: bool,
+    pub(super) check_over: bool,
     // SUBMILLI INTERVENTION (I-820): whether an error is being elaborated
     // (`Checker::elaborating_quietly`); Go: checker.go:checkExpressionEx
     /// Where an error's elaboration runs, how many checks were in progress

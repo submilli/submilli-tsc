@@ -82,9 +82,53 @@ impl Inners {
     }
 }
 
+/// Spans sorted by file and start, each with the greatest end of its file's
+/// spans up to it: whether one has a place in common with a span, in
+/// logarithmic time.
+#[derive(Default)]
+pub(crate) struct Meeting {
+    spans: Vec<Span>,
+    greatest_end: Vec<u32>,
+}
+
+impl Meeting {
+    pub(crate) fn new(mut spans: Vec<Span>) -> Self {
+        spans.sort_unstable();
+        let mut greatest_end = Vec::with_capacity(spans.len());
+        let mut last: Option<(FileId, u32)> = None;
+        for span in &spans {
+            let end = match last {
+                Some((file, end)) if file == span.file => end.max(span.end),
+                _ => span.end,
+            };
+            greatest_end.push(end);
+            last = Some((span.file, end));
+        }
+        Self {
+            spans,
+            greatest_end,
+        }
+    }
+
+    /// Whether one of the spans has a place in common with `other`: of those
+    /// of its file that start before its end, one ends after its start.
+    pub(crate) fn any_meets(&self, other: Span) -> bool {
+        let after = self
+            .spans
+            .partition_point(|span| (span.file, span.start) < (other.file, other.end));
+        let Some(last) = after.checked_sub(1) else {
+            return false;
+        };
+        matches!(
+            (self.spans.get(last), self.greatest_end.get(last)),
+            (Some(span), Some(&end)) if span.file == other.file && end > other.start
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Inners;
+    use super::{Inners, Meeting};
     use crate::diagnostic::{Diagnostic, Stc};
     use submilli_front_end::{FileId, Severity, Span};
 
@@ -113,6 +157,23 @@ mod tests {
         assert!(inners.contains(span(1, 40, 41)));
         assert!(!inners.contains(span(1, 40, 42)));
         assert!(!inners.contains(span(2, 40, 41)));
+    }
+
+    #[test]
+    fn a_span_meets_one_of_its_file_that_it_shares_a_place_with() {
+        // A long span starts first; a later short one ends before it.
+        let spans = Meeting::new(vec![span(1, 10, 90), span(1, 40, 41), span(2, 5, 9)]);
+        assert!(spans.any_meets(span(1, 0, 11)));
+        assert!(!spans.any_meets(span(1, 0, 10)));
+        assert!(spans.any_meets(span(1, 80, 100)));
+        assert!(!spans.any_meets(span(1, 90, 100)));
+        assert!(spans.any_meets(span(1, 50, 60)));
+        // The greatest end does not carry over to the next file.
+        assert!(!spans.any_meets(span(2, 9, 20)));
+        assert!(!spans.any_meets(span(2, 0, 5)));
+        assert!(spans.any_meets(span(2, 8, 20)));
+        assert!(!spans.any_meets(span(3, 0, 100)));
+        assert!(!Meeting::default().any_meets(span(1, 0, 100)));
     }
 
     #[test]

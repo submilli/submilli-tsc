@@ -114,6 +114,7 @@ mod repairs;
 mod repeats;
 mod rows;
 mod syntax;
+mod targets;
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -288,6 +289,7 @@ const CAST_CODE: i32 = 2352;
 pub(crate) use repairs::repair;
 pub(crate) use repeats::drop_repeats;
 pub(crate) use syntax::attach_syntax;
+pub(crate) use targets::{Misfit, targets};
 
 /// Which family of hints a code takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -411,24 +413,7 @@ pub(crate) fn attach(
     if by_file.is_empty() {
         return Ok(());
     }
-    let mut hinter = Hinter {
-        checker: pool.checker(),
-        ast,
-        program,
-        files,
-        scope,
-        resolution,
-        work: Work::new(WORK),
-        members: FxHashMap::default(),
-        lifted: FxHashMap::default(),
-        starts: FxHashMap::default(),
-        library_files: FxHashMap::default(),
-        base_walks: FxHashMap::default(),
-        export_declarations: FxHashMap::default(),
-        exporters: None,
-        caller_tokens: None,
-        constructed: FxHashMap::default(),
-    };
+    let mut hinter = Hinter::new(program, pool, files, scope, resolution);
     for (root, indexes) in by_file {
         let Located { nodes, enclosing } = locate(ast, root, reported, &indexes);
         for index in indexes {
@@ -836,6 +821,36 @@ struct Hinter<'h, 'c, 'p, 'd> {
     /// Whether each class has a constructor with a body, found once
     /// (`definite`).
     constructed: FxHashMap<Node, bool>,
+}
+
+impl<'h, 'c, 'p, 'd> Hinter<'h, 'c, 'p, 'd> {
+    /// A hinter of the program that `pool` checked, with its whole allowance.
+    fn new(
+        program: &'p Program,
+        pool: &'h mut CheckerPool<'c>,
+        files: &'h Files<'p>,
+        scope: &'h GlobalScope<'d>,
+        resolution: &'h Resolution,
+    ) -> Self {
+        Self {
+            checker: pool.checker(),
+            ast: program.ast(),
+            program,
+            files,
+            scope,
+            resolution,
+            work: Work::new(WORK),
+            members: FxHashMap::default(),
+            lifted: FxHashMap::default(),
+            starts: FxHashMap::default(),
+            library_files: FxHashMap::default(),
+            base_walks: FxHashMap::default(),
+            export_declarations: FxHashMap::default(),
+            exporters: None,
+            caller_tokens: None,
+            constructed: FxHashMap::default(),
+        }
+    }
 }
 
 impl Hinter<'_, '_, '_, '_> {

@@ -253,6 +253,7 @@ mod pattern_values;
 mod primitive_views;
 mod read_by_keys;
 mod read_once;
+mod record_uses;
 mod relations;
 mod shared_type_parameters;
 mod stability;

@@ -54,6 +54,13 @@ pub struct CheckerPool<'a> {
     // `undefined`, until it is made (`CheckerPool::with_undefined_reads`,
     // row `missing-read-storage`); Go: compiler/checkerpool.go:checkerPool
     undefined_reads: FxHashSet<Node>,
+    // SUBMILLI INTERVENTION (D-1626): whether the checker reads the value of
+    // `Object.assign` by a key as TypeScript does
+    // (`CheckerPool::with_typescripts_reads`, rows
+    // `object-assign-record-source`, O-596, and
+    // `object-assign-instance-source`, O-217); Go:
+    // compiler/checkerpool.go:checkerPool
+    has_typescripts_reads: bool,
     // PERF: boxed, as `Checker` is large and the pool moves with its holder.
     checker: Option<Box<Checker<'a>>>,
 }
@@ -78,7 +85,24 @@ impl<'a> CheckerPool<'a> {
         CheckerPool {
             program,
             undefined_reads,
+            has_typescripts_reads: false,
             checker: None,
+        }
+    }
+
+    // SUBMILLI INTERVENTION (D-1626): the pool of a program that is checked
+    // again for TypeScript's own errors; Go:
+    // compiler/checkerpool.go:newCheckerPool
+    /// A pool with no checker yet, whose checker types a read by a key of the
+    /// value of `Object.assign` as TypeScript does, and not by the rows
+    /// `object-assign-record-source` and `object-assign-instance-source`
+    /// (`Checker::read_as_typescript`): what it finds is TypeScript's error,
+    /// and nothing is lowered of it.
+    #[must_use]
+    pub fn with_typescripts_reads(program: &'a Program) -> Self {
+        CheckerPool {
+            has_typescripts_reads: true,
+            ..Self::new(program)
         }
     }
 
@@ -96,6 +120,7 @@ impl<'a> CheckerPool<'a> {
     pub fn checker(&mut self) -> &mut Checker<'a> {
         let program = self.program;
         let undefined_reads = &mut self.undefined_reads;
+        let has_typescripts_reads = self.has_typescripts_reads;
         self.checker.get_or_insert_with(|| {
             bind_all(program);
             publish::fill_include_diagnostics(program);
@@ -103,6 +128,11 @@ impl<'a> CheckerPool<'a> {
             // SUBMILLI INTERVENTION (O-137): the reads the pool was made
             // with; Go: compiler/checkerpool.go:createCheckers
             checker.take_undefined_reads(std::mem::take(undefined_reads));
+            // SUBMILLI INTERVENTION (D-1626): whether a read by a key is
+            // TypeScript's; Go: compiler/checkerpool.go:createCheckers
+            if has_typescripts_reads {
+                checker.read_as_typescript();
+            }
             checker
         })
     }

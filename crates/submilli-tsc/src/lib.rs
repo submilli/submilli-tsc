@@ -139,6 +139,7 @@ mod type_parts;
 #[cfg(test)]
 mod type_row_hook_tests;
 pub mod typechecker;
+mod typescripts_errors;
 mod unavailable;
 
 #[cfg(any(test, feature = "test-support"))]

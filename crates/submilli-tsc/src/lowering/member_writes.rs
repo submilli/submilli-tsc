@@ -153,9 +153,9 @@ impl<'l> Lowerer<'l, '_> {
                 op: BinOp::Add,
                 value,
             } if self.is_sum_or_text(write, value) => {
-                let (assigned, ty) = self.lower_sum_or_text(write, value, span, &mut stmts)?;
+                let assigned = self.lower_sum_or_text(write, value, span, &mut stmts)?;
                 self.write_member(write.target, &assigned, span, &mut stmts)?;
-                let result = self.read_temporary(span, &assigned)?;
+                let (result, ty) = self.value_of_sum_or_text(node, &assigned, span)?;
                 Ok((stmts, result, ty))
             }
             WriteKind::Compound { .. } | WriteKind::Step { postfix: false, .. } => {

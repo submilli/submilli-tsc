@@ -738,6 +738,10 @@ fn declared_type(ast: &Ast, checker: &mut Checker<'_>, target: Node) -> Option<T
     );
     let facts = checker.typed_facts().expression(reference)?;
     let (declared, symbol) = (facts.declared, facts.symbol);
+    // (Of an `Object.assign`'s value, the member that a key may name.)
+    if let Some(member) = checker.type_beside_a_text_at(reference) {
+        return Some(member);
+    }
     let ty = match symbol {
         // A setter's type is what the write is checked against, which a
         // getter's type need not be.

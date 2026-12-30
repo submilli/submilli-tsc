@@ -328,6 +328,14 @@ impl<'a> Checker<'a> {
                 }
                 if operator == SyntaxKind::PlusEqualsToken {
                     self.check_assignment_operator(left, operator, right, left_type, result_type);
+                    // SUBMILLI INTERVENTION (D-1628): a value of `Object.assign`
+                    // may hold a text where TypeScript has a number, which the
+                    // operator joins (`hook_value_of_update`, rows
+                    // `object-assign-instance-source`, O-217, and
+                    // `object-assign-record-source`, O-596); Go:
+                    // checker/checker.go:checkBinaryLikeExpressionWorker
+                    result_type =
+                        self.hook_value_of_update(left, operator, (right_type, result_type));
                 }
                 result_type
             }
@@ -431,6 +439,11 @@ impl<'a> Checker<'a> {
                 }
                 if operator == SyntaxKind::AmpersandAmpersandEqualsToken {
                     self.check_assignment_operator(left, operator, right, left_type, right_type);
+                    // SUBMILLI INTERVENTION (D-1628): as of the `+=` above
+                    // (`hook_value_of_update`); Go:
+                    // checker/checker.go:checkBinaryLikeExpressionWorker
+                    result_type =
+                        self.hook_value_of_update(left, operator, (right_type, result_type));
                 }
                 result_type
             }
@@ -448,6 +461,11 @@ impl<'a> Checker<'a> {
                 }
                 if operator == SyntaxKind::BarBarEqualsToken {
                     self.check_assignment_operator(left, operator, right, left_type, right_type);
+                    // SUBMILLI INTERVENTION (D-1628): as of the `+=` above
+                    // (`hook_value_of_update`); Go:
+                    // checker/checker.go:checkBinaryLikeExpressionWorker
+                    result_type =
+                        self.hook_value_of_update(left, operator, (right_type, result_type));
                 }
                 // SUBMILLI INTERVENTION (O-137): an operator whose left
                 // operand may be missing by a read that has no type with
@@ -473,6 +491,11 @@ impl<'a> Checker<'a> {
                 }
                 if operator == SyntaxKind::QuestionQuestionEqualsToken {
                     self.check_assignment_operator(left, operator, right, left_type, right_type);
+                    // SUBMILLI INTERVENTION (D-1628): as of the `+=` above
+                    // (`hook_value_of_update`); Go:
+                    // checker/checker.go:checkBinaryLikeExpressionWorker
+                    result_type =
+                        self.hook_value_of_update(left, operator, (right_type, result_type));
                 }
                 // SUBMILLI INTERVENTION (O-137): as of the `||` above
                 // (`hook_undefined_read`, row `missing-read-storage`); Go:

@@ -11,7 +11,10 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use common::typecheck_to_typed_ast;
-use submilli_front_end::{FileId, PackageDeclaration, ScriptRequest};
+use submilli_front_end::{
+    FileId, FrontEnd, ModulePath, PackageDeclaration, PackageModule, PackageRequest,
+    PackageSurface, ScriptRequest, Sources,
+};
 
 const FILE: FileId = FileId(4);
 
@@ -3901,7 +3904,11 @@ fn what_a_key_reads_of_a_records_value_is_written_back_where_keys_alone_read_it(
     for (made, body) in [
         // The value is read by its signature.
         (VALUE, "r[j] = r[k]; console.log(take(r));"),
-        (VALUE, "r[j] = r[k]; const a = r; console.log(a[j]);"),
+        (VALUE, "r[j] = r[k]; const a = r; console.log(take(a));"),
+        (
+            VALUE,
+            "r[j] = r[k]; const a: Record<string, number> = r; console.log(a[j]);",
+        ),
         (
             VALUE,
             "r[j] = r[k]; const n: number = r[\"y\"] ?? 0; console.log(n);",
@@ -3920,10 +3927,14 @@ fn what_a_key_reads_of_a_records_value_is_written_back_where_keys_alone_read_it(
         ),
         (VALUE, "r[j] = r[k]; const o = { r }; console.log(o);"),
         (VALUE, "const g = () => r; r[j] = r[k]; console.log(g);"),
-        // It is another's too.
+        // It is another's too, which a second call gives a type of its own.
         (
             "const o = { z: \"a\" as string | number }; const r = Object.assign(o, m);",
-            "r[j] = r[k]; console.log(o);",
+            "const a = Object.assign(o, { y: 1 }); r[j] = r[k]; console.log(a);",
+        ),
+        (
+            "const o = { z: \"a\" as string | number }; const r = Object.assign(o, m);",
+            "r[j] = r[k]; const a = [o]; console.log(a);",
         ),
         (
             "let r = Object.assign({ z: \"a\" as string | number }, m);",
@@ -3970,14 +3981,389 @@ fn an_operator_takes_what_a_key_reads_as_javascript_does() {
             accepted(&program(ty, body));
         }
     }
-    // A sum that is no text, whose value is used.
+    // The operator's own value is of what is held (I-2578): a text too.
     accepted(&program("number | boolean", "n = r[i] += 1;"));
-    for (ty, body, at) in [
-        ("string | number", "n = r[i] += 1;", "r[i] += 1"),
-        ("number | { a: number }", "r[i]++;", "r[i]++"),
-        ("number | bigint", "r[i] += 1;", "r[i] += 1"),
+    for body in [
+        "const v = (r[i] += 1); console.log(v); i > 0 && (r[i] += 1); i > 0 ? (r[i] += 1) : (r[i] += 2);",
+        "const v: string | number = q[k] += 1; const w: string | number = q[k] ??= 1; console.log(v, w);",
+        "const v: string | number = r[i] ||= 1; const w: string | number = r[i] &&= 1; console.log(`${v}${w}`);",
+        "function g<N extends number>(v: N): void { r[i] += v; q[k] += v; } g(3);",
     ] {
-        rejected(&program(ty, body), NOT_LOWERED, at, &["the operator"]);
+        accepted(&program("string | number", body));
+    }
+    for (body, at) in [
+        ("n = r[i] += 1;", "n"),
+        ("n = q[k] += 1;", "n"),
+        ("n = r[i] ||= 1;", "n"),
+        ("n = q[k] ??= 1;", "n"),
+        ("n = r[i] &&= 1;", "n"),
+    ] {
+        mistyped(
+            &program("string | number", body),
+            at,
+            "Type 'string | number' is not assignable to type 'number'.",
+        );
+    }
+    // An object and a bigint, converted as JavaScript does.
+    accepted(&program(
+        "number | { a: number }",
+        "r[i]++; n = r[i] -= 1; q[k]--;",
+    ));
+    accepted(&program("number | bigint", "r[i] += 1; q[k] += 1; q[k]++;"));
+    // A text beside an object, which its own `valueOf` may make a number.
+    rejected(
+        &program("string | number | { a: number }", "r[i] += 1;"),
+        NOT_LOWERED,
+        "r[i] += 1",
+        &["the operator"],
+    );
+    // A text that the member it is read of does not take (O-09, O-188).
+    for (ty, row) in [
+        ("number | \"x\"", "update-write-soundness"),
+        ("number | `a${number}`", "generic-update-write"),
+    ] {
+        rejected(
+            &program(ty, "r[i] += 1;"),
+            ("STC0069", row),
+            "r[i] += 1",
+            &["'string | number'"],
+        );
+        accepted(&program(ty, "q[k] += 1; r[i]++;"));
+    }
+    rejected(
+        "function f(xs: number[], i: number): void { const r = Object.assign({ 5: 1 as string | number, 6: 1 as number | \"x\" }, xs); r[i] += 1; console.log(r); }\nconsole.log(f);\n",
+        ("STC0069", "update-write-soundness"),
+        "r[i] += 1",
+        &["'string | number'"],
+    );
+}
+
+#[test]
+fn a_records_value_is_followed_to_where_it_is_read() {
+    const SHOW: &str = "function show(o: Record<string, number>): string { let n = 0; for (const p in o) { n++; } return `${JSON.stringify(o)}${n}${typeof o}${\"q\" in o}`; }";
+    // I-2577: what a key read gives is written back where no one reads the
+    // value as a `Record<string, number>`.
+    const UNION: &str = "Type 'string | number' is not assignable to type 'number'.";
+    let program = |declared: &str, body: &str| {
+        format!(
+            "const m: Record<string, number> = {{ q: 4 }};\n{declared}\nfunction f(j: string, k: string): void {{ const r = Object.assign({{ z: \"a\" as string | number }}, m); r[j] = r[k]; {body} }}\nconsole.log(f);\n"
+        )
+    };
+    for (declared, body) in [
+        (
+            "",
+            "const a = r; a[k] = a[j]; const b = a; console.log(b[j], b.z);",
+        ),
+        ("", "const c = { ...r }; c[j] = c[k]; console.log(c[j], c);"),
+        (
+            "",
+            "console.log(JSON.stringify({ ...r }), Object.hasOwn(r, \"q\"), r === r);",
+        ),
+        (SHOW, "console.log(show(r), show({ ...r }));"),
+        (
+            SHOW,
+            "const again = (n: number, o: { [p: string]: number }): string => (n > 0 ? \"\" : show(o)); console.log(again(0, r));",
+        ),
+        (
+            "",
+            "const g = () => r; console.log(g()[j]); const h = g(); h[j] = h[k];",
+        ),
+        (
+            "",
+            "function g(): Record<string, number> { return r; } console.log(JSON.stringify(g()));",
+        ),
+        (
+            "",
+            "let t: string = \"q\"; if (Object.keys(m).length > 0) { t = \"z\"; } r[t] = r[j]; r[\"y\" as string] = r[t];",
+        ),
+    ] {
+        accepted(&program(declared, body));
+    }
+    accepted(
+        "function f(m: Record<string, number>, j: string, k: string): void { const o = { z: \"a\" as string | number }; const r = Object.assign(o, m); r[j] = r[k]; console.log(o.z, o, r); }\nconsole.log(f);\n",
+    );
+    for (declared, body) in [
+        // A reader by the signature, at the end of each way.
+        (
+            "function read(o: Record<string, number>): number { return o.y ?? 0; }",
+            "console.log(read(r));",
+        ),
+        (
+            "function read(o: Record<string, number>, p: string): number { return o[p] ?? 0; }",
+            "console.log(read(r, j));",
+        ),
+        (
+            "function read(o: Record<string, number>): number { const c = { ...o }; return c.y ?? 0; }",
+            "console.log(read(r));",
+        ),
+        (
+            "function read({ y }: Record<string, number>): number { return y ?? 0; }",
+            "console.log(read(r));",
+        ),
+        (
+            "function read(...o: Record<string, number>[]): number { return o.length; }",
+            "console.log(read(r));",
+        ),
+        (
+            "function read<T extends Record<string, number>>(o: T): T { return o; }",
+            "console.log(read(r).y);",
+        ),
+        (
+            "let read = (o: Record<string, number>): number => 1; read = (o) => o.y ?? 0;",
+            "console.log(read(r));",
+        ),
+        (
+            "const at = { read(o: Record<string, number>): number { return o.y ?? 0; } };",
+            "console.log(at.read(r));",
+        ),
+        (
+            "export function read(o: Record<string, number>): number { return o.y ?? 0; }",
+            "console.log(read(r));",
+        ),
+        ("", "const a: Record<string, number> = r; console.log(a.y);"),
+        ("", "let a = r; console.log(a.y);"),
+        (
+            "",
+            "const c = { ...r }; const n: number = c.y ?? 0; console.log(n);",
+        ),
+        ("", "const c = { ...r, y: 1 }; console.log(c);"),
+        (
+            "",
+            "function g(): Record<string, number> { return r; } console.log(g().y);",
+        ),
+        (
+            "",
+            "const g = (b: boolean) => { if (b) { return r; } return m; }; console.log(g(true)[j]);",
+        ),
+        ("", "const a = j > k ? r : m; console.log(a.y);"),
+        ("", "console.log(Object.values(r));"),
+        ("", "const n: number = 3; console.log(r[n]);"),
+        ("", "type R = typeof r; const a = m as R; console.log(a);"),
+    ] {
+        let source = program(declared, body);
+        mistyped(&source, "r[j]", UNION);
+    }
+}
+
+#[test]
+fn a_write_onto_an_arrays_value_is_typescripts_where_a_read_is_one_of_its_parts() {
+    const UNION: &str = "Type 'string | number' is not assignable to type 'number'.";
+    const TEXT: &str = "Type 'string' is not assignable to type 'number'.";
+    const GIVEN: &str =
+        "Argument of type 'string' is not assignable to parameter of type 'number'.";
+    // I-2576, which TypeScript's own check of the program tells (D-1626).
+    let program = |body: &str| {
+        format!(
+            "function pick(b: boolean) {{ return b ? \"p\" : 3; }}\nfunction f(xs: number[], i: number, j: number, u: string | number): void {{ const r = Object.assign({{ 5: \"x\" as string | number }}, xs); type R = typeof r; {body} console.log(r, i, j, u, pick(true)); }}\nconsole.log(f);\n"
+        )
+    };
+    for (body, at, message) in [
+        ("r[j] = [r[i], u][0];", "r[j]", UNION),
+        ("r[j] = [r[i] || pick(true)].pop()!;", "r[j]", UNION),
+        ("let t = r[i]!; t = \"s\";", "t", TEXT),
+        (
+            "function s(v: Pick<R, number>): void { v[1] = \"s\"; } s(r);",
+            "v[1]",
+            TEXT,
+        ),
+        (
+            "function s(v: R[number]): void { r[j] = v; } s(\"s\");",
+            "\"s\"",
+            GIVEN,
+        ),
+        (
+            "interface V { v: R[number] } const o = { v: \"s\" }; function s(v: V): void { r[j] = v.v; } s(o);",
+            "o",
+            "Argument of type '{ v: string; }' is not assignable to parameter of type 'V'.",
+        ),
+        (
+            "function s<K extends keyof R>(k: K, v: R[K]): void { r[k] = v; } s(1, \"s\");",
+            "\"s\"",
+            GIVEN,
+        ),
+        (
+            "function s<K extends keyof R>(k: K, v: R[K]): void { r[k] = v; } s(i, r[5]);",
+            "r[5]",
+            "Argument of type 'string | number' is not assignable to parameter of type 'number'.",
+        ),
+    ] {
+        mistyped(&program(body), at, message);
+    }
+    for body in [
+        "r[j] = [r[i], r[j]][0]; r[j] = [r[i] || 1].pop()!; let t = r[i]!; t = r[j]!; t = 1;",
+        "function s(v: R[number]): void { r[j] = v; } s(1); s(r[i]);",
+        "function s<K extends keyof R>(k: K, v: R[K]): void { r[k] = v; } s(i, r[j]); s(5, \"s\");",
+        // By a name whose own text is the same in both checks.
+        "interface V { v: R[number] } const o = { v: r[i]! }; const v: V = o; r[j] = v.v;",
+        // A comparison with what the value may be is no write (D-1627).
+        "if (r[i] === \"s\") { console.log(1); } switch (r[i]) { case \"s\": console.log(2); }",
+    ] {
+        accepted(&program(body));
+    }
+    // An error of the program's own is given once, whatever checks it.
+    let source = program("r[j] = [r[i], u][0]; const n: number = \"s\"; console.log(n);");
+    let codes: Vec<String> = found(&source).into_iter().map(|one| one.1).collect();
+    assert_eq!(codes, ["TS2322", "TS2322"], "{source}");
+}
+
+#[test]
+fn a_function_that_returns_a_read_is_circular_where_typescript_finds_it() {
+    const DECLARE: &str = "const m: Record<string, number> = { y: 1 };\nconst no = (): boolean => false;\nconst noop = (): void => {};\nfunction id<T>(v: T): T { return v; }\n";
+    // I-2579: a test leaves the instance that the read adds.
+    let circular = |made: &str| {
+        format!(
+            "{DECLARE}class S {{ n = 1; get(k: string) {{ const v = Object.assign({{ b: {made}, y: 1 }}, m)[k]; if (v instanceof S) return v; return new S(); }} get go() {{ return no() ? new S().get(\"b\") : new S(); }} }}\nconsole.log(new S().go);\n"
+        )
+    };
+    let codes =
+        |source: &str| -> Vec<String> { found(source).into_iter().map(|one| one.1).collect() };
+    for made in ["new S()", "this"] {
+        let source = circular(made);
+        let given = codes(&source);
+        assert!(
+            !given.is_empty() && given.iter().all(|code| code == "TS7023"),
+            "{source}: {given:?}"
+        );
+    }
+    // I-2581: the read on the left of a `??` or `||`, within another form.
+    for left in [
+        "(noop(), r[k])",
+        "(r[k] satisfies unknown)",
+        "id(r[k])",
+        "[r[k]][0]",
+        "[...[r[k]]][0]",
+        "({ p: r[k] }).p",
+        "(no() ? r[k] : r[k])",
+    ] {
+        for operator in ["??", "||"] {
+            accepted(&format!(
+                "{DECLARE}const inner = {{ f: () => o.read(\"y\") }};\nconst o = {{ read: (k: string) => {{ const r = Object.assign({{ z: inner, y: 1 }}, m); return {left} {operator} {{ f: () => 1 }}; }} }};\nconsole.log(o.read(\"y\"));\n"
+            ));
+        }
+    }
+}
+
+#[test]
+fn a_write_onto_a_records_value_asks_for_no_type_that_is_inferred() {
+    // The value is followed to `s`, whose type is inferred from the call that
+    // the write is an argument of.
+    for (made, body) in [
+        ("", "const s = f(r[j] = 1); console.log(s.z, s[j]);"),
+        ("", "const s = f(r[j] ||= 1); console.log(s.z, s[j]);"),
+        ("", "const s = f(r[j] ??= 1); console.log(s.z, s[j]);"),
+        ("", "const s = f(() => (r[j] = 1)); console.log(s.z, s[j]);"),
+        ("", "const s = f([(r[j] = 1)]); console.log(s.z, s[j]);"),
+        (
+            "",
+            "const s = f(1); const t = f((s[j] = 1)); console.log(t.z, s.z);",
+        ),
+        (
+            "const c = { ...r };",
+            "const s = c; console.log(f(c[j] = 1).z, s.z);",
+        ),
+    ] {
+        accepted(&format!(
+            "const m: Record<string, number> = {{ q: 4 }};\nfunction main(j: string): void {{ const r = Object.assign({{ z: \"a\" as string | number }}, m); {made} function f<T>(x: T) {{ console.log(x); return r; }} {body} }}\nconsole.log(main);\n"
+        ));
+    }
+}
+
+#[test]
+fn a_function_expressions_own_name_is_followed_too() {
+    // `h` is called in its own body, which reads the value by the signature.
+    let program = |inner: &str| {
+        format!(
+            "const m: Record<string, number> = {{ q: 4 }};\nfunction f(j: string, k: string): void {{ const r = Object.assign({{ z: \"a\" as string | number }}, m); r[j] = r[k]; const g = function h(n: number): Record<string, number> {{ {inner} return r; }}; console.log(JSON.stringify(g(1))); }}\nconsole.log(f);\n"
+        )
+    };
+    mistyped(
+        &program("if (n > 0) { const q: number = h(0).q; console.log(q); }"),
+        "r[j]",
+        "Type 'string | number' is not assignable to type 'number'.",
+    );
+    accepted(&program(
+        "if (n > 0) { console.log(JSON.stringify(h(0))); }",
+    ));
+}
+
+#[test]
+fn the_value_of_an_operator_is_of_what_a_write_or_a_test_left() {
+    let program = |body: &str| {
+        format!(
+            "function f(xs: number[], m: Record<string, number>, k: number, w: string): void {{ const r = Object.assign({{ 5: \"x\" as string | number }}, xs); const q = Object.assign({{ z: \"x\" as string | number }}, m); let n = 0; {body} console.log(r, q, n, k, w); }}\nconsole.log(f);\n"
+        )
+    };
+    for target in ["r[k]", "q[w]"] {
+        for operator in ["||=", "&&=", "??=", "+="] {
+            accepted(&program(&format!(
+                "{target} = 3; n = {target} {operator} 1;"
+            )));
+            accepted(&program(&format!(
+                "if (typeof {target} === \"number\") {{ n = ({target} {operator} 1) * 2; }}"
+            )));
+            // As of a read there, what is held is told where nothing left less
+            // (TS2322, and an operator's own TS2362).
+            mistyped(
+                &program(&format!("n = {target} {operator} 1;")),
+                "n",
+                "Type 'string | number' is not assignable to type 'number'.",
+            );
+            let codes: Vec<String> = found(&program(&format!("n = ({target} {operator} 1) * 2;")))
+                .into_iter()
+                .map(|one| one.1)
+                .collect();
+            assert_eq!(codes, ["TS2362"], "{target} {operator}");
+        }
+    }
+}
+
+#[test]
+fn a_logical_assignment_of_what_typescript_rejects_is_its_error() {
+    // The value holds a boolean too, which is no part of the error (I-2576).
+    const UNION: &str = "Type 'string | number' is not assignable to type 'number'.";
+    for operator in ["=", "||=", "&&=", "??="] {
+        mistyped(
+            &format!(
+                "function f(xs: number[], i: number, j: number, u: string | number): void {{ const r = Object.assign({{ 5: true as string | boolean | number }}, xs); r[j] {operator} [r[i], u][1]; console.log(r); }}\nconsole.log(f);\n"
+            ),
+            "r[j]",
+            UNION,
+        );
+    }
+}
+
+#[test]
+fn an_error_that_a_later_check_leaves_out_is_given_once() {
+    // `r = undefined` is the first check's error alone, and TypeScript's.
+    let source = "let G: number | undefined = 0;\nfunction id<T>(x: T): T { return x; }\nfunction f(xs: number[], i: number): void { G = xs[5]; let r = id(G); r = undefined; const a = Object.assign({ 5: \"x\" as string | number }, xs); console.log(r, a[i]); }\nconsole.log(f);\n";
+    let codes: Vec<String> = found(source).into_iter().map(|one| one.1).collect();
+    assert_eq!(codes, ["TS2322"]);
+}
+
+#[test]
+fn a_read_of_its_own_class_within_another_form_is_lowered() {
+    // The context of the right operand leaves out what the read adds for the
+    // check's inference alone: the lowering asks for the whole of it.
+    for left in [
+        "([r[k]][0] || r[k])",
+        "(id(r[k]) || r[k])",
+        "(({ p: r[k] }).p ?? r[k])",
+        "(r[k] || r[k])",
+    ] {
+        for made in ["new S()", "this", "{ s: this }"] {
+            accepted(&format!(
+                "const m: Record<string, number> = {{ y: 1 }};\nfunction id<T>(v: T): T {{ return v; }}\nclass S {{ read(k: string) {{ const r = Object.assign({{ z: {made}, y: 1 }}, m); return {left} || []; }} }}\nconsole.log(typeof new S().read(\"y\"), id(1));\n"
+            ));
+        }
+    }
+    // Of an `unknown` or a `{}` beside the read nothing is left out.
+    for wide in ["unknown", "{}"] {
+        for left in ["((r[k] as W) || r[k])", "[(r[k] as W) || r[k]][0]"] {
+            let left = left.replace('W', wide);
+            accepted(&format!(
+                "const m: Record<string, number> = {{ y: 1 }};\nfunction read(k: string) {{ const r = Object.assign({{ z: {{ f: () => read(\"y\") }}, y: 1 }}, m); return {left} || {{ f: () => 1 }}; }}\nconsole.log(typeof read(\"y\"));\n"
+            ));
+        }
     }
 }
 
@@ -4217,25 +4603,19 @@ fn a_sum_is_written_only_where_any_text_and_any_number_may_be() {
             "enum S {{ A = \"a\", B = \"b\" }}\nfunction f<N extends number>(xs: number[], i: number, n: N, w: 1 | 2): void {{ const r = Object.assign({{ 5: {member} }}, xs); {body} console.log(r, i, n, w); }}\nconsole.log(f);\n"
         )
     };
-    let refused = |source: &str, at: &str| {
-        rejected(source, ("STC0025", "not-lowered"), at, &[]);
-    };
-    for member in [
-        "\"x\" as \"x\" | \"y\" | number",
-        "\"3a\" as `3${string}` | number",
-        "S.A as S | number",
+    for (member, row) in [
+        ("\"x\" as \"x\" | \"y\" | number", "update-write-soundness"),
+        ("\"3a\" as `3${string}` | number", "generic-update-write"),
+        ("S.A as S | number", "update-write-soundness"),
     ] {
-        refused(&program(member, "r[i] += 1;"), "r[i] += 1");
+        let source = program(member, "r[i] += 1;");
+        rejected(&source, ("STC0069", row), "r[i] += 1", &[]);
         // (What gives a number is written whatever the text is.)
         accepted(&program(member, "r[i]++; r[i] -= 1;"));
     }
-    refused(
-        &program("\"x\" as string | number", "r[i] += n;"),
-        "r[i] += n",
-    );
     accepted(&program(
         "\"x\" as string | number",
-        "r[i] += w; r[i] += i;",
+        "r[i] += w; r[i] += i; r[i] += n;",
     ));
 }
 
@@ -4515,4 +4895,129 @@ fn the_names_that_a_walk_follows_are_bounded() {
         "{:?}",
         start.elapsed()
     );
+}
+
+#[test]
+fn typescripts_own_errors_are_given_in_each_module_and_beside_a_read_checked_again() {
+    // A package, whose error is in a module that its root imports.
+    let mut sources = Sources::new();
+    let mut paths = Vec::new();
+    for (path, source) in [
+        (
+            "lib",
+            "import { f } from \"./worker\";\nexport const out: string = f([1], 0, \"s\");\n",
+        ),
+        (
+            "worker",
+            "export function f(xs: number[], i: number, u: string | number): string { const r = Object.assign({ 5: \"x\" as string | number }, xs); r[i] = [r[i], u][0]; return typeof r[i]; }\n",
+        ),
+    ] {
+        let file = sources.add(path, source).unwrap();
+        paths.push((ModulePath::from(path), file));
+    }
+    let modules: Vec<PackageModule> = paths
+        .iter()
+        .map(|(path, file)| PackageModule { path, file: *file })
+        .collect();
+    let [prelude, host, stdlib] = common::runtime_groups();
+    let checked = submilli_tsc::TscFrontEnd.check_package(&PackageRequest {
+        name: "@acme/app",
+        root_module: &ModulePath::from("lib"),
+        modules: &modules,
+        sources: &sources,
+        prelude: &prelude.iter().collect::<Vec<_>>(),
+        host: &host.iter().collect::<Vec<_>>(),
+        stdlib: &stdlib.iter().collect::<Vec<_>>(),
+        dependencies: &[],
+        transitive: &[],
+        config: None,
+        surface: PackageSurface::Public,
+    });
+    let diagnostics = match checked {
+        Ok(checked) => checked.diagnostics,
+        Err(error) => error.into_diagnostics(FILE),
+    };
+    let given: Vec<(FileId, &str)> = diagnostics
+        .iter()
+        .map(|one| (one.span.file, one.message.as_str()))
+        .collect();
+    assert_eq!(
+        given,
+        [(
+            paths[1].1,
+            "Type 'string | number' is not assignable to type 'number'."
+        )]
+    );
+    // A program that is checked again for a stored read (INT-147) too.
+    let program = |written: &str| {
+        format!(
+            "let G: number | undefined = 0;\nfunction id<T>(x: T): T {{ return x; }}\nfunction f(xs: number[], i: number, u: string | number): number {{ const r = Object.assign({{ 5: \"x\" as string | number }}, xs); r[i] = {written}; G = xs[5]; return id(G) ?? 1; }}\nconsole.log(f);\n"
+        )
+    };
+    accepted(&program("[r[i], 1][0]"));
+    let given = found(&program("[r[i], u][0]"));
+    assert_eq!(given.len(), 1, "{given:#?}");
+    assert_eq!(given[0].0, "r[i]");
+}
+
+#[test]
+fn what_follows_a_value_is_decided_in_bounded_time() {
+    const VALUE: &str = "const r0 = Object.assign({ z: \"a\" as string | number }, m);";
+    let time = |source: &str, are_taken: bool| {
+        let start = Instant::now();
+        assert_eq!(found(source).is_empty(), are_taken);
+        start.elapsed()
+    };
+    // Functions that each give the value to the next one.
+    let given = |count: usize| {
+        let mut source = String::new();
+        for at in 1..count {
+            let next = at + 1;
+            writeln!(
+                source,
+                "function f{at}(o: Record<string, number>): string {{ return f{next}(o); }}"
+            )
+            .unwrap();
+        }
+        writeln!(
+            source,
+            "function f{count}(o: Record<string, number>): string {{ return JSON.stringify(o); }}\nfunction f(m: Record<string, number>, j: string, k: string): void {{ {VALUE} r0[j] = r0[k]; console.log(f1(r0)); }}\nconsole.log(f);"
+        )
+        .unwrap();
+        source
+    };
+    // Names that each hold the one before it: past the nodes that are read, no
+    // write is taken.
+    let named = |count: usize| {
+        let mut source = format!(
+            "function f(m: Record<string, number>, j: string, k: string): void {{ {VALUE}\n"
+        );
+        for at in 1..count {
+            let before = at - 1;
+            writeln!(source, "const r{at} = r{before}; r{at}[j] = r{at}[k];").unwrap();
+        }
+        source.push_str("}\nconsole.log(f);\n");
+        source
+    };
+    // Reads within reads, on the left of an operator.
+    let nested = |count: usize| {
+        let mut read = String::from("r[k]");
+        for _ in 0..count {
+            read = format!("([{read}][0] || r[k])");
+        }
+        format!(
+            "const m: Record<string, number> = {{ y: 1 }};\nconst inner = {{ f: () => o.read(\"y\") }};\nconst o = {{ read: (k: string) => {{ const r = Object.assign({{ z: inner, y: 1 }}, m); return {read} || {{ f: () => 1 }}; }} }};\nconsole.log(o.read(\"y\"));\n"
+        )
+    };
+    time(&given(10), true);
+    for (small, large) in [
+        (time(&given(200), true), time(&given(1_600), true)),
+        (time(&named(20), true), time(&named(600), false)),
+        (time(&nested(10), true), time(&nested(80), true)),
+    ] {
+        assert!(
+            large < small * 30 + Duration::from_secs(2),
+            "{small:?} -> {large:?}"
+        );
+    }
 }

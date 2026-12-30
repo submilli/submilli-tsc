@@ -60,6 +60,7 @@ use crate::program::{self, CheckerPool, Program};
 pub use crate::sources::SourceModule;
 use crate::sources::{Edit, Files, before_edits, literal_text};
 use crate::syntax_tree::SyntaxTree;
+use crate::typescripts_errors::TypeScriptsErrors;
 use submilli_tsc_core::budget::Spent;
 use submilli_tsc_core::byte_text::{port_form_from_utf8, text_byte_offset};
 use submilli_tsc_core::options::{Profile, SubmilliScope};
@@ -221,7 +222,21 @@ pub fn check(
     let budget = program.ast().budget();
     let loaded = budget.spent_so_far();
     let mut retyping = Retyping::default();
-    let (mut kept, tried) = compile.check(&program, &loaded, &mut retyping)?;
+    let mut ended = compile.check(&program, &loaded, &mut retyping)?;
+    if ended.reads_more {
+        budget.return_to(&loaded);
+        let errors = compile.typescripts_errors(&program)?;
+        if !errors.is_empty() {
+            budget.return_to(&loaded);
+            retyping.ask_beside(errors);
+            ended = compile.check(&program, &loaded, &mut retyping)?;
+        }
+    }
+    let Ended {
+        checked: mut kept,
+        tried,
+        ..
+    } = ended;
     if tried.is_empty() || kept.2.iter().any(crate::diagnostic::Diagnostic::is_error) {
         return Ok(kept);
     }
@@ -231,7 +246,7 @@ pub fn check(
         budget.return_to(&loaded);
         let mut retyping = trial.retyping(&retyping);
         let checked = match compile.check(&program, &loaded, &mut retyping) {
-            Ok((checked, _)) => checked,
+            Ok(ended) => ended.checked,
             // (A limit the wider types meet is no error of the program's.)
             Err(CompileError {
                 fatal: Some(CompilerFailure::Limit { .. }),
@@ -257,10 +272,19 @@ pub fn check(
 
 /// What one check of a compile's program gives ([`CheckedCompile::lower`]).
 enum Round {
-    /// The program checked, and the reads another check may be tried with.
-    Done(Checked, TriedReads),
+    Done(Ended),
     /// The reads the next check types with `undefined`.
     CheckAgain(UndefinedReads),
+}
+
+/// A program that is checked and lowered.
+struct Ended {
+    checked: Checked,
+    /// The reads another check may be tried with.
+    tried: TriedReads,
+    /// Whether TypeScript may have errors that the check has not
+    /// (`typescripts_errors`).
+    reads_more: bool,
 }
 
 /// A compile whose program is loaded, as [`check`] is given it.
@@ -284,7 +308,7 @@ impl CheckedCompile<'_> {
         program: &Program,
         loaded: &Spent,
         retyping: &mut Retyping,
-    ) -> Result<(Checked, TriedReads), CompileError> {
+    ) -> Result<Ended, CompileError> {
         loop {
             let checked = boundary::check_loaded_with_undefined_reads(
                 program,
@@ -298,12 +322,32 @@ impl CheckedCompile<'_> {
                 )
             })?;
             match checked.map_err(CompileError::from)?? {
-                Round::Done(checked, tried) => return Ok((checked, tried)),
+                Round::Done(ended) => return Ok(ended),
                 Round::CheckAgain(reads) => {
                     retyping.add(reads);
                     program.ast().budget().return_to(loaded);
                 }
             }
+        }
+    }
+
+    /// The errors that TypeScript has of the program where its own check, which
+    /// types a read by a key wider, may have none. (A limit that TypeScript's
+    /// types alone meet is no error of the program's.)
+    fn typescripts_errors(&self, program: &Program) -> Result<TypeScriptsErrors, CompileError> {
+        let pool = CheckerPool::with_typescripts_reads(program);
+        let found = boundary::check_loaded_with_pool(program, pool, |program, pool, reported| {
+            let files = Files::of(program, self.modules, CompilerStage::Infer)?;
+            let (scope, resolution) = (self.scope, self.resolution);
+            TypeScriptsErrors::of(program, pool, &files, scope, resolution, reported)
+        });
+        match found {
+            Ok(found) => found.map_err(CompileError::from),
+            Err(ProgramFailure {
+                failure: CompilerFailure::Limit { .. },
+                ..
+            }) => Ok(TypeScriptsErrors::default()),
+            Err(failure) => Err(located(failure, self.modules)),
         }
     }
 
@@ -335,14 +379,16 @@ impl CheckedCompile<'_> {
         // A program TypeScript checked nothing of has no tree (D-235).
         if syntax_errors {
             let tree = TypedAst::with_package(self.package_name);
-            return Ok(Ok(Round::Done(
-                (tree, None, projected),
-                TriedReads::default(),
-            )));
+            return Ok(Ok(Round::Done(Ended {
+                checked: (tree, None, projected),
+                tried: TriedReads::default(),
+                reads_more: false,
+            })));
         }
         // The check is over: the questions after it keep its records
         // (D-392).
         pool.checker().settle_typed_facts();
+        let reads_more = pool.checker().reads_more_than_typescript();
         // The hints of the pin's diagnostics, each of its
         // projection (DIA-002), before anything is added.
         crate::hints::attach(
@@ -354,6 +400,12 @@ impl CheckedCompile<'_> {
             &reported,
             &mut projected,
         )?;
+        if let Some(errors) = retyping.take_asked() {
+            let (scope, resolution) = (self.scope, self.resolution);
+            let own = retyping.known_errors(&projected);
+            let beside = errors.beside(program, pool, &files, scope, resolution, &own);
+            retyping.add_first_errors(beside);
+        }
         retyping.keep_first_errors(&mut projected);
         let (gate, made) = submilli_checks(
             program,
@@ -391,7 +443,11 @@ impl CheckedCompile<'_> {
                 projected.extend(lowered);
                 crate::hints::drop_repeats(program, pool, &files, &mut projected)?;
                 crate::hints::repair(program, pool, &files, &mut projected)?;
-                Ok(Round::Done((typed_ast, declaration, projected), tried))
+                Ok(Round::Done(Ended {
+                    checked: (typed_ast, declaration, projected),
+                    tried,
+                    reads_more,
+                }))
             }
             Ok(Lowering::CheckAgain(reads)) => Ok(Round::CheckAgain(reads)),
             Err(crate::lowering::LoweringFailure {

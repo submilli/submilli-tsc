@@ -176,6 +176,11 @@ D-1238; four checks at most), keeps the first check's TypeScript errors, and
 makes a later check's new ones the rule's. A program that compiles, whose
 locals or arrays declared empty hold such reads, is tried so too, and stays as it
 was where that gives an error (`Trial`, INT-148, D-1278).
+A program whose check typed a read of an `Object.assign`'s value wider than
+TypeScript does is checked once more by TypeScript's reads alone, and, where
+that finds an error of an assignment or of a circular type that the program's
+own check has not, a last time with it among TypeScript's errors
+(`typescripts_errors`, D-1626).
 Beside the rule, `lowering/stored_locals` takes the reads of a local that holds
 a stored read (D-1239) and `lowering/stored_texts` says which `JSON.stringify`
 that gives no text is a store (D-1240). And it

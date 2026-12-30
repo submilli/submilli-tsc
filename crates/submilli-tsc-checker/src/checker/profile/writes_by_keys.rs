@@ -37,7 +37,7 @@
     clippy::cast_precision_loss
 )]
 
-use super::held_reads::NODES_OF_A_SOURCE;
+use super::held_reads::{NODES_OF_A_SOURCE, skip_outer_expressions};
 use crate::prelude::*;
 
 /// Most nodes read of a value that a key writes, for a read that a test
@@ -211,7 +211,8 @@ impl Checker<'_> {
         }
         let target = skip_parentheses(self.ast, target);
         let (read, written) = match known.written.get(&target).copied() {
-            Some(read) => (read, ty),
+            Some(held) if !held.takes_reads => return ty,
+            Some(held) => (held.ty, ty),
             None => match self.variable_of_a_read(target) {
                 Some(written) => (ty, written),
                 None => return ty,
@@ -271,7 +272,60 @@ impl Checker<'_> {
     /// by a key, where its signature is wider than what TypeScript writes: the
     /// typed facts have the target of it.
     pub fn type_held_at(&self, target: Node) -> Option<TypeId> {
-        self.typed_facts.object_assign.written.get(&target).copied()
+        let held = self.typed_facts.object_assign.written.get(&target);
+        held.map(|held| held.ty)
+    }
+
+    /// What the `+=` onto the element access `target` may write a text to, of
+    /// some texts alone, where its signature takes any
+    /// ([`Self::member_beside_a_text`]).
+    pub fn type_beside_a_text_at(&self, target: Node) -> Option<TypeId> {
+        let held = self.typed_facts.object_assign.written.get(&target)?;
+        held.beside_text
+    }
+
+    /// The type of the value of the compound assignment `operator` onto
+    /// `target`, `result` by TypeScript, where the target holds more than
+    /// TypeScript has it hold (I-2578, D-1628): `+=` of a number joins a text
+    /// that is held, and an object's, and a logical one gives what is held or
+    /// the right operand, of the type `right`. What is held is what a read has
+    /// there: a write or a test before it may leave less.
+    pub(crate) fn hook_value_of_update(
+        &mut self,
+        target: Node,
+        operator: SyntaxKind,
+        (right, result): (TypeId, TypeId),
+    ) -> TypeId {
+        let target = skip_outer_expressions(self.ast, target);
+        let Some(held) = self.type_held_at(target) else {
+            return result;
+        };
+        let held = self.get_flow_type_of_reference(target, held);
+        let types = match operator {
+            SyntaxKind::PlusEqualsToken => {
+                let added = TypeFlags::NUMBER_LIKE
+                    | TypeFlags::BOOLEAN_LIKE
+                    | TypeFlags::NULLABLE
+                    | TypeFlags::BIG_INT_LIKE;
+                let is_joined = self
+                    .members_of(held)
+                    .into_iter()
+                    .any(|member| !self.ty(member).flags.intersects(added));
+                if !is_joined || !self.is_type_assignable_to_kind(result, TypeFlags::NUMBER_LIKE) {
+                    return result;
+                }
+                [self.string_type, result]
+            }
+            SyntaxKind::AmpersandAmpersandEqualsToken => {
+                [self.get_type_with_facts(held, TypeFacts::FALSY), right]
+            }
+            SyntaxKind::BarBarEqualsToken => {
+                [self.get_type_with_facts(held, TypeFacts::TRUTHY), right]
+            }
+            SyntaxKind::QuestionQuestionEqualsToken => [self.get_non_nullable_type(held), right],
+            _ => return result,
+        };
+        self.get_union_type(&types)
     }
 
     /// Whether the value takes the expression `source`, of the type `given`,

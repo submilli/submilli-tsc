@@ -138,7 +138,7 @@ enum Guard {
 }
 
 /// `node` without the parentheses, `!`, `satisfies` and casts around it.
-fn skip_outer_expressions(ast: &Ast, node: Node) -> Node {
+pub(super) fn skip_outer_expressions(ast: &Ast, node: Node) -> Node {
     let mut at = node;
     while is_outer_expression(ast, at) {
         at = at.expression(ast);
@@ -728,6 +728,12 @@ impl Checker<'_> {
     /// no test names it. (Past `limit` nodes it may not.)
     pub(super) fn is_never_narrowed(&mut self, node: Node, limit: usize) -> bool {
         let ast = self.ast;
+        // (An assignment narrows a variable of a union alone.)
+        let symbol = self.get_resolved_symbol(node);
+        let declaration = self.sym(symbol).value_declaration;
+        let is_string = declaration.is_some()
+            && declaration.type_(ast).is_some()
+            && declaration.type_(ast).kind(ast) == SyntaxKind::StringKeyword;
         let text = node.text_name(ast);
         let mut steps = 0_usize;
         for test in self.tests_of_root(node) {
@@ -746,7 +752,7 @@ impl Checker<'_> {
                     && part.text_name(ast) == text
                     && !is_key(ast, part)
                     && (is_tested
-                        || is_assignment_target(ast, part)
+                        || !is_string && is_assignment_target(ast, part)
                         || self.is_guarded_by_a_call(part))
                 {
                     return false;

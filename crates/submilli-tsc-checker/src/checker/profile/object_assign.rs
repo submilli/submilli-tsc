@@ -366,7 +366,7 @@ impl Checker<'_> {
     /// read alone is wider then ([`Self::hook_read_by_key`]). Gives each
     /// signature's type that it made wider, with the one it had.
     fn index_beside(&mut self, own: &mut Members, beside: &[TypeId]) -> Vec<WiderValue> {
-        if own.infos.is_empty() {
+        if own.infos.is_empty() || self.typed_facts.object_assign.is_typescripts {
             return Vec::new();
         }
         let mut members = Vec::new();

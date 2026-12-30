@@ -428,6 +428,78 @@ fn a_call_of_object_assign_is_of_the_type_of_its_value_in_submilli_mode_alone() 
 }
 
 #[test]
+fn what_follows_a_key_read_of_an_object_assign_is_typescripts_in_both_modes() {
+    const DECLARE: &str = "const m: Record<string, number> = { y: 1 };\nconst no = (): boolean => false;\nfunction pick(b: boolean) { return b ? \"p\" : 3; }\nfunction id<T>(v: T): T { return v; }\n";
+    let array = |body: &str| {
+        format!(
+            "{DECLARE}function f(xs: number[], i: number, j: number, u: string | number): void {{ const r = Object.assign({{ 5: \"x\" as string | number }}, xs); {body} console.log(r, i, j, u, pick(true)); }}\nconsole.log(f);\n"
+        )
+    };
+    let record = |body: &str| {
+        format!(
+            "{DECLARE}function f(j: string, k: string): void {{ const r = Object.assign({{ z: \"a\" as string | number }}, m); {body} console.log(j, k); }}\nconsole.log(f);\n"
+        )
+    };
+    let circle = |made: &str| {
+        format!(
+            "{DECLARE}class S {{ n = 1; get(k: string) {{ const v = Object.assign({{ b: {made}, y: 1 }}, m)[k]; if (v instanceof S) return v; return new S(); }} get go() {{ return no() ? new S().get(\"b\") : new S(); }} }}\nconsole.log(new S().go);\n"
+        )
+    };
+    let read = |left: &str| {
+        format!(
+            "{DECLARE}const inner = {{ f: () => o.read(\"y\") }};\nconst o = {{ read: (k: string) => {{ const r = Object.assign({{ z: inner, y: 1 }}, m); return {left} ?? {{ f: () => 1 }}; }} }};\nconsole.log(o.read(\"y\"));\n"
+        )
+    };
+    // TypeScript's errors: of a write beside a read (I-2576), and of a
+    // function whose value is a circle (I-2579). Its TS2358, of an
+    // `instanceof` on what the signature calls a number, is none here: the
+    // value may hold an object (D-1627).
+    for (source, in_pin, in_ours) in [
+        (
+            array("r[j] = [r[i], u][0];"),
+            vec!["TS2322"],
+            vec!["TS2322"],
+        ),
+        (
+            array("let t = r[i]!; t = \"s\";"),
+            vec!["TS2322"],
+            vec!["TS2322"],
+        ),
+        (
+            circle("new S()"),
+            vec!["TS7023", "TS2358", "TS7023"],
+            vec!["TS7023", "TS7023"],
+        ),
+    ] {
+        let (ours, pin) = codes(&source);
+        assert_eq!(pin, in_pin, "{source}");
+        assert_eq!(ours, in_ours, "{source}");
+    }
+    // What it accepts: a `Record`'s value that is used otherwise too
+    // (I-2577), an operator's value (I-2578), and a read within another form
+    // on the left of a `??` (I-2581).
+    for source in [
+        record("r[j] = r[k]; const a = r; a[k] = a[j]; const c = { ...r }; c[j] = c[k];"),
+        record("r[j] = r[k]; console.log(JSON.stringify(id({ ...r })));"),
+        array("const v = (r[i] += 1); const w = (r[j] ||= 1); console.log(v, w);"),
+        record("const v = (r[k] ??= 1); r[k] -= 1; console.log(v);"),
+        read("id(r[k])"),
+        read("[r[k]][0]"),
+    ] {
+        assert_eq!(codes(&source), (Vec::new(), Vec::new()), "{source}");
+    }
+    // The rows' own error, of what the value may hold (O-596).
+    for source in [
+        array("const n: number = (r[i] += 1); console.log(n);"),
+        record("const n: number = (r[k] ??= 1); console.log(n);"),
+    ] {
+        let (ours, pin) = codes(&source);
+        assert_eq!(pin, Vec::<String>::new(), "{source}");
+        assert_eq!(ours, ["TS2322"], "{source}");
+    }
+}
+
+#[test]
 fn a_declaration_beside_a_catch_variable_is_its_rows_or_typescripts_error() {
     // Row `catch-block-declaration` (O-653): of a class, beside the refusal
     // of its lowering, whether or not the variable's type is written.

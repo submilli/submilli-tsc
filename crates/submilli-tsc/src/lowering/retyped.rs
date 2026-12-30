@@ -42,6 +42,8 @@
     clippy::cast_precision_loss
 )]
 
+use std::rc::Rc;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::Span;
 
@@ -49,6 +51,7 @@ use super::script::Lowerer;
 use super::stored_reads::{is_storing_operator, skip_outer};
 use crate::diagnostic::{Code, Diagnostic, Help, Related, Stc};
 use crate::prelude::{ContextFlags, Node, SyntaxKind};
+use crate::typescripts_errors::TypeScriptsErrors;
 
 /// The checks of one program, at most: the first, and one for each round of
 /// reads found where TypeScript infers a type from them. One more is enough
@@ -278,6 +281,9 @@ pub(crate) struct Retyping {
     /// as the pin does, and the place and code of each.
     first: Vec<Diagnostic>,
     first_places: FxHashSet<(Span, Code)>,
+    /// What TypeScript's own check found, for the next check to tell which are
+    /// none of its errors.
+    asked: Option<Rc<TypeScriptsErrors>>,
 }
 
 impl Retyping {
@@ -329,6 +335,40 @@ impl Retyping {
             reported.extend(added);
         }
         self.checks = self.checks.saturating_add(1);
+    }
+
+    /// The next check adds those of `errors` that are none of its own.
+    pub(crate) fn ask_beside(&mut self, errors: TypeScriptsErrors) {
+        self.asked = Some(Rc::new(errors));
+    }
+
+    /// What the check that ended is asked for, once.
+    pub(crate) fn take_asked(&mut self) -> Option<Rc<TypeScriptsErrors>> {
+        self.asked.take()
+    }
+
+    /// The errors of the check that ended, `reported`, and those that it keeps
+    /// of the first ([`Self::keep_first_errors`]), which it may not have.
+    pub(crate) fn known_errors<'e>(&'e self, reported: &'e [Diagnostic]) -> Vec<&'e Diagnostic> {
+        let kept = self.first.iter().filter(|error| error.rule.is_none());
+        reported.iter().chain(kept).collect()
+    }
+
+    /// Adds `errors`, TypeScript's too, to those of the first check, each at
+    /// its place.
+    pub(crate) fn add_first_errors(&mut self, mut errors: Vec<Diagnostic>) {
+        let place_of = |error: &Diagnostic| (error.span.file, error.span.start);
+        self.first_places
+            .extend(errors.iter().map(|error| (error.span, error.code)));
+        errors.sort_by_key(place_of);
+        let mut errors = errors.into_iter().peekable();
+        for other in std::mem::take(&mut self.first) {
+            while let Some(error) = errors.next_if(|error| place_of(error) < place_of(&other)) {
+                self.first.push(error);
+            }
+            self.first.push(other);
+        }
+        self.first.extend(errors);
     }
 
     /// TypeScript's diagnostics of the first check, once it ended.

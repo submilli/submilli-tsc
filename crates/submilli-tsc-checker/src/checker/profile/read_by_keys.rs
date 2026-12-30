@@ -50,6 +50,7 @@
 )]
 
 use super::inferred_from::{InferredFrom, is_written};
+use super::written_records::is_target_of_a_sum;
 use crate::prelude::*;
 
 /// Most types read of what a function returns for the function itself
@@ -59,6 +60,10 @@ const PARTS_OF_A_RETURN: usize = 4096;
 /// Most types that hold one another in what a function returns, of which each
 /// is written again without the function ([`Checker::cut_of_function`]).
 const CUTS_IN_ANOTHER: usize = 512;
+
+/// Most parts read of the left operand of a `??` or a `||`
+/// ([`Checker::members_beside_reads`]); past them the context is of its type.
+const PARTS_OF_A_LEFT_OPERAND: usize = 4096;
 
 /// The value type of an index signature, of keys of the type `key`, that is
 /// wider than TypeScript's.
@@ -76,6 +81,17 @@ pub(super) struct WiderRead {
     pub(super) ty: TypeId,
     /// TypeScript's, which is what a key writes there.
     pub(super) written: TypeId,
+}
+
+/// What the target of a write by a key holds, more than what TypeScript writes
+/// there.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct HeldAtTarget {
+    pub(super) ty: TypeId,
+    /// Whether what a key read of such a value gives may be written there.
+    pub(super) takes_reads: bool,
+    /// A member whose texts are not every text, where a `+=` writes the target.
+    pub(super) beside_text: Option<TypeId>,
 }
 
 /// A read by a key in a generic function.
@@ -103,6 +119,11 @@ struct AddedObjects {
 /// and what the reads ask of the program.
 #[derive(Debug, Default)]
 pub(crate) struct ReadByKeys {
+    /// Whether every read is TypeScript's (`Checker::read_as_typescript`).
+    pub(super) is_typescripts: bool,
+    /// Whether a signature of a value is wider than TypeScript's
+    /// (`Checker::mark_of_writes`).
+    has_wider_signature: bool,
     /// The part that says that keys read a value so
     /// (`Checker::mark_of_keys`), once a call has it.
     pub(super) mark: Option<TypeId>,
@@ -115,15 +136,18 @@ pub(crate) struct ReadByKeys {
     added: AddedObjects,
     /// By an element access that reads a value by a key.
     pub(super) read: FxHashMap<Node, WiderRead>,
-    /// By one that writes a value whose signature is wider than TypeScript's,
-    /// what the signature reads.
-    pub(super) written: FxHashMap<Node, TypeId>,
+    /// By one that writes a value which holds more than TypeScript's
+    /// signature says.
+    pub(super) written: FxHashMap<Node, HeldAtTarget>,
     /// By a type, that of the same members of which each signature is what a
     /// key writes (`Checker::type_as_written`).
     pub(super) as_written: FxHashMap<TypeId, TypeId>,
     /// By a constant that a write by a key asks about, whether nothing reads
     /// its value by its signature (`Checker::is_read_by_keys_alone`).
     pub(super) read_by_keys_alone: FxHashMap<SymbolId, bool>,
+    /// By a function that returns such a value, what its one `return` gives
+    /// (`Checker::returned_alone`).
+    pub(super) returned_alone: FxHashMap<Node, Option<Node>>,
     /// The variables of a written type that nothing narrows, of those that are
     /// the key of a value of `read_by_keys_alone`.
     pub(super) never_narrowed: FxHashSet<SymbolId>,
@@ -131,12 +155,32 @@ pub(crate) struct ReadByKeys {
 }
 
 impl Checker<'_> {
+    /// Has the checker, before it checks anything, type each read by a key as
+    /// TypeScript does: what it reports is TypeScript's error (D-1626).
+    pub(crate) fn read_as_typescript(&mut self) {
+        self.typed_facts.object_assign.is_typescripts = true;
+    }
+
+    /// Whether the check typed a read or a write by a key otherwise than
+    /// TypeScript does, so that TypeScript may have errors that it has not.
+    #[must_use]
+    pub fn reads_more_than_typescript(&self) -> bool {
+        let known = &self.typed_facts.object_assign;
+        known.has_wider_signature
+            || !known.reads.is_empty()
+            || !known.written.is_empty()
+            || known.read.values().any(|read| read.ty != read.written)
+    }
+
     /// The positions of the sources of the call of `Object.assign` resolved to
     /// `signature` that have an index signature whose key may name a member of
     /// another argument (rows `object-assign-instance-source`, O-217, I-1736,
     /// and `object-assign-record-source`, O-596). No member's type is asked
     /// for: it may be one that is being inferred from the call.
     pub(super) fn sources_read_by_keys(&mut self, signature: SignatureId) -> Vec<usize> {
+        if self.typed_facts.object_assign.is_typescripts {
+            return Vec::new();
+        }
         let arguments: Vec<TypeId> = (0..self.get_parameter_count(signature))
             .map(|position| self.get_type_at_position(signature, position))
             .collect();
@@ -255,6 +299,7 @@ impl Checker<'_> {
     /// `K`, an object type of no member that no program can write, and whose
     /// types each instantiation goes into.
     fn mark_of_writes(&mut self, value: WiderValue) -> Option<TypeId> {
+        self.typed_facts.object_assign.has_wider_signature = true;
         let mark = self.mark_of_keys();
         let record = self.prelude_alias("Record", 2)?;
         let types = self.create_tuple_type(&[mark, value.key, value.read, value.written]);
@@ -446,7 +491,21 @@ impl Checker<'_> {
                     let held = self.values_of_assign(object);
                     self.held_beside_a_record(access_node, &held, (key, value))
                 } else {
-                    Some(value)
+                    let mut members = Vec::new();
+                    if is_target_of_a_sum(self.ast, access_node) {
+                        for held in self.values_of_assign(object) {
+                            members.extend(self.members_a_key_names(
+                                held,
+                                key,
+                                (access_node, value),
+                            ));
+                        }
+                    }
+                    Some(HeldAtTarget {
+                        ty: value,
+                        takes_reads: true,
+                        beside_text: self.member_beside_a_text(access_node, &members),
+                    })
                 };
                 if let Some(held) = held {
                     let known = &mut self.typed_facts.object_assign.written;
@@ -564,10 +623,12 @@ impl Checker<'_> {
         for member in members {
             let data = self.ty(member);
             let (flags, symbol) = (data.flags, data.symbol);
-            if flags.intersects(TypeFlags::OBJECT | TypeFlags::INTERSECTION) {
+            // (`this` too, whose class's members a comparison asks for.)
+            let is_this = self.is_this_type_parameter(member);
+            if flags.intersects(TypeFlags::OBJECT | TypeFlags::INTERSECTION) || is_this {
                 let is_named = data.object_flags.intersects(ObjectFlags::REFERENCE);
                 let added = &mut self.typed_facts.object_assign.added;
-                if symbol.is_some() && !is_named {
+                if symbol.is_some() && !is_named && !is_this {
                     added.symbols.insert(symbol);
                 } else {
                     added.types.insert(member);
@@ -581,7 +642,10 @@ impl Checker<'_> {
     fn is_added_by_a_read(&self, t: TypeId) -> bool {
         let added = &self.typed_facts.object_assign.added;
         let symbol = self.ty(t).symbol;
-        added.types.contains(&t) || symbol.is_some() && added.symbols.contains(&symbol)
+        added.types.contains(&t)
+            || symbol.is_some()
+                && added.symbols.contains(&symbol)
+                && !self.is_this_type_parameter(t)
     }
 
     /// What a read has for a member that is a function that returns the read,
@@ -699,7 +763,10 @@ impl Checker<'_> {
     /// have there, and which may be the one being inferred (I-2403).
     pub(crate) fn hook_context_of_a_read(&mut self, left: Node, t: TypeId) -> TypeId {
         let added = &self.typed_facts.object_assign.added;
-        if added.symbols.is_empty() && added.types.is_empty() {
+        // (What the lowering asks for once the check is over is what the operand
+        // is used as, and is inferred from nothing.)
+        let is_over = self.typed_facts.check_over;
+        if is_over || added.symbols.is_empty() && added.types.is_empty() {
             return t;
         }
         let Some(written) = self.members_beside_reads(left) else {
@@ -723,58 +790,160 @@ impl Checker<'_> {
     }
 
     /// The members that TypeScript has of the type of `node`, a read by a key, a
-    /// variable that is initialized with one, or a choice of such and of other
-    /// values. `None` where no part of it is a read, or the type of a part is not
-    /// known yet: none is checked again for it, as a part may ask for its own
-    /// context, which asks for each part before it.
+    /// choice of such and of other values, or what holds or gives one. `None`
+    /// where no part of it is a read, or the type of a part is not known yet:
+    /// none is checked again for it, as a part may ask for its own context,
+    /// which asks for each part before it.
     fn members_beside_reads(&mut self, node: Node) -> Option<FxHashSet<TypeId>> {
         let ast = self.ast;
         let mut found = FxHashSet::default();
         let mut has_read = false;
-        // An explicit stack: a source nests as deep as the parser allows.
-        let mut pending = vec![node];
-        while let Some(part) = pending.pop() {
+        let mut seen = FxHashSet::default();
+        // An explicit stack: a source nests as deep as the parser allows. Each
+        // with whether `node` is of its type, and not of one that it holds.
+        let mut pending = vec![(node, true)];
+        while let Some((part, is_whole)) = pending.pop() {
             let part = skip_parentheses(ast, part);
+            if !seen.insert(part) {
+                continue;
+            }
+            if seen.len() > PARTS_OF_A_LEFT_OPERAND {
+                return None;
+            }
             match part.kind(ast) {
-                SyntaxKind::NonNullExpression => {
-                    pending.push(part.expression(ast));
+                SyntaxKind::NonNullExpression
+                | SyntaxKind::SatisfiesExpression
+                | SyntaxKind::AwaitExpression
+                | SyntaxKind::SpreadElement => {
+                    pending.push((part.expression(ast), is_whole));
                     continue;
                 }
                 SyntaxKind::ConditionalExpression => {
-                    pending.extend([part.when_true(ast), part.when_false(ast)]);
+                    let sides = [part.when_true(ast), part.when_false(ast)];
+                    pending.extend(sides.map(|side| (side, is_whole)));
                     continue;
                 }
-                SyntaxKind::BinaryExpression
-                    if is_logical_or_coalescing_binary_operator(
-                        part.operator_token(ast).kind(ast),
-                    ) =>
-                {
-                    pending.extend([part.left(ast), part.right(ast)]);
-                    continue;
+                SyntaxKind::BinaryExpression => {
+                    let operator = part.operator_token(ast).kind(ast);
+                    if is_logical_or_coalescing_binary_operator(operator) {
+                        let sides = [part.left(ast), part.right(ast)];
+                        pending.extend(sides.map(|side| (side, is_whole)));
+                        continue;
+                    }
+                    if matches!(operator, SyntaxKind::CommaToken | SyntaxKind::EqualsToken) {
+                        pending.push((part.right(ast), is_whole));
+                        continue;
+                    }
                 }
                 _ => {}
             }
-            let read = match part.kind(ast) {
+            let initializer = match part.kind(ast) {
                 SyntaxKind::Identifier => self
                     .initializer_of_inferred(part)
                     .filter(|&(_, is_own)| is_own)
-                    .map_or(part, |(value, _)| skip_parentheses(ast, value)),
-                _ => part,
+                    .map(|(value, _)| skip_parentheses(ast, value)),
+                _ => None,
             };
+            let read = initializer.unwrap_or(part);
             let read = self.typed_facts.object_assign.read.get(&read).copied();
-            let ty = match read {
-                Some(read) => {
-                    has_read = true;
-                    read.written
-                }
-                None if part.kind(ast) == SyntaxKind::Identifier => {
-                    self.get_type_of_expression(part)
-                }
-                None => self.typed_facts.last_checked(part)?.ty,
+            if let Some(read) = read {
+                has_read = true;
+                found.extend(self.members_of(read.written));
+                continue;
+            }
+            let is_made = initializer.is_some()
+                || matches!(
+                    part.kind(ast),
+                    SyntaxKind::CallExpression
+                        | SyntaxKind::NewExpression
+                        | SyntaxKind::ArrayLiteralExpression
+                        | SyntaxKind::ObjectLiteralExpression
+                        | SyntaxKind::PropertyAccessExpression
+                        | SyntaxKind::ElementAccessExpression
+                );
+            if is_made && self.may_hold_a_read(&[part]) {
+                has_read = true;
+                let parts = match initializer {
+                    Some(value) => vec![value],
+                    None => self.parts_of_a_value(part),
+                };
+                pending.extend(parts.into_iter().map(|part| (part, false)));
+                continue;
+            }
+            let ty = if part.kind(ast) == SyntaxKind::Identifier {
+                Some(self.get_type_of_expression(part))
+            } else {
+                self.typed_facts.last_checked(part).map(|facts| facts.ty)
             };
-            found.extend(self.members_of(ty));
+            let Some(ty) = ty else {
+                if is_whole {
+                    return None;
+                }
+                continue;
+            };
+            // (`unknown` and `{}` are of the objects that the reads add too.)
+            let data = self.ty(ty);
+            let is_any = data.flags.intersects(TypeFlags::ANY_OR_UNKNOWN);
+            let is_literal = data.object_flags.intersects(ObjectFlags::OBJECT_LITERAL);
+            if is_any || !is_literal && self.is_empty_anonymous_object_type(ty) {
+                return None;
+            }
+            let members = self.members_of(ty);
+            if !is_whole {
+                // (Of `[...xs, r[k]][0]`, an element of `xs` too.)
+                for &member in &members {
+                    if self
+                        .ty(member)
+                        .object_flags
+                        .intersects(ObjectFlags::REFERENCE)
+                    {
+                        for argument in self.get_type_arguments(member).iter() {
+                            found.extend(self.members_of(*argument));
+                        }
+                    }
+                }
+            }
+            found.extend(members);
         }
         has_read.then_some(found)
+    }
+
+    /// The expressions that the type of `node`, a literal, a call or an access,
+    /// is inferred from, where it is from any.
+    fn parts_of_a_value(&mut self, node: Node) -> Vec<Node> {
+        let ast = self.ast;
+        let mut parts = Vec::new();
+        match node.kind(ast) {
+            SyntaxKind::ArrayLiteralExpression => parts.extend(node.elements(ast).iter()),
+            SyntaxKind::ObjectLiteralExpression => {
+                for property in node.properties(ast).iter() {
+                    match property.kind(ast) {
+                        SyntaxKind::PropertyAssignment => parts.push(property.initializer(ast)),
+                        SyntaxKind::ShorthandPropertyAssignment => parts.push(property.name(ast)),
+                        SyntaxKind::SpreadAssignment => parts.push(property.expression(ast)),
+                        _ => {}
+                    }
+                }
+            }
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
+                parts.push(node.expression(ast));
+            }
+            _ => {
+                parts.extend(node.arguments(ast).iter());
+                let callee = skip_parentheses(ast, node.expression(ast));
+                if matches!(
+                    callee.kind(ast),
+                    SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+                ) {
+                    parts.push(callee.expression(ast));
+                }
+                let declaration = self
+                    .recorded_signature(node)
+                    .map_or(Node::NIL, |signature| self.sig(signature).declaration);
+                parts.extend(returned_by(ast, declaration));
+            }
+        }
+        parts
     }
 
     /// The type `returned` inferred for what the function or the getter
@@ -1172,6 +1341,30 @@ impl CutOfFunction {
             of_a_cycle: FxHashMap::default(),
         }
     }
+}
+
+/// The expressions that the function `declaration` returns, where it has a body
+/// and its return type is not written.
+fn returned_by(ast: &Ast, declaration: Node) -> Vec<Node> {
+    if declaration.is_nil() || is_written(ast, declaration) {
+        return Vec::new();
+    }
+    let body = declaration.body(ast);
+    if body.is_nil() {
+        return Vec::new();
+    }
+    if body.kind(ast) != SyntaxKind::Block {
+        return vec![body];
+    }
+    let mut returned = Vec::new();
+    for_each_return_statement(ast, body, |statement| {
+        let expression = statement.expression(ast);
+        if expression.is_some() {
+            returned.push(expression);
+        }
+        false
+    });
+    returned
 }
 
 /// `t`, where there is one.

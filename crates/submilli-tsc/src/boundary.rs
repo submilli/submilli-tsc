@@ -208,8 +208,27 @@ pub(crate) fn check_loaded_with_undefined_reads<R>(
     undefined_reads: FxHashSet<Node>,
     render: impl FnOnce(&Program, &mut CheckerPool<'_>, &[Diagnostic]) -> R,
 ) -> Result<R, ProgramFailure> {
+    check_loaded_with_pool(
+        program,
+        CheckerPool::with_undefined_reads(program, undefined_reads),
+        render,
+    )
+}
+
+/// [`check_loaded_with_checker`] by the checker that `pool` makes, a new one
+/// of `program`, which it leaves as [`check_loaded_with_undefined_reads`]
+/// does.
+///
+/// # Errors
+///
+/// The program's one failure.
+pub(crate) fn check_loaded_with_pool<'p, R>(
+    program: &'p Program,
+    pool: CheckerPool<'p>,
+    render: impl FnOnce(&Program, &mut CheckerPool<'_>, &[Diagnostic]) -> R,
+) -> Result<R, ProgramFailure> {
     let ast = program.ast();
-    let pool = RefCell::new(CheckerPool::with_undefined_reads(program, undefined_reads));
+    let pool = RefCell::new(pool);
     // Go: execute/tsc/emit.go:74 EmitFilesAndReportErrors without the emit:
     // the diagnostics of `GetDiagnosticsOfAnyProgram`, sorted and
     // deduplicated.
