@@ -6,7 +6,7 @@
 //! generic type (I-500, I-503); a member of a utility the checker relates
 //! to no view as a whole (I-504); a member of an indexed access under an
 //! alias's label (I-509); and the instantiation expressions of an
-//! interface's generic call signature, of a bound that may be `void`, of
+//! interface's generic call signature, of a bound that may be `null`, of
 //! `F & {}` and of an indexed access (I-470): each new condition's positive
 //! and negative program, the forms in programs with errors (INT-026) and
 //! bounds. The parity crate runs such trees through upstream's back end
@@ -230,34 +230,13 @@ fn a_utility_over_a_primitive_bound_is_read_through_the_primitive() {
         let typed_ast = lowered(&source);
         assert_eq!(views(&typed_ast), [Type::String], "{source}");
     }
-    // Of a mapped type of another template (`() => string`), whose values
-    // may be objects of its keys (a `Record<keyof T, () => string>`, which
-    // the checker relates by keys and template), or of one that makes its
-    // members optional (`Partial<T>`, `{ [K in keyof T]?: T[K] }`), which an
-    // empty object is a value of (the checker relates `{}` to any such
-    // mapped type): no view, refused naming its owner (I-518).
-    for parameter in [
-        "o: S<T>",
-        "o: Partial<S<T>>",
-        "o: { [K in keyof T as K]: T[K] }",
-        "o: Partial<T>",
-        "o: Readonly<Partial<T>>",
-        "o: { [K in keyof T]?: T[K] }",
-    ] {
-        let source = format!(
-            "type S<T> = {{ [K in keyof T]: () => string }};\nfunction f<T extends number>({parameter}): unknown {{\n  return o.toFixed;\n}}\n{MAIN}"
-        );
-        let found = diagnostics(&source);
-        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
-        assert!(
-            found[0].notes[0].1.contains("I-518, owner INT-101"),
-            "{source}\n{found:#?}"
-        );
-    }
+    // (One of another template, or that makes its members optional, holds
+    // objects too: `lowering_values_told_apart`, INT-101.)
     // Of a bound that is no primitive's (a primitive beside an object
     // type): the utility at the bound, `string | Partial<{ length: number
-    // }>`, which the checker relates it to, its values told apart by the
-    // value (a branch's view each).
+    // }>`, which the checker relates it to, beside the utility at the
+    // string's object type (INT-101), its values told apart by the value (a
+    // branch's view each).
     let source = format!(
         "function f<T extends string | {{ length: number }}>(o: Partial<T>): number {{\n  return o.length ?? 0;\n}}\n{MAIN}"
     );
@@ -265,11 +244,16 @@ fn a_utility_over_a_primitive_bound_is_read_through_the_primitive() {
     let viewed = views(&typed_ast);
     assert_eq!(viewed.len(), 2, "{source}\n{viewed:#?}");
     assert_eq!(viewed[0], Type::String, "{source}");
-    assert_eq!(
-        fields(&viewed[1]),
-        [("length".to_string(), Type::Number, true)],
-        "{source}"
-    );
+    let Type::Union(objects) = viewed[1].peel() else {
+        panic!("{source}\n{:#?}", viewed[1])
+    };
+    assert_eq!(objects.len(), 2, "{source}");
+    for object in objects {
+        assert!(
+            fields(object).contains(&("length".to_string(), Type::Number, true)),
+            "{source}\n{object:#?}"
+        );
+    }
 }
 
 #[test]
@@ -352,24 +336,6 @@ fn a_utility_the_checker_relates_to_no_view_is_read_by_its_members() {
 }
 
 #[test]
-fn a_utility_of_no_view_nor_members_is_refused_naming_its_owner() {
-    // (I-518.) A key of a type parameter beside a utility the checker
-    // relates to no view: its instance at the bounds is deferred.
-    let source = format!(
-        "function f<T extends {{ w?: number }}, K extends \"w\">(o: Pick<Partial<T & {{ a: (x: T) => void }}>, K | \"a\">): number {{\n  return o.a === undefined ? 1 : 2;\n}}\n{MAIN}"
-    );
-    let found = diagnostics(&source);
-    assert_eq!(found.len(), 1, "{source}\n{found:#?}");
-    assert!(
-        found[0]
-            .message
-            .contains("the member `o.a` of a utility type over a type parameter")
-            && found[0].notes[0].1.contains("I-518, owner INT-101"),
-        "{source}\n{found:#?}"
-    );
-}
-
-#[test]
 fn a_member_of_an_aliased_indexed_access_of_a_mapped_type_is_read_through_its_constraint() {
     // (I-509.) `U<K>`, which the tree holds as an alias of the indexed
     // access: viewed through its base constraint, the union of the mapped
@@ -428,76 +394,12 @@ fn an_instantiation_of_an_interfaces_generic_call_signature_views_the_value_as_i
             "{source}\n{values:#?}"
         );
     }
-    // Of an interface whose generic call signature is beside other
-    // members: TypeScript's instance is an object of no type of the
-    // lowering, refused with its owner (I-517); beside O-46's error at the
-    // interface (PRF-013).
-    let source = format!(
-        "interface Tagged {{\n  <T>(x: T): T;\n  tag: number;\n}}\nfunction f(h: Tagged): unknown {{\n  const k = h<string>;\n  return k;\n}}\n{MAIN}"
-    );
-    let mut found = diagnostics(&source);
-    let callable = found
-        .iter()
-        .position(|diagnostic| diagnostic.message == "Interfaces with a call signature and fields are excluded from this language profile.");
-    found.remove(callable.expect("O-46's error"));
-    assert_eq!(found.len(), 1, "{source}\n{found:#?}");
-    assert!(
-        found[0].notes[0].1.contains("beside other members")
-            && found[0].notes[0].1.contains("owner INT-101, I-517"),
-        "{source}\n{found:#?}"
-    );
 }
 
 #[test]
-fn an_instantiation_of_a_bound_that_may_be_void_is_refused_naming_its_owner() {
-    // (I-470, I-520.) `F extends typeof id | void`: a `void` value may be
-    // any value (a `void` function's result), which TypeScript's instance
-    // (`((x: number) => number) | (void & {})`) keeps as it is, which needs
-    // a run-time test of its kind (owner INT-101; row `void-position`, O-07,
-    // rejects a union written with `void` in `submilli` mode, STC0064 at
-    // it, PRF-022). Narrowed, written made non-nullable, asserted, plain,
-    // beside `undefined` and through an indexed access: refused, beside
-    // the row's error.
-    for (parameters, body) in [
-        (
-            "<F extends typeof id | void>(h: F)",
-            "if (h) {\n    const k = h<number>;\n    return typeof k === \"function\" ? 1 : 2;\n  }\n  return 0;",
-        ),
-        (
-            "<F extends typeof id | void>(h: NonNullable<F>)",
-            "const k = h<number>;\n  return typeof k === \"function\" ? 1 : 2;",
-        ),
-        (
-            "<F extends typeof id | void>(h: F)",
-            "const k = h!<number>;\n  return typeof k === \"function\" ? 1 : 2;",
-        ),
-        (
-            "<F extends typeof id | void>(h: F)",
-            "const k = h<number>;\n  return typeof k === \"function\" ? 1 : 2;",
-        ),
-        (
-            "<F extends typeof id | void>(h: NonNullable<F> | undefined)",
-            "const k = h<number>;\n  return typeof k === \"function\" ? 1 : 2;",
-        ),
-        (
-            "<F extends typeof id | void, K extends \"a\">(o: { a: NonNullable<F> }, k: K)",
-            "const n = o[k]<number>;\n  return typeof n === \"function\" ? 1 : 2;",
-        ),
-    ] {
-        let source = format!("{GENERICS}function f{parameters}: number {{\n  {body}\n}}\n{MAIN}");
-        let found = diagnostics(&source);
-        assert_eq!(found.len(), 2, "{source}\n{found:#?}");
-        assert_eq!(
-            found[0].message,
-            "A union with 'void' outside a return type is excluded from this language profile.",
-            "{source}"
-        );
-        assert!(
-            found[1].notes[0].1.contains("may be `void`")
-                && found[1].notes[0].1.contains("owner INT-101, I-520"),
-            "{source}\n{found:#?}"
-        );
-    }
+fn an_instantiation_of_a_bound_that_may_be_null_is_the_functions() {
+    // (I-470. A bound that may be `void`: `lowering_values_told_apart`,
+    // INT-101.)
     // Of a bound that may be `null` (narrowed, written made non-nullable,
     // beside `undefined`): the function, instantiated.
     for (parameters, body) in [
@@ -561,63 +463,6 @@ fn an_instantiation_of_a_generic_intersection_or_an_indexed_access_is_through_it
         let source = format!("{GENERICS}function f{parameters}: number {{\n  {body}\n}}\n{MAIN}");
         let typed_ast = lowered(&source);
         assert_eq!(instantiations(&typed_ast), [vec![Type::Number]], "{source}");
-    }
-    // Of a bound holding a generic function type beside values of other
-    // types: TypeScript instantiates it member by member, refused with its
-    // owner (I-517); so is `NonNullable` of a value made non-nullable.
-    for (parameters, note) in [
-        ("<F extends typeof id | number>(h: F)", "member by member"),
-        (
-            "<F extends typeof id, K extends \"a\" | \"b\">(h: { a: F | null; b: number }[K])",
-            "member by member",
-        ),
-        (
-            "<F extends typeof id, K extends \"a\" | \"b\">(h: { a: F; b: number }[K])",
-            "member by member",
-        ),
-        (
-            "<F extends typeof id | null>(h: NonNullable<NonNullable<F>>)",
-            "made non-nullable twice",
-        ),
-    ] {
-        let source = format!(
-            "{GENERICS}function f{parameters}: unknown {{\n  return h<number>;\n}}\n{MAIN}"
-        );
-        let found = diagnostics(&source);
-        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
-        assert!(
-            found[0].notes[0].1.contains(note)
-                && found[0].notes[0].1.contains("owner INT-101, I-517"),
-            "{source}\n{found:#?}"
-        );
-    }
-}
-
-#[test]
-fn the_refusals_left_name_their_owners() {
-    // (INT-100, round 2.) An instantiation of a generic intersection beside
-    // an object type (TypeScript instantiates it part by part, I-517); and
-    // a member of a narrowed utility over a bound of an array beside a
-    // primitive (I-518). (One whose type arguments' error a directive
-    // suppresses is its value, I-521: `lowering_roots_outside_the_walk`.)
-    for (body, note) in [
-        (
-            "function f<F extends typeof id>(h: F & Gen): number {\n  const k = h<number>;\n  return k(3);\n}\n",
-            "owner INT-101, I-517",
-        ),
-        (
-            "type Or<T> = typeof id | T;\nfunction f<F extends Or<void>>(h: F): number {\n  if (h) {\n    const k = h<number>;\n    return typeof k === \"function\" ? k(3) : 2;\n  }\n  return 0;\n}\n",
-            "owner INT-101, I-520",
-        ),
-        (
-            "function f<T extends string[] | string>(o: Readonly<T>): number {\n  return Array.isArray(o) ? o.length : 1;\n}\n",
-            "I-518, owner INT-101",
-        ),
-    ] {
-        let source = format!("{GENERICS}{body}{MAIN}");
-        let found = diagnostics(&source);
-        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
-        assert!(found[0].notes[0].1.contains(note), "{source}\n{found:#?}");
     }
 }
 

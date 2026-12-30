@@ -378,7 +378,8 @@ impl<'l> Lowerer<'l, '_> {
         let receiver_ty = self
             .expression_facts(super::expressions::skip_parentheses(self.ast, receiver))
             .map(|facts| facts.ty)?;
-        Some(self.values_of(receiver_ty))
+        let viewed = self.receiver_view_of(receiver).unwrap_or(receiver_ty);
+        Some(self.values_of(viewed))
     }
 
     /// [`Self::receiver_values`] of a receiver of the checker's type
@@ -429,6 +430,49 @@ impl<'l> Lowerer<'l, '_> {
         parts
             .into_iter()
             .find(|part| !matches!(self.kind_test(*part), Test::Tag | Test::Class(_)))
+    }
+
+    /// How a value of the intersection `ty` that `Array.isArray` narrows a
+    /// value of a utility over a primitive's bound to (`Readonly<T> &
+    /// unknown[]` of a `T extends string[] | string`) reads a member the
+    /// string and the array both have (`o.length`), which TypeScript types
+    /// by both: the value is an array, and reads it through that part's
+    /// view. `None` for any other type and member.
+    fn narrowed_array_reading(&mut self, ty: TypeId, name: &str, used: Use) -> Option<Reading<'l>> {
+        let part = self.array_part(ty)?;
+        let view = self.utility_parts_view(ty)?;
+        let of_no_primitive = self
+            .union_members(view)
+            .into_iter()
+            .any(|member| self.array_of_no_primitive(member).is_some());
+        if !of_no_primitive {
+            return None;
+        }
+        let property = self
+            .checker
+            .get_property_of_type_exported(part, &crate::sources::port_text(name));
+        if property.is_nil() {
+            return None;
+        }
+        let member = self.interface_member(property)?;
+        // (A member TypeScript types as no array's is, `o.length` of a `{ [K
+        // in keyof T]: () => string } & unknown[]`, is none it reads.)
+        let own = self.member_type_of(part, name);
+        let read = self.member_type_of(ty, name);
+        if own.is_nil() || read.is_nil() {
+            return None;
+        }
+        self.checker.begin_query();
+        if !self.checker.is_type_assignable_to(own, read) {
+            return None;
+        }
+        match (member.kind, used) {
+            (MemberKind::Property(_), Use::Read) | (MemberKind::Method(..), Use::Call) => {
+                Some(Reading::Part { member, part })
+            }
+            (MemberKind::Method(..), Use::Read) => Some(Reading::Method(member)),
+            _ => None,
+        }
     }
 
     /// The primitive that the values of the intersection `ty` are, as `ty`
@@ -489,7 +533,10 @@ impl<'l> Lowerer<'l, '_> {
         name: &str,
         used: Use,
     ) -> Option<Vec<Group<'l>>> {
-        let values = self.values_of(receiver_ty);
+        let viewed = self
+            .utility_view_for(receiver_ty, Some(name))
+            .unwrap_or(receiver_ty);
+        let values = self.values_of(viewed);
         self.groups_of_values(values, name, used)
     }
 
@@ -569,6 +616,19 @@ impl<'l> Lowerer<'l, '_> {
                     found = Some(Reading::Unreached);
                 }
             }
+            // (A method read as a value of an intersection of a utility whose
+            // view a name alone reads through, `const { charAt } = o` of an
+            // `A<T> & { z?: number }`, `T extends string`, is read by name of
+            // the value as it is.)
+            if matches!(found, Some(Reading::Method(_)))
+                && primitive.is_some()
+                && used == Use::Read
+                && matches!(self.checker.ty(value).data, TypeData::Intersection(_))
+                && self.is_viewed_by_name_only(value)
+            {
+                objects.push((value, Reading::Field));
+                continue;
+            }
             let reading = match found {
                 Some(reading) => reading,
                 // A union's object literal of no such property, which
@@ -576,7 +636,7 @@ impl<'l> Lowerer<'l, '_> {
                 None if several && tag == Tag::Object => {
                     self.literal_member_reading(value, name)?
                 }
-                None => return None,
+                None => self.narrowed_array_reading(value, name, used)?,
             };
             // A branded primitive's brand (`x.a` of a `string & I`,
             // `b.__brand`, and of a type parameter or a generic
@@ -1018,7 +1078,7 @@ impl<'l> Lowerer<'l, '_> {
         };
         // (A utility type over a type parameter holds its view's values,
         // `utility_view`.)
-        let ty = self.utility_view(ty).unwrap_or(ty);
+        let ty = self.receiver_view_of(left).unwrap_or(ty);
         let apparent = self.checker.get_apparent_type_exported(ty);
         matches!(self.checker.ty(apparent).data, TypeData::Union(_))
     }
@@ -1583,8 +1643,31 @@ impl<'l> Lowerer<'l, '_> {
     /// The intersection of the parts of the intersection `ty`, each part of
     /// a utility type over a type parameter replaced by its view
     /// (`utility_view`); `None` where `ty` is no intersection or no part
-    /// is such a utility.
+    /// is such a utility. `None` too for what `Array.isArray` narrows a
+    /// value of a utility to whose view a name alone reads through
+    /// (`A<T> & unknown[]`): it is an array, which reads each member of its
+    /// own as such ([`Self::narrowed_array_reading`]).
     fn utility_parts_constraint(&mut self, ty: TypeId) -> Option<TypeId> {
+        if self.is_viewed_by_name_only(ty) && self.array_part(ty).is_some() {
+            return None;
+        }
+        self.utility_parts_view(ty)
+    }
+
+    /// The part of the intersection `ty` that is an array.
+    fn array_part(&self, ty: TypeId) -> Option<TypeId> {
+        let TypeData::Intersection(intersection) = &self.checker.ty(ty).data else {
+            return None;
+        };
+        let parts = &intersection.union_or_intersection.types;
+        parts
+            .iter()
+            .copied()
+            .find(|part| self.checker.is_array_type_exported(*part))
+    }
+
+    /// [`Self::utility_parts_constraint`], of any such intersection.
+    fn utility_parts_view(&mut self, ty: TypeId) -> Option<TypeId> {
         let TypeData::Intersection(intersection) = &self.checker.ty(ty).data else {
             return None;
         };
@@ -3727,8 +3810,8 @@ impl<'l> Lowerer<'l, '_> {
         site: &Site,
         span: Span,
     ) -> Step<(Vec<StmtId>, HeldReceiver)> {
-        if let Some(held) = &site.held {
-            return self.hold_pattern_receiver(site.node, held, span);
+        if let Some((held, name)) = &site.held {
+            return self.hold_pattern_receiver(site.node, (held, name.as_deref()), span);
         }
         let left = site.left;
         // A key that is a name runs after the receiver (`held_key`).
@@ -3756,7 +3839,7 @@ impl<'l> Lowerer<'l, '_> {
         // utility at the parameter's base constraint: `utility_view`.)
         let utility = match parameter {
             Some(_) => None,
-            None => checker_ty.and_then(|ty| self.utility_view(ty)),
+            None => self.receiver_view_of(left),
         };
         let (receiver, receiver_ty, bound_view) = match (parameter, utility) {
             (Some(parameter), _) => {
@@ -3818,14 +3901,14 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// [`Self::hold_receiver`] of the value a pattern takes apart, `held`,
-    /// read at `at`: its checker's type is the receiver's, and a value of a
+    /// whose property `name` (`None`: an element) is read at `at`: its checker's type is the receiver's, and a value of a
     /// type parameter (or of a generic intersection whose values are a
     /// primitive's) is viewed through its bound in its branches, as a
     /// written receiver is.
     fn hold_pattern_receiver(
         &mut self,
         at: Node,
-        held: &Held,
+        (held, name): (&Held, Option<&str>),
         span: Span,
     ) -> Step<(Vec<StmtId>, HeldReceiver)> {
         let checker_ty = held.checked;
@@ -3846,7 +3929,7 @@ impl<'l> Lowerer<'l, '_> {
         // the parameter's base constraint (`utility_view`, I-429).
         let bound_view = if parameter {
             Some(self.refined_by_bound(at, checker_ty, receiver_ty.clone())?)
-        } else if let Some(view) = self.utility_view(checker_ty) {
+        } else if let Some(view) = self.utility_view_for(checker_ty, name) {
             Some(self.utility_refinement(at, receiver_ty.clone(), view)?)
         } else {
             None
@@ -5191,8 +5274,9 @@ pub(super) struct Site {
     pub(super) callee: Option<Ident>,
     /// The receiver, held already where no node of the source writes it:
     /// the value a pattern takes apart (`patterns`), read for `left`, which
-    /// is then the pattern's element.
-    pub(super) held: Option<Held>,
+    /// is then the pattern's element; and the name of the property read of
+    /// it (`None`: an element).
+    pub(super) held: Option<(Held, Option<String>)>,
     /// Of a call whose `?.` the dispatch tests (`chains`'
     /// `is_dispatched`, I-349): `undefined` where the value's group holds
     /// no function, before the arguments are held.

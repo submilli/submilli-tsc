@@ -17943,15 +17943,203 @@ fn an_indexed_access_viewed_for_an_instantiation_is_valid_and_each_defect_found(
     );
 }
 
+/// The held values of an instantiation expression that `typed_ast` tells
+/// apart (`#generic_<n>`, INT-101): each view of one, a `Cast` of its read.
+fn views_of_the_held_generic(typed_ast: &TypedAst) -> Vec<ExprId> {
+    expression_ids(typed_ast, |e| {
+        matches!(&e.kind, TypedExprKind::Cast { value, .. }
+            if matches!(&typed_ast.try_expr(*value).unwrap().kind,
+                TypedExprKind::LocalRef { ident, .. } if of_role(&ident.name, "generic")))
+    })
+}
+
+/// The `Ternary` of `typed_ast`'s first test of a value's kind, its
+/// branches exchanged where `exchange` says so and its test `true`
+/// otherwise.
+fn retest(typed_ast: &mut TypedAst, exchange: bool) {
+    let ternary = expression_ids(typed_ast, |e| {
+        matches!(&e.kind, TypedExprKind::Ternary { cond, .. }
+            if matches!(typed_ast.try_expr(*cond).unwrap().kind, TypedExprKind::TypeofTag { .. }))
+    })[0];
+    let TypedExprKind::Ternary { cond, then_, else_ } =
+        &mut typed_ast.try_expr_mut(ternary).unwrap().kind
+    else {
+        panic!("a choice")
+    };
+    if exchange {
+        std::mem::swap(then_, else_);
+        return;
+    }
+    let cond = *cond;
+    typed_ast.try_expr_mut(cond).unwrap().kind = TypedExprKind::Boolean(true);
+}
+
+#[test]
+fn a_held_value_told_apart_is_viewed_as_its_test_found_it_and_each_defect_found() {
+    // (I-517, INT-101) `typeof #generic_0 === "function" ? InstantiateFunction
+    // { (#generic_0 as <T>(x: T) => T), [number] } : (#generic_0 as number)`.
+    let source = "function id<T>(x: T): T {\n  return x;\n}\nfunction f(h: typeof id | number): unknown {\n  return h<number>;\n}\n";
+    let message = "a cast that is no view of an instantiation's held value";
+    let (typed_ast, externals) = lowered_tree(source);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    assert_eq!(views_of_the_held_generic(&typed_ast).len(), 2);
+    // Each view with a check; as what the other branch holds; with no test
+    // of the value; and of no refinement of its type.
+    for view in [0, 1] {
+        assert_eq!(
+            defect_after(source, |t| {
+                let cast = views_of_the_held_generic(t)[view];
+                recast(t, cast, None, true);
+            }),
+            message
+        );
+        let mut instantiated = false;
+        let defect = defect_after(source, |t| {
+            let cast = views_of_the_held_generic(t)[view];
+            instantiated = cast == instantiated_value(t);
+            recast(t, cast, Some(Type::Number), false);
+        });
+        // (Of no function, the instantiation's own rule first.)
+        let expected = if instantiated {
+            "an instantiation's value is no function"
+        } else {
+            message
+        };
+        assert_eq!(defect, expected);
+    }
+    assert_eq!(defect_after(source, |t| retest(t, true)), message);
+    assert_eq!(defect_after(source, |t| retest(t, false)), message);
+}
+
+#[test]
+fn a_type_parameters_value_beside_others_is_no_function_with_no_test() {
+    // (I-517, INT-101) An instantiation of an `h: F` viewed as the bound's
+    // function is of a bound that is no more: `F extends typeof id |
+    // number`, whose value may be a number, is told apart first.
+    let source = |bound: &str| {
+        format!(
+            "function id<T>(x: T): T {{\n  return x;\n}}\ninterface Gen {{\n  <T>(x: T): T;\n}}\nfunction f<F extends {bound}>(h: F): unknown {{\n  return h<number>;\n}}\n"
+        )
+    };
+    let widened = |bound: &str| {
+        defect_after(&source(bound), |t| {
+            let functions = &mut t.functions;
+            let run = functions.last_mut().unwrap();
+            let constraint = run.generics.constraints.get_mut("F").unwrap();
+            let other = Type::union(vec![constraint.clone(), Type::Number]);
+            *constraint = other;
+        })
+    };
+    let message = "a cast that is no view of an instantiated value";
+    assert_eq!(widened("typeof id"), message);
+    assert_eq!(widened("typeof id & Gen"), message);
+}
+
+#[test]
+fn a_held_value_that_may_be_any_is_held_as_unknown_and_each_defect_found() {
+    // (I-520, INT-101) Beside a `void`, `const #generic_0: unknown`:
+    // `InstantiateFunction { (#generic_0 as (<T>(x: T) => T) & any
+    // function), [number] }` and `(#generic_0 as void)`.
+    let source = "function id<T>(x: T): T {\n  return x;\n}\ntype Or<T> = typeof id | T;\nfunction f(h: Or<void>): unknown {\n  return h<number>;\n}\n";
+    let message = "a cast that is no view of an instantiation's held value";
+    let (typed_ast, externals) = lowered_tree(source);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    assert_eq!(views_of_the_held_generic(&typed_ast).len(), 2);
+    for view in [0, 1] {
+        // With a check; as `unknown` still.
+        assert_eq!(
+            defect_after(source, |t| {
+                let cast = views_of_the_held_generic(t)[view];
+                recast(t, cast, None, true);
+            }),
+            message
+        );
+        let mut instantiated = false;
+        let defect = defect_after(source, |t| {
+            let cast = views_of_the_held_generic(t)[view];
+            instantiated = cast == instantiated_value(t);
+            recast(t, cast, Some(Type::Unknown), false);
+        });
+        // (Of no function, the instantiation's own rule first.)
+        let expected = if instantiated {
+            "an instantiation's value is no function"
+        } else {
+            message
+        };
+        assert_eq!(defect, expected);
+    }
+    // The function as one of the signature alone.
+    assert_eq!(
+        defect_after(source, |t| {
+            let cast = instantiated_value(t);
+            let Type::Intersection(parts) = t.try_expr(cast).unwrap().ty.clone() else {
+                panic!("an intersection")
+            };
+            recast(t, cast, parts.first().cloned(), false);
+        }),
+        message
+    );
+    // In the other branch, or with no test.
+    assert_eq!(defect_after(source, |t| retest(t, true)), message);
+    assert_eq!(defect_after(source, |t| retest(t, false)), message);
+}
+
+#[test]
+fn an_instance_viewed_with_the_other_parts_is_valid_and_each_defect_found() {
+    // (I-517, INT-101) `(InstantiateFunction { (h as <T>(x: T) => T),
+    // [number] } as ((x: number) => number) & { tag: number })`.
+    let source = "function id<T>(x: T): T {\n  return x;\n}\nfunction f(h: typeof id & { tag: number }): unknown {\n  return h<number>;\n}\n";
+    let message = "a cast that is no view of a function's instance";
+    let (typed_ast, externals) = lowered_tree(source);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    let view = |t: &TypedAst| {
+        expression_ids(t, |e| {
+            matches!(&e.kind, TypedExprKind::Cast { value, .. }
+                if matches!(t.try_expr(*value).unwrap().kind,
+                    TypedExprKind::InstantiateFunction { .. }))
+        })[0]
+    };
+    assert_eq!(
+        defect_after(source, |t| {
+            let cast = view(t);
+            recast(t, cast, None, true);
+        }),
+        message
+    );
+    // An intersection without the instance; a union with one that has it.
+    for union in [false, true] {
+        assert_eq!(
+            defect_after(source, |t| {
+                let cast = view(t);
+                let whole = t.try_expr(cast).unwrap().ty.clone();
+                let Type::Intersection(mut parts) = whole.clone() else {
+                    panic!("an intersection")
+                };
+                let other = if union {
+                    Type::union(vec![whole, Type::Number])
+                } else {
+                    parts.retain(|part| !matches!(part, Type::Function { .. }));
+                    Type::Intersection(parts)
+                };
+                record_type(t, &other);
+                recast(t, cast, Some(other), false);
+            }),
+            message
+        );
+    }
+}
+
 #[test]
 fn a_generic_intersection_with_the_empty_object_is_an_instantiated_parameter() {
     // (I-470, INT-100) `h: F & {}`, which the tree writes as `F` refined
     // by `{}`: viewed through the bound's present part as `NonNullable<F>`
-    // is; refined by another object type, no instantiated value.
+    // is; refined by another object type, a generic intersection viewed as
+    // a part of its bound (`F & Gen`, INT-101); a value of no type
+    // parameter and no intersection, no instantiated value.
     let source = "function id<T>(x: T): T {\n  return x;\n}\nfunction f<F extends typeof id | null>(h: F & {}): unknown {\n  return h<number>;\n}\n";
     let (typed_ast, externals) = lowered_tree(source);
     assert_eq!(defect_with(&typed_ast, &externals), "valid");
-    assert_eq!(
+    let viewed_from = |of: Type| {
         defect_after(source, |t| {
             let cast = instantiated_value(t);
             let TypedExprKind::Cast { value, .. } = t.try_expr(cast).unwrap().kind else {
@@ -17960,30 +18148,34 @@ fn a_generic_intersection_with_the_empty_object_is_an_instantiated_parameter() {
             let Type::Refined { ty, .. } = t.try_expr(cast).unwrap().ty.clone() else {
                 panic!("a refinement")
             };
-            let tagged = Type::Refined {
-                original: Box::new(Type::TypeVar("F".to_string())),
-                ty: Box::new(Type::Object {
-                    fields: [(
-                        "tag".to_string(),
-                        submilli_front_end::ObjectField::required(Type::Number),
-                    )]
-                    .into(),
-                    index: None,
-                    more_indexes: Vec::new(),
-                }),
-            };
-            t.try_expr_mut(value).unwrap().ty = tagged.clone();
-            record_type(t, &tagged);
+            t.try_expr_mut(value).unwrap().ty = of.clone();
+            record_type(t, &of);
             recast(
                 t,
                 cast,
                 Some(Type::Refined {
-                    original: Box::new(tagged),
+                    original: Box::new(of.clone()),
                     ty,
                 }),
                 false,
             );
+        })
+    };
+    let tagged = Type::Refined {
+        original: Box::new(Type::TypeVar("F".to_string())),
+        ty: Box::new(Type::Object {
+            fields: [(
+                "tag".to_string(),
+                submilli_front_end::ObjectField::required(Type::Number),
+            )]
+            .into(),
+            index: None,
+            more_indexes: Vec::new(),
         }),
+    };
+    assert_eq!(viewed_from(tagged), "valid");
+    assert_eq!(
+        viewed_from(Type::Unknown),
         "a cast that is no view of an instantiated value"
     );
     // (Of no type parameter's refinement by `{}`: none.)

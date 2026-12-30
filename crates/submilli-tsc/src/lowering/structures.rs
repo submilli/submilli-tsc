@@ -730,6 +730,24 @@ impl Lowerer<'_, '_> {
                     Err(Outside::Overloads.into())
                 }
             }
+            // An instantiation expression's instance of an interface with
+            // members beside its generic call signature
+            // (`instantiated_parts`): the intersection of the function and
+            // the object of these members, which TypeScript relates to it
+            // both ways. (A type written so has no form of its own, I-753.)
+            [signature]
+                if self
+                    .checker
+                    .ty(t)
+                    .object_flags
+                    .intersects(ObjectFlags::INSTANTIATION_EXPRESSION_TYPE)
+                    && self.checker.sig(*signature).type_parameters.is_empty() =>
+            {
+                let below = depth.saturating_add(1);
+                let function = self.lower_function_type(*signature, below, walk)?;
+                let members = self.lower_object_members(&properties, &indexes, below, walk)?;
+                Ok(Type::intersection(vec![function, members]))
+            }
             _ => Err(Outside::Unexpressed.into()),
         }
     }

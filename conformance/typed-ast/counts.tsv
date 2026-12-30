@@ -1,7 +1,7 @@
 # The outcomes of the TypedAst conformance (INT-028): outcome, construct, owner, cases.
 # A refused case counts once as `refused` and once per construct it refuses.
 # Written by `UPDATE_TYPED_AST=1`; any change fails the `typed` stage.
-compared			2841
+compared			2842
 compared-with-errors			4833
 limit			12
 not-a-script	.cjs		8
@@ -18,7 +18,7 @@ not-a-script	.mts		29
 not-a-script	.tsbuildinfo		1
 not-a-script	.tsx		350
 not-text			1
-refused			2540
+refused			2539
 refused-construct	`…`	INT-098	15
 refused-construct	`…` of the value `…` that is no class	EXT-001	3
 refused-construct	a `BinaryExpression`	INT-098	1
@@ -66,7 +66,7 @@ refused-construct	an `ImportDeclaration`	INT-098	9
 refused-construct	an `ImportKeyword`	INT-098	1
 refused-construct	an `InterfaceDeclaration`	INT-098	1
 refused-construct	an index signature of the class `…`	EXT-001	98
-refused-construct	an instantiation expression of a value of type `…`	INT-101	1
+refused-construct	an instantiation expression of a value of type `…`	EXT-001	1
 refused-construct	the base `…` of the class `…`, which names no class	EXT-001	46
 refused-construct	the base `…` of the class `…`, which the global scope declares as no class	EXT-001	3
 refused-construct	the class `…` declared below the top level	EXT-001	42
@@ -84,7 +84,7 @@ refused-construct	the export of `…`, a name no module declares, from a package
 refused-construct	the index signatures of the interface `…`	INT-098	9
 refused-construct	the member `…` of a base read through `…`	INT-098	2
 refused-construct	the member `…` of a union of types	INT-098	2
-refused-construct	the member `…` of a utility type over a type parameter	INT-101	2
+refused-construct	the member `…` of a utility type over a type parameter	INT-430	1
 refused-construct	the member `…` of an instance of a class	INT-098	1
 refused-construct	the member `…` of an object type	INT-098	2
 refused-construct	the member `…` that the class `…` does not declare, written	EXT-001	2

@@ -7009,7 +7009,7 @@ said:
   a bound that may be `void` is refused: a `void` value may be any value,
   which TypeScript's instance keeps beside the function, and row
   `void-position` (O-07) rejects such a bound in `submilli` mode (I-520,
-  owner PRF-002). The forms left (a bound of a generic function type
+  done by INT-101). The forms left (a bound of a generic function type
   beside other values, a value made non-nullable twice, an interface's
   generic call signature beside other members) are I-517's.
 
@@ -7800,7 +7800,15 @@ said:
   each part; the fifth a type of an object of a call signature beside
   properties, which the lowering writes none of (`{ (x: string): string;
   tag: number }` is refused as a type wherever it is written).
-- Owner: INT-101 (D-592).
+- Done by INT-101 (D-1706): the value is held once and told apart by its
+  kind (`typeof` "function"): its function instantiated, any other value
+  kept, viewed as the instance's other members; `F & Gen`, an interface
+  with members beside its signature and a value made non-nullable twice are
+  instantiated part by part, and the instance keeps the parts and the
+  members (`instantiated_parts`; parity
+  `1393_instantiations_beside_other_values.ts`, `1394_…_throws.ts`). A
+  bound of several generic function types is a value of their union, which
+  the contract writes no call of (CD-033, EXT-001).
 
 ## I-518 — The utility views left of INT-100
 
@@ -7840,8 +7848,12 @@ said:
   cases, `zz_corpus`) reaches none.
 - Ours: STC0025 "the member `o.w` of a utility type over a type
   parameter", naming this note.
-- Owner: INT-101 (D-592): view such a member by the checker's type of it
-  (TypeScript's `getPropertyOfType`), or refuse it by its own construct.
+- Done by INT-101 (D-1707): `named`' `application_view` views a utility of a
+  primitive's bound as the primitive beside the object the utility makes of
+  its members, which `dispatch` tells apart by the value; another by the
+  members TypeScript knows; and a union's generic member by its bound's
+  own view (parity `1395_utility_views_beside_objects.ts`,
+  `1396_…_throws.ts`). What still finds no view is I-2937's.
 
 ## I-519 — An object literal of an excess property in a generic call fails the lowering inside
 
@@ -7877,16 +7889,12 @@ said:
   refused (STC0025, naming this note); the base's forms of a plain `void`
   union are lowered with a test of `undefined` alone and instantiate any
   other value, which throws (a type mismatch at the instantiation).
-- Owner: INT-101 (D-594): the run-time test of the value's kind (`typeof
-  h === "function"`) between the instance and the value as it is, I-517's;
-  row `void-position` (O-07 as D-920 revised it, PRF-022) rejects a union
-  written there with `void` or with an alias of it (`ReturnType<() =>
-  void>` too) in `submilli` mode, but not a bound that holds `void` by a
-  type argument (`F extends Or<void>` of `type Or<T> = typeof id | T`,
-  row `void-union-instantiation`, `Proposed`; INT-100's behavior review,
-  round 2).
-  Until then the base's forms keep their lowering and the type parameter's
-  form this refusal.
+- Done by INT-101 (D-1706): the value is told apart by its kind, as
+  I-517's, and held as `unknown`, since a `void` value may be any (parity
+  `1393_…`: `narrowedVoid(hidden())` is `2`). Row
+  `void-position` (O-07) still rejects the union where it is written; the
+  forms that reach the lowering hold `void` by a type argument (`F extends
+  Or<void>`; row `void-union-instantiation`, dropped).
 
 ## I-521 — An instantiation whose checker error a directive suppresses is refused naming class values
 
@@ -7904,7 +7912,7 @@ said:
   is then the value's own, which JavaScript gives.
 - Owner: INT-103 (error roots, D-600): the note of an instantiation the checker's
   suppressed error leaves with no instance.
-- Done by INT-103 (D-608 (5)): such an instantiation (the type the operand's own, or an object of no member) is its operand, which JavaScript erases it to. An instance of members beside (`{ <T>(x: T): T; tag: number }`) stays refused (I-517, INT-101); a call of such an instance, `(id<number, string>)(3)` (TS2349 hidden too), stays refused as a call of no signature, as at the base (I-252, PRF-002). Tests: `lowering_roots_outside_the_walk.rs`, `lowering_calls_and_chains.rs` (parity `807_error_roots_left.ts` ran these forms under a directive until PRF-002, which reports their errors, removed them).
+- Done by INT-103 (D-608 (5)): such an instantiation (the type the operand's own, or an object of no member) is its operand, which JavaScript erases it to. An instance of members beside (`{ <T>(x: T): T; tag: number }`) stays refused (I-517, done by INT-101); a call of such an instance, `(id<number, string>)(3)` (TS2349 hidden too), stays refused as a call of no signature, as at the base (I-252, PRF-002). Tests: `lowering_roots_outside_the_walk.rs`, `lowering_calls_and_chains.rs` (parity `807_error_roots_left.ts` ran these forms under a directive until PRF-002, which reports their errors, removed them).
 
 ## I-522 — A target of an unreached `this` only a part of no class declares, and a member read at a type no part declares it at
 
@@ -21421,3 +21429,130 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
     by its own work (`TOLD_WORK`, a quarter of the program's; D-1726), and has no answer sooner.
 - Both are bounded by the proof's allowance and end with the right verdict.
 - Owner: HRD-002.
+
+## I-2936 — Upstream note: the instance of a function that has properties has none of them
+
+- Program (INT-101, 2026-12-30): `function id<T>(x: T): T { return x; } function f(h: typeof id & { tag: number }): number { const
+  k = h<number>; return k(3) + k.tag; }`, `f(Object.assign(<T>(x: T): T => x, { tag: 4 }))`.
+- TypeScript: accepts it, `k` is `((x: number) => number) & { tag: number }`. JavaScript: `7` (`h<number>` is `h`).
+- The back end (the contract pin): `NaN`, and `"tag" in k` is `false`. Our tree is an `InstantiateFunction` of the value viewed as
+  its function, viewed as the intersection of the instance and the other parts; the back end takes the closure out of the function
+  with properties and builds the instance of it alone. The same of a value whose type names no property (`h: typeof id | object`).
+- Proposed fix (a runtime change): `InstantiateFunction` of a function with properties gives one with the same properties, on the
+  instance (with the identity of I-230's fix, the same object).
+- Upstream issue: to file (this session has no Linear access). Records: row `instantiated-function-properties` (§12). The parity
+  script (the program above, `// result: 7`) and its ledger entry (the result `NaN`) wait for the issue's id.
+
+## I-2937 — The utility views and instantiations left of INT-101
+
+- Still refused (STC0025, naming this note where the lowering knows it):
+  1. A `Record<K | N, string>` of a `K extends string` and an `N` of more than 64 names. Each member the view names is an indexed
+     access of the whole mapped type and each read writes the view, so the tree is quadratic in the names and grows with the reads:
+     240 names read 100 times (3.3 KB) took 7 s and 4 GB before the limit, and 63 names read 400 times take 2.5 s and 1.25 GB (the row's
+     rust review; HRD-002 has the cost of a type written at each use). At INT-101's base every such read
+     was refused.
+  2. A mapped type of another template than `T[K]` over a primitive's bound narrowed by `Array.isArray`, which no value is:
+     `type S<T> = { [K in keyof T]: () => string }; function f<T extends string>(o: S<T>): string { return Array.isArray(o) ? "a" +
+     o.length : "n"; }`. JavaScript: `"n"`.
+  3. A call of a member made non-nullable in place, of a mapped type written there: `function f<T extends string | number>(o: { [K in
+     keyof T]?: T[K] }): string { return o.toString!(); }`. JavaScript: `f(3)` is `"3"`.
+  4. An instantiation of a value that is a primitive whose brand alone has the generic signature (`h: string & Gen`, `Extract<F,
+     typeof id>` of an `F extends string`): TypeScript accepts it, and no value has the type.
+  5. A member of a utility over an intersection with a type parameter of no bound, refused at the row's base too: `interface Foo { foo:
+     string } function f<T>(p: Readonly<T & Foo>): string { return p.foo; }`. JavaScript: `f({ a: 1, foo: "x" })` is `"x"`. With `T
+     extends object` it lowers. It is the conformance's one refusal of the kind (`this.props.foo` of the pin's
+     `keyofAndIndexedAccess.ts`, stage `typed`).
+- Owner: INT-430.
+
+## I-2938 — An empty object of a `Partial` over an array's bound traps
+
+- Program (INT-101's probes, 2026-12-30; its base gives the same): `function f<T extends string[]>(o: Partial<T>): string { return "" +
+  o.length; } function g<T extends string[]>(): string { const e: Partial<T> = {}; return f<T>(e); }`, `g<string[]>()`.
+- TypeScript: accepts it (an empty object is a value of any mapped type with a `?` modifier, D-594). JavaScript: `"undefined"`.
+- Ours: the value is read as an array, `Partial<string[]>`'s, and the module stops with a cast failure. Loud, and as at the base. A
+  bound that is an array beside a string lowers since INT-101.
+- To do: the array beside the empty object, told apart by the value as a primitive is (D-1707).
+- Owner: INT-430.
+
+## I-2939 — A direct call with type arguments of an `Extract` or `Exclude` of a type parameter is refused
+
+- Program (INT-101's probes, 2026-12-30; its base gives the same): `function f<F extends typeof id | string>(h: Extract<F, typeof id>):
+  number { return h<number>(2); }` of an `id<T>(x: T): T`; also `Exclude<F, string>`.
+- TypeScript: accepts it; JavaScript: `2`. Ours: STC0025 "a call of a value of type `Extract<F, …>`". The instantiation expression
+  `h<number>` alone lowers since INT-101, and `const k = h<number>; k(2)` runs.
+- Owner: INT-430.
+
+## I-2940 — Upstream note: a primitive of a type parameter whose bound holds an array or a function, added to a string, gives a module that does not load
+
+- Program (INT-101's probes, 2026-12-30; its base gives the same): `function f<F extends string[] | number>(h: F): string { return
+  typeof h === "object" ? "f" : "" + h; }`, `f(7)`; the same of `F extends ((x: number) => number) | number` and a test of
+  `"function"`.
+- TypeScript: accepts it. JavaScript: `"7"`.
+- The back end (the contract pin): "type mismatch: expected (ref $type), found (ref null $type)" when the module loads. Our tree is
+  the `+` of a string and a `LocalRef` of the type parameter, narrowed by the test. `String(h)` of it runs.
+- Proposed fix (a runtime change): cast the operand out of the erased slot to the kind its conversion to a string takes.
+- Upstream issue: to file (this session has no Linear access). Records: row `narrowed-parameter-operand` (§12). The parity script
+  (the program above, `// result: 7`) and its ledger entry (`load`, the message above) wait for the issue's id.
+
+## I-2941 — A generic function given to a union of a generic interface and a plain function type fails inside the lowering
+
+- Program (INT-101's behavior review, 2026-12-30; its base gives the same): `interface Gen { <T>(x: T): T; } function id<T>(x: T): T {
+  return x; } function f(h: Gen | (() => string)): string { return typeof h; }`, `f(id)`.
+- TypeScript: accepts it; JavaScript: `"function"`.
+- Ours: an internal compiler failure, "a value of a generic function type is held at a plain function type".
+- Owner: INT-430.
+
+## I-2942 — A call by `?.` of a method two primitives have is refused
+
+- Program (INT-101's probes, 2026-12-30; its base gives the same): `function f<T extends string | number>(o: Partial<T>): string {
+  return o.toString?.() ?? "none"; }`; also of a `T extends string | { length: number }`.
+- TypeScript: accepts it; JavaScript: `f(3)` is `"3"`. Ours: STC0025 "the member `o.toString` of a union of types": the values' methods
+  are of several receivers, and the test of `?.` holds one value. (A call without the test is wrong: `{ toString: undefined }` is a
+  `Partial<T>`.) `o.toString ? o.toString() : "none"` lowers.
+- To do: the test in each branch of the receiver's kinds.
+- Owner: INT-430.
+
+## I-2943 — `Object`'s member is read for an object's own, or an absent one's is no function
+
+- Programs (INT-101's behavior review and probes, 2026-12-30), a member named after one of `Object`'s, of a utility or a union that
+  names it as `Object`'s:
+  1. `function f<T extends { id: number }>(o: Partial<T>): string { return String(o.toString?.()); }` of a `Partial<{ id: number;
+     toString(): string }>` that holds `{ toString: undefined }`. JavaScript: `"undefined"`; ours: `"[object Object]"`, silent. The same
+     of `o: { w?: number } | number[]`, with no utility. As at the base.
+  2. `type Labels<T> = { [K in keyof T]?: string }; function label<T extends number | { id: number }>(o: Labels<T>): string { return
+     o.toString === undefined ? "none" : typeof o.toString; }`, `label<{ id: number; toString(): string }>({ toString: "custom" })`.
+     JavaScript: `"string"`; ours stops with a cast failure (an internal failure of the compiler at the base).
+  3. `function g<T extends string | number>(o: Partial<T>): string { return o.toString ? o.toString() : "none"; }` of an empty object.
+     JavaScript: `"[object Object]"`; ours stops with a cast failure, as at the base (the value is read as the primitive the utility at
+     the bound is).
+- TypeScript accepts each: a generic value's type argument may declare more members than its bound.
+- To do: read the member by its name of the value, own or inherited, wherever a type argument may declare it; the test of the value's
+  own field needs SUB-2526's fix for the inherited one.
+- Owner: INT-430.
+
+## I-2944 — A computed key of a type parameter in a pattern of a union with a primitive throws
+
+- Program (INT-101's probes, 2026-12-30; its base gives the same): `function f<T extends string, K extends keyof T>(o: Readonly<T> | {
+  q: number }, k: K): string { const { [k]: z } = o; return typeof z; }`, `f<string, "toString">("abc", "toString")`.
+- TypeScript: accepts it; JavaScript: `"function"`. Ours: `TypeError: type mismatch: expected unknown[], got string`, loud. The element
+  `o[k]` alone runs. A `{ readonly [K in keyof T]?: T[K] | null }` in `Readonly<T>`'s place throws so too, as at the base.
+- Owner: INT-430.
+
+## I-2945 — A member of a narrowed array read at its narrowed type already fails inside the lowering
+
+- Program (INT-101's rust review, 2026-12-30; its base gives the same): `type W<T> = { [K in keyof T]: T[K] | null }; function f<T
+  extends string[]>(o: Omit<W<T>, "w">): unknown { if (Array.isArray(o)) { return o.length; } return 0; }`; since INT-101, also of a
+  `Readonly<Partial<T>>` over `string[] | string`, refused before.
+- TypeScript: accepts it. Ours was an internal compiler failure, "a narrowed read's cast is not from its source's type to its own":
+  TypeScript declares the member optional or `null` and narrows it, and the tree reads the array's own `number`.
+- Done by INT-101: such a read is the value as it is, with no `Narrowed` (`lower_narrowable_access`). Test:
+  `an_array_narrowed_of_a_utility_is_read_and_written_as_one`.
+
+## I-2946 — An instantiation of a value whose bound has a member no value is of, by a type parameter's bound, fails inside the lowering
+
+- Program (INT-101's rust review, 2026-12-30; its base gives the same): `function id<T>(x: T): T { return x; } function f<U extends null,
+  F extends typeof id | (U & { a: 1 })>(h: F): string { const k = h<number>; return typeof k; }`; also of a `U extends never`, of a `U
+  extends undefined` with `h: F & {}`, and of a bound with `| null` and `h: NonNullable<F>`.
+- TypeScript: accepts it, and no value is of `U & { a: 1 }`. Ours: an internal compiler failure, "a cast that is no view of an
+  instantiated value": the validator's `holds_no_present_value` knows a written `null`, `undefined` or `never` alone.
+- Owner: INT-430.

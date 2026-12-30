@@ -500,7 +500,11 @@ position as it is, as `generic_conversions::root_conversion` reads it; since
 INT-048, D-326, a conditional callee's generic branch at the call's type
 arguments (with `callees`), an interface of one call signature, a union of
 function types, a cast, and an assignment whose value is read, its write
-converting the held value, `assignments`' `#instance_<n>`), `closures` (arrow functions, function
+converting the held value, `assignments`' `#instance_<n>`),
+`instantiated_parts` (an instantiation expression of a value that is not
+one generic function alone, INT-101, D-1706: beside values of other types,
+held in `#generic_<n>` and told apart by its kind; beside other parts or
+members, instantiated and viewed as the whole instance), `closures` (arrow functions, function
 expressions and the functions a block declares (generic ones with their
 own type parameters), each a `Closure` of the
 checker's type of the function with a frame of its own; a function

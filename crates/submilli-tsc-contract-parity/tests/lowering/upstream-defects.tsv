@@ -133,3 +133,4 @@ packages/modules/overloaded_direct_call_of_fewer_arguments	SUB-2882	codegen	dire
 packages/modules/overloaded_generic_direct_call_of_fewer_arguments	SUB-2882	load	type mismatch: expected (ref null $type) but nothing on stack
 packages/modules/overloaded_value_at_a_rest_type	SUB-1828	result	a/1,2 a/	(nothing)
 1316_a_method_read_through_an_index_signature_by_an_element.ts	SUB-2816	result	TypeError: type mismatch: expected X & { [key: string]: number }, got array / TypeError: type mismatch: expected X & { [key: string]: number }, got array / TypeError: type mismatch: expected X & { [key: string]: number }, got array	(nothing)
+1397_inherited_members_of_empty_utilities.ts	SUB-2526	result	function,undefined / function3,undefinedundefined	(nothing)

@@ -712,55 +712,8 @@ fn an_instantiation_expression_of_an_interface_or_a_generic_intersection_lowers(
             "{source}"
         );
     }
-    // (INT-100.) Of a type parameter of a bound that may be `void`, whose
-    // value may be any value: refused with its owner, I-520's kind test
-    // (INT-101), beside row `void-position`'s error at the `void` of the
-    // union (STC0064, PRF-022).
-    let source = format!(
-        "{GENERICS}function main<F extends typeof id | void>(h: F): unknown {{\n  const g = h<number>;\n  return g;\n}}\n"
-    );
-    let found = diagnostics(&source);
-    assert_eq!(found.len(), 2, "{source}\n{found:#?}");
-    assert_eq!(
-        found[0].message,
-        "A union with 'void' outside a return type is excluded from this language profile."
-    );
-    assert!(
-        found[1].notes[0].1.contains("owner INT-101, I-520"),
-        "{source}\n{found:#?}"
-    );
-    // (INT-100.) Of a bound holding a generic function type beside values of
-    // other types, which TypeScript instantiates member by member, and of
-    // an interface whose generic call signature is beside other members:
-    // refused with their owner (I-517).
-    for (declarations, parameters) in [
-        ("", "<F extends typeof id | number>(h: F)"),
-        (
-            "",
-            "<F extends typeof id, K extends \"a\" | \"b\">(h: { a: F | null; b: number }[K])",
-        ),
-        // (Beside O-46's error at the interface, PRF-013.)
-        (
-            "interface Gen {\n  <T>(x: T): T;\n  tag: number;\n}\n",
-            "(h: Gen)",
-        ),
-    ] {
-        let source = format!(
-            "{GENERICS}{declarations}function main{parameters}: unknown {{\n  const g = h<number>;\n  return g;\n}}\n"
-        );
-        let found: Vec<_> = diagnostics(&source)
-            .into_iter()
-            .filter(|diagnostic| {
-                diagnostic.message
-                    != "Interfaces with a call signature and fields are excluded from this language profile."
-            })
-            .collect();
-        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
-        assert!(
-            found[0].notes[0].1.contains("owner INT-101, I-517"),
-            "{source}\n{found:#?}"
-        );
-    }
+    // (A value beside values of other types, one that may be `void`, and one
+    // with other parts or members: `lowering_values_told_apart`, INT-101.)
 }
 
 #[test]

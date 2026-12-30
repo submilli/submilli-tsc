@@ -12,6 +12,8 @@
 //! whose statement is refused is the root of the error of a type that
 //! names it, which has none of its own.
 
+use submilli_front_end::compiler_limits::MAX_TYPE_DEPTH;
+use submilli_front_end::type_size::measure;
 use submilli_front_end::types::{EnumValue, LiteralF64};
 use submilli_front_end::{Package, Type, TypeKind, TypeSymbol, mangle};
 
@@ -64,6 +66,28 @@ impl Utility {
 /// alias applied twice in each of fourteen nested aliases sixteen thousand
 /// (about a tenth of a second of the checker's relation on this machine).
 const MAX_VIEW_EXPANSION: u64 = 1 << 14;
+
+/// How many members [`Lowerer::utility_view`] names in a view it makes of
+/// the members TypeScript knows a mapped type has: each read of a member
+/// writes the view out.
+const MAX_KNOWN_MEMBERS: usize = 64;
+
+/// How many parts the tree may write a view of a primitive or an object of
+/// its members in, where the utility at the bounds is a view too. (Each
+/// utility of a chain writes the members of `String` again, about 200
+/// parts, and each read writes the whole view; past some twenty its
+/// lowering meets the contract's limit of a type.)
+const MAX_WRITTEN_VIEW: u64 = 1 << 10;
+
+/// The utilities a chain of mapped types that keep the values of the
+/// members goes through (`Lowerer::maps_to_own_values`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keeping {
+    /// Those that keep every member under its own name.
+    Every,
+    /// Those that leave members out or give them other names too.
+    Some,
+}
 
 /// The types of the members of the object type `t` the relation reads: its
 /// properties', its call and construct signatures' type parameters, `this`
@@ -509,6 +533,51 @@ impl<'l> Lowerer<'l, '_> {
         view
     }
 
+    /// The view a member that every value has of `Object` (`toString`) is
+    /// read through of a value of `t`, where it is not
+    /// [`Self::utility_view`]: `string | number` of a `Partial<T>`, `T
+    /// extends string | number`, whose `{}` has no `toString` of its own and
+    /// reads `Object`'s, as a number does.
+    fn object_member_view(&mut self, t: TypeId) -> Option<TypeId> {
+        self.utility_view(t)?;
+        self.object_member_views.get(&t).copied()
+    }
+
+    /// [`Self::utility_view`] of the value `name` is read of, of the
+    /// checker's type `t`.
+    pub(super) fn utility_view_for(&mut self, t: TypeId, name: Option<&str>) -> Option<TypeId> {
+        if name.is_some_and(|name| self.is_object_member(name))
+            && let Some(view) = self.object_member_view(t)
+        {
+            return Some(view);
+        }
+        self.utility_view(t)
+    }
+
+    /// [`Self::utility_view_for`] of the receiver `receiver` of a member
+    /// access; [`Self::utility_view`] of any other expression.
+    pub(super) fn receiver_view_of(&mut self, receiver: Node) -> Option<TypeId> {
+        let mut receiver = super::expressions::skip_parentheses(self.ast, receiver);
+        let ty = self.expression_facts(receiver)?.ty;
+        // (Asked where it matters only: most types have no such view.)
+        let name = self.object_member_view(ty).and_then(|_| {
+            let mut access = receiver.parent(self.ast);
+            while access.kind(self.ast) == SyntaxKind::ParenthesizedExpression {
+                receiver = access;
+                access = access.parent(self.ast);
+            }
+            let reads = matches!(
+                access.kind(self.ast),
+                SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+            ) && access.expression(self.ast) == receiver;
+            reads
+                .then(|| self.accessed_member(access))
+                .flatten()
+                .map(|(_, name)| name)
+        });
+        self.utility_view_for(ty, name.as_deref())
+    }
+
     /// [`Self::utility_view`], not yet known.
     fn compute_utility_view(&mut self, t: TypeId) -> Option<TypeId> {
         let members = match &self.checker.ty(t).data {
@@ -531,29 +600,49 @@ impl<'l> Lowerer<'l, '_> {
         // question per member, not the union's relation, which tries each
         // member against every view.
         let mut viewed = Vec::with_capacity(members.len());
+        let mut of_object = Vec::with_capacity(members.len());
         let mut any = false;
         for member in members {
             if let Some(view) = self.utility_view(member) {
                 any = true;
+                of_object.push(self.object_member_view(member).unwrap_or(view));
+                if self.named_member_views.contains(&member) {
+                    self.named_member_views.insert(t);
+                }
                 viewed.push(view);
             } else if self.is_deferred(member) {
                 let bound = self.checker.get_base_constraint_of_type(member);
-                if bound.is_nil() || self.is_deferred(bound) {
+                if bound.is_nil() {
                     return None;
                 }
+                // (A bound that is itself such a utility, `{ a: Partial<U>
+                // }[K]` or a `T extends Partial<U>`, by its view, which the
+                // checker relates it to, INT-101.)
+                let view = if self.is_deferred(bound) {
+                    any = true;
+                    self.utility_view(bound)?
+                } else {
+                    bound
+                };
                 // (A question after the check, with its own instantiation
                 // count.)
                 self.checker.begin_query();
                 if !self.checker.is_type_assignable_to(member, bound) {
                     return None;
                 }
-                viewed.push(bound);
+                of_object.push(self.object_member_view(bound).unwrap_or(view));
+                viewed.push(view);
             } else {
+                of_object.push(member);
                 viewed.push(member);
             }
         }
         if !any {
             return None;
+        }
+        if of_object != viewed {
+            let view = self.checker.get_union_type(&of_object);
+            self.object_member_views.insert(t, view);
         }
         Some(self.checker.get_union_type(&viewed))
     }
@@ -568,8 +657,20 @@ impl<'l> Lowerer<'l, '_> {
             Some(alias) => self.is_viewed_application(t, alias.symbol),
             None => self.is_script_mapped_type(t),
         };
-        if !viewed || !self.is_deferred(t) {
+        if !self.is_deferred(t) {
             return None;
+        }
+        // (Another generic mapped type of the global scope, `Record<keyof T
+        // | "c", string>`, has the members TypeScript knows of its keys.)
+        if !viewed {
+            let mut sizes = rustc_hash::FxHashMap::default();
+            let mapped = self.checker.is_generic_mapped_type(t)
+                && self.expanded_size(t, 0, &mut sizes) <= MAX_VIEW_EXPANSION;
+            if !mapped {
+                return None;
+            }
+            let view = self.known_members_view(t);
+            return self.named_members_view(t, view);
         }
         // The type parameters of the arguments, through the arguments of the
         // aliases among them (`Partial<Readonly<T>>`, `Exclude<T, string>`, a
@@ -670,8 +771,30 @@ impl<'l> Lowerer<'l, '_> {
         self.checker.begin_query();
         let mapper = self.checker.new_type_mapper(&parameters, &targets);
         let resolved = self.checker.instantiate_type(t, mapper);
-        if let Some(view) = self.related_view(t, resolved) {
-            return Some(view);
+        // (A utility that makes members optional over a primitive's bound
+        // has empty objects among its values, which the instance at the
+        // bounds holds none of, though the checker relates the utility to it
+        // by its alias: `Partial<T>` to `Partial<string | number>`, which is
+        // `string | number`.)
+        let keeps_values = self.keeps_member_values(t, &parameters);
+        let primitive = self.is_primitive_union(resolved);
+        let related = self.related_view(t, resolved);
+        if !keeps_values
+            && (primitive || self.makes_members_optional(t, &parameters, &targets))
+            && let Some(view) = self.primitive_or_object_view(t, resolved, &parameters, &targets)
+            && (related.is_none() || self.is_written_small(view))
+        {
+            if let Some(related) = related {
+                self.object_member_views.insert(t, related);
+            }
+            return if primitive {
+                self.named_members_view(t, Some(view))
+            } else {
+                Some(view)
+            };
+        }
+        if related.is_some() {
+            return related;
         }
         // Of one type parameter whose bound is primitive, the application at
         // the bound that is the bound itself (`Partial<T>` of a `T extends
@@ -691,7 +814,7 @@ impl<'l> Lowerer<'l, '_> {
         // type: I-518.)
         if let ([parameter], [bound]) = (parameters.as_slice(), targets.as_slice())
             && self.is_primitive_union(resolved)
-            && self.maps_values_as_they_are(t, *parameter)
+            && self.maps_values_as_they_are(t, &[*parameter])
         {
             // (Identical, as `boolean` is to `Readonly<boolean>`'s `true |
             // false`.)
@@ -717,7 +840,227 @@ impl<'l> Lowerer<'l, '_> {
                 }
             }
         }
-        self.members_view(t, resolved)
+        if let Some(view) = self.members_view(t, resolved) {
+            return Some(view);
+        }
+        // (Every value of a utility that keeps the values of the members is
+        // one of the instance at the bounds, which the checker does not
+        // relate it to: of an `as` clause, or of several type parameters.
+        // An array's of an `as` clause is an object of the array's members,
+        // which no array is.)
+        let holds_primitive = self.holds_primitive(resolved);
+        let view = if holds_primitive && keeps_values && !self.holds_array(&targets) {
+            Some(resolved)
+        } else {
+            let view = if holds_primitive && !keeps_values {
+                self.primitive_or_object_view(t, resolved, &parameters, &targets)
+            } else {
+                None
+            };
+            // (By its known members, a value that is an object: the
+            // primitives of the instance are beside them.)
+            view.or_else(|| {
+                let known = self.known_members_view(t)?;
+                let mut members = self.union_members(resolved);
+                members.retain(|member| {
+                    self.checker
+                        .ty(*member)
+                        .flags
+                        .intersects(TypeFlags::PRIMITIVE)
+                });
+                members.push(known);
+                Some(self.checker.get_union_type(&members))
+            })
+        };
+        self.named_members_view(t, view)
+    }
+
+    /// Whether the tree writes `view` in at most [`MAX_WRITTEN_VIEW`] parts.
+    fn is_written_small(&mut self, view: TypeId) -> bool {
+        self.lower_type(view).is_ok_and(|written| {
+            written.is_some_and(|written| {
+                measure(&written, MAX_WRITTEN_VIEW, MAX_TYPE_DEPTH)
+                    .is_ok_and(|extent| extent.nodes <= MAX_WRITTEN_VIEW)
+            })
+        })
+    }
+
+    /// `view`, noted as one that the members a name reads of a value of `t`
+    /// are read through, and no element by a generic key
+    /// ([`Self::is_viewed_by_name_only`]).
+    fn named_members_view(&mut self, t: TypeId, view: Option<TypeId>) -> Option<TypeId> {
+        if view.is_some() {
+            self.named_member_views.insert(t);
+        }
+        view
+    }
+
+    /// Whether an element by a generic key of a value of `ty` is read of the
+    /// value as it is (`o[k]` of a `Partial<T>`, `T extends string`, `k:
+    /// keyof T`), whatever its [`Self::utility_view`]: JavaScript reads a
+    /// primitive's member and an object's by the key's name alike.
+    pub(super) fn is_viewed_by_name_only(&mut self, ty: TypeId) -> bool {
+        let parts = match &self.checker.ty(ty).data {
+            TypeData::Intersection(intersection) => {
+                intersection.union_or_intersection.types.to_vec()
+            }
+            _ => vec![ty],
+        };
+        // (Its view is found first, which notes it.)
+        parts.into_iter().any(|part| {
+            self.utility_view(part).is_some() && self.named_member_views.contains(&part)
+        })
+    }
+
+    /// Whether one of `bounds`, or a member of one, is an array or a tuple.
+    fn holds_array(&mut self, bounds: &[TypeId]) -> bool {
+        bounds.iter().any(|bound| {
+            self.union_members(*bound)
+                .into_iter()
+                .any(|member| self.checker.is_array_or_tuple_type(member))
+        })
+    }
+
+    /// Whether `t` is a primitive or a union with one.
+    fn holds_primitive(&mut self, t: TypeId) -> bool {
+        self.union_members(t).into_iter().any(|member| {
+            self.checker
+                .ty(member)
+                .flags
+                .intersects(TypeFlags::PRIMITIVE)
+        })
+    }
+
+    /// The view of the generic application `t` over type parameters
+    /// `parameters` of the bounds `bounds`, where TypeScript's instance at
+    /// the bounds, `resolved`, holds a primitive (`Partial<string>` is
+    /// `string`) and `t` does not hold the values of the type parameters as
+    /// they are ([`Self::maps_values_as_they_are`]): that instance beside the
+    /// application at the object type each primitive's members are read of
+    /// (`getApparentType`: `string | Partial<String>`), where the checker
+    /// relates `t` to it. A value of `t` is a value of the primitive, or an
+    /// object the checker relates to `t` by its keys and its template (a
+    /// `Record<keyof T, () => string>` to `{ [K in keyof T]: () => string
+    /// }`) or, where `t` makes its members optional, an empty object
+    /// (`isEmptyObjectType`): `dispatch` tells them apart by the value
+    /// (I-518).
+    fn primitive_or_object_view(
+        &mut self,
+        t: TypeId,
+        resolved: TypeId,
+        parameters: &[TypeId],
+        bounds: &[TypeId],
+    ) -> Option<TypeId> {
+        if !self.holds_primitive(resolved) || self.maps_values_as_they_are(t, parameters) {
+            return None;
+        }
+        let objects = self.apparent_bounds(bounds);
+        self.checker.begin_query();
+        let mapper = self.checker.new_type_mapper(parameters, &objects);
+        let object = self.checker.instantiate_type(t, mapper);
+        let view = self.checker.get_union_type(&[resolved, object]);
+        // (Related to a part, by its alias, it is to the whole: of a union
+        // `Partial<String | Number>` the whole keeps no alias.)
+        self.related_view(t, view)
+            .or_else(|| self.related_view(t, object).map(|_| view))
+    }
+
+    /// The bounds `bounds`, with the object type a primitive's members are
+    /// read of (`getApparentType`) for each primitive.
+    fn apparent_bounds(&mut self, bounds: &[TypeId]) -> Vec<TypeId> {
+        let mut objects = Vec::with_capacity(bounds.len());
+        for bound in bounds {
+            let members = self.union_members(*bound);
+            let mut apparent = Vec::with_capacity(members.len());
+            for member in members {
+                apparent.push(self.checker.get_apparent_type_exported(member));
+            }
+            objects.push(self.checker.get_union_type(&apparent));
+        }
+        objects
+    }
+
+    /// Whether the generic application `t` over the type parameters
+    /// `parameters` of the bounds `bounds` makes a member of a primitive's
+    /// object type optional, none of which is: an empty object is a value
+    /// of such a utility.
+    fn makes_members_optional(
+        &mut self,
+        t: TypeId,
+        parameters: &[TypeId],
+        bounds: &[TypeId],
+    ) -> bool {
+        let mut primitives = Vec::with_capacity(bounds.len());
+        for bound in bounds {
+            let mut members = self.union_members(*bound);
+            members.retain(|member| {
+                self.checker
+                    .ty(*member)
+                    .flags
+                    .intersects(TypeFlags::PRIMITIVE)
+            });
+            primitives.push(if members.is_empty() {
+                *bound
+            } else {
+                self.checker.get_union_type(&members)
+            });
+        }
+        let objects = self.apparent_bounds(&primitives);
+        self.checker.begin_query();
+        let mapper = self.checker.new_type_mapper(parameters, &objects);
+        let instance = self.checker.instantiate_type(t, mapper);
+        self.union_members(instance).into_iter().any(|part| {
+            let properties = self.checker.get_properties_of_type(part).to_vec();
+            properties.into_iter().any(|property| {
+                self.checker
+                    .sym(property)
+                    .flags
+                    .intersects(crate::prelude::SymbolFlags::OPTIONAL)
+            })
+        })
+    }
+
+    /// The view of the generic mapped type `t` by the members TypeScript
+    /// knows it has (`getPropertiesOfType`, `getIndexInfosOfType`: those of
+    /// the keys' lower bound), where the application at the bounds is none:
+    /// the prelude's `Pick` of `t` by their names, each of its own type
+    /// (`Pick<Record<Exclude<keyof T, "b"> | "c", string>, "a" | "c">`,
+    /// I-518), where the checker relates `t` to it. (No key of `Pick` names a
+    /// unique symbol's member.) `None` where it knows none, or more than
+    /// [`MAX_KNOWN_MEMBERS`].
+    fn known_members_view(&mut self, t: TypeId) -> Option<TypeId> {
+        let pick = self.checker.get_global_type_alias_symbol("Pick", 2, false);
+        if pick.is_nil() {
+            return None;
+        }
+        self.checker.begin_query();
+        let properties = self.checker.get_properties_of_type(t).to_vec();
+        if properties.len() > MAX_KNOWN_MEMBERS {
+            return None;
+        }
+        let mut keys = Vec::with_capacity(properties.len());
+        for property in properties {
+            let name = self.checker.sym(property).name;
+            if name.is_internal() {
+                continue;
+            }
+            let name = literal_text(self.ast.names.text(&name));
+            keys.push(
+                self.checker
+                    .get_string_literal_type(&crate::sources::port_text(&name)),
+            );
+        }
+        for info in self.checker.get_index_infos_of_type(t).to_vec() {
+            keys.push(self.checker.index_info(info).key_type);
+        }
+        if keys.is_empty() {
+            return None;
+        }
+        let keys = self.checker.get_union_type(&keys);
+        let view = self
+            .checker
+            .get_type_alias_instantiation(pick, &[t, keys], None);
+        self.related_view(t, view)
     }
 
     /// The view of the generic application `t`, where the checker relates
@@ -795,16 +1138,32 @@ impl<'l> Lowerer<'l, '_> {
         self.related_view(t, view)
     }
 
-    /// Whether `t` is the type parameter `parameter`, or a chain of mapped
-    /// types over it each of which maps each property to its own type and
-    /// makes none optional: the prelude's `Required` and `Readonly`, and a
-    /// homomorphic mapped type of the script whose template is `T[K]`, that
-    /// has no `as` clause and no `?` modifier; at most the pin's
-    /// instantiation depth of them.
-    fn maps_values_as_they_are(&mut self, t: TypeId, parameter: TypeId) -> bool {
+    /// Whether `t` is one of the type parameters `parameters` or a union of
+    /// them, or a chain of mapped types over it each of which maps each
+    /// property to its own type and makes none optional: the prelude's
+    /// `Required` and `Readonly`, and a homomorphic mapped type of the script
+    /// whose template is `T[K]`, that has no `as` clause and no `?`
+    /// modifier; at most the pin's instantiation depth of them.
+    fn maps_values_as_they_are(&mut self, t: TypeId, parameters: &[TypeId]) -> bool {
+        self.maps_to_own_values(t, parameters, Keeping::Every)
+    }
+
+    /// [`Self::maps_values_as_they_are`], of the prelude's `Pick` and `Omit`
+    /// and of the mapped types of an `as` clause too: every value of `t` is
+    /// one of the application at the bounds, for the checker relates no
+    /// other source to a member's own type (`T[K]`).
+    fn keeps_member_values(&mut self, t: TypeId, parameters: &[TypeId]) -> bool {
+        self.maps_to_own_values(t, parameters, Keeping::Some)
+    }
+
+    fn maps_to_own_values(&mut self, t: TypeId, parameters: &[TypeId], keeping: Keeping) -> bool {
         let mut current = t;
         for _ in 0..MAX_READ_DEPTH {
-            if current == parameter {
+            if self
+                .union_members(current)
+                .iter()
+                .all(|member| parameters.contains(member))
+            {
                 return true;
             }
             let alias = self.alias_of(current);
@@ -818,12 +1177,27 @@ impl<'l> Lowerer<'l, '_> {
                 current = *argument;
                 continue;
             }
+            if keeping == Keeping::Some
+                && let Some(alias) = &alias
+                && matches!(
+                    self.labelled_utility(alias.symbol),
+                    Some(Labelled::Pick | Labelled::Omit)
+                )
+                && let [argument, _] = alias.type_arguments.as_slice()
+            {
+                current = *argument;
+                continue;
+            }
             let optional = self.is_script_mapped_type(current)
                 && self
                     .checker
                     .get_mapped_type_modifiers(current)
                     .intersects(crate::prelude::MappedTypeModifiers::INCLUDE_OPTIONAL);
-            match self.homomorphic_identity_source(current) {
+            let source = match keeping {
+                Keeping::Every => self.homomorphic_identity_source(current),
+                Keeping::Some => self.own_values_source(current),
+            };
+            match source {
                 Some(source) if !optional => current = source,
                 Some(_) | None => return false,
             }
@@ -835,9 +1209,17 @@ impl<'l> Lowerer<'l, '_> {
     /// of to its own type (`{ [K in keyof T]: T[K] }`, any modifiers, no
     /// `as` clause); `None` for any other type.
     fn homomorphic_identity_source(&mut self, t: TypeId) -> Option<TypeId> {
-        if !self.is_script_mapped_type(t)
-            || self.checker.get_name_type_from_mapped_type(t).is_some()
+        if self.is_script_mapped_type(t) && self.checker.get_name_type_from_mapped_type(t).is_some()
         {
+            return None;
+        }
+        self.own_values_source(t)
+    }
+
+    /// [`Self::homomorphic_identity_source`], of a mapped type of an `as`
+    /// clause too.
+    fn own_values_source(&mut self, t: TypeId) -> Option<TypeId> {
+        if !self.is_script_mapped_type(t) {
             return None;
         }
         let variable = self.checker.get_homomorphic_type_variable(t);
@@ -1375,10 +1757,9 @@ impl<'l> Lowerer<'l, '_> {
         } else {
             "the lowering reads a member of such a value through a view the type checker \
              relates it to (the utility at the type parameter's bound, or as TypeScript reads \
-             its members), and finds none here (a union with a generic member of no bound the \
-             checker relates it to, or a utility whose instance at the bound is no object type \
-             of its members; I-518, owner INT-101); give the value the utility of the bound's \
-             type"
+             its members), and finds none here (a generic value whose members the type checker \
+             knows only by the type parameter, or knows more of than a view names; I-2937, \
+             owner INT-430); give the value the utility of the bound's type"
         }
         .to_string();
         Some(self.refuse_with_note(node, &construct, note))

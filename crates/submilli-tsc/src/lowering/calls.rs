@@ -2220,10 +2220,7 @@ impl<'l> Lowerer<'l, '_> {
                     || self.is_bounded_indexed_access(*ty)
             });
         // (So is a utility type over a type parameter, I-429.)
-        let utility = self
-            .expression_facts(receiver)
-            .map(|facts| facts.ty)
-            .and_then(|ty| self.utility_view(ty));
+        let utility = self.receiver_view_of(receiver);
         if part.is_none() && parameter.is_none() {
             let Some(view) = utility else {
                 return self.lower_held_receiver(receiver, key);
@@ -2330,7 +2327,7 @@ impl<'l> Lowerer<'l, '_> {
         // A utility type over a type parameter (`o.w` of an `o: Omit<T,
         // "v">`, I-429) is viewed as the utility at the parameter's base
         // constraint, as a type parameter's value through its bound.
-        if let Some(view) = recorded.and_then(|ty| self.utility_view(ty)) {
+        if let Some(view) = self.receiver_view_of(receiver) {
             self.enter(receiver)?;
             let viewed = self.lower_utility_view(receiver, view);
             self.leave();

@@ -240,7 +240,6 @@ typescript/types/literal/stringLiteralsWithEqualityChecks03.ts	53	59
 typescript/types/literal/stringLiteralsWithEqualityChecks04.ts	53	59
 typescript/types/literal/stringLiteralsWithSwitchStatements02.ts	33	35
 typescript/types/literal/stringMappingOverPatternLiterals.ts	105	126
-typescript/types/mapped/mappedTypeConstraints.ts	12	13
 typescript/types/mapped/mappedTypeRelationships.ts	212	226
 typescript/types/mapped/mappedTypes5.ts	56	60
 typescript/types/mapped/mappedTypes6.ts	65	69
@@ -350,4 +349,4 @@ typescript/written/numericSeparators.ts	0	13
 typescript/written/typeofBigint.ts	60	68
 typescript/written/undefinedExactOptionalProperties.ts	10	13
 typescript/written/undefinedSemantics.ts	69	85
-all	25234	28241
+all	25236	28241

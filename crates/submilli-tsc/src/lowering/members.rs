@@ -1061,7 +1061,7 @@ impl<'l> Lowerer<'l, '_> {
             return stop;
         }
         // A member of a utility type (or a generic mapped type of the script)
-        // over a type parameter no view reaches (I-498, I-518).
+        // over a type parameter no view reaches (I-498, I-2937).
         if matches!(
             node.kind(self.ast),
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression

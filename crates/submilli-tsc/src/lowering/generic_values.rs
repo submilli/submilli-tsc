@@ -1025,6 +1025,11 @@ impl Lowerer<'_, '_> {
         let instance = instantiated.map(|ty| self.present_type(ty));
         let inner_ty = self.expression_facts(inner).map(|facts| facts.ty);
         self.refuse_ruled_instantiation(node, inner_ty)?;
+        if let (Some(ty), Some(whole)) = (inner_ty, instantiated)
+            && let Some(part) = self.instantiated_part(ty, whole)
+        {
+            return self.lower_instantiated_part(node, inner, part);
+        }
         // (Of an overloaded function, each signature that takes the type
         // arguments is instantiated: the implementation's are those of the
         // one of most type parameters, CD-035.)
@@ -1222,7 +1227,7 @@ impl Lowerer<'_, '_> {
     /// views it for its call), at the current level: the value is the
     /// function the interface describes, which the instantiation
     /// expression `node` instantiates.
-    fn interface_signature_value(
+    pub(super) fn interface_signature_value(
         &mut self,
         node: Node,
         inner: Node,
@@ -1252,7 +1257,7 @@ impl Lowerer<'_, '_> {
     /// test), of the plain function type `target`, or of an overload set's of
     /// plain ones. A defence: TypeScript instantiates a generic function
     /// type's own type parameters, all of them, into a plain function type.
-    fn instantiation_of(
+    pub(super) fn instantiation_of(
         &mut self,
         node: Node,
         (value, value_ty): (ExprId, &Type),
@@ -1392,68 +1397,21 @@ impl Lowerer<'_, '_> {
     }
 
     /// The note of an instantiation expression's refusal, of a value of the
-    /// checker's type `inner_ty`: a union of generic function types is
-    /// EXT-001's (CD-033, rejected for now, D-537); a type parameter's or
-    /// an indexed access's value of another bound (a generic function type
-    /// beside other values), and an interface's generic call signature
-    /// beside other members, wait for INT-101 (I-517); any other is a
-    /// class's value (row `class-values`, EXT-001).
+    /// checker's type `inner_ty`: a union of generic function types, or a
+    /// value whose bound is one, is EXT-001's (CD-033, rejected for now,
+    /// D-537); a primitive's whose brand has the generic call signature
+    /// (`string & Gen`) is INT-430's; any other is a class's value (row
+    /// `class-values`, EXT-001).
     fn instantiation_refusal_note(&mut self, inner_ty: Option<TypeId>) -> &'static str {
-        let Some(ty) = inner_ty else {
-            return CLASS_VALUE_NOTE;
-        };
-        let present = self.present_value(ty);
-        let parameter = self
-            .checker
-            .ty(present)
-            .flags
-            .intersects(TypeFlags::TYPE_PARAMETER)
-            || self.is_bounded_indexed_access(present)
-            || self.non_nullable_generic_constraint(present).is_some()
-            || self.is_generic_intersection(present);
-        // (An interface whose generic call signature is beside other
-        // members.)
-        let interface = !self.is_generic_function_type(present)
-            && crate::generic_conversions::has_generic_call_signature(self.checker, present)
-            && self
-                .checker
-                .get_signatures_of_type(present, SignatureKind::CONSTRUCT)
-                .is_empty();
-        let bound = self.checker.get_base_constraint_of_type(present);
-        let union_of_generics = !bound.is_nil()
-            && match &self.checker.ty(bound).data {
-                crate::prelude::TypeData::Union(union) => {
-                    // (Two generic function types at least, the others
-                    // absent values.)
-                    let members = union.union_or_intersection.types.to_vec();
-                    let mut generics = 0usize;
-                    let mut others = false;
-                    for member in members {
-                        if self.is_generic_function_type(member) {
-                            generics = generics.saturating_add(1);
-                        } else if !self.checker.maybe_type_of_kind(
-                            member,
-                            TypeFlags::NULL | TypeFlags::UNDEFINED | TypeFlags::VOID,
-                        ) {
-                            others = true;
-                        }
-                    }
-                    generics > 1 && !others
-                }
-                _ => false,
-            };
-        // (A bound that may be `void`: `void & {}` beside the function.)
-        let void_bound = !bound.is_nil() && self.checker.maybe_type_of_kind(bound, TypeFlags::VOID);
-        if union_of_generics {
-            "an instantiation expression is lowered of a value of one generic call signature; of a union of generic function types, which TypeScript instantiates member by member, the contract has no instantiation (CD-033, rejected for now, D-537: owner EXT-001, I-414)"
-        } else if parameter && void_bound {
-            "an instantiation expression is lowered of a value of one generic call signature, or of a type parameter or an indexed access whose bound is one; of a bound that may be `void` (`F extends typeof id | void`), whose value may be any value (a `void` function's result), TypeScript's instance keeps the value beside the function, which needs a run-time test of its kind (owner INT-101, I-520; row `void-position`, O-07, rejects a union written with `void` in `submilli` mode)"
-        } else if parameter {
-            "an instantiation expression is lowered of a value of one generic call signature, or of a type parameter or an indexed access whose bound is one; of a bound that holds a generic function type beside values of other types (`F extends typeof id | number`), which TypeScript instantiates member by member, of a value made non-nullable twice (`NonNullable<NonNullable<F>>`), or of a generic intersection beside an object type (`F & Gen`), which TypeScript instantiates part by part, it is not built yet (owner INT-101, I-517)"
-        } else if interface {
-            "an instantiation expression is lowered of a value of one generic call signature; of an interface whose generic call signature is beside other members (`{ <T>(x: T): T; tag: number }`), TypeScript's instance is an object of the signature instantiated and of those members, a type the lowering writes none of (owner INT-101, I-517)"
-        } else {
-            CLASS_VALUE_NOTE
+        let generics = inner_ty.map(|ty| self.generic_members(ty));
+        match generics {
+            Some((2.., _)) => {
+                "an instantiation expression is lowered of a value of one generic call signature; of a union of generic function types, which TypeScript instantiates member by member, the contract has no instantiation (CD-033, rejected for now, D-537: owner EXT-001, I-414)"
+            }
+            Some((_, 1..)) => {
+                "an instantiation expression is lowered of a value of one generic call signature that is a function; the value here may be a primitive whose brand alone has the signature (`string & (<T>(x: T) => T)`), which it is not built for yet (owner INT-430, I-2937)"
+            }
+            _ => CLASS_VALUE_NOTE,
         }
     }
 
@@ -1464,7 +1422,8 @@ impl Lowerer<'_, '_> {
     /// or one made non-nullable (`NonNullable<F>`, `F & {}`), or a generic
     /// indexed access (or one made non-nullable, `{ a: F }[K] & {}`), as
     /// TypeScript's `getInstantiatedTypePart` instantiates the constraint
-    /// in its place (I-470). `None` for any other: a bound that may be
+    /// in its place (I-470). `None` for any other (`instantiated_parts`' and the
+    /// refusals): a bound that may be
     /// `void` keeps a `void & {}` beside the function (TypeScript's instance
     /// is `((x: number) => number) | (void & {})`), whose value may be any
     /// value (I-520).

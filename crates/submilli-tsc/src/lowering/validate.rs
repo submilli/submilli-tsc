@@ -3240,6 +3240,47 @@ impl<'t> Validator<'t> {
                     {
                         return Err(invalid("a cast that is no view of a literal built by name"));
                     }
+                } else if let TypedExprKind::LocalRef { ident, .. } = &viewed.kind
+                    && is_role(&ident.name, super::instantiated_parts::GENERIC_TEMPORARY)
+                {
+                    // The held value of an instantiation expression
+                    // (`instantiated_parts`, INT-101) viewed as its function,
+                    // which is instantiated, where its test found one, and
+                    // as its other values where it found none: the
+                    // refinement of its own type, with no check; or, held as
+                    // `unknown`, a function of the signature and any
+                    // function, and these values, which that type does not
+                    // tell.
+                    let is_function = self.proven_tags.iter().rev().find_map(|(held, tag, is)| {
+                        (*held == ident.name.as_str() && *tag == TypeofTagKind::Function)
+                            .then_some(*is)
+                    });
+                    let instantiated = place == Place::Instantiated;
+                    let fits = if viewed.ty == Type::Unknown {
+                        *target_ty != Type::Unknown
+                            && (!instantiated || is_beside_any_function(target_ty))
+                    } else {
+                        matches!(target_ty, Type::Refined { original, .. } if **original == viewed.ty)
+                    };
+                    if check.is_some()
+                        || !fits
+                        || *target_ty != expression.ty
+                        || is_function != Some(instantiated)
+                    {
+                        return Err(invalid(
+                            "a cast that is no view of an instantiation's held value",
+                        ));
+                    }
+                } else if let TypedExprKind::InstantiateFunction { .. } = &viewed.kind {
+                    // The instance of a function that has other parts or
+                    // members (`instantiated_parts`, INT-101) viewed as the
+                    // type of it with these: with no check, an intersection
+                    // that the instance is a part of.
+                    let holds_part = matches!(target_ty.peel(),
+                        Type::Intersection(parts) if parts.contains(&viewed.ty));
+                    if check.is_some() || *target_ty != expression.ty || !holds_part {
+                        return Err(invalid("a cast that is no view of a function's instance"));
+                    }
                 } else if place == Place::Instantiated
                     && matches!(viewed.ty.peel(), Type::InterfaceRef { .. })
                 {
@@ -3284,18 +3325,26 @@ impl<'t> Validator<'t> {
                     let of_viewed = matches!(target_ty, Type::Refined { original, .. } if **original == viewed.ty);
                     // (Through the type parameter's bound, without its
                     // `null`, `undefined` and `void`.)
+                    // (Of an intersection, a type parameter's or not, by one
+                    // of its parts or of its bound's (`instantiated_parts`):
+                    // the instantiation asks a generic function of it.)
                     let of_bound = match target_ty {
+                        Type::Refined { ty, .. }
+                            if instantiated_parameter(&viewed.ty).is_some() =>
+                        {
+                            self.is_present_bound(&viewed.ty, ty)
+                        }
+                        // (Of a conditional type, by its constraint, which
+                        // the validator does not know.)
                         Type::Refined { ty, .. } => {
-                            self.present_bound(&viewed.ty).as_ref() == Some(ty.as_ref())
+                            is_generic_value(&viewed.ty)
+                                || is_conditional_value(&viewed.ty)
+                                || views_part(&viewed.ty, target_ty)
+                                || self.views_one_function(&viewed.ty, ty)
                         }
                         _ => false,
                     };
-                    if check.is_some()
-                        || !of_viewed
-                        || !of_bound
-                        || !is_generic_value(&viewed.ty)
-                        || *target_ty != expression.ty
-                    {
+                    if check.is_some() || !of_viewed || !of_bound || *target_ty != expression.ty {
                         return Err(invalid("a cast that is no view of an instantiated value"));
                     }
                 } else if place == Place::Iterated {
@@ -6123,7 +6172,8 @@ impl<'t> Validator<'t> {
         Ok(match &value.kind {
             TypedExprKind::LocalRef { ident, .. }
                 if is_held_receiver(&ident.name)
-                    || is_role(&ident.name, super::assignments::UPDATED_TEMPORARY) =>
+                    || is_role(&ident.name, super::assignments::UPDATED_TEMPORARY)
+                    || is_role(&ident.name, super::instantiated_parts::GENERIC_TEMPORARY) =>
             {
                 Some((ident.name.as_str(), *tag))
             }
@@ -6458,6 +6508,65 @@ impl<'t> Validator<'t> {
             return None;
         }
         Some(Type::union(present))
+    }
+
+    /// Whether `part` is the bound of the type parameter `ty` names
+    /// ([`Self::present_bound`]), or a part of it ([`Self::reaches_part`]),
+    /// each member of a union that any value is of: with no test, a value of
+    /// a `F extends typeof id | number` is no function.
+    fn is_present_bound(&self, ty: &Type, part: &Type) -> bool {
+        self.present_bound(ty).is_some_and(|bound| {
+            bound == *part
+                || match unlabeled(&bound) {
+                    Type::Union(members) => {
+                        let mut present = members
+                            .iter()
+                            .filter(|member| !holds_no_present_value(member))
+                            .peekable();
+                        present.peek().is_some()
+                            && present.all(|member| self.reaches_part(member, part))
+                    }
+                    bound => self.reaches_part(bound, part),
+                }
+        })
+    }
+
+    /// Whether `ty` is a union each of whose members is, or is bounded by,
+    /// `part` ([`Self::reaches_part`]): one function type written more than
+    /// once (`typeof id | U` of a `U extends typeof id`).
+    fn views_one_function(&self, ty: &Type, part: &Type) -> bool {
+        matches!(unlabeled(ty), Type::Union(members)
+            if members.iter().all(|member| self.reaches_part(member, part)))
+    }
+
+    /// Whether a value of `ty` may be one of `part`: `ty` itself, a part of
+    /// it, an intersection (`(<T>(x: T) => T) & { tag: number }`), a member
+    /// of it, or one of these of the bound of a type parameter among them
+    /// (`F & { tag: number }`), each looked at once; or where a conditional
+    /// type or a generic indexed access is among them, whose constraint the
+    /// validator does not know.
+    fn reaches_part(&self, ty: &Type, part: &Type) -> bool {
+        let mut expanded: BTreeSet<&str> = BTreeSet::new();
+        let mut pending: Vec<&Type> = vec![ty];
+        while let Some(next) = pending.pop() {
+            if next == part || is_conditional_value(next) || instantiated_access(next) {
+                return true;
+            }
+            if let Some((name, _)) = instantiated_parameter(next) {
+                if expanded.insert(name.as_str())
+                    && let Some(bound) = self.type_parameter_bounds.get(name.as_str())
+                {
+                    pending.push(bound);
+                }
+                continue;
+            }
+            match unlabeled(next) {
+                Type::Intersection(parts) | Type::Union(parts) => pending.extend(parts),
+                Type::Refined { original, ty } => pending.extend([&**original, &**ty]),
+                _ => {}
+            }
+        }
+        false
     }
 
     /// The members of `ty` with each type parameter among them replaced by
@@ -8197,10 +8306,12 @@ pub(super) fn is_generic_value(ty: &Type) -> bool {
             unlabeled(original),
             Type::TypeVar(_) | Type::IndexedAccess { .. }
         ),
+        // (With a generic mapped type too: `M<T> & any[]`, what
+        // `Array.isArray` narrows one to, INT-101.)
         Type::Intersection(parts) => parts.iter().any(|part| {
             matches!(
                 unlabeled(part),
-                Type::TypeVar(_) | Type::IndexedAccess { .. }
+                Type::TypeVar(_) | Type::IndexedAccess { .. } | Type::Mapped { .. }
             ) || matches!(unlabeled(part), Type::AliasRef { mangled, .. }
                 if is_labelled_utility(mangled))
         }),
@@ -8229,6 +8340,23 @@ fn is_loop_key(ty: &Type) -> bool {
 /// constraint (`number | T`, I-216).
 fn holds_generic_value(ty: &Type) -> bool {
     matches!(unlabeled(ty), Type::Union(members) if members.iter().any(is_generic_value))
+}
+
+/// Whether every value of `ty` is `null` or `undefined`, or none is one:
+/// `never`, or an intersection with one of these (`undefined & F`).
+fn holds_no_present_value(ty: &Type) -> bool {
+    let is_absent = |ty: &Type| matches!(ty.peel(), Type::Never | Type::Null | Type::Undefined);
+    match ty.peel() {
+        Type::Intersection(parts) => parts.iter().any(is_absent),
+        ty => is_absent(ty),
+    }
+}
+
+/// Whether `ty` is a function type and any function's
+/// (`instantiated_parts`' `any_function`).
+fn is_beside_any_function(ty: &Type) -> bool {
+    matches!(ty, Type::Intersection(parts)
+        if matches!(parts.as_slice(), [_, any] if *any == super::instantiated_parts::any_function()))
 }
 
 /// Whether `target` views a value of `whole`, a union with an
@@ -8477,6 +8605,15 @@ fn holds(whole: &Type, part: &Type) -> bool {
             .all(|member| whole_members.contains(member) || (holds_others && is_primitive(member)))
     };
     if let Type::Refined { original, ty } = part {
+        // (A part's view of a generic value's view by its bound, an
+        // intersection: the tuple of the `[number, string] & { toString():
+        // string }` of a `Required<T & { toString(): string }>`, INT-101.)
+        if let Type::Refined { ty: view, .. } = original.as_ref()
+            && matches!(unlabeled(view), Type::Intersection(parts) if parts.contains(&**ty))
+            && holds(whole, original)
+        {
+            return true;
+        }
         if **original != *whole && !contained(original) {
             return false;
         }
@@ -8517,12 +8654,36 @@ pub(super) fn instantiated_parameter(ty: &Type) -> Option<(&String, bool)> {
             _ => None,
         },
         Type::AliasRef { mangled, args, .. } if *mangled == mangle::prelude("NonNullable") => {
+            // (Made non-nullable twice, `NonNullable<NonNullable<F>>`, it is
+            // of the same bound.)
             match args.as_slice() {
-                [Type::TypeVar(name)] => Some((name, true)),
+                [arg] => instantiated_parameter(arg).map(|(name, _)| (name, true)),
                 _ => None,
             }
         }
         _ => None,
+    }
+}
+
+/// Whether a value of `ty` is a conditional type's: one written, the
+/// prelude's `Extract` or `Exclude`, which the tree writes as the reference
+/// to its alias where the checker left it generic, or one of these made
+/// non-nullable.
+fn is_conditional_value(ty: &Type) -> bool {
+    let is_conditional = |ty: &Type| match unlabeled(ty) {
+        Type::Conditional { .. } => true,
+        Type::AliasRef { mangled, .. } => {
+            *mangled == mangle::prelude("Extract") || *mangled == mangle::prelude("Exclude")
+        }
+        _ => false,
+    };
+    match unlabeled(ty) {
+        Type::AliasRef { mangled, args, .. } if *mangled == mangle::prelude("NonNullable") => {
+            matches!(args.as_slice(), [arg] if is_conditional(arg))
+        }
+        Type::Refined { original, ty } => is_empty_object(ty) && is_conditional(original),
+        Type::Intersection(parts) => parts.iter().any(is_conditional),
+        ty => is_conditional(ty),
     }
 }
 
@@ -8539,7 +8700,7 @@ pub(super) fn instantiated_access(ty: &Type) -> bool {
     match unlabeled(ty) {
         Type::IndexedAccess { .. } => true,
         Type::AliasRef { mangled, args, .. } if *mangled == mangle::prelude("NonNullable") => {
-            matches!(args.as_slice(), [arg] if is_access(arg))
+            matches!(args.as_slice(), [arg] if instantiated_access(arg))
         }
         Type::Refined { original, ty } => is_empty_object(ty) && is_access(original),
         Type::Intersection(parts) => {
@@ -8633,6 +8794,7 @@ fn is_temporary(name: &str) -> bool {
         super::assignments::UPDATED_TEMPORARY,
         super::held_updates::ADDED_TEMPORARY,
         super::assignments::INSTANCE_TEMPORARY,
+        super::instantiated_parts::GENERIC_TEMPORARY,
         super::conditions::TYPEOF_TEMPORARY,
         super::member_writes::OBJECT_TEMPORARY,
         super::member_writes::PROPERTY_TEMPORARY,

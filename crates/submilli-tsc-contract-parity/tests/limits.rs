@@ -4541,6 +4541,125 @@ fn int100s_forms_are_within_the_contracts_height_and_run_at_it() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+/// A form of INT-101 (D-1706, D-1707) below `k` additions, run with 7 as
+/// each script's result: an instantiation of a value told apart by its kind,
+/// alone, of a bound with a part that has its function, and of one that may
+/// be `void`; of a value made non-nullable twice, of an intersection and of
+/// a conditional type; and a member of a utility over a primitive's bound,
+/// of a `Record` by the members known, and of a narrowed array.
+fn int101_shape(form: &str, k: usize) -> String {
+    const ID: &str = "function id<T>(x: T): T {\n  return x;\n}\ntype Or<T> = typeof id | T;\nfunction take(f: unknown): number {\n  return typeof f === \"function\" ? 7 : 0;\n}\n";
+    let (declarations, value, call) = match form {
+        "beside" => (
+            "function run<F extends Or<number>>(h: F): number {\n  return {VALUE};\n}\n",
+            "take(h<number>)",
+            "run(id)",
+        ),
+        "beside-part" => (
+            "interface Gen {\n  <T>(x: T): T;\n}\nfunction both<F extends typeof id>(h: F): F & Gen {\n  return h;\n}\nfunction run<F extends (typeof id & Gen) | number>(h: F): number {\n  return {VALUE};\n}\n",
+            "take(h<number>)",
+            "run(both(id))",
+        ),
+        "beside-interface" => (
+            "interface Gen {\n  <T>(x: T): T;\n}\nfunction run<F extends Gen | number>(h: F): number {\n  return {VALUE};\n}\n",
+            "take(h<number>)",
+            "run(id)",
+        ),
+        "beside-void" => (
+            "function run<F extends Or<void>>(h: F): number {\n  return {VALUE};\n}\n",
+            "take(h<number>)",
+            "run(id)",
+        ),
+        "twice" => (
+            "function run<F extends typeof id | null>(h: NonNullable<NonNullable<F>>): number {\n  return {VALUE};\n}\n",
+            "take(h<number>)",
+            "run<typeof id | null>(id)",
+        ),
+        "part" => (
+            "interface Gen {\n  <T>(x: T): T;\n}\nfunction both<F extends typeof id>(h: F): F & Gen {\n  return h;\n}\nfunction run<F extends typeof id>(h: F & Gen): number {\n  return {VALUE};\n}\n",
+            "take(h<number>)",
+            "run(both(id))",
+        ),
+        "interface-part" => (
+            "interface Gen {\n  <T>(x: T): T;\n}\nfunction both<F extends typeof id>(h: F): Gen & F {\n  return h;\n}\nfunction run<F extends typeof id>(h: Gen & F): number {\n  return {VALUE};\n}\n",
+            "take(h<number>)",
+            "run(both(id))",
+        ),
+        "conditional" => (
+            "type Fn<F> = F extends typeof id ? F : never;\nfunction run<F extends typeof id | string>(h: Fn<F>): number {\n  return {VALUE};\n}\n",
+            "take(h<number>)",
+            "run<typeof id>(id as Fn<typeof id>)",
+        ),
+        "optional" => (
+            "function run<T extends string>(o: Partial<T>): number {\n  return {VALUE};\n}\n",
+            "(o.length ?? 0)",
+            "run<string>(\"abcdefg\")",
+        ),
+        "record" => (
+            "function run<K extends string>(o: Record<K | \"w\", number>): number {\n  return {VALUE};\n}\n",
+            "o.w",
+            "run<\"q\">({ q: 1, w: 7 })",
+        ),
+        _ => (
+            "function run<T extends string[] | string>(o: Readonly<T>): number {\n  return Array.isArray(o) ? {VALUE} : 0;\n}\n",
+            "o.length",
+            "run([\"1\", \"2\", \"3\", \"4\", \"5\", \"6\", \"7\"])",
+        ),
+    };
+    let nested = format!("{}{value}{}", "0 + (".repeat(k), ")".repeat(k));
+    format!(
+        "// result: 7\n{ID}{}function main(): number {{\n  return {call};\n}}\n",
+        declarations.replace("{VALUE}", &nested)
+    )
+}
+
+/// INT-101's forms: the shape of [`int101_shape`] and the most additions our
+/// lowering takes (the contract's measure holds there), each run there.
+const INT101_HEIGHTS: [(&str, usize); 11] = [
+    ("beside", 1016),
+    ("beside-part", 1016),
+    ("beside-interface", 1015),
+    ("beside-void", 1016),
+    ("twice", 1018),
+    ("part", 1018),
+    ("interface-part", 1017),
+    ("conditional", 1018),
+    ("optional", 1015),
+    ("record", 1019),
+    ("narrowed-array", 1016),
+];
+
+#[test]
+fn int101s_forms_are_within_the_contracts_height_and_run_at_it() {
+    let failures = on_big_stack(move || {
+        let runtime = Runtime::new();
+        let stdlib = stdlib();
+        let mut failures = Vec::new();
+        for (form, ours) in INT101_HEIGHTS {
+            if !is_only(&refused(&int101_shape(form, ours)), "Ok([])") {
+                failures.push(format!("{form}: ours refuses {ours}"));
+            }
+            if let Some(measured) = contract_measure(&int101_shape(form, ours)) {
+                failures.push(format!(
+                    "{form}: the contract's measure at {ours}: {measured}"
+                ));
+            }
+            if !is_only(&refused(&int101_shape(form, ours + 1)), TYPED_HEIGHT) {
+                failures.push(format!("{form}: ours takes {}", ours + 1));
+            }
+            match run_ours(&int101_shape(form, ours), "limit.ts", &runtime, &stdlib) {
+                Ok(run @ Run::Ran(_)) if run.value() == Some("7") => {}
+                other => failures.push(format!(
+                    "{form} at {ours}: {}",
+                    format!("{other:?}").chars().take(600).collect::<String>()
+                )),
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
 /// A form of INT-097 (D-595) below `k` additions, in a branch no value
 /// reaches beside a method that returns 7 (each script's result): a
 /// pattern of a held `this & Other & Third`, a pattern of a computed name

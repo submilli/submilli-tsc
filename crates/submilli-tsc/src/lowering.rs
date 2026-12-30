@@ -139,6 +139,7 @@ mod host_generics;
 mod host_statics;
 mod inheritance;
 mod inherited_statics;
+mod instantiated_parts;
 mod interfaces;
 mod key_names;
 mod keyed;

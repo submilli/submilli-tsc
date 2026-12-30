@@ -833,10 +833,13 @@ impl<'l> Lowerer<'l, '_> {
             return false;
         }
         // (A utility type over a type parameter, or an intersection with
-        // one, is bound by its view, `utility_view`: I-393, I-429.)
+        // one, is bound by its view, `utility_view`: I-393, I-429; but one
+        // whose view tells a primitive from an object, `Partial<T>` of a `T
+        // extends string`, is read by the key's name as it is, whichever it
+        // is, I-518.)
         let bound = match self.utility_bound(ty) {
-            Some(bound) => bound,
-            None => self.checker.get_base_constraint_of_type(ty),
+            Some(bound) if !self.is_viewed_by_name_only(ty) => bound,
+            _ => self.checker.get_base_constraint_of_type(ty),
         };
         if bound.is_nil()
             || self

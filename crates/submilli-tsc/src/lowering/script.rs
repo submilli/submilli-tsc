@@ -555,6 +555,15 @@ pub(super) struct Lowerer<'l, 'a> {
     /// The view of each utility type over a type parameter
     /// (`named`' `utility_view`), found once each.
     pub(super) utility_views: FxHashMap<TypeId, Option<TypeId>>,
+    /// The utility types of [`Self::utility_views`] whose view is of the
+    /// members a name reads only (`named`' `named_members_view`): an element
+    /// by a generic key is read of the value as it is.
+    pub(super) named_member_views: FxHashSet<TypeId>,
+    /// Of the utility types of [`Self::utility_views`] whose view tells a
+    /// primitive from an object, though the checker relates the type to the
+    /// primitive alone: that primitive, which a member every value has of
+    /// `Object` is read through (`named`' `receiver_view_of`).
+    pub(super) object_member_views: FxHashMap<TypeId, TypeId>,
     /// The declarations of the static methods of the script's classes that
     /// a write names (`C.sm = f`), found by one walk of the script the
     /// first time a class is built (`static_shadows`): each is held in a
@@ -1428,6 +1437,8 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             getter_reads: FxHashMap::default(),
             ruled_out: super::ruled_out::RuledOut::default(),
             utility_views: FxHashMap::default(),
+            named_member_views: FxHashSet::default(),
+            object_member_views: FxHashMap::default(),
             written_static_methods: None,
             script_subclasses: FxHashMap::default(),
             static_methods_reading_this: FxHashMap::default(),

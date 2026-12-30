@@ -316,7 +316,7 @@ impl Lowerer<'_, '_> {
     /// the name of the property it reads: a key's by its literal type
     /// (`x[k]` of a parameter `k: "a"`), or the name TypeScript gives it;
     /// `None` where it names none.
-    fn accessed_member(&mut self, node: Node) -> Option<(TypeId, String)> {
+    pub(super) fn accessed_member(&mut self, node: Node) -> Option<(TypeId, String)> {
         let ast = self.ast;
         let object = super::expressions::skip_parentheses(ast, node.expression(ast));
         let receiver = self.expression_facts(object)?.ty;
@@ -430,8 +430,14 @@ impl Lowerer<'_, '_> {
                     }
                     _ => None,
                 });
-                // (A read of a value no program has names no place.)
+                // (A read of a value no program has names no place. One of
+                // the narrowed type already, an array's `length` where the
+                // utility `Array.isArray` narrows declares it optional, is
+                // read as it is.)
                 match path {
+                    Some(_) if ty == narrowed && !self.reads_no_value(&plain)? => {
+                        Ok(Ok((plain, ty)))
+                    }
                     Some(path) if !self.reads_no_value(&plain)? => {
                         Ok(Ok(self.wrap_narrowed(node, plain, ty, narrowed, path)?))
                     }
@@ -464,7 +470,10 @@ impl Lowerer<'_, '_> {
 
     /// Whether the plain read `read` is of a value no program has
     /// (`dispatch`'s [`Self::unreached_read`]), for one of its receiver's
-    /// values or all of them, or goes through one. The walk is
+    /// values or all of them, or goes through one; or of a method off the
+    /// value's prototype, only tested (`dispatch`'s `Reading::Method`), a
+    /// function no place holds (`o.toString` of a `Partial<T>`, `T extends
+    /// string | number`, INT-101). The walk is
     /// [`Self::covered_reference`]'s, and one along a dispatch's branches.
     fn reads_no_value(&self, read: &TypedExprKind) -> Step<bool> {
         let mut kind = read;
@@ -480,7 +489,7 @@ impl Lowerer<'_, '_> {
                 }
                 _ => match receiver_of(kind) {
                     Some(receiver) => receiver,
-                    None => return Ok(false),
+                    None => return Ok(matches!(kind, TypedExprKind::Closure { .. })),
                 },
             };
             kind = &self.expression(id)?.kind;

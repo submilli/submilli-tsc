@@ -28,7 +28,7 @@ excluded	generic-value-conversions	6
 excluded	import-cycles	3
 excluded	import-equals	68
 excluded	interface-merging	17
-excluded	not-lowered	283
+excluded	not-lowered	282
 excluded	prototype-mutation	9
 excluded	require	8
 excluded	runtime-evaluation	12
@@ -54,7 +54,7 @@ not-a-script	.tsbuildinfo	1
 not-a-script	.tsx	350
 not-text		1
 option-mismatch		3341
-pass		1660
+pass		1661
 relax	named-iterator-protocol	3
 relax	typed-multi-catch	1
 strict	any-ban	198
@@ -153,7 +153,7 @@ row	no-function-type	6
 row	nominal-classes	122
 row	nominal-enums	12
 row	nominal-method-interfaces	7
-row	not-lowered	748
+row	not-lowered	747
 row	object-type-truthiness	1
 row	optional-member-width	37
 row	overload-type-parameter-erasure	3

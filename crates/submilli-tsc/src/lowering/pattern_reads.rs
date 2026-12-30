@@ -475,7 +475,7 @@ impl<'l> Lowerer<'l, '_> {
             used: Use::Read,
             ty,
             callee: None,
-            held: Some(held.clone()),
+            held: Some((held.clone(), None)),
             optional: false,
         };
         let (kind, ty) = self.below(at, 1, |lowerer| {
@@ -550,7 +550,7 @@ impl<'l> Lowerer<'l, '_> {
             used: Use::Read,
             ty: ty.clone(),
             callee: None,
-            held: Some(held.clone()),
+            held: Some((held.clone(), None)),
             optional: false,
         };
         let (kind, ty) = self.below(at, 1, |lowerer| {
@@ -1111,7 +1111,7 @@ impl<'l> Lowerer<'l, '_> {
             used: Use::Read,
             ty,
             callee: None,
-            held: Some(held.clone()),
+            held: Some((held.clone(), Some(name.clone()))),
             optional: false,
         };
         let mut branch = |lowerer: &mut Self, group: &Group<'l>, receiver: Option<ExprId>| {

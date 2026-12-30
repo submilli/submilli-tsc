@@ -653,7 +653,6 @@ typescript/types/literal/stringLiteralsAssignedToStringMappings.ts	diverges STC0
 typescript/types/literal/stringLiteralsWithSwitchStatements01.ts	diverges @5	row exhaustive-switch
 typescript/types/literal/stringMappingOverPatternLiterals.ts	diverges STC0025[not-lowered]@66 STC0025[not-lowered]@95 STC0025[not-lowered]@96	owner INT-098
 typescript/types/localTypes/localTypes4.ts	diverges TS7027@39	row unreachable-code
-typescript/types/mapped/mappedTypeConstraints.ts	diverges STC0025[not-lowered]@23 STC0025[not-lowered]@24	owner INT-101
 typescript/types/mapped/mappedTypes2.ts	diverges type@84(lengths: { bar: number; baz: number; foo: number }) type@84(mapObject(rec, s => s.length): { bar: number; baz: number; foo: number })	class type-rendering
 typescript/types/mapped/mappedTypes4.ts	diverges STC0064[void-position]@34	row void-position
 typescript/types/members/duplicatePropertyNames.ts	diverges type@42(null as unknown as ({ foo: string; foo: string; bar: () => {}; bar: () => {}; }): <error>)	class error-line

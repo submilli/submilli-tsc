@@ -47,7 +47,7 @@ an `ImportDeclaration`	INT-098	an import with import attributes (I-1494)
 an `ImportKeyword`	INT-098	an `import` the pin rejects (TS1326, type arguments) beside its error
 an `InterfaceDeclaration`	INT-098	a `declare interface` of a package (I-1495)
 an index signature of the class `…`	EXT-001	row `class-forms`
-an instantiation expression of a value of type `…`	INT-101	instantiation expressions
+an instantiation expression of a value of type `…`	EXT-001	a class's value (row `class-values`), or a union of generic functions, of which the contract has no instantiation (CD-033)
 the base `…` of the class `…`, which names no class	EXT-001	row `class-forms`: a base that is no class declaration
 the base `…` of the class `…`, which the global scope declares as no class	EXT-001	row `class-forms`
 the class `…` declared below the top level	EXT-001	Cargo feature `nested-classes` (on in the run; O-68)
@@ -65,7 +65,7 @@ the export of `…`, a name no module declares, from a package	INT-098	an export
 the index signatures of the interface `…`	INT-098	several index signatures of an interface
 the member `…` of a base read through `…`	INT-098	a base's member read through `super`
 the member `…` of a union of types	INT-098	a member read of a union the lowering does not express
-the member `…` of a utility type over a type parameter	INT-101	utility views over a type parameter
+the member `…` of a utility type over a type parameter	INT-430	a member no view of the utility names (I-2937)
 the member `…` of an instance of a class	INT-098	an instance member read the lowering does not express
 the member `…` of an object type	INT-098	a member read the lowering does not express, such as one of `any`
 the member `…` that the class `…` does not declare, written	EXT-001	a member a `declare module` adds to a class (Cargo feature `namespaces`, on in the run; row `interface-merging`)
