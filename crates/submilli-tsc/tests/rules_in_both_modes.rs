@@ -349,6 +349,45 @@ fn a_guard_before_an_object_assign_is_read_by_the_rules_of_a_type_parameter() {
 }
 
 #[test]
+fn what_gives_an_object_assign_a_value_and_what_tests_it_is_read_in_submilli_mode_alone() {
+    // What I-2547 has right, by a guard's body, a test after a predicate, a path
+    // and a field; and what I-2549 and I-2551 have wrong.
+    let classes = "class P { x = 1; m(): number { return 2; } }\nclass Twin { x = 1; m(): number { return 7; } }\nfunction isP(v: unknown): v is P { return v instanceof P; }\n";
+    for program in [
+        "function isObject(v: unknown): v is object { return typeof v === \"object\" && v !== null; }\nfunction clone<T>(t: T): T { if (!isObject(t)) return t; return Object.assign({}, t); }\nconsole.log(clone(() => 1)());",
+        "function clone<T extends object>(t: T): T { if (isP(t)) return t; if (t instanceof Twin) return t; return Object.assign({}, t); }\nconsole.log(clone(new Twin()).m());",
+        "function clone<T extends object>(o: { v: T }): T { if (o.v instanceof P) return o.v; return Object.assign({}, o.v); }\nconsole.log(clone({ v: new P() }).m());",
+        "class Box<T extends object> { constructor(readonly v: T) {} copy(): T { return Object.assign({}, this.v); } }\nfunction clone<U extends object>(u: U): U { if (u instanceof P) return u; return new Box(u).copy(); }\nconsole.log(clone(new P()).m());",
+    ] {
+        let source = format!("{classes}{program}\n");
+        assert_eq!(codes(&source), (Vec::new(), Vec::new()), "{source}");
+    }
+    for program in [
+        "function copy<T extends object>(o: { v: T }, w: T): T { return Object.assign({}, o.v); }\nconsole.log(copy({ v: new P() }, { x: 1, m: () => 3 }).m());",
+        "class Box<T extends object> { copy(t: T): T { return Object.assign({}, t); } }\nconsole.log(new Box<P>().copy(new P()).m());",
+        "function copy<T extends object>(t: T): T { return Object.assign({}, t); }\nfunction outer<U extends P | Twin>(u: U): U { if (u instanceof P) return u; return copy(u); }\nconsole.log(outer<P | Twin>(new Twin()).m());",
+        "function copy<T extends object>(t: T): T { return Object.assign({}, t); }\nfunction outer<K extends \"m\" | \"x\">(u: Pick<P, K>): object { return copy(u); }\nfunction f(v: Pick<P, \"m\">): boolean { return \"m\" in outer(v); }\nconsole.log(f(new P()));",
+    ] {
+        rejected_by_its_row_alone("STC0037", &format!("{classes}{program}\n"));
+    }
+}
+
+#[test]
+fn undefined_and_null_given_to_an_object_assign_are_typescripts_in_both_modes() {
+    // Row `object-assign-parameter-nullish` (O-709) was dropped by the
+    // operator (D-1746): TypeScript's behavior is kept (I-2546).
+    let merge = "function merge<T, U>(t: T, u: U): T & U { return Object.assign({}, t, u); }\n";
+    for program in [
+        "function f(o: { b: number } | undefined): number { return merge({ a: 1 }, o).b; }\nconsole.log(f({ b: 2 }));",
+        "function f(o: { b: number } | null): number { return merge({ a: 1 }, o).b; }\nconsole.log(f(null));",
+        "function f(o?: { b: number }): object { return merge({ a: 1 }, o); }\nconsole.log(f());",
+    ] {
+        let source = format!("{merge}{program}\n");
+        assert_eq!(codes(&source), (Vec::new(), Vec::new()), "{source}");
+    }
+}
+
+#[test]
 fn a_setter_alone_read_past_a_cast_or_a_generic_is_typescripts_in_pin_mode() {
     // `setter-only-read` (O-120), past a cast, by a key of a type parameter,
     // in a mapped type and in an intersection (I-1045).

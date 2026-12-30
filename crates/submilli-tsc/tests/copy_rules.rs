@@ -2707,7 +2707,7 @@ fn an_object_assign_of_a_type_parameter_given_what_is_no_object_is_rejected() {
         "function save<T>(t: T): void { Object.assign({}, t); }\nsave(\"a\");\nsave(() => 1);",
         // A bound by which the call's type is read (O-215, O-217).
         "function s<T extends string>(t: T) { return Object.assign({ a: 1 }, t); }\nconsole.log(s(\"x\").a);",
-        // No value at all is TypeScript's (`Proposed`, O-709).
+        // No value at all is TypeScript's (O-709, dropped: D-1746).
         "function f(o?: { a: number }): void { console.log(any(o)); }\nconsole.log(f);",
     ] {
         accepted(&format!("{DECLARED}{FAILURES}{GENERIC}{any}{program}\n"));
@@ -2967,6 +2967,830 @@ fn a_test_tells_nothing_of_what_a_type_parameter_or_an_element_leaves_open() {
     }
 }
 
+/// Checks that the program has the one error of a `P`, or of what `given` says,
+/// that a call gives the copy.
+fn lets_through_all(programs: &[(&str, &str)]) {
+    for (source, given) in programs {
+        let row = if given.contains("function") {
+            OVER_BUILT_IN
+        } else {
+            HELD_SOURCE
+        };
+        let_through(&format!("{GUARDED}{source}\n"), row, given);
+    }
+}
+
+#[test]
+fn the_body_of_a_guard_tells_what_it_answers_of_a_value() {
+    // (I-2547.) To TypeScript a function is an `object`, and no `Twin` is left
+    // where `isP` is `false`.
+    let object = "function isObject(v: unknown): v is object { return typeof v === \"object\" && v !== null; }";
+    let through = |guard: &str| {
+        format!(
+            "{GUARDED}{guard}\nfunction clone<T>(t: T): T {{ if (!isObject(t)) return t; return Object.assign({{}}, t); }}\nconsole.log(clone(() => 1)());\n"
+        )
+    };
+    for guard in [
+        object,
+        "const isObject = (v: unknown): v is object => typeof v === \"object\" && v !== null;",
+        "const isObject = function (v: unknown): v is object { return !(typeof v !== \"object\" || v === null); };",
+        "function isObject(v: unknown): v is object { return typeof v === \"object\" ? v !== null : false; }",
+        "function isThing(v: unknown): v is object { return typeof v === \"object\" && v !== null; }\nfunction isObject(v: unknown): v is object { return isThing(v); }",
+    ] {
+        accepted(&through(guard));
+    }
+    for (guard, given) in [
+        // The function called is not known where the call is read.
+        (
+            "class G { static isObject(v: unknown): v is object { return typeof v === \"object\" && v !== null; } }\nfunction clone<T>(t: T): T { if (!G.isObject(t)) return t; return Object.assign({}, t); }\nconsole.log(clone(() => 1)());",
+            "a function",
+        ),
+        (
+            "let isObject = (v: unknown): v is object => typeof v === \"object\" && v !== null;\nfunction clone<T>(t: T): T { if (!isObject(t)) return t; return Object.assign({}, t); }\nconsole.log(clone(() => 1)());",
+            "a function",
+        ),
+        // The guard is asked of another value.
+        (
+            "function isObject(v: unknown): v is object { return typeof v === \"object\" && v !== null; }\nfunction clone<T>(t: T, u: T): T { if (!isObject(u)) return t; return Object.assign({}, t); }\nconsole.log(clone<unknown>(() => 1, {}));\nconsole.log(clone(() => 1, () => 2)());",
+            "a function",
+        ),
+        // Its answer lets the value through.
+        (
+            "function isObject(v: unknown): v is object { return typeof v === \"object\" && v !== null; }\nfunction clone<T>(t: T): T { if (isObject(t)) return t; return Object.assign({}, t); }\nconsole.log(clone(() => 1)());",
+            "a function",
+        ),
+    ] {
+        let_through(&format!("{GUARDED}{guard}\n"), OVER_BUILT_IN, given);
+    }
+}
+
+#[test]
+fn a_test_past_a_predicate_that_tells_nothing_of_the_value_is_read() {
+    // (I-2547.) Past `isP` TypeScript has no `Twin` left to test.
+    let twins = |tests: &str| {
+        format!(
+            "function clone<T extends object>(t: T): object {{ {tests} return Object.assign({{}}, t); }}\nconsole.log(clone(new Twin()));"
+        )
+    };
+    let is_twin =
+        "function isTwin(v: unknown): v is Twin { const is = v instanceof Twin; return is; }\n";
+    for tests in [
+        "if (isP(t)) return t; if (t instanceof Twin) return t;",
+        "if (isP(t) || t instanceof Twin) return {};",
+        "const is = t instanceof Twin; if (isP(t)) return t; if (is) return t;",
+        "if (isP(t)) return t; while (true) { if (t instanceof Twin) return t; break; }",
+        "if (isP(t)) return t; if (isTwin(t)) return t;",
+    ] {
+        accepted(&format!("{GUARDED}{is_twin}{}\n", twins(tests)));
+    }
+    for tests in [
+        "if (isP(t)) return t; if (t instanceof Sub) return t;",
+        "if (isP(t) && t instanceof Twin) return t;",
+        "if (isP(t)) return t; for (const n of [1]) { if (n > 0 && t instanceof Twin) return t; }",
+        "if (isP(t)) return t; if (!(t instanceof Twin)) return t;",
+    ] {
+        lets_through_all(&[(&twins(tests), "a `Twin`, whose `m`")]);
+    }
+}
+
+#[test]
+fn a_test_of_a_path_tells_where_nothing_may_write_it_before_the_copy() {
+    // (I-2547.)
+    let cell = |body: &str| {
+        format!(
+            "function touch(): void {{}}\nfunction clone<T extends object>(o: {{ v: T }}, w: T): T {{ {body} }}\nconsole.log(clone({{ v: new P() }}, new P()).m());"
+        )
+    };
+    let list = |body: &str| {
+        format!(
+            "function clone<T extends object>(ts: T[], w: T, i: number): T {{ {body} }}\nconsole.log(clone([new P()], new P(), 0).m());"
+        )
+    };
+    for body in [
+        "if (o.v instanceof P) return o.v; return Object.assign({}, o.v);",
+        "return o.v instanceof P ? o.v : Object.assign({}, o.v);",
+        "touch(); if (o.v instanceof P) return o.v; return Object.assign({}, o.v);",
+        "o.v = w; if (o.v instanceof P) return o.v; return Object.assign({}, o.v);",
+    ] {
+        accepted(&format!("{GUARDED}{}\n", cell(body)));
+    }
+    accepted(&format!(
+        "{GUARDED}{}\n",
+        list("if (ts[0] instanceof P) return ts[0]; return Object.assign({}, ts[0]!);")
+    ));
+    for body in [
+        "if (o.v instanceof P) return o.v; touch(); return Object.assign({}, o.v);",
+        "if (o.v instanceof P) return o.v; o.v = w; return Object.assign({}, o.v);",
+        "if (o.v instanceof P) return o.v; const q = o; q.v = w; return Object.assign({}, o.v);",
+        "if (o.v instanceof P) return o.v; o = { v: w }; return Object.assign({}, o.v);",
+    ] {
+        lets_through_all(&[(&cell(body), "a `P`, whose `m`")]);
+    }
+    for body in [
+        "if (ts[0] instanceof P) return ts[0]; ts[i + 0] = w; return Object.assign({}, ts[0]!);",
+        "if (ts[0] instanceof P) return ts[0]; ts.push(w); return Object.assign({}, ts[0]!);",
+    ] {
+        lets_through_all(&[(&list(body), "a `P`, whose `m`")]);
+    }
+    // A getter gives another value each time, and another function may write
+    // while this one waits.
+    lets_through_all(&[
+        (
+            "class C<T extends object> { n = 0; constructor(private a: T, private b: T) {} get v(): T { this.n = this.n + 1; return this.n > 1 ? this.a : this.b; } copy(): T { if (this.v instanceof P) return this.v; return Object.assign({}, this.v); } }\nconsole.log(new C(new P(), new P()).copy().m());",
+            "a `P`, whose `m`",
+        ),
+        // The getter of the value is not in the type that it is held at.
+        (
+            "class G { n = 0; get v(): P { this.n = this.n + 1; return new P(); } }\nfunction clone<T extends object>(o: { v: T }): T { if (o.v instanceof P) return o.v; return Object.assign({}, o.v); }\nconsole.log(clone(new G()).m());",
+            "a `P`, whose `m`",
+        ),
+        // Another name of the object writes it after the test that `is` names.
+        (
+            "function clone<T extends object>(o: { readonly v: T }, q: { v: T }, w: T): T { const is = o.v instanceof P; q.v = w; if (is) return o.v; return Object.assign({}, o.v); }\nconst c = { v: new P() };\nconsole.log(clone(c, c, new P()).m());",
+            "a `P`, whose `m`",
+        ),
+        (
+            "async function clone<T extends object>(o: { v: T }): Promise<T> { if (o.v instanceof P) return o.v; await Promise.resolve(1); return Object.assign({}, o.v); }\nclone({ v: new P() });",
+            "a `P`, whose `m`",
+        ),
+    ]);
+}
+
+#[test]
+fn a_field_that_its_constructor_alone_writes_has_what_the_constructor_is_given() {
+    // (I-2547.)
+    let program = |class: &str, more: &str| {
+        format!(
+            "class Box<T extends object> {{ {class} }}\n{more}function clone<U extends object>(u: U, w: U): U {{ if (u instanceof P) return u; return new Box(u).copy(); }}\nconsole.log(clone(new P(), new P()).m());"
+        )
+    };
+    let field = "v: T; constructor(v: T) { this.v = v; }";
+    let copy = "copy(): T { return Object.assign({}, this.v); }";
+    for class in [
+        format!("{field} {copy}"),
+        format!("constructor(readonly v: T) {{}} {copy}"),
+        format!("constructor(private v: T) {{}} {copy}"),
+        format!("{field} other(): Box<T> {{ return new Box(this.v); }} {copy}"),
+    ] {
+        accepted(&format!("{GUARDED}{}\n", program(&class, "")));
+    }
+    // Tested in the class, whatever is called after it.
+    accepted(&format!(
+        "{GUARDED}function touch(): void {{}}\nclass Box<T extends object> {{ {field} copy(): T {{ if (this.v instanceof P) return this.v; touch(); return Object.assign({{}}, this.v); }} }}\nconsole.log(new Box(new P()).copy().m());\n"
+    ));
+    for (class, more) in [
+        // Another member, another place, a class that extends it, an
+        // `Object.assign` and a key may write it.
+        (
+            format!("{field} set(v: T): void {{ this.v = v; }} {copy}"),
+            "",
+        ),
+        (
+            format!("{field} {copy}"),
+            "function set<Q extends object>(b: Box<Q>, q: Q): void { b.v = q; }\n",
+        ),
+        (
+            format!("{field} {copy}"),
+            "class More<Q extends object> extends Box<Q> { put(q: Q): void { this.v = q; } }\n",
+        ),
+        (
+            format!("{field} {copy}"),
+            "function set<Q extends object>(b: Box<Q>, q: Q): void { Object.assign(b, { v: q }); }\n",
+        ),
+        (
+            format!("{field} {copy}"),
+            "function set<Q extends object, K extends keyof Box<Q>>(b: Box<Q>, k: K, q: Box<Q>[K]): void { b[k] = q; }\n",
+        ),
+        // The constructor gives it another value on a way.
+        (
+            format!(
+                "v: T; constructor(v: T, w?: T) {{ this.v = v; if (w) {{ this.v = w; }} }} {copy}"
+            ),
+            "",
+        ),
+        (
+            format!("v: T; constructor(v: T, w?: T) {{ this.v = w ?? v; }} {copy}"),
+            "",
+        ),
+    ] {
+        lets_through_all(&[(&program(&class, more), "a `P`, whose `m`")]);
+    }
+}
+
+#[test]
+fn a_value_beside_a_literal_is_an_error_of_an_object_assign() {
+    // (I-2549.) TypeScript infers one type of all that is given: here that of
+    // the literal, or the interface's.
+    let literal = "{ x: 1, m: () => 3 }";
+    let copies = |parameters: &str, read: &str, given: &str| {
+        format!(
+            "function copy<T extends object>({parameters}): T {{ return Object.assign({{}}, {read}); }}\nconsole.log(copy({given}).m());"
+        )
+    };
+    let given = "a `P`, whose `m`";
+    for (parameters, read, instance) in [
+        ("p: { v: T }, w: T", "p.v", "{ v: new P() }"),
+        ("p: { a: { v: T } }, w: T", "p.a.v", "{ a: { v: new P() } }"),
+        ("p: [T, number], w: T", "p[0]", "[new P(), 1]"),
+        ("p: T[], w: T", "p[0]!", "[new P()]"),
+        ("p: Record<string, T>, w: T", "p[\"k\"]!", "{ k: new P() }"),
+        ("p: () => T, w: T", "p()", "() => new P()"),
+        (
+            "p: () => T, w: T",
+            "p()",
+            "function () { if (1 > 0) { return new P(); } return new P(); }",
+        ),
+        ("p: (() => T)[], w: T", "p[0]!()", "[() => new P()]"),
+    ] {
+        lets_through_all(&[
+            (
+                &copies(parameters, read, &format!("{instance}, {literal}")),
+                given,
+            ),
+            (
+                &copies(parameters, read, &format!("{instance}, held()")),
+                "whose `m`",
+            ),
+        ]);
+    }
+    // An argument that is held at an interface, beside the literal's type.
+    lets_through_all(&[(
+        &copies(
+            "p: { v: T }, w: T",
+            "w",
+            &format!("{{ v: {literal} }}, held()"),
+        ),
+        "a value of type `I`, whose `m`",
+    )]);
+    // The other argument is the one that is copied, or each is a literal.
+    accepted(&format!(
+        "{GUARDED}{}\n",
+        copies(
+            "p: { v: T }, w: T",
+            "p.v",
+            &format!("{{ v: {literal} }}, held()")
+        )
+    ));
+    for source in [
+        copies(
+            "p: { v: T }, w: T",
+            "w",
+            &format!("{{ v: new P() }}, {literal}"),
+        ),
+        copies(
+            "p: T, w: { v: T }",
+            "w.v",
+            &format!("new P(), {{ v: {literal} }}"),
+        ),
+        copies(
+            "p: T, w: () => T",
+            "w()",
+            &format!("new P(), () => ({literal})"),
+        ),
+        copies(
+            "p: { v: T }, w: T",
+            "p.v",
+            &format!("{{ v: {literal} }}, {literal}"),
+        ),
+        // The value is given on by a function whose own call gives it.
+        format!(
+            "function copy<T extends object>(p: {{ v: T }}, w: T): T {{ return Object.assign({{}}, w); }}\nfunction outer<U extends object>(q: {{ v: U }}, z: U): U {{ return copy(q, z); }}\nconsole.log(outer({{ v: new P() }}, {literal}).m());"
+        ),
+    ] {
+        accepted(&format!("{GUARDED}{source}\n"));
+    }
+}
+
+#[test]
+fn what_a_spread_a_method_and_a_write_give_a_type_parameter_is_an_error_too() {
+    // (I-2549.)
+    let given = "a `P`, whose `m`";
+    let boxed = "type R = { z: number };\nclass Box<T extends object> { v: T; constructor(v: T) { this.v = v; } copy(w: T): T { this.v = w; return Object.assign({}, this.v); } last(): T { return Object.assign({}, this.v); } }\n";
+    let source = |rest: &str| format!("{boxed}{rest}");
+    lets_through_all(&[
+        (
+            "type R = { z: number };\nfunction f<T extends object>(a: T, b: T): T { return Object.assign({}, b); }\nfunction o<U extends object>(u: U, ws: [U, U]): U { return f(...ws); }\nconsole.log(\"m\" in o<P | R>({ z: 1 }, [{ z: 1 }, new P()]));",
+            given,
+        ),
+        (
+            "class C<T extends object> { copy(t: T): T { return Object.assign({}, t); } }\nconsole.log(new C<P>().copy(new P()).m());",
+            given,
+        ),
+    ]);
+    // (Each member copies: an error at each.)
+    for rest in [
+        "console.log(\"m\" in new Box<P | R>({ z: 1 }).copy(new P()));",
+        "const b = new Box<P | R>({ z: 1 });\nb.v = new P();\nconsole.log(\"m\" in b.last());",
+    ] {
+        let errors = found(&format!("{GUARDED}{}\n", source(rest)));
+        assert!(
+            !errors.is_empty()
+                && errors
+                    .iter()
+                    .all(|error| error.2 == HELD_SOURCE.1 && error.3.contains(given)),
+            "{rest}: {errors:#?}"
+        );
+    }
+    for rest in [
+        "console.log(\"z\" in new Box<R>({ z: 1 }).copy({ z: 2 }));",
+        "const b = new Box<R>({ z: 1 });\nb.v = { z: 2 };\nconsole.log(b.last().z);",
+        "class C<T extends object> { copy(t: T): T { if (t instanceof P) return t; return Object.assign({}, t); } }\nconsole.log(new C<P>().copy(new P()).m());",
+    ] {
+        accepted(&format!("{GUARDED}{}\n", source(rest)));
+    }
+}
+
+#[test]
+fn a_value_that_typescript_narrows_to_never_may_reach_the_copy() {
+    // (I-2551.) A class of the members of the one tested.
+    let named = "interface Named extends P { label: string }\nclass Other { x = 1; label = \"o\"; m(): number { return 8; } }\n";
+    lets_through_all(&[
+        (
+            &format!(
+                "{named}function outer<U extends Named>(u: U): U {{ if (u instanceof P) return u; return Object.assign({{}}, u); }}\nfunction f(n: Named): number {{ return outer(n).m(); }}\nconsole.log(f(new Other()));"
+            ),
+            "a value of type `Named`, whose `m`",
+        ),
+        (
+            "function cp<T extends object>(t: T): T { return Object.assign({}, t); }\nfunction outer<U extends P | Twin>(u: U): U { if (u instanceof P) return u; return cp(u); }\nconsole.log(outer<P | Twin>(new Twin()).m());",
+            "a `Twin`, whose `m`",
+        ),
+        // By a `const`, a member and an element.
+        (
+            "function isObject(v: unknown): v is object { return typeof v === \"object\" && v !== null; }\nfunction copy<T extends object>(t: T): T { if (isObject(t)) return t; const w = t; return Object.assign({}, w); }\nconsole.log(copy(() => 9)());",
+            "a function",
+        ),
+        (
+            "function copy<T extends object>(o: { v: T }): T { if (typeof o.v === \"object\") return o.v; return Object.assign({}, o.v); }\nconsole.log(copy({ v: () => 9 })());",
+            "a function",
+        ),
+        (
+            "function copy<T extends object>(o: T[]): T { if (typeof o[0] === \"object\") return o[0]; return Object.assign({}, o[0]!); }\nconsole.log(copy([() => 9])());",
+            "a function",
+        ),
+    ]);
+    for source in [
+        // Each value that is given is tested.
+        "function outer<U extends P>(u: U): U { if (u instanceof P) return u; return Object.assign({}, u); }\nconsole.log(outer(new P()).m());".to_string(),
+        "function outer<U extends P | Twin>(u: U): object { if (u instanceof P) return u; if (u instanceof Twin) return u; return Object.assign({}, u); }\nconsole.log(outer<P | Twin>(new Twin()));".to_string(),
+    ] {
+        accepted(&format!("{GUARDED}{source}\n"));
+    }
+}
+
+#[test]
+fn a_mapped_type_by_a_type_parameter_is_what_the_calls_give_it() {
+    // (I-2551.)
+    let cp = "function cp<T extends object>(t: T): T { return Object.assign({}, t); }\n";
+    let mapped = "a `P`, whose `m`";
+    lets_through_all(&[(
+        &format!(
+            "{cp}function outer<K extends \"m\" | \"x\">(u: Pick<P, K>): object {{ return cp(u); }}\nfunction f(v: Pick<P, \"m\">): boolean {{ return \"m\" in outer(v); }}\nconsole.log(f(new P()));"
+        ),
+        mapped,
+    )]);
+    accepted(&format!(
+        "{GUARDED}{cp}function outer<K extends \"m\" | \"x\">(u: Pick<P, K>): object {{ return cp(u); }}\nfunction f(v: Pick<P, \"x\">): boolean {{ return \"x\" in outer(v); }}\nconsole.log(f(new P()));\n"
+    ));
+}
+
+#[test]
+fn what_runs_with_no_call_ends_a_test_of_a_path() {
+    // (I-2547, D-1606.) Each may write what the path reads, where the flow has
+    // no node for it.
+    let given = "a `P`, whose `m`";
+    let program = |more: &str, body: &str| {
+        format!(
+            "type O = {{ v: object }};\n{more}\nfunction clone<T extends object>(o: {{ v: T }}, h: H, w: T): T {{ {body} return Object.assign({{}}, o.v); }}\nconsole.log(clone({{ v: new P() }}, new H(), new P()).m());"
+        )
+    };
+    let test = "if (o.v instanceof P) return o.v;";
+    let holder = "class H { n = 0; o: O = { v: new P() }; get x(): number { this.o.v = new P(); return 1; } set y(n: number) { this.o.v = new P(); } }";
+    for between in [
+        "const n = h.x;",
+        "h.y = 3;",
+        "h.y += 3;",
+        "const { x } = h;",
+        "const n = { ...h };",
+    ] {
+        lets_through_all(&[(&program(holder, &format!("{test} {between}")), given)]);
+    }
+    // In the test itself, which reads the path first.
+    lets_through_all(&[(
+        &program(holder, "if (o.v instanceof P || h.x > 1) return o.v;"),
+        given,
+    )]);
+    // By what makes a string or a number of a value.
+    for member in ["toString(): string", "valueOf(): number"] {
+        let result = if member.starts_with('t') { "\"\"" } else { "1" };
+        let holder = format!(
+            "class H {{ o: O = {{ v: new P() }}; {member} {{ this.o.v = new P(); return {result}; }} }}"
+        );
+        lets_through_all(&[(
+            &program(&holder, &format!("{test} const n = `${{h}}`;")),
+            given,
+        )]);
+    }
+    // A getter whose name is a number, of any form of its read.
+    for between in ["const n = h[0];", "const { 0: n } = h;"] {
+        lets_through_all(&[(
+            &program(
+                "class H { o: O = { v: new P() }; get 0(): number { this.o.v = new P(); return 1; } }",
+                &format!("{test} {between}"),
+            ),
+            given,
+        )]);
+    }
+    // What a `case` runs, after the member of the path is read.
+    let kinds = "class KA { readonly k = \"a\"; m(): number { return 1; } }\nfunction act(): string { return \"z\"; }\n";
+    let switch = |first: &str| {
+        format!(
+            "{kinds}function clone<T extends {{ readonly k: string }}>(o: {{ v: T }}, w: T): T {{ switch (o.v.k) {{ case {first}: return w; case \"b\": return Object.assign({{}}, o.v); default: return w; }} }}\nconsole.log(clone({{ v: new KA() }}, new KA()).m());"
+        )
+    };
+    accepted(&format!("{GUARDED}{}\n", switch("\"c\"")));
+    for first in ["act()", "(o.v = w).k.slice(5)"] {
+        lets_through_all(&[(&switch(first), "a `KA`, whose `m`")]);
+    }
+    // A target in parentheses, of the path and of another name of its object.
+    let plain = "class H { n = 0; }";
+    for write in [
+        "(o.v) = w;",
+        "const q = o; (q.v) = w;",
+        "const q = o; [(q.v)] = [w];",
+        "const q = o; ({ a: (q.v) } = { a: w });",
+    ] {
+        lets_through_all(&[(&program(plain, &format!("{test} {write}")), given)]);
+    }
+    // Nothing runs: the path is read, and other members and arrays too.
+    for between in [
+        "const n = h.n;",
+        "h.n = 3;",
+        "const { n } = h;",
+        "for (const n of [1, 2]) { h.n = n; }",
+        "const ns = [...[1, 2]];",
+    ] {
+        accepted(&format!(
+            "{GUARDED}{}\n",
+            program(plain, &format!("{test} {between}"))
+        ));
+    }
+}
+
+#[test]
+fn a_field_that_may_be_read_before_its_constructor_writes_it_has_no_other_value() {
+    // (I-2547, D-1606.)
+    let given = "a `P`, whose `m`";
+    let copy = "copy(): T { return Object.assign({}, this.v); }";
+    let program = |class: &str, more: &str| {
+        format!(
+            "class Box<T extends object> {{ {class} {copy} }}\n{more}function clone<U extends object>(u: U, w: U): U {{ if (u instanceof P) return u; const b = new Box(u); touch(b, w); return b.copy(); }}\nconsole.log(clone(new P(), new P()).m());"
+        )
+    };
+    let touch = "function touch(b: object, w: object): void {}\n";
+    let field = "v: T; constructor(v: T) { this.v = v; }";
+    accepted(&format!("{GUARDED}{}\n", program(field, touch)));
+    accepted(&format!(
+        "{GUARDED}{}\n",
+        program(
+            "n: number; v: T; constructor(v: T) { this.n = 1; this.v = v; this.see(); } see(): void {}",
+            touch
+        )
+    ));
+    // The constructor runs what may read it first.
+    for class in [
+        "n = 0; v: T; constructor(v: T) { this.see(); this.v = v; } see(): void {}",
+        "n = this.see(); v: T; constructor(v: T) { this.v = v; } see(): number { return 1; }",
+        "n = this.see(); constructor(readonly v: T) {} see(): number { return 1; }",
+        "n: number; v: T; constructor(v: T) { this.n = this.see(); this.v = v; } see(): number { return 1; }",
+    ] {
+        lets_through_all(&[(&program(class, touch), given)]);
+    }
+    // What writes any name.
+    for touch in [
+        "function app(f: (a: object, b: object) => object, a: object, b: object): void { f(a, b); }\nfunction touch(b: object, w: object): void { app(Object.assign, b, { v: w }); }\n",
+        "function touch(b: object, w: object): void { const { assign } = Object; assign(b, { v: w }); }\n",
+        "function put(o: Record<string, object>, k: string, q: object): void { o[k] = q; }\nfunction touch(b: object, w: object): void { put(b as unknown as Record<string, object>, \"v\", w); }\n",
+    ] {
+        let errors = found(&format!("{GUARDED}{}\n", program(field, touch)));
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.2 == HELD_SOURCE.1 && error.3.contains(given)),
+            "{touch}: {errors:#?}"
+        );
+    }
+}
+
+#[test]
+fn an_instance_given_beside_the_value_that_is_copied_is_no_error_of_it() {
+    // (I-2549, D-1607.) TypeScript infers one type of all, and the copy is of
+    // another of them.
+    let literal = "{ x: 1, m: () => 3 }";
+    // A method that gives the field its argument, or tests it first.
+    let cell = |set: &str| {
+        format!(
+            "class Cell<T extends object> {{ v: T; constructor(v: T) {{ this.v = v; }} set(q: T): void {{ {set} }} copy(): T {{ return Object.assign({{}}, this.v); }} }}\nconst c = new Cell<I>({literal});\nc.set(new P());\nconsole.log(c.copy().m());"
+        )
+    };
+    for source in [
+        format!(
+            "function copy<T extends object>(a: T[], w: {{ v: T }}): T {{ const {{ v }} = w; return Object.assign({{}}, v); }}\nconsole.log(copy<P | I>([{literal}], {{ v: {literal} }}).m());"
+        ),
+        format!(
+            "class Cell<T extends object> {{ v: T; constructor(v: T) {{ this.v = v; }} set(v: T): void {{ this.v = v; }} same(o: T): boolean {{ return this.v === o; }} copy(): T {{ return Object.assign({{}}, this.v); }} }}\nconst c = new Cell<I>({literal});\nconst b = c.same(new P());\nconsole.log(c.copy().m());"
+        ),
+        format!(
+            "class Two<T extends object> {{ v: T; w: T; constructor(v: T) {{ this.v = v; this.w = v; }} put(w: T): void {{ this.w = w; }} copy(): T {{ return Object.assign({{}}, this.v); }} }}\nconst c = new Two<I>({literal});\nc.put(new P());\nconsole.log(c.copy().m());"
+        ),
+        format!(
+            "class Two<T extends object> {{ v: T; w: T; constructor(v: T) {{ this.v = v; this.w = v; }} copy(): T {{ return Object.assign({{}}, this.v); }} }}\nconst c = new Two<I>({literal});\nc.w = new P();\nconsole.log(c.copy().m());"
+        ),
+        cell("if (q instanceof P) return; this.v = q;"),
+        cell("if (!(q instanceof P)) this.v = q;"),
+        cell("if (q instanceof P) { throw new Error(\"\"); } else { this.v = q; }"),
+    ] {
+        accepted(&format!("{GUARDED}{source}\n"));
+    }
+    for set in [
+        "this.v = q;",
+        "if (q instanceof Twin) return; this.v = q;",
+        "if (q instanceof P) this.v = q;",
+    ] {
+        lets_through_all(&[(&cell(set), "a `P`, whose `m`")]);
+    }
+    // A callback may give the container's part another value: a literal within
+    // one tells nothing.
+    lets_through_all(&[(
+        &format!(
+            "function copy<T extends object>(o: {{ v: T }}, f: (o: {{ v: T }}) => void): T {{ f(o); return Object.assign({{}}, o.v); }}\nconsole.log(copy<P | I>({{ v: {literal} }}, (o) => {{ o.v = new P(); }}).m());"
+        ),
+        "a `P`, whose `m`",
+    )]);
+}
+
+#[test]
+fn a_value_whose_every_kind_is_tested_is_never_copied() {
+    // (I-2551, D-1608.) By a member that tells the types of a union.
+    let kinds = "class A { readonly k = \"a\"; m(): number { return 1; } }\nclass B { readonly k = \"b\"; m(): number { return 2; } }\n";
+    for (parameters, body) in [
+        (
+            "t: A | B",
+            "if (t.k === \"a\") return t; if (t.k === \"b\") return t; return Object.assign({ e: 1 }, t);",
+        ),
+        (
+            "t: A | B",
+            "switch (t.k) { case \"a\": return t; case \"b\": return t; default: return Object.assign({}, t); }",
+        ),
+    ] {
+        accepted(&format!(
+            "{GUARDED}{kinds}function cp({parameters}): object {{ {body} }}\nconsole.log(\"k\" in cp(new A()));\n"
+        ));
+    }
+    let generic = |body: &str| {
+        format!(
+            "{kinds}function cp<T extends {{ readonly k: string }}>(t: T): T {{ {body} }}\nconsole.log(cp<A | B>(new A()).m());"
+        )
+    };
+    for body in [
+        "if (t.k === \"a\") return t; if (t.k === \"b\") return t; return Object.assign({}, t);",
+        "if (t.k === \"a\" || \"b\" === t.k) return t; return Object.assign({}, t);",
+        "switch (t.k) { case \"a\": return t; case \"b\": return t; default: return Object.assign({}, t); }",
+    ] {
+        accepted(&format!("{GUARDED}{}\n", generic(body)));
+    }
+    for body in [
+        "if (t.k === \"b\") return t; return Object.assign({}, t);",
+        "switch (t.k) { case \"b\": return t; default: return Object.assign({}, t); }",
+        "switch (t.k) { case \"a\": return Object.assign({}, t); default: return t; }",
+    ] {
+        lets_through_all(&[(&generic(body), "a `A`, whose `m`")]);
+    }
+}
+
+#[test]
+fn the_order_of_two_copies_tells_nothing_of_their_guards() {
+    // (D-1606.) Of guards that ask others in turn, past the bound none is read,
+    // whichever copy asks first.
+    let mut guards = String::from(
+        "function is0(v: unknown): v is object { return typeof v === \"object\" && v !== null; }\n",
+    );
+    for at in 1..6 {
+        let before = at - 1;
+        writeln!(
+            guards,
+            "function is{at}(v: unknown): v is object {{ return is{before}(v); }}"
+        )
+        .unwrap();
+    }
+    let copy = |at: usize| {
+        format!(
+            "function copy{at}<T>(t: T): T {{ if (!is{at}(t)) return t; return Object.assign({{}}, t); }}\nconsole.log(copy{at}(() => 1)());\n"
+        )
+    };
+    let count = |copies: &[usize]| {
+        let copies: String = copies.iter().map(|&at| copy(at)).collect();
+        found(&format!("{GUARDED}{guards}{copies}")).len()
+    };
+    let alone: Vec<usize> = (0..6).map(|at| count(&[at])).collect();
+    assert_eq!(alone.first(), Some(&0));
+    assert_eq!(alone.last(), Some(&1));
+    for first in 0..6 {
+        for second in 0..6 {
+            if first != second {
+                assert_eq!(count(&[first, second]), alone[first] + alone[second]);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_this_of_a_file_beside_a_copy_is_no_class_s() {
+    // (No class is around it.)
+    for this in [
+        "this.v = 1;",
+        "const f = () => { this.v = 1; };",
+        "delete this.v;",
+        "this[\"v\"] = 1;",
+    ] {
+        let errors = found(&format!(
+            "{GUARDED}{this}\nfunction clone<T extends object>(o: {{ v: T }}): T {{ if (o.v instanceof P) return o.v; return Object.assign({{}}, o.v); }}\nconsole.log(clone({{ v: new P() }}).m());\n"
+        ));
+        assert!(
+            !errors.is_empty()
+                && errors
+                    .iter()
+                    .all(|error| !error.3.to_lowercase().contains("internal")),
+            "{this}: {errors:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_literal_at_a_type_that_is_many_of_itself_is_looked_into_in_bounded_time() {
+    // (D-1607.) Each level of the literal is of each member of the union.
+    let start = Instant::now();
+    let mut members = String::new();
+    for at in 0..40 {
+        write!(members, "{{ n: N<T>; k{at}?: number }} | ").unwrap();
+    }
+    let value = format!("{}{{ v: new P() }}{}", "{ n: ".repeat(8), " }".repeat(8));
+    lets_through_all(&[(
+        &format!(
+            "type N<T> = {members}{{ v: T }};\nfunction copy<T extends object>(o: N<T>, t: T): T {{ return Object.assign({{}}, t); }}\nconsole.log(copy({value}, new P()).m());"
+        ),
+        "a `P`, whose `m`",
+    )]);
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn a_function_that_calls_itself_with_parts_of_what_it_takes_is_followed() {
+    // (D-1607.) The parts double at each call, and the tests hold at each.
+    let visit = |children: &str, calls: &str, test: &str| {
+        format!(
+            "type Tree<T> = {{ v: T; {children} }};\nfunction visit<T extends object>(p: Tree<T>): void {{ const v = p.v; {test} const c = Object.assign({{}}, v); console.log(c === v); {calls} }}\nvisit({{ v: new P() }});"
+        )
+    };
+    let two = "l?: Tree<T>; r?: Tree<T>";
+    let calls = "if (p.l) visit(p.l); if (p.r) visit(p.r);";
+    let test = "if (v instanceof P) return;";
+    for source in [
+        visit(two, calls, test),
+        visit(
+            "l?: Tree<T>; r?: Tree<T>; s?: Tree<T>",
+            &format!("{calls} if (p.s) visit(p.s);"),
+            test,
+        ),
+    ] {
+        accepted(&format!("{GUARDED}{source}\n"));
+    }
+    lets_through_all(&[(&visit(two, calls, ""), "a `P`, whose `m`")]);
+    // Many parts at each call, and many such functions: each is one list.
+    let wide = |functions: usize, parts: usize| {
+        let mut source = String::from("type N<T> = { v: T;");
+        for part in 0..parts {
+            write!(source, " f{part}: N<T>;").unwrap();
+        }
+        source.push_str(" };\n");
+        for at in 0..functions {
+            write!(source, "function v{at}<T extends object>(p: N<T>): void {{ const v = p.v; if (v instanceof P) return; const c = Object.assign({{}}, v); console.log(c === v);").unwrap();
+            for part in 0..parts {
+                write!(source, " v{at}(p.f{part});").unwrap();
+            }
+            source.push_str(" }\n");
+        }
+        source.push_str("function go(n: N<P>): void {");
+        for at in 0..functions {
+            write!(source, " v{at}(n);").unwrap();
+        }
+        source.push_str(" }\n");
+        source
+    };
+    for (functions, parts) in [(1, 200), (60, 20), (400, 3)] {
+        accepted(&format!("{GUARDED}{}", wide(functions, parts)));
+    }
+    // Functions that each call the one before with two parts.
+    let mut chain = String::from(
+        "type D = { a: D; b: D };\ntype N<T> = { v: T; a: N<T>; b: N<T> };\nfunction f0<T extends object>(p: N<T>): void { const v = p.v; if (v instanceof P) return; const c = Object.assign({}, v); console.log(c === v); }\n",
+    );
+    for at in 1..12 {
+        let before = at - 1;
+        writeln!(
+            chain,
+            "function f{at}<T extends object>(p: N<T>): void {{ f{before}(p.a); f{before}(p.b); }}"
+        )
+        .unwrap();
+    }
+    accepted(&format!(
+        "{GUARDED}{chain}function go(n: N<P>): void {{ f11(n); }}\n"
+    ));
+}
+
+#[test]
+fn a_hole_of_a_pattern_beside_a_copy_has_no_name() {
+    let copy = "function clone<T extends object>(o: { v: T }): T { const v = o.v; if (v instanceof P) return v; return Object.assign({}, v); }\nconsole.log(clone({ v: new P() }).m());\n";
+    for pattern in [
+        "const [, b] = [1, 2]; console.log(b);",
+        "const [[, b]] = [[1, 2]]; console.log(b);",
+        "function second([, b]: [number, number]): number { return b; }\nconsole.log(second([1, 2]));",
+    ] {
+        accepted(&format!("{GUARDED}{pattern}\n{copy}"));
+    }
+}
+
+#[test]
+fn the_right_tests_that_are_not_read_leave_the_error() {
+    // What stays of I-2547, each right in JavaScript, and its repair.
+    for (source, row, given) in [
+        // The loop may not run, to TypeScript.
+        (
+            "function clone<T>(t: T): T { for (let i = 0; i < 2; i++) { if (typeof t !== \"object\") return t; } return Object.assign({}, t); }\nconsole.log(clone(() => 1)());",
+            OVER_BUILT_IN,
+            "a function",
+        ),
+        // A function's type does not say that it has no `m`.
+        (
+            "function clone<T extends object>(t: T): T { if (\"m\" in t) return Object.assign({}, t); return t; }\nconsole.log(clone(() => 1)());",
+            OVER_BUILT_IN,
+            "a function",
+        ),
+        // The program has another class of the members, which may be held there.
+        (
+            "function clone<T extends object>(t: T): T { if (t instanceof P) return t; return Object.assign({}, t); }\nconsole.log(clone(view()).m());",
+            HELD_SOURCE,
+            "a value of type `Readonly<P>`, whose `m`",
+        ),
+    ] {
+        let_through(&format!("{GUARDED}{source}\n"), row, given);
+    }
+    for source in [
+        "function clone<T>(t: T): T { if (typeof t !== \"object\" || t === null) return t; return Object.assign({}, t); }\nconsole.log(clone(() => 1)());",
+        "function clone<T extends object>(t: T): T { if (typeof t === \"function\") return t; if (\"m\" in t) return Object.assign({}, t); return t; }\nconsole.log(clone(() => 1)());",
+        "function clone<T extends object>(t: T): T { if (t instanceof P) return t; if (t instanceof Twin) return t; return Object.assign({}, t); }\nconsole.log(clone(view()).m());",
+    ] {
+        accepted(&format!("{GUARDED}{source}\n"));
+    }
+}
+
+#[test]
+fn conditions_within_conditions_before_a_copy_are_asked_in_bounded_time() {
+    let start = Instant::now();
+    let nested = |leaf: &str| {
+        let mut test = leaf.to_string();
+        for _ in 0..40 {
+            test = format!("({test} ? {leaf} : flag)");
+        }
+        test
+    };
+    found(&format!(
+        "{GUARDED}let flag = false;\nfunction clone<T extends object>(t: T): T {{ if ({}) return t; return Object.assign({{}}, t); }}\nconsole.log(clone(new P()).m());\n",
+        nested("isP(t)")
+    ));
+    // Guards that each ask the one before twice.
+    let mut source = String::from("function g0(v: unknown): v is P { return v instanceof P; }\n");
+    for at in 1..200 {
+        let before = at - 1;
+        writeln!(
+            source,
+            "function g{at}(v: unknown): v is P {{ return g{before}(v) || g{before}(v); }}"
+        )
+        .unwrap();
+    }
+    accepted(&format!(
+        "{GUARDED}{source}function clone<T extends object>(t: T): T {{ if (g199(t)) return t; return Object.assign({{}}, t); }}\nconsole.log(clone(new P()).m());\n"
+    ));
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
 #[test]
 fn a_test_tells_a_branded_value_and_a_function_by_what_typeof_gives() {
     // A branded primitive or function is no object, whatever its brand is; and
@@ -3154,14 +3978,18 @@ fn a_predicate_of_many_type_arguments_within_one_another_is_asked_in_bounded_tim
             .map(|class| format!("v instanceof {class}"))
             .collect();
         let (test, class) = (tests.join(" || "), made.first().unwrap());
-        let mut source = format!("{GUARDED}{classes}type T0 = P;\n");
+        // (What is given is of a class that extends the one claimed: of the very
+        // type claimed nothing is compared. And no body of a method is read.)
+        let mut source = format!("{GUARDED}{classes}type T0 = P;\ntype S0 = Sub;\n");
         for at in 1..=deep {
-            let of = name(&format!("T{}", at - 1));
-            writeln!(source, "type T{at} = {of};").unwrap();
+            for of in ["T", "S"] {
+                let within = name(&format!("{of}{}", at - 1));
+                writeln!(source, "type {of}{at} = {within};").unwrap();
+            }
         }
         writeln!(
             source,
-            "function isT(v: unknown): v is T{deep} {{ return {test}; }}\nfunction c<T extends object>(t: T): object {{ if (isT(t)) return t; return Object.assign({{ z: 1 }}, t); }}\nfunction f(t: T{deep}): object {{ return c(t); }}\nconsole.log(f(new {class}()));"
+            "class G {{ static isT(v: unknown): v is T{deep} {{ return {test}; }} }}\nfunction c<T extends object>(t: T): object {{ if (G.isT(t)) return t; return Object.assign({{ z: 1 }}, t); }}\nfunction f(t: S{deep}): object {{ return c(t); }}\nconsole.log(f(new {class}()));"
         )
         .unwrap();
         source
@@ -3203,7 +4031,7 @@ fn a_predicate_of_many_type_arguments_within_one_another_is_asked_in_bounded_tim
     assert_eq!(copies(program(&one_class(3), &of_one(3), 3, &w)), 0);
     assert_eq!(copies(program(&many_classes(3), &of_many(3), 2, &k(3))), 0);
     // (Without the test of the value both are copied.)
-    let untested = |source: String| source.replace("if (isT(t)) return t; ", "");
+    let untested = |source: String| source.replace("if (G.isT(t)) return t; ", "");
     assert_eq!(
         copies(untested(program(&one_class(3), &of_one(3), 3, &w))),
         1

@@ -8,11 +8,14 @@
 //! The checker's own flow walk says it: TypeScript narrows no `T` by such a
 //! test, but a read whose type is `number[]` is `never` past it. So each type
 //! given is asked at the read that is copied and at each argument on its way
-//! there ([`Way`]). TypeScript trusts more than a copy may, so a test tells
-//! only
-//! - of a name that nothing assigns after it is read or in a function within: a
-//!   call may write a field, an element or a captured variable after the test,
-//!   and a getter gives another value;
+//! there ([`Way`]); and what the walk does not tell, each test by itself
+//! ([`super::each_test`]). TypeScript trusts more than a copy may, so a test
+//! tells only
+//! - of a name that nothing assigns after it is read or in a function within,
+//!   and of a field that its class's constructor alone writes
+//!   ([`super::fields`]): a call may write another field, an element or a
+//!   captured variable after the test, so that of these a test tells only with
+//!   no call and no write before the read; and a getter gives another value;
 //! - of a value that the type names by its class ([`is_nominal`]): of an
 //!   interface or a mapped type, each class of the program that has such an
 //!   instance is asked instead ([`super::given`]);
@@ -46,11 +49,17 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use super::built_ins::mapped_from;
 use super::const_value;
-use crate::ast::{Ast, is_function_like, is_this_parameter, skip_outer_expressions};
+use super::each_test::{EachTest, Tested};
+use super::fields::{Fields, field_of_this, name_accessed};
+use crate::ast::{
+    Ast, is_access_expression, is_function_like, is_this_parameter, skip_outer_expressions,
+    skip_parentheses,
+};
 use crate::flow_walks::left_by_the_walk;
 use crate::prelude::{
-    Checker, Node, ObjectFlags, OuterExpressionKinds, SignatureKind, SymbolId, SyntaxKind,
-    TypeFlags, TypeId,
+    Checker, MapperId, ModifierFlags, Name, Node, ObjectFlags, OuterExpressionKinds, SignatureKind,
+    SymbolId, SyntaxKind, TypeFlags, TypeId, TypePredicateId, TypePredicateKind,
+    is_narrowable_reference,
 };
 use crate::type_parts::union_members;
 
@@ -58,58 +67,157 @@ use crate::type_parts::union_members;
 /// long as the function it is in. Past it the errors stand.
 const MAX_WALKS: usize = 1 << 14;
 
-/// The names that one value is read by on its way to the copy: the copy's own
-/// first, where it is one, and the others in one order.
+/// The reads and the names within one another by which a value is a part of a
+/// parameter's, at most.
+const MAX_STEPS: usize = 64;
+
+/// The steps from a parameter to a part of it that a way keeps at most: a
+/// function that calls itself with a part of what it takes has no end of them.
+const MAX_PATH: usize = 8;
+
+/// The elements of an array that a step tells from one another: those after
+/// them are one.
+const MAX_ELEMENTS_TOLD: usize = 16;
+
+/// A step from a value to a part of it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Step {
+    /// The member of the name.
+    Member(Name),
+    /// An element of an array: any, where the text does not tell which.
+    Element(Option<usize>),
+    /// What it returns, called with no argument.
+    Returned,
+}
+
+impl Step {
+    /// To the element at `position`.
+    pub(super) fn element(position: usize) -> Self {
+        Self::Element(Some(position.min(MAX_ELEMENTS_TOLD)))
+    }
+
+    /// Whether both may be to one part.
+    fn may_be(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Element(one), Self::Element(other)) => {
+                one.is_none() || other.is_none() || one == other
+            }
+            _ => self == other,
+        }
+    }
+}
+
+/// Whether the steps of `one` and of `other`, from one value, may be to one part.
+pub(super) fn may_be_one_part(one: &[Step], other: &[Step]) -> bool {
+    one.len() == other.len() && one.iter().zip(other).all(|(one, other)| one.may_be(other))
+}
+
+/// What a value is, or is a part of, where the function that has it begins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Root {
+    Parameter(ReadParameter),
+    /// The field of `this`.
+    Field(SymbolId),
+}
+
+/// A part of a value, or all of it, by no step.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct PartOf<W> {
+    pub(super) whole: W,
+    pub(super) path: Rc<[Step]>,
+}
+
+impl PartOf<Node> {
+    /// All of the value of `value`.
+    pub(super) fn all(value: Node) -> Self {
+        Self {
+            whole: value,
+            path: Rc::default(),
+        }
+    }
+}
+
+/// The names and the paths that one value is read by on its way to the copy: the
+/// copy's own first, where it is one, and the others in one order.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) struct Way {
     reads: Vec<Node>,
     /// The last of them, where nothing but it gives the value.
     last: Option<Node>,
+    /// What the value is, or is a part of, in the function that reads the last.
+    from: Option<PartOf<Root>>,
 }
 
 /// The parameter whose value a read has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct ReadParameter {
-    function: Node,
-    position: usize,
+    pub(super) function: Node,
+    pub(super) position: usize,
+}
+
+impl ReadParameter {
+    /// The one that `declaration` declares by a name, with no default.
+    pub(super) fn declared(ast: &Ast, declaration: Node) -> Option<Self> {
+        if declaration.is_nil()
+            || declaration.kind(ast) != SyntaxKind::Parameter
+            || declaration.name(ast).kind(ast) != SyntaxKind::Identifier
+            || declaration.dot_dot_dot_token(ast).is_some()
+            || declaration.initializer(ast).is_some()
+        {
+            return None;
+        }
+        let function = declaration.parent(ast);
+        let parameters = function.parameters(ast);
+        // (A `this` parameter takes no argument.)
+        let first = parameters.iter().next()?;
+        if is_this_parameter(ast, first) {
+            return None;
+        }
+        let position = parameters
+            .iter()
+            .position(|parameter| parameter == declaration)?;
+        Some(Self { function, position })
+    }
+
+    /// The argument that the call `call` of `function` gives it, where that is
+    /// its function and no spread is before it.
+    pub(super) fn argument(&self, ast: &Ast, (call, function): (Node, Node)) -> Option<Node> {
+        (call.is_some() && self.function == function)
+            .then(|| argument_of(ast, call, self.position))
+            .flatten()
+    }
 }
 
 impl Way {
-    /// The way of the value of the expression `copied` to its copy.
-    pub(super) fn to(ast: &Ast, copied: Node) -> Self {
-        let read = read_of(ast, copied);
-        Self {
-            reads: read.into_iter().collect(),
-            last: read,
-        }
-    }
-
     /// The reads on it.
     pub(super) fn reads(&self) -> &[Node] {
         &self.reads
     }
 
-    /// The name that alone gives the value, if one does.
-    pub(super) fn last(&self) -> Option<Node> {
-        self.last
+    /// What the value is, or is a part of, if that is known.
+    pub(super) fn from(&self) -> Option<&PartOf<Root>> {
+        self.from.as_ref()
     }
 
-    /// The way by the call `call` of `function`, before which the value was
-    /// that of `parameter`.
-    pub(super) fn through(
-        &self,
-        ast: &Ast,
-        parameter: Option<&ReadParameter>,
-        (call, function): (Node, Node),
-    ) -> Self {
-        let argument = parameter
-            .filter(|parameter| call.is_some() && parameter.function == function)
-            .and_then(|parameter| argument_of(ast, call, parameter.position))
-            .and_then(|argument| read_of(ast, argument));
+    /// [`Self::from`], which the way has no more.
+    pub(super) fn take_from(&mut self) -> Option<PartOf<Root>> {
+        self.from.take()
+    }
+
+    /// Gives the way what its value is a part of.
+    pub(super) fn set_from(&mut self, from: Option<PartOf<Root>>) {
+        self.from = from;
+    }
+
+    /// The way by the value `given`, of which the value of this one is all, and
+    /// which `from` is or is a part of.
+    pub(super) fn by(&self, ast: &Ast, given: Option<Node>, from: Option<PartOf<Root>>) -> Self {
+        let read = given.and_then(|given| read_of(ast, given));
         let mut reads = self.reads.clone();
-        if let Some(argument) = argument
-            && !reads.contains(&argument)
+        if let Some(read) = read
+            && !reads.contains(&read)
         {
-            reads.push(argument);
+            reads.push(read);
             // (In one order, so that calls within calls give each set once.)
             if let Some(others) = reads.get_mut(1..) {
                 others.sort_unstable();
@@ -117,54 +225,156 @@ impl Way {
         }
         Self {
             reads,
-            last: argument,
+            last: read,
+            from,
         }
     }
 }
 
-/// The name that `value` reads, past what leaves the value as it is.
-fn read_of(ast: &Ast, value: Node) -> Option<Node> {
+/// The name or the path that `value` reads, past what leaves the value as it
+/// is.
+pub(super) fn read_of(ast: &Ast, value: Node) -> Option<Node> {
     let read = skip_outer_expressions(ast, value, OuterExpressionKinds::OEK_ALL);
-    (read.kind(ast) == SyntaxKind::Identifier).then_some(read)
+    (read.kind(ast) == SyntaxKind::Identifier
+        || is_access_expression(ast, read) && is_narrowable_reference(ast, read))
+    .then_some(read)
 }
 
 /// The argument of the call `call` at `position`, where no spread is before it.
-fn argument_of(ast: &Ast, call: Node, position: usize) -> Option<Node> {
-    let mut arguments = call.arguments(ast).iter();
-    let before = arguments.by_ref().take(position);
-    let is_told = before
-        .filter(|argument| argument.kind(ast) == SyntaxKind::SpreadElement)
-        .count()
-        == 0;
-    let argument = arguments.next()?;
-    (is_told && argument.kind(ast) != SyntaxKind::SpreadElement).then_some(argument)
+pub(super) fn argument_of(ast: &Ast, call: Node, position: usize) -> Option<Node> {
+    let given = given_at(ast, call, position)?;
+    given.path.is_empty().then_some(given.whole)
 }
 
-/// Names, with their variables.
-type Names = Rc<[(Node, SymbolId)]>;
+/// What the call `call` gives at `position`: the argument there, or an element
+/// of the last one, a spread (`f(...ws)`).
+pub(super) fn given_at(ast: &Ast, call: Node, position: usize) -> Option<PartOf<Node>> {
+    let mut arguments = call.arguments(ast).iter();
+    for before in 0..position.saturating_add(1) {
+        let argument = arguments.next()?;
+        if argument.kind(ast) == SyntaxKind::SpreadElement {
+            let element = position.checked_sub(before)?;
+            return arguments.next().is_none().then(|| PartOf {
+                whole: argument.expression(ast),
+                path: [Step::element(element)].into(),
+            });
+        }
+        if before == position {
+            return Some(PartOf::all(argument));
+        }
+    }
+    None
+}
 
-/// The names that have the value of the name `read` where it is read, with
-/// their variables: its own, where no assignment is after it or in a function
-/// within, and, of a `const` that another name initializes, that one, where
-/// nothing assigns it at all.
-fn names_of(checker: &mut Checker<'_>, ast: &Ast, read: Node) -> Vec<(Node, SymbolId)> {
-    let mut found: Vec<(Node, SymbolId)> = Vec::new();
+/// The step that the access `access` takes.
+fn step_of(ast: &Ast, access: Node) -> Step {
+    if let Some(name) = name_accessed(ast, access) {
+        return Step::Member(name);
+    }
+    let key = access.argument_expression(ast);
+    let position = (key.kind(ast) == SyntaxKind::NumericLiteral)
+        .then(|| ast.names.text(&key.text_name(ast)).parse().ok())
+        .flatten();
+    position.map_or(Step::Element(None), Step::element)
+}
+
+/// What has the value of a read where it is read.
+#[derive(Clone, Default)]
+struct Holders {
+    /// The names and the paths, its own first.
+    reads: Rc<[Tested]>,
+    /// The parameter that the last of them always has the value of.
+    parameter: Option<ReadParameter>,
+}
+
+/// What has the value of `read` where it is read: its own name, where no
+/// assignment is after it or in a function within, and, of a `const` that
+/// another name initializes, that one, where nothing assigns it at all; and a
+/// path, where it goes through no getter, of which the last gives another value
+/// at another time.
+fn holders_of(
+    checker: &mut Checker<'_>,
+    (ast, roots): (&Ast, &[Node]),
+    fields: &mut Fields,
+    read: Node,
+) -> Holders {
+    let mut reads: Vec<Tested> = Vec::new();
+    let mut parameter = None;
     let mut seen = FxHashSet::default();
     let mut next = Some(read);
-    while let Some(name) = next.take() {
-        let symbol = checker.get_resolved_symbol(name);
+    while let Some(at) = next.take() {
+        parameter = None;
+        if at.kind(ast) != SyntaxKind::Identifier {
+            parameter = fields.parameter_of(checker, (ast, roots), at);
+            let is_lasting = parameter.is_some();
+            // (What was tested of a path before the `const` read it was of
+            // another value.)
+            let is_told = is_lasting
+                || at == read
+                    && !is_through_getter(checker, ast, at)
+                    && fields.shows_all(checker, (ast, roots), at);
+            if is_told {
+                reads.push(Tested {
+                    read: at,
+                    symbol: None,
+                    is_lasting,
+                });
+            }
+            break;
+        }
+        let symbol = checker.get_resolved_symbol(at);
         if symbol.is_nil() || !seen.insert(symbol) {
             break;
         }
-        let is_settled = is_fixed(checker, symbol)
-            || name == read && checker.is_past_last_assignment(symbol, read);
-        if !is_settled {
+        let is_fixed = is_fixed(checker, symbol);
+        if !is_fixed && !(at == read && checker.is_past_last_assignment(symbol, read)) {
             break;
         }
-        found.push((name, symbol));
-        next = const_value(checker, ast, name).and_then(|(_, value)| read_of(ast, value));
+        reads.push(Tested {
+            read: at,
+            symbol: Some(symbol),
+            is_lasting: true,
+        });
+        if is_fixed {
+            let declaration = checker.sym(symbol).value_declaration;
+            parameter = ReadParameter::declared(ast, declaration);
+        }
+        next = const_value(checker, ast, at).and_then(|(_, value)| read_of(ast, value));
     }
-    found
+    Holders {
+        reads: reads.into(),
+        parameter,
+    }
+}
+
+/// Whether the path `path` reads a member that a class, an interface or an
+/// object declares as an accessor.
+fn is_through_getter(checker: &Checker<'_>, ast: &Ast, path: Node) -> bool {
+    let mut step = path;
+    loop {
+        step = skip_parentheses(ast, step);
+        if is_access_expression(ast, step) {
+            let facts = checker.typed_facts().expression(step);
+            let member = facts.and_then(|facts| facts.symbol);
+            let is_getter = member.is_some_and(|member| {
+                let declarations = &checker.sym(member).declarations;
+                declarations.iter().any(|declaration| {
+                    matches!(
+                        declaration.kind(ast),
+                        SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
+                    ) || declaration
+                        .modifier_flags(ast)
+                        .intersects(ModifierFlags::ACCESSOR)
+                })
+            });
+            if is_getter {
+                return true;
+            }
+        } else if step.kind(ast) != SyntaxKind::NonNullExpression {
+            return false;
+        }
+        step = step.expression(ast);
+    }
 }
 
 /// Whether the variable `symbol` has one value.
@@ -172,36 +382,30 @@ fn is_fixed(checker: &mut Checker<'_>, symbol: SymbolId) -> bool {
     checker.is_constant_variable(symbol) || !checker.is_symbol_assigned(symbol)
 }
 
-/// The parameter, of no default, that the variable `symbol` is.
-fn parameter_of(checker: &Checker<'_>, ast: &Ast, symbol: SymbolId) -> Option<ReadParameter> {
-    let declaration = checker.sym(symbol).value_declaration;
-    if declaration.is_nil()
-        || declaration.kind(ast) != SyntaxKind::Parameter
-        || declaration.name(ast).kind(ast) != SyntaxKind::Identifier
-        || declaration.dot_dot_dot_token(ast).is_some()
-        || declaration.initializer(ast).is_some()
-    {
-        return None;
-    }
-    let function = declaration.parent(ast);
-    let parameters = function.parameters(ast);
-    // (A `this` parameter takes no argument.)
-    let first = parameters.iter().next()?;
-    if is_this_parameter(ast, first) {
-        return None;
-    }
-    let position = parameters
-        .iter()
-        .position(|parameter| parameter == declaration)?;
-    Some(ReadParameter { function, position })
+/// The position of the argument that the type predicate `predicate`, of a
+/// parameter, is of.
+pub(super) fn parameter_position(
+    checker: &Checker<'_>,
+    predicate: TypePredicateId,
+) -> Option<usize> {
+    let predicate = checker.pred(predicate);
+    (predicate.kind == TypePredicateKind::IDENTIFIER)
+        .then(|| usize::try_from(predicate.parameter_index).ok())
+        .flatten()
 }
 
 /// What the tests of a program keep from its copies.
 pub(super) struct Guards {
     /// What is left of [`MAX_WALKS`].
     walks_left: usize,
-    /// The names that have the value of a read ([`names_of`]).
-    names: FxHashMap<Node, Names>,
+    /// What has the value of a read ([`holders_of`]).
+    holders: FxHashMap<Node, Holders>,
+    /// The fields that a constructor alone writes.
+    fields: Fields,
+    /// What a value is a part of ([`Guards::part_of`]).
+    roots: FxHashMap<Node, Option<PartOf<Root>>>,
+    /// What each test by itself rules out.
+    each: EachTest,
     /// Whether no value of the type reaches the read.
     known: FxHashMap<(Node, TypeId), bool>,
     /// The types that the type predicates called in a function say a value is
@@ -213,7 +417,10 @@ impl Default for Guards {
     fn default() -> Self {
         Self {
             walks_left: MAX_WALKS,
-            names: FxHashMap::default(),
+            holders: FxHashMap::default(),
+            fields: Fields::default(),
+            roots: FxHashMap::default(),
+            each: EachTest::default(),
             known: FxHashMap::default(),
             claimed: FxHashMap::default(),
         }
@@ -221,29 +428,127 @@ impl Default for Guards {
 }
 
 impl Guards {
-    /// The parameter that the name `read` has the value of, which nothing
-    /// assigns.
-    pub(super) fn parameter_read(
+    /// The way of the value of the expression `copied` to its copy.
+    pub(super) fn way_to(
         &mut self,
         checker: &mut Checker<'_>,
-        ast: &Ast,
-        read: Node,
-    ) -> Option<ReadParameter> {
-        let names = self.names_of(checker, ast, read);
-        let &(_, symbol) = names.last()?;
-        if !is_fixed(checker, symbol) {
-            return None;
-        }
-        parameter_of(checker, ast, symbol)
+        sources: (&Ast, &[Node]),
+        copied: Node,
+    ) -> Way {
+        let from = self.part_of(checker, sources, &PartOf::all(copied));
+        Way::default().by(sources.0, Some(copied), from)
     }
 
-    /// [`names_of`], recorded.
-    fn names_of(&mut self, checker: &mut Checker<'_>, ast: &Ast, read: Node) -> Names {
-        if let Some(known) = self.names.get(&read) {
-            return Rc::clone(known);
+    /// The parameter whose value the way `way` has always, where it begins.
+    pub(super) fn parameter_of(
+        &mut self,
+        checker: &mut Checker<'_>,
+        sources: (&Ast, &[Node]),
+        way: &Way,
+    ) -> Option<ReadParameter> {
+        let last = way.last?;
+        self.holders_of(checker, sources, last).parameter
+    }
+
+    /// The parameter, or the field of `this`, that the part `given` is a part
+    /// of, by names that nothing in the program writes, elements of arrays,
+    /// where it writes none, and calls with no argument.
+    pub(super) fn part_of(
+        &mut self,
+        checker: &mut Checker<'_>,
+        sources: (&Ast, &[Node]),
+        given: &PartOf<Node>,
+    ) -> Option<PartOf<Root>> {
+        let found = match self.roots.get(&given.whole) {
+            Some(known) => known.clone(),
+            None => {
+                let found = self.root_of(checker, sources, given.whole);
+                self.roots.insert(given.whole, found.clone());
+                found
+            }
+        }?;
+        if given.path.is_empty() {
+            return Some(found);
         }
-        let found: Names = names_of(checker, ast, read).into();
-        self.names.insert(read, Rc::clone(&found));
+        let path: Rc<[Step]> = found
+            .path
+            .iter()
+            .chain(given.path.iter())
+            .cloned()
+            .collect();
+        (path.len() <= MAX_PATH).then_some(PartOf {
+            whole: found.whole,
+            path,
+        })
+    }
+
+    /// [`Self::part_of`] of all of `value`.
+    fn root_of(
+        &mut self,
+        checker: &mut Checker<'_>,
+        sources: (&Ast, &[Node]),
+        value: Node,
+    ) -> Option<PartOf<Root>> {
+        let ast = sources.0;
+        let mut step = value;
+        // (The last first.)
+        let mut path = Vec::new();
+        let whole = 'steps: {
+            for _ in 0..MAX_STEPS {
+                step = skip_outer_expressions(ast, step, OuterExpressionKinds::OEK_ALL);
+                if let Some(parameter) = self.fields.parameter_of(checker, sources, step) {
+                    break 'steps Root::Parameter(parameter);
+                }
+                if let Some(field) = field_of_this(checker, ast, step) {
+                    break 'steps Root::Field(field);
+                }
+                if is_access_expression(ast, step) {
+                    if self.fields.may_write(checker, sources, step) {
+                        return None;
+                    }
+                    path.push(step_of(ast, step));
+                    step = step.expression(ast);
+                } else if step.kind(ast) == SyntaxKind::CallExpression {
+                    // (With an argument it may return that.)
+                    if step.arguments(ast).iter().next().is_some() {
+                        return None;
+                    }
+                    path.push(Step::Returned);
+                    step = step.expression(ast);
+                } else if step.kind(ast) == SyntaxKind::Identifier {
+                    let symbol = checker.get_resolved_symbol(step);
+                    if symbol.is_nil() || !is_fixed(checker, symbol) {
+                        return None;
+                    }
+                    let declaration = checker.sym(symbol).value_declaration;
+                    if let Some(found) = ReadParameter::declared(ast, declaration) {
+                        break 'steps Root::Parameter(found);
+                    }
+                    (_, step) = const_value(checker, ast, step)?;
+                } else {
+                    return None;
+                }
+            }
+            return None;
+        };
+        (path.len() <= MAX_PATH).then(|| PartOf {
+            whole,
+            path: path.into_iter().rev().collect(),
+        })
+    }
+
+    /// [`holders_of`], recorded.
+    fn holders_of(
+        &mut self,
+        checker: &mut Checker<'_>,
+        sources: (&Ast, &[Node]),
+        read: Node,
+    ) -> Holders {
+        if let Some(known) = self.holders.get(&read) {
+            return known.clone();
+        }
+        let found = holders_of(checker, sources, &mut self.fields, read);
+        self.holders.insert(read, found.clone());
         found
     }
 
@@ -252,7 +557,7 @@ impl Guards {
     pub(super) fn keep_out(
         &mut self,
         checker: &mut Checker<'_>,
-        ast: &Ast,
+        sources: (&Ast, &[Node]),
         reads: &[Node],
         ty: TypeId,
     ) -> bool {
@@ -264,34 +569,52 @@ impl Guards {
             return false;
         }
         let types = types_of_values(checker, ty);
-        reads
-            .iter()
-            .any(|&read| types.iter().any(|&ty| self.keeps(checker, ast, read, ty)))
+        reads.iter().any(|&read| {
+            types
+                .iter()
+                .any(|&ty| self.keeps(checker, sources, read, ty))
+        })
     }
 
     /// Whether a value of the type `ty` never reaches the read `read`.
-    fn keeps(&mut self, checker: &mut Checker<'_>, ast: &Ast, read: Node, ty: TypeId) -> bool {
+    fn keeps(
+        &mut self,
+        checker: &mut Checker<'_>,
+        (ast, roots): (&Ast, &[Node]),
+        read: Node,
+        ty: TypeId,
+    ) -> bool {
         if let Some(&known) = self.known.get(&(read, ty)) {
             return known;
         }
-        let mut keeps = false;
         if self.walks_left == 0 {
             return false;
         }
-        for &(name, symbol) in self.names_of(checker, ast, read).iter() {
-            let Some(left) = self.walks_left.checked_sub(1) else {
-                return false;
-            };
-            self.walks_left = left;
-            let left = left_by_the_walk(checker, ast, (name, Some(symbol)), read, ty);
-            keeps = checker.ty(left).flags.intersects(TypeFlags::NEVER)
-                && !self.is_taken_by_shape(checker, ast, read, ty);
-            if keeps {
-                break;
-            }
-        }
+        let holders = self.holders_of(checker, (ast, roots), read);
+        let keeps = holders.reads.iter().any(|&tested| {
+            tested.is_lasting && self.is_narrowed_away(checker, ast, (tested, read), ty)
+                || self.each.rules_out(checker, ast, tested, ty)
+        });
         self.known.insert((read, ty), keeps);
         keeps
+    }
+
+    /// Whether the checker's walk leaves nothing at `read` of a value of the
+    /// type `ty` that `tested`, which has the same, has.
+    fn is_narrowed_away(
+        &mut self,
+        checker: &mut Checker<'_>,
+        ast: &Ast,
+        (tested, read): (Tested, Node),
+        ty: TypeId,
+    ) -> bool {
+        let Some(left) = self.walks_left.checked_sub(1) else {
+            return false;
+        };
+        self.walks_left = left;
+        let left = left_by_the_walk(checker, ast, (tested.read, tested.symbol), read, ty);
+        checker.ty(left).flags.intersects(TypeFlags::NEVER)
+            && !self.is_taken_by_shape(checker, ast, read, ty)
     }
 
     /// Whether a type predicate called around the node `at` may take a value of
@@ -310,9 +633,8 @@ impl Guards {
             return true;
         };
         claimed.iter().any(|&claimed| {
-            let mut pairs_left = MAX_PAIRS_COMPARED;
             // (The walk's own relations: the narrowed type is found by either.)
-            !is_told_by_class(checker, ty, claimed, 0, &mut pairs_left)
+            !is_told_by_class(checker, ty, claimed)
                 && (checker.is_type_subtype_of(ty, claimed)
                     || checker.is_type_assignable_to(ty, claimed))
         })
@@ -387,10 +709,17 @@ const MAX_ARGUMENTS_WITHIN: usize = 8;
 const MAX_PAIRS_COMPARED: usize = 256;
 
 /// Whether a type predicate of the type `claimed`, no primitive, is `true` of
-/// each value of the type `ty`, whichever class makes it: its class extends the
-/// one claimed, and so do the values that its type arguments are of, for a
-/// predicate of a `P[]` asks each element.
-fn is_told_by_class(
+/// each value of the type `ty`, whichever class makes it: its type is the one
+/// claimed, which the rule of a guard's body holds it to (O-138); or its class
+/// extends the one claimed, and so do the values that its type arguments are
+/// of, for a predicate of a `P[]` asks each element.
+pub(super) fn is_told_by_class(checker: &mut Checker<'_>, ty: TypeId, claimed: TypeId) -> bool {
+    let mut pairs_left = MAX_PAIRS_COMPARED;
+    is_told_within(checker, ty, claimed, 0, &mut pairs_left)
+}
+
+/// [`is_told_by_class`] of a type that `depth` others are around.
+fn is_told_within(
     checker: &mut Checker<'_>,
     ty: TypeId,
     claimed: TypeId,
@@ -401,6 +730,9 @@ fn is_told_by_class(
         return false;
     };
     *pairs_left = left;
+    if ty == claimed {
+        return true;
+    }
     if checker
         .ty(claimed)
         .flags
@@ -424,11 +756,9 @@ fn is_told_by_class(
     if asked.is_empty() {
         return true;
     }
-    let given = if checker.get_target_type(ty) == checker.get_target_type(claimed) {
-        arguments_of(checker, ty)
-    } else {
-        Vec::new()
-    };
+    let given = base_of(checker, ty, claimed)
+        .map(|base| arguments_of(checker, base))
+        .unwrap_or_default();
     asked.into_iter().enumerate().all(|(at, asked)| {
         is_any_value(checker, asked)
             || given
@@ -451,15 +781,65 @@ fn is_element_told(
     }
     let asked = union_members(checker, asked);
     union_members(checker, given).into_iter().all(|given| {
-        if checker.ty(given).flags.intersects(TypeFlags::PRIMITIVE) {
+        if checker.ty(given).flags.intersects(TypeFlags::PRIMITIVE) || asked.contains(&given) {
             return true;
         }
         is_nominal(checker, given)
             && asked.iter().any(|&asked| {
                 !checker.ty(asked).flags.intersects(TypeFlags::PRIMITIVE)
-                    && is_told_by_class(checker, given, asked, depth.saturating_add(1), pairs_left)
+                    && is_told_within(checker, given, asked, depth.saturating_add(1), pairs_left)
             })
     })
+}
+
+/// The types that a type extends which are looked through for one, at most.
+const MAX_BASES: usize = 256;
+
+/// The reference to the generic type of `asked` that the type `ty` is, or that
+/// its class or interface extends.
+pub(super) fn base_of(checker: &mut Checker<'_>, ty: TypeId, asked: TypeId) -> Option<TypeId> {
+    let target = checker.get_target_type(asked);
+    let mut seen = FxHashSet::default();
+    let mut pending = vec![ty];
+    while let Some(base) = pending.pop() {
+        if checker.get_target_type(base) == target {
+            return Some(base);
+        }
+        let is_class_or_interface = checker
+            .ty(base)
+            .object_flags
+            .intersects(ObjectFlags::CLASS_OR_INTERFACE | ObjectFlags::REFERENCE);
+        if !is_class_or_interface || seen.len() >= MAX_BASES || !seen.insert(base) {
+            continue;
+        }
+        // (A reference's bases are its generic type's, at its own arguments.)
+        let generic = checker.get_target_type(base);
+        let bases = checker.get_base_types(generic);
+        match (base != generic)
+            .then(|| mapper_of(checker, base))
+            .flatten()
+        {
+            Some(mapper) => {
+                for base in bases {
+                    pending.push(checker.instantiate_type(base, mapper));
+                }
+            }
+            None => pending.extend(bases),
+        }
+    }
+    None
+}
+
+/// What the generic type of the reference `reference` has for each of its type
+/// parameters there; none of a type that has none.
+pub(super) fn mapper_of(checker: &mut Checker<'_>, reference: TypeId) -> Option<MapperId> {
+    let generic = checker.get_target_type(reference);
+    // (The last of a class's own is its `this`, which not each reference gives.)
+    let (parameters, arguments): (Vec<TypeId>, Vec<TypeId>) = arguments_of(checker, generic)
+        .into_iter()
+        .zip(arguments_of(checker, reference))
+        .unzip();
+    (!parameters.is_empty()).then(|| checker.new_type_mapper(&parameters, &arguments))
 }
 
 /// Whether the type `ty` is of each value.
@@ -469,7 +849,7 @@ fn is_any_value(checker: &Checker<'_>, ty: TypeId) -> bool {
 }
 
 /// The type arguments of the reference `ty`, none of another type.
-fn arguments_of(checker: &mut Checker<'_>, ty: TypeId) -> Vec<TypeId> {
+pub(super) fn arguments_of(checker: &mut Checker<'_>, ty: TypeId) -> Vec<TypeId> {
     if checker
         .ty(ty)
         .object_flags

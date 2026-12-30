@@ -30,16 +30,17 @@
 
 use std::collections::VecDeque;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::built_ins::GivenBuiltIn;
-use super::guards::{Way, is_nominal};
+use super::givings::Giving;
+use super::guards::{PartOf, Root, Way, is_nominal};
 use super::instances::InstanceMember;
-use super::instantiations::{Given, Giving, Instantiations};
+use super::instantiations::{Given, Instantiations, type_before_tests};
 use super::{Beside, Copied, Form, Lost, Rules};
 use crate::prelude::{
-    ModifierFlags, Name, Node, ObjectFlags, SignatureKind, SymbolFlags, SymbolId, SymbolTable,
-    TypeFlags, TypeId,
+    Checker, ModifierFlags, Name, Node, ObjectFlags, SignatureKind, SymbolFlags, SymbolId,
+    SymbolTable, TypeData, TypeFlags, TypeId,
 };
 use crate::type_parts::union_members;
 
@@ -73,10 +74,38 @@ const MAX_GIVEN_LISTS: usize = 256;
 /// most: each `Object.assign` of a chain of functions asks for its own.
 const MAX_LISTS_WITHIN: usize = 2048;
 
-/// What is left of [`MAX_LISTS_WITHIN`], for each of the two searches.
+/// The lists that a search follows beside those of [`MAX_GIVEN_LISTS`], with
+/// these: of what is given beside the type that TypeScript infers of all.
+const MAX_LISTS_ADDED: usize = 2 * MAX_GIVEN_LISTS;
+
+/// The parts of a value that the ways of one list are followed for: a function
+/// that calls itself with two parts of what it takes doubles them.
+const MAX_PARTS_FOLLOWED: usize = 8;
+
+/// A list that a search is to follow.
+struct Followed {
+    given: Given,
+    /// The calls within one another that give it.
+    depth: usize,
+    /// Whether it is by what TypeScript infers alone, on the first way of each.
+    is_told: bool,
+}
+
+/// What a search has followed of a list.
+#[derive(Default)]
+struct Seen {
+    /// What the source is a part of.
+    from: FxHashSet<Option<PartOf<Root>>>,
+    /// [`Followed::is_told`].
+    is_told: bool,
+}
+
+/// What is left of [`MAX_LISTS_WITHIN`], for each of the two searches, and for
+/// the lists that [`MAX_LISTS_ADDED`] is of.
 pub(super) struct ListsLeft {
     by_types: usize,
     by_ways: usize,
+    added: usize,
 }
 
 impl Default for ListsLeft {
@@ -84,15 +113,18 @@ impl Default for ListsLeft {
         Self {
             by_types: MAX_LISTS_WITHIN,
             by_ways: MAX_LISTS_WITHIN,
+            added: MAX_LISTS_WITHIN,
         }
     }
 }
 
 impl ListsLeft {
-    /// Whether one more is left for the search by types or `by_ways`, and
-    /// takes it.
-    fn take_one(&mut self, by_ways: bool) -> bool {
-        let left = if by_ways {
+    /// Whether one more is left for the search by types or `by_ways`, or, where
+    /// it is not `is_told`, for those added, and takes it.
+    fn take_one(&mut self, by_ways: bool, is_told: bool) -> bool {
+        let left = if !is_told {
+            &mut self.added
+        } else if by_ways {
             &mut self.by_ways
         } else {
             &mut self.by_types
@@ -123,6 +155,38 @@ struct Left {
     by_class: Vec<TypeId>,
 }
 
+/// The types within one another that [`type_parameters_in`] looks into at most.
+const MAX_TYPES_WITHIN: usize = 64;
+
+/// The type parameters that the keys of a mapped type, and what it maps, are
+/// made of: themselves, by a `keyof`, a member's type or a condition (`Omit<T,
+/// K>`).
+fn type_parameters_in(checker: &Checker<'_>, types: [TypeId; 2]) -> Vec<TypeId> {
+    let mut found = Vec::new();
+    let mut seen = FxHashSet::default();
+    let mut pending: Vec<TypeId> = types.into_iter().rev().collect();
+    while let Some(ty) = pending.pop() {
+        if ty.is_nil() || seen.len() >= MAX_TYPES_WITHIN || !seen.insert(ty) {
+            continue;
+        }
+        match &checker.ty(ty).data {
+            TypeData::TypeParameter(_) => found.push(ty),
+            TypeData::Index(index) => pending.push(index.target),
+            TypeData::IndexedAccess(access) => {
+                pending.extend([access.index_type, access.object_type]);
+            }
+            TypeData::Conditional(conditional) => {
+                pending.extend([conditional.extends_type, conditional.check_type]);
+            }
+            TypeData::Union(_) | TypeData::Intersection(_) => {
+                pending.extend(checker.ty(ty).types().iter().rev().copied());
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
 /// `first` and `rest`, one after the other.
 fn with_first(first: TypeId, rest: &[TypeId]) -> Vec<TypeId> {
     std::iter::once(first).chain(rest.iter().copied()).collect()
@@ -140,14 +204,44 @@ impl Rules<'_, '_, '_> {
         copied: Node,
         beside: &Beside,
     ) -> Option<GivenMember> {
+        if let Some(before) = type_before_tests(self.checker, self.ast, copied) {
+            return self.member_past_tests(before, copied, beside);
+        }
         // (Whether a call gives such a value at all is asked once for the
         // assigns of a source: their other arguments are each of its own type.)
         self.member_given_beside(source, &Beside::default())?;
         let found = self.member_given_beside(source, beside)?;
-        let way = Way::to(self.ast, copied);
+        let way = self.way_to(copied);
         let past = self.search(source, beside, Some(&way));
         // (A search that a bound ends tells nothing of the calls left.)
         past.found.or_else(|| past.is_cut.then_some(found))
+    }
+
+    /// The way of the value of the expression `copied` to its copy.
+    fn way_to(&mut self, copied: Node) -> Way {
+        let sources = (self.ast, self.roots.as_slice());
+        self.guards.way_to(self.checker, sources, copied)
+    }
+
+    /// [`Self::member_given`] of a name that TypeScript narrows to `never` where
+    /// it is copied, whose type before its tests is `before`: a value whose class
+    /// only has the members of the one tested may be there.
+    fn member_past_tests(
+        &mut self,
+        before: TypeId,
+        copied: Node,
+        beside: &Beside,
+    ) -> Option<GivenMember> {
+        if super::is_made_by_literal(self.checker, self.ast, copied) {
+            return None;
+        }
+        let given = Given {
+            types: with_first(before, &beside.types),
+            giving: Giving::Held,
+            way: self.way_to(copied),
+        };
+        let (found, within) = self.judged(&given, beside);
+        found.or_else(|| self.followed(within, beside, true).found)
     }
 
     /// [`Self::member_given`] by the types alone, for one list of other
@@ -166,33 +260,70 @@ impl Rules<'_, '_, '_> {
     /// types or, with the `way` of the value copied, of what the tests on it
     /// leave.
     fn search(&mut self, source: TypeId, beside: &Beside, way: Option<&Way>) -> Search {
-        let mut pending: VecDeque<(Given, usize)> = VecDeque::new();
+        let mut first = Vec::new();
         for part in self.parts(source) {
-            if self.parameter_of(part).is_some() {
+            if self.is_typed_whole(part) && self.followed_in(part).is_some() {
                 let given = Given {
                     types: with_first(part, &beside.types),
                     giving: Giving::Held,
                     way: way.cloned().unwrap_or_default(),
                 };
-                pending.push_back((given, 0));
+                first.push(given);
             }
         }
+        self.followed(first, beside, way.is_some())
+    }
+
+    /// [`Self::search`] from what `first` gives, by the types or `by_ways`.
+    ///
+    /// What a value is given beside the type that TypeScript infers of all, and
+    /// the ways that differ in nothing but the part of a value that they are
+    /// of, are followed within bounds of their own: past them only what they
+    /// would tell is not told.
+    fn followed(&mut self, first: Vec<Given>, beside: &Beside, by_ways: bool) -> Search {
+        let mut pending: VecDeque<Followed> = first
+            .into_iter()
+            .map(|given| Followed {
+                given,
+                depth: 0,
+                is_told: true,
+            })
+            .collect();
+        let mut told_pending = pending.len();
+        let mut told = 0_usize;
         let mut is_cut = false;
-        let mut seen = FxHashSet::default();
+        let mut seen: FxHashMap<Given, Seen> = FxHashMap::default();
         // (The nearest calls first: past the bound none is followed.)
-        while let Some((given, depth)) = pending.pop_front() {
-            if seen.len() >= MAX_GIVEN_LISTS {
-                is_cut = true;
-                break;
+        while let Some(mut next) = pending.pop_front() {
+            if next.is_told {
+                told_pending = told_pending.saturating_sub(1);
+                if told >= MAX_GIVEN_LISTS {
+                    is_cut = true;
+                    break;
+                }
             }
-            let parameter = given
-                .types
-                .first()
-                .and_then(|&part| self.parameter_of(part));
-            let Some(parameter) = parameter.filter(|_| seen.insert(given.clone())) else {
+            let first = next.given.types.first().copied();
+            let Some(parameter) = first.and_then(|part| self.followed_in(part)) else {
                 continue;
             };
-            for given in self.given_for(parameter, &given, way.is_some()) {
+            let from = next.given.way.take_from();
+            let is_full = seen.len() >= MAX_LISTS_ADDED;
+            let known = match seen.get_mut(&next.given) {
+                Some(known) => known,
+                None if is_full && !next.is_told => continue,
+                None => seen.entry(next.given.clone()).or_default(),
+            };
+            let from = from.filter(|_| known.from.len() < MAX_PARTS_FOLLOWED);
+            let is_first_told = next.is_told && !known.is_told;
+            if !known.from.insert(from.clone()) && !is_first_told {
+                continue;
+            }
+            known.is_told |= next.is_told;
+            told = told.saturating_add(usize::from(is_first_told));
+            next.given.way.set_from(from);
+            // (The lists that differ in their part alone are one of those told.)
+            let mut told_here = FxHashSet::default();
+            for (given, is_told) in self.given_for(parameter, &next.given, by_ways) {
                 if given.giving == Giving::Literal {
                     continue;
                 }
@@ -200,15 +331,21 @@ impl Rules<'_, '_, '_> {
                 if found.is_some() {
                     return Search { found, is_cut };
                 }
+                let is_told = is_told && is_first_told && told_here.insert(given.without_from());
                 for given in within {
-                    if depth >= MAX_CALLS_WITHIN
-                        || pending.len() >= MAX_GIVEN_LISTS
-                        || !self.lists_left.take_one(way.is_some())
-                    {
-                        is_cut = true;
+                    let is_past = next.depth >= MAX_CALLS_WITHIN
+                        || is_told && told_pending >= MAX_GIVEN_LISTS
+                        || !self.lists_left.take_one(by_ways, is_told);
+                    if is_past {
+                        is_cut |= is_told;
                         break;
                     }
-                    pending.push_back((given, depth.saturating_add(1)));
+                    told_pending = told_pending.saturating_add(usize::from(is_told));
+                    pending.push_back(Followed {
+                        given,
+                        depth: next.depth.saturating_add(1),
+                        is_told,
+                    });
                 }
             }
         }
@@ -232,14 +369,19 @@ impl Rules<'_, '_, '_> {
         let reads = given.way.reads();
         let Left { left, by_class } = self.left_of(source, reads);
         let mut within = Vec::new();
+        // (Of what a caller's type parameter is, its own calls alone tell.)
+        let mut is_told_within = false;
         for &member in &left {
             for part in self.parts(member) {
-                if self.parameter_of(part).is_some() {
+                if self.followed_in(part).is_some() {
                     within.push(Given {
                         types: with_first(part, types),
                         giving: given.giving,
                         way: given.way.clone(),
                     });
+                }
+                if self.parameter_in(part).is_some() {
+                    is_told_within = true;
                 } else if let Some(found) = self.lacked_of(part, &beside) {
                     return (Some(found), within);
                 }
@@ -255,7 +397,7 @@ impl Rules<'_, '_, '_> {
                 return (Some(found), within);
             }
         }
-        if is_held && within.is_empty() {
+        if is_held && !is_told_within {
             for &member in &left {
                 let found = self.member_of_given(&beside, |rules, kept| {
                     rules.member_of_held(member, reads, kept)
@@ -274,7 +416,8 @@ impl Rules<'_, '_, '_> {
         let mut found = Left::default();
         if !reads.is_empty() {
             for member in union_members(self.checker, source) {
-                if !self.guards.keep_out(self.checker, self.ast, reads, member) {
+                let sources = (self.ast, self.roots.as_slice());
+                if !self.guards.keep_out(self.checker, sources, reads, member) {
                     found.left.push(member);
                 } else if !is_nominal(self.checker, member) {
                     found.by_class.push(member);
@@ -297,8 +440,8 @@ impl Rules<'_, '_, '_> {
 
     /// The function or the primitive that a value of the type `part` is, whose
     /// copy is an object: neither is one of its properties. A target of a
-    /// function that is called alike is the value. (`undefined` and `null` give
-    /// no value to read: O-709, `Proposed`.)
+    /// function that is called alike is the value. (`undefined` and `null` are
+    /// TypeScript's: O-709, D-1746.)
     fn no_object(&mut self, part: TypeId, beside: &Beside) -> Option<GivenMember> {
         let flags = self.checker.ty(part).flags;
         if flags.intersects(TypeFlags::PRIMITIVE)
@@ -411,10 +554,16 @@ impl Rules<'_, '_, '_> {
         })
     }
 
-    /// The type parameter that the source type `part` is, or is a mapped type
-    /// of each member of (`Readonly<T>`), where the value of an
-    /// `Object.assign` is typed with all of it.
-    fn parameter_of(&mut self, part: TypeId) -> Option<TypeId> {
+    /// Whether the value of an `Object.assign` of a source of the type `part` is
+    /// typed with all of it, whatever a type parameter in it is.
+    fn is_typed_whole(&mut self, part: TypeId) -> bool {
+        self.parameter_in(part)
+            .is_none_or(|parameter| self.is_added_whole(parameter))
+    }
+
+    /// The type parameter that the type `part` is, or is a mapped type of each
+    /// member of (`Readonly<T>`).
+    fn parameter_in(&mut self, part: TypeId) -> Option<TypeId> {
         let parameter = if self
             .checker
             .ty(part)
@@ -425,8 +574,41 @@ impl Rules<'_, '_, '_> {
         } else {
             part
         };
-        (parameter.is_some() && self.is_type_parameter(parameter) && self.is_added_whole(parameter))
-            .then_some(parameter)
+        (parameter.is_some() && self.is_type_parameter(parameter)).then_some(parameter)
+    }
+
+    /// The type parameter whose calls tell what the type `part` is:
+    /// [`Self::parameter_in`], or one that names the members of a mapped type or
+    /// what it maps (`Pick<P, K>`).
+    fn followed_in(&mut self, part: TypeId) -> Option<TypeId> {
+        if let Some(parameter) = self.parameter_in(part) {
+            return Some(parameter);
+        }
+        let data = self.checker.ty(part);
+        if !data.object_flags.intersects(ObjectFlags::MAPPED)
+            || !self.checker.could_contain_type_variables(part)
+        {
+            return None;
+        }
+        let of_keys = self.checker.get_constraint_type_from_mapped_type(part);
+        let mapped = self.checker.get_modifiers_type_from_mapped_type(part);
+        let parameters = type_parameters_in(self.checker, [of_keys, mapped]);
+        let instantiations = self.instantiations();
+        parameters
+            .into_iter()
+            .find(|&parameter| instantiations.gives(parameter))
+    }
+
+    /// What the caller's calls give, once asked for.
+    fn instantiations(&mut self) -> &Instantiations {
+        let Self {
+            instantiations,
+            checker,
+            ast,
+            roots,
+            ..
+        } = self;
+        instantiations.get_or_insert_with(|| Instantiations::of(checker, ast, roots))
     }
 
     /// Whether the value of an `Object.assign` of a source of the type
@@ -443,18 +625,20 @@ impl Rules<'_, '_, '_> {
     /// What each type of `given` is in the caller's calls that give a type for
     /// the type parameter `parameter`; where `has_guards`, with the way of the
     /// value through each.
-    fn given_for(&mut self, parameter: TypeId, given: &Given, has_guards: bool) -> Vec<Given> {
+    fn given_for(
+        &mut self,
+        parameter: TypeId,
+        given: &Given,
+        has_guards: bool,
+    ) -> Vec<(Given, bool)> {
         let instantiations = self
             .instantiations
             .take()
             .unwrap_or_else(|| Instantiations::of(self.checker, self.ast, &self.roots));
         let given = if has_guards {
-            let read = given
-                .way
-                .last()
-                .and_then(|read| self.guards.parameter_read(self.checker, self.ast, read));
-            let (checker, ast) = (&mut *self.checker, self.ast);
-            instantiations.given_by_ways(checker, ast, parameter, given, read.as_ref())
+            let sources = (self.ast, self.roots.as_slice());
+            let guards = &mut self.guards;
+            instantiations.given_by_ways(self.checker, sources, guards, (parameter, given))
         } else {
             instantiations.given_for(self.checker, parameter, given)
         };

@@ -11883,6 +11883,8 @@ said:
 - And (DIA-004's Rust review; its review base gives the same) by an index that is an
   error: `function f(xs: (number | string)[]): void { let i = x; if (typeof xs[i] ===
   "number") { xs[i] += 1; } }`, where TypeScript reports TS2304 for `x` alone.
+- And (PRF-253's Rust review; its review base gives the same) by `typeof`, of an element that an empty tuple has not: `function f(ts:
+  []): void { if (typeof ts[0] === "object") { const a = ts[0]; } }`.
 - Owner: INT-098 (the audit that closes the full lowering): the narrowed
   read of an element TypeScript rejects is lowered as its own read, or
   covered by the error's root.
@@ -20920,8 +20922,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   Object.assign({}, t, u); }`, `function f(o: { b: number } | undefined): number { return merge({ a: 1 }, o).b; }`.
 - TypeScript: accepts it. JavaScript: `f(undefined)` is `undefined`, and `merge({ a: 1 }, o).b.toFixed()` a `TypeError`.
 - Fix: none: row `object-assign-parameter-nullish` (O-709), dropped by the operator on 2026-12-30 (D-1746): TypeScript's
-  behavior is kept.
+  behavior is kept. PRF-253 holds it by a test in both modes (D-1610).
 - Owner: none (decided).
+- Status: closed.
 
 ## I-2547 — Tests before an `Object.assign` that its rules do not read
 
@@ -20944,7 +20947,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   return t;`, `instanceof`), in the function that copies.
 - Fix: for (3), a test with no call and no write between it and the copy, and what the constructor's calls give, where nothing
   else assigns the field; for (1), the body of the predicate.
-- Owner: PRF-253.
+- Read since PRF-253 (D-1606): (1), (5), of (3) a field that its constructor alone writes and a path with no call and no write before
+  the copy, and of (7) a predicate of the very type given (`v is Row[]` of a `Row[]`) and of a class by its body. What stays, with why
+  (D-1609): (2), (4), (6), of (3) a path past a call or a write and a getter, of (7) a `P[]` and more than `MAX_PAIRS_COMPARED`.
+- Owner: none (decided).
+- Status: closed.
 
 ## I-2548 — Upstream note: a method of an array on a narrowed type parameter gives a module that does not load
 
@@ -20974,7 +20981,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   by row `object-assign-held-instance` (O-582).
 - Cause: `given_in` (`copy_rules/instantiations.rs`) takes what a call gives `T` for made by a literal where each argument of
   the type `T` or `T[]` is one, though `T` is of another argument's part, or of another call's.
-- Owner: PRF-253.
+- Status: closed. Built by PRF-253 (D-1607): STC0037. A value held at an interface in a part of an argument stays TypeScript's (D-1530).
 
 ## I-2550 — The classes of a held value are searched again for each copy, where only the caller tests it
 
@@ -20999,7 +21006,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `interface-instance-spread` (O-169) and `object-assign-held-instance` (O-582).
 - Cause: (1) TypeScript narrows `u` to `never` past the test, for `Named` extends `P`; (2) `parameter_of` (`copy_rules/given.rs`)
   follows no `K` of a `Pick`.
-- Owner: PRF-253.
+- Status: closed. Built by PRF-253 (D-1608): STC0037.
 
 ## I-2456 — A test for a primitive leaves an `enum`, a template type, a brand or a type parameter where a `void` may be another value
 
@@ -21585,3 +21592,32 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   2. `let k: 1 | 2 = 2; switch (o) { case "ok": k = 1; break; } switch (k) { case 1: return 1; }`: in TypeScript `k` is `1` there.
 - TypeScript: no error. Ours: TS2366 with the code's own note alone.
 - Owner: PRF-269.
+
+## I-2636 — Instances that reach an `Object.assign` by a way that its rules do not follow
+
+- Programs (found by PRF-253's reviews and search, accepted at its review base too), of a `class P { x = 1; m(): number { return 2;
+  } }`, an `interface I { x: number; m: () => number }`, a literal `LIT` of `I`, and copies typed with a `T` that is `P | I`:
+  1. a callback that writes a container: `function copy<T extends object>(w: T, f: (o: T[]) => void): T { const o = [w]; f(o);
+     return Object.assign({}, o[0]!); }`, `copy(LIT, (o) => { o[0] = new P(); }).m()`; a `Map`'s `set` from outside too.
+  2. a field that is written outside and copied outside: `b.v = new P()` of a `Box<I>`, then `Object.assign({}, b.v)` in a function of
+     a `b: Box<T>`.
+  3. a class that declares the field again: `class D extends C<I> { v = new P(); }`, `new D(LIT).copy()` where `C` copies `this.v`.
+  4. a member that the function writes itself: `const q = w; q.v = p; return Object.assign({}, w.v);` of a `p: T` and a `w: { v: T }`,
+     where the literal of `w` is of a type that `P` is not; and `w.v = p.v`.
+  5. an element by a loop or a callback (`for (const t of ts)`, `ts.map(…)`), of a rest parameter (`...os: { v: T }[]`) and by a pattern.
+  6. an instance whose method gives it: `interface Src<T> { next(): T }`, `class Sr implements Src<P>`, `copy(LIT, new Sr())` with a
+     copy of `s.next()`.
+  7. a literal by a name: `const h = { v: new P() }; copy(h, LIT)` with a copy of `o.v`.
+  8. a path read before a test of it: `const c = o.v; o.v = w; if (o.v instanceof P) return o.v; return Object.assign({}, c);`.
+  9. a literal that a function between makes: `function outer<U extends object>(x: U, y: U): U { return copy({ v: x }); }`, `outer(new
+     P(), LIT)` with a copy of `o.v`.
+  10. a method's argument that comes to the field by another way than `this.v = q;`, of a `c.set(new P())` on a `Cell<I>` that copies
+     `this.v`: `set(q: T) { this.put(q); }` with a `put(q: T) { this.v = q; }`, `q = z; this.v = q;` of a `set(q: T, z: T)`, and
+     `(this.v) = q;`.
+- TypeScript: accepts them. JavaScript: a `TypeError`, for the copy has no `m`; here `2`. STC0037 is due by row
+  `object-assign-held-instance` (O-582).
+- Cause: (1) to (7), (9) and (10), what a call gives beside the type that TypeScript infers of all tells only where the copy is known to be of it
+  (D-1607), by names, `this` and elements (`Guards::root_of`, `Givings::values_of`); (8), the type before the tests is that of the
+  copied name (`type_before_tests`), and `c` is given what `o.v` is after them.
+- Owner: PRF-265.
+- Status: open.

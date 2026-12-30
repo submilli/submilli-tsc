@@ -61,7 +61,8 @@
 //!   value, a function and a primitive that a call gives (STC0037).
 //!
 //! Of what a call gives a type parameter, none of the three is an error for a
-//! value that a test before the copy keeps from it (I-2398, [`guards`]).
+//! value that a test before the copy keeps from it (I-2398, [`guards`],
+//! [`each_test`]). What gives it one: [`instantiations`], [`givings`].
 //!
 //! What it does not own: the type of a call of `Object.assign` (the
 //! checker's `hook_object_assign`, O-215 to O-217), a spread argument of a
@@ -88,8 +89,11 @@
 mod assign;
 mod bounds;
 mod built_ins;
+mod each_test;
+mod fields;
 mod findings;
 mod given;
+mod givings;
 mod guards;
 mod instances;
 mod instantiations;
@@ -120,7 +124,7 @@ use findings::{Finding, misfit_finding};
 use given::{GivenMember, ListsLeft};
 use guards::Guards;
 use instances::{InstanceMember, Instances, enclosing_this_types};
-use instantiations::Instantiations;
+use instantiations::{Instantiations, type_before_tests};
 
 /// The errors of the caller's sources, in the caller's order and by
 /// position in each; none of a copy the pin reports an error within
@@ -466,7 +470,9 @@ impl Rules<'_, '_, '_> {
                 self.source_finding(source, &lost)
             } else {
                 let given = self.member_given(source, at, &beside);
-                given.map(|given| self.given_finding(source, given))
+                // (By the type that has the value, where the tests leave none.)
+                let before = type_before_tests(self.checker, self.ast, at);
+                given.map(|given| self.given_finding(before.unwrap_or(source), given))
             };
             found.extend(finding.map(|finding| (at, finding)));
         }
@@ -774,7 +780,7 @@ impl Rules<'_, '_, '_> {
             self.checker,
             sources,
             (ty, left_out),
-            |checker, instance| !self.guards.keep_out(checker, sources.0, reads, instance),
+            |checker, instance| !self.guards.keep_out(checker, sources, reads, instance),
         )
     }
 
