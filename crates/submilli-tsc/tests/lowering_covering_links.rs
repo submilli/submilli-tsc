@@ -1071,7 +1071,10 @@ function main(): void {}
     let found = bounded(&source);
     let fixed = bounded(&source.replace("Nope", "{ a: 1 }"));
     assert_eq!(refused_at(&fixed), Vec::<String>::new());
-    assert_eq!(refused_at(&found), vec!["[u]".to_string(); 150]);
+    // (And, past the share, the last call's argument in the condition itself.)
+    let mut unguarded = vec!["[u]".to_string(); 150];
+    unguarded.push("u".to_string());
+    assert_eq!(refused_at(&found), unguarded);
     // Past the whole budget (many references, each walked back over a long
     // prefix to the function's start, two predicates testing each): the
     // first references' reads are guarded, as in the fixed program, the

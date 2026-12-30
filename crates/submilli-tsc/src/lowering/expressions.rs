@@ -22,12 +22,13 @@ use submilli_front_end::narrowing::{BindingId, ScopeId};
 use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{BinOp, ExprId, GenericParameters, Ident, MangledName, Type, UnOp};
 
+use super::calls::ValueCall;
 use super::higher_order::FreeCall;
 use super::overload_sets::is_generic_overload_set;
 use super::script::{Binding, Lowerer, Step, Stop, present};
 use super::shared_arguments::Route;
 use crate::prelude::{
-    LiteralValue, Node, OuterExpressionKinds, SymbolId, SyntaxKind, TypeData, TypeFlags,
+    LiteralValue, Node, OuterExpressionKinds, SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId,
 };
 use crate::scanner_util::token_to_string;
 use crate::sources::literal_text;
@@ -179,7 +180,11 @@ impl Lowerer<'_, '_> {
         converted: Node,
         higher_order: Option<FreeCall>,
     ) -> Step<(ExprId, Type)> {
+        if let Some(stop) = self.refuse_covered_method_value(node) {
+            return Err(stop);
+        }
         let mark = self.kept_mark();
+        let before = self.found_mark();
         let lowered = self.reach(|lowerer| {
             lowerer.enter(node)?;
             let lowered = match &higher_order {
@@ -214,6 +219,11 @@ impl Lowerer<'_, '_> {
                     && self.is_refused_since(node, refusals)?
                 {
                     return Err(Stop::Refused);
+                }
+                // (Nothing is refused in it: a search of what holds it, an
+                // operator of a chain, finds it walked.)
+                if self.found_mark() == before {
+                    self.unlowered_reported.insert(node);
                 }
                 Ok(placeholder)
             }
@@ -300,6 +310,16 @@ impl Lowerer<'_, '_> {
         let searched = self.search_under(node, false);
         self.search_walks = walks;
         searched
+    }
+
+    /// What the walk has found so far that a search of what holds it asks: the
+    /// refusals, the uses rooted at a refused alias, the reads of refused names.
+    fn found_mark(&self) -> (usize, usize, usize) {
+        (
+            self.refusal_mark(),
+            self.rooted_search.rooted(),
+            self.rooted_search.plain_mark(),
+        )
     }
 
     /// The placeholder of the expression `node`, with the STC0025 errors of
@@ -482,7 +502,7 @@ impl Lowerer<'_, '_> {
             // I-534.)
             if value
                 && self.search_walks
-                && !self.covering().is_within(self.span(written)?)
+                && !self.is_error_in_value(written)?
                 && !self.rooted_search.is_through(next)
             {
                 // (Not a closure walked whole already, whose refusals are
@@ -793,6 +813,68 @@ impl Lowerer<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether an error is in the value `written`: of an object literal's
+    /// method, not at its name, which a later member writes again (TS2783,
+    /// TS2300, I-543); of a closure, not at a parameter's name (TS7006), which
+    /// the walk goes past to its body (D-617 (4), I-2307); of an array or an
+    /// object literal, not where its type is refused for a part of its own
+    /// (`[s, nope]` of an `f([s, nope])`), which the walk stops at first.
+    fn is_error_in_value(&mut self, written: Node) -> Step<bool> {
+        let span = self.span(written)?;
+        if !self.covering().is_within(span) {
+            return Ok(false);
+        }
+        let ast = self.ast;
+        let value = skip_parentheses(ast, written);
+        let names: Vec<Node> = match value.kind(ast) {
+            SyntaxKind::MethodDeclaration => vec![value.name(ast)],
+            SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression => value
+                .parameters(ast)
+                .iter()
+                .map(|parameter| parameter.name(ast))
+                .collect(),
+            SyntaxKind::ArrayLiteralExpression | SyntaxKind::ObjectLiteralExpression => {
+                // (One at its parentheses is about the whole of it: `([s]) &&
+                // f(1)`, always truthy.)
+                let mut around = written;
+                while around != value {
+                    if self.covering().is_at(self.span(around)?) {
+                        return Ok(true);
+                    }
+                    around = around.expression(ast);
+                }
+                return Ok(!self.is_refused_literal(value)?);
+            }
+            _ => return Ok(true),
+        };
+        let mut holes = Vec::with_capacity(names.len());
+        for name in names {
+            holes.push(self.span(name)?);
+        }
+        Ok(self.covering().is_within_outside(span, &holes, false))
+    }
+
+    /// Whether the array or object literal `literal`, which an error is in, has
+    /// a type of no lowering whose refusal no error covers.
+    fn is_refused_literal(&mut self, literal: Node) -> Step<bool> {
+        let Some(ty) = self.expression_facts(literal).map(|facts| facts.ty) else {
+            return Ok(false);
+        };
+        if self.unlowered_reported.contains(&literal) || !self.is_mixed_node(literal)? {
+            return Ok(false);
+        }
+        // (The error type lowers as the contract's `Error`.)
+        let of_error = super::covering::holds_error_type(self.checker, ty) == Some(true);
+        match self.lowers(ty) {
+            Ok(true) if !of_error => Ok(false),
+            Ok(_) => Ok(!self.covers_type_refusal(literal, ty)?),
+            Err(limit) => {
+                let span = self.span(literal)?;
+                Err(Stop::Failed(limit.into_failure(Some(span))))
+            }
+        }
     }
 
     /// The arguments of the call or `new` `node`, pushed on `pending` in
@@ -1600,10 +1682,11 @@ impl Lowerer<'_, '_> {
                 let refusals = self.refusal_mark();
                 self.rooted_search.note_rooted(node, refusals);
             } else {
-                self.rooted_search.note_plain_stop();
+                self.rooted_search.note_plain_read(node);
             }
             return Err(super::script::Stop::Refused);
         }
+        self.rooted_search.note_hiding_read(symbol, node);
         // A name a `case` clause declares, used outside it (`switches`).
         self.check_clause_scope(node, symbol, (node, None))?;
         let Some(binding) = self.binding(symbol).cloned() else {
@@ -2715,43 +2798,35 @@ impl Lowerer<'_, '_> {
         if generics.is_empty() && !node.type_arguments(ast).is_empty() {
             return Err(self.refuse_kind(node));
         }
-        // A value's read is the callee of a `CallClosure`; a function is
-        // named by the `Call`.
-        let callee = match binding {
-            Binding::Function(mangled) => Callee::Function(mangled),
-            // The variable's read, narrowed where the checker narrowed it.
+        // A function is named by the `Call`.
+        let mangled = match binding {
+            Binding::Function(mangled) => mangled,
+            // The variable's read, narrowed where the checker narrowed it, is
+            // the callee of a `CallClosure`. A value of a generic function type
+            // is called at the type arguments the checker resolved the call at
+            // (INT-038).
             Binding::Local(..) | Binding::Global(..) => {
-                Callee::Value(self.lower_expression(callee)?.0)
+                let callee = self.lower_expression(callee)?.0;
+                let ValueCall {
+                    args,
+                    ty,
+                    type_args,
+                } = self.bind_value_call(node, (&params, optional, has_rest), &generics)?;
+                let kind = TypedExprKind::CallClosure {
+                    callee,
+                    receiver: None,
+                    args,
+                    type_args,
+                };
+                return Ok((kind, ty));
             }
         };
-        let args = match &callee {
-            Callee::Function(_) => {
-                self.bind_named_function(node, &params, optional, has_rest, &generics.names)?
-            }
-            Callee::Value(_) => self.bind_by_function_type(
-                node,
-                &params,
-                optional,
-                has_rest,
-                &generics.names,
-                None,
-            )?,
-        };
+        let args = self.bind_named_function(node, &params, optional, has_rest, &generics.names)?;
         let result_ty = self.recorded_type(node)?;
-        let kind = match callee {
-            Callee::Function(mangled) => TypedExprKind::Call {
-                mangled,
-                args,
-                type_predicate: self.own_call_predicate(node)?,
-            },
-            // A value of a generic function type is called at the type
-            // arguments the checker resolved the call at (INT-038).
-            Callee::Value(callee) => TypedExprKind::CallClosure {
-                callee,
-                receiver: None,
-                args,
-                type_args: self.value_call_type_arguments(node, &generics)?,
-            },
+        let kind = TypedExprKind::Call {
+            mangled,
+            args,
+            type_predicate: self.own_call_predicate(node)?,
         };
         Ok((kind, result_ty))
     }
@@ -2970,13 +3045,6 @@ fn is_operand_in_turn(ast: &crate::prelude::Ast, node: Node) -> bool {
     crate::ast::is_expression_node(ast, around)
 }
 
-/// What a call calls: a script's function by its mangled name, or the value
-/// of the callee expression.
-enum Callee {
-    Function(MangledName),
-    Value(ExprId),
-}
-
 /// The operands an operator of the subset takes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Operands {
@@ -3157,6 +3225,12 @@ pub(super) struct RootedSearch {
     types: FxHashSet<SymbolId>,
     /// [`Self::note_refused_through`]'s count.
     refused_through: usize,
+    /// The reads of names whose declarations are refused for a part of their
+    /// own ([`Self::note_plain_read`]).
+    plain_reads: Vec<Node>,
+    /// The declarations whose placeholder hides a refusal of their own
+    /// ([`Self::note_hiding`]).
+    hiding: FxHashSet<SymbolId>,
 }
 
 impl RootedSearch {
@@ -3183,6 +3257,40 @@ impl RootedSearch {
     pub(super) fn note_plain_stop(&mut self) {
         self.plain_after_last = true;
         self.note_refused_through();
+    }
+
+    /// [`Self::note_plain_stop`] of the read `node` of a refused name.
+    pub(super) fn note_plain_read(&mut self, node: Node) {
+        self.plain_reads.push(node);
+        self.note_plain_stop();
+    }
+
+    /// Where the walk of a statement begins, among the reads of
+    /// [`Self::plain_reads_since`].
+    pub(super) fn plain_mark(&self) -> usize {
+        self.plain_reads.len()
+    }
+
+    /// The reads met since `from` ([`Self::plain_mark`]) of names whose
+    /// declarations are refused for a part of their own.
+    pub(super) fn plain_reads_since(&self, from: usize) -> &[Node] {
+        self.plain_reads.get(from..).unwrap_or_default()
+    }
+
+    /// Notes that the declaration `symbol`, whose value is an error's
+    /// placeholder, hides a part of it refused for itself: the fixed program
+    /// refuses the declaration.
+    pub(super) fn note_hiding(&mut self, symbol: SymbolId) {
+        self.hiding.insert(symbol);
+    }
+
+    /// Notes the read `node` of the name `symbol`, where that was so noted
+    /// ([`Self::note_hiding`]): the fixed program stops at it.
+    pub(super) fn note_hiding_read(&mut self, symbol: SymbolId, node: Node) {
+        if self.hiding.contains(&symbol) {
+            self.plain_reads.push(node);
+            self.note_refused_through();
+        }
     }
 
     /// Counts a construct refused through a declaration of the script

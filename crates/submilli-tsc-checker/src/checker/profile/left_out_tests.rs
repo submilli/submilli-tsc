@@ -19,8 +19,13 @@
 //! loop's, `get_flow_reference_key`), and so is an expression's kept for its
 //! flow (`Checker::flow_type_cache`, swapped with the tests).
 //!
+//! The lowering's walk of what an error covers asks it too: what a
+//! reference is on the ways to a read that no predicate of an error's type
+//! guards, with an end at each test that is such a guard
+//! ([`LeftOutTests::end_at`]; INT-117, D-1596).
+//!
 //! What it does not own: which tests are left out, and why (the layer's
-//! `predicate_rules`).
+//! `predicate_rules`), and where the lowering's walks end (its `covering`).
 //!
 //! SUBMILLI INTERVENTION (D-231): this module is Submilli's, a part of the
 //! profile hooks' module, with no counterpart in the pin; Go: none.
@@ -104,6 +109,22 @@ impl LeftOutTests {
             key: (!is_empty).then(|| key.hash()),
             flow_types: FxHashMap::default(),
         }
+    }
+
+    /// Ends the walks from here at `flow` too, with the type `ty`. The walks
+    /// before it did not end there: the key of the loops' types is extended by
+    /// it, and the types kept for the flow are dropped.
+    pub fn end_at(&mut self, flow: FlowNodeId, ty: TypeId) {
+        self.ends.insert(flow, ty);
+        let mut key = KeyBuilder::default();
+        if let Some(before) = self.key {
+            key.write_uint64(before.hi);
+            key.write_uint64(before.lo);
+        }
+        key.write_uint64(flow.0);
+        key.write_type(ty);
+        self.key = Some(key.hash());
+        self.flow_types.clear();
     }
 
     /// Whether the predicate of `call` narrows nothing.

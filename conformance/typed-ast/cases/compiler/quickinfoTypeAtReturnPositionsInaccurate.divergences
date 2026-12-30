@@ -1,0 +1,9 @@
+types: 41 of 113 tsc entries compared, 0 differ
+
+errors:
+line 2: ours: A definite assignment assertion on a class field is excluded from this language profile. (tsc accepts)
+line 10: ours: A definite assignment assertion on a class field is excluded from this language profile. (tsc accepts)
+line 19: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 20: ours: the guard says `item is Extract<Item, NumClass<any>>`, but its body does not narrow `item` to `Extract<Item, NumClass<any>>`: at `(item instanceof NumClass)`, `true` is returned here with `item` of type `Item & NumClass<unknown>` (tsc accepts)
+line 97: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 99: ours: `declare` is not allowed in a script (tsc accepts)

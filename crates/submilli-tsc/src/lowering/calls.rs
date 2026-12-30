@@ -596,10 +596,11 @@ impl<'l> Lowerer<'l, '_> {
             return Err(self.refuse_kind(node));
         }
         let receiver = self.receiver_read(node, receiver)?;
-        let args =
-            self.bind_by_function_type(node, &params, optional, has_rest, &generics.names, None)?;
-        let ty = self.recorded_type(node)?;
-        let type_args = self.value_call_type_arguments(node, &generics)?;
+        let ValueCall {
+            args,
+            ty,
+            type_args,
+        } = self.bind_value_call(node, (&params, optional, has_rest), &generics)?;
         Ok((
             TypedExprKind::CallClosure {
                 callee: value,
@@ -609,6 +610,32 @@ impl<'l> Lowerer<'l, '_> {
             },
             ty,
         ))
+    }
+
+    /// The arguments, the type and the type arguments of the call `node` of a
+    /// value of a function type of the type parameters `generics`, whose
+    /// parameters are `params`, the first optional one's index and whether it
+    /// has a rest. (A type argument refused for itself is so whatever an error
+    /// makes of an argument or of the call's type.)
+    pub(super) fn bind_value_call(
+        &mut self,
+        node: Node,
+        (params, optional, has_rest): (&[Type], usize, bool),
+        generics: &GenericParameters,
+    ) -> Step<ValueCall> {
+        let bound =
+            self.bind_by_function_type(node, params, optional, has_rest, &generics.names, None);
+        let typed = bound.and_then(|args| Ok((args, self.recorded_type(node)?)));
+        if matches!(typed, Err(Stop::Covered)) {
+            self.value_call_type_arguments(node, generics)?;
+        }
+        let (args, ty) = typed?;
+        let type_args = self.value_call_type_arguments(node, generics)?;
+        Ok(ValueCall {
+            args,
+            ty,
+            type_args,
+        })
     }
 
     /// The read of the held `receiver` that the call `node` passes as
@@ -1305,6 +1332,10 @@ impl<'l> Lowerer<'l, '_> {
         let span = self.span(node)?;
         let mut type_args = Vec::with_capacity(count);
         for type_argument in type_arguments.iter() {
+            if self.is_inferred_class_value(node, *type_argument) {
+                let construct = format!("the type `{}`", self.type_text(*type_argument));
+                return Err(self.refuse_syntax(node, &construct));
+            }
             let lowered = self.lower_type_at(*type_argument, node)?;
             self.type_argument_in_scope(node, *type_argument, &lowered)?;
             // Tested where the callee asks.
@@ -1312,6 +1343,16 @@ impl<'l> Lowerer<'l, '_> {
             type_args.push(lowered);
         }
         Ok(type_args)
+    }
+
+    /// Whether `argument`, a type argument the call `node` infers beside an
+    /// error, is a class's own value's (`typeof Map` of a `pr(Map, f(1))`): the
+    /// fixed program infers it too, and refuses the call for it. (Any other of
+    /// no lowering is refused at the argument it is inferred of.)
+    fn is_inferred_class_value(&self, node: Node, argument: TypeId) -> bool {
+        self.has_errors()
+            && super::covering::infers_type_arguments(self.ast, self.checker, node)
+            && super::built_types::is_class_value(self.checker, argument)
     }
 
     /// The parameters `params` of a callee of the type parameters
@@ -4401,6 +4442,17 @@ impl<'d> Method<'d> {
         self.overload
             .map_or(&self.sig.ret, |overload| &overload.ret)
     }
+}
+
+/// What a call of a value of a function type gives it, bound
+/// ([`Lowerer::bind_value_call`]).
+pub(super) struct ValueCall {
+    /// The arguments, by the function type's parameters.
+    pub(super) args: Vec<ExprId>,
+    /// The checker's type of the call.
+    pub(super) ty: Type,
+    /// The type arguments of a generic function type.
+    pub(super) type_args: Vec<Type>,
 }
 
 /// The arguments of a call held in temporaries (`dispatch`, INT-030): the

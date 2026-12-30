@@ -1036,16 +1036,27 @@ fn the_rules_error_at_a_spreads_cast_covers_what_is_inside() {
 }
 
 #[test]
-fn a_wrapped_value_an_error_is_in_but_not_at_its_wrapper_is_searched() {
-    // The error is inside the wrapped value, not at its cast: the value
-    // is searched, and the refusal of a part no error is in reported.
-    let source = program("const v = [...([nope, 1 as unknown as symbol] satisfies unknown[])];");
+fn a_wrapped_value_an_error_is_in_but_not_at_its_wrapper_is_refused_as_once_fixed() {
+    // The error is inside the wrapped value, not at its `satisfies`: the array
+    // of what it spreads holds a part of its own, for which the fixed program
+    // refuses it.
+    let written =
+        |element: &str| format!("[...([{element}, 1 as unknown as symbol] satisfies unknown[])]");
+    let source = program(&format!("const v = {};", written("nope")));
     assert_eq!(
         located(&source),
         pairs(&[
             ("nope", "Cannot find name 'nope'."),
-            ("1 as unknown as symbol", &not_lowered("the type `symbol`")),
+            (&written("nope"), &not_lowered("the type `any[]`")),
         ])
+    );
+    let fixed = program(&format!("const v = {};", written("1")));
+    assert_eq!(
+        located(&fixed),
+        pairs(&[(
+            &written("1"),
+            &not_lowered("the type `(number | symbol)[]`")
+        )])
     );
 }
 

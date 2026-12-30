@@ -675,6 +675,22 @@ impl<'a> Checker<'a> {
         container: Node,
         flow: FlowNodeId,
     ) -> Option<TypeId> {
+        let proves_members = std::mem::replace(&mut self.proves_members, true);
+        let t = self.flow_type_of_tests(reference, (declared, initial), container, flow);
+        self.proves_members = proves_members;
+        t
+    }
+
+    /// The type [`Checker::flow_type_past_calls`] gives, by a walk that reads
+    /// each test as TypeScript's own does: for the lowering, which asks what
+    /// the ways to a read leave of it (INT-117, D-1596).
+    pub fn flow_type_of_tests(
+        &mut self,
+        reference: Node,
+        (declared, initial): (TypeId, TypeId),
+        container: Node,
+        flow: FlowNodeId,
+    ) -> Option<TypeId> {
         // (The shared flows are the walk's own, as `flow_walk`'s are.)
         let start = self.shared_flows.len();
         let mut f = FlowState {
@@ -690,9 +706,7 @@ impl<'a> Checker<'a> {
         let disabled = std::mem::replace(&mut self.flow_analysis_disabled, false);
         let around = self.walk_as_the_pin(false);
         let outer = self.enter_walk(reference, declared);
-        let proves_members = std::mem::replace(&mut self.proves_members, true);
         let t = self.get_type_at_flow_node(&mut f, flow).t;
-        self.proves_members = proves_members;
         self.leave_walk(outer);
         self.walk_as_the_pin(around);
         self.shared_flows.truncate(start);

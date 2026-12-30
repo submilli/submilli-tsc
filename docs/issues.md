@@ -8797,6 +8797,13 @@ said:
   Done by INT-112 (D-652 (3)): a cast of a rooted operand is refused for
   its written type (`refuse_cast_past_rooted`).
 
+- Done by INT-117 (2026-12-30, D-1596): the predicate forms above. The
+  checker's own flow walk is asked what the ways a predicate does not guard
+  give, so a read narrowed on one way, through a `finally`, by two predicates
+  joined, by a predicate called as a member or of an element, and the argument
+  of a predicate's own call are decided as in the fixed program. Tests:
+  `lowering_forms_left_of_the_covering_walk.rs`.
+
 ## I-544 — The guard analysis's budget past large functions
 
 - Program (INT-109's third rust review, 2026-12-02): `function isK(u:
@@ -9471,7 +9478,9 @@ said:
   (5).
 - Forms 1 and 3 are done by INT-116 (2026-12-29, D-1492, D-1493; form 2 has the fixed program's places since
   INT-115). Tests: `lowering_forms_beside_an_error.rs`.
-- Owner: INT-117 (D-658).
+- The rest is done by INT-117 (2026-12-30, D-1597 to D-1599), but the first
+  form of 6 (a type alias of an error's type taken apart: I-2606). Tests:
+  `lowering_forms_left_of_the_covering_walk.rs`, `lowering_covering_forms.rs`.
 
 ## I-554 — A deep binding pattern takes time quadratic in its depth
 
@@ -20220,7 +20229,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `unknown`: a part of the type's own refuses them (a rest element, a constructor, a class's value), and the text
   names the `any` it shows.
 - The other four are refused there beside the `any` alone: `restTuplesFromContextualTypes` (`t`),
-  `quickinfoTypeAtReturnPositionsInaccurate` (`entry`, `item`: reads a predicate narrows, INT-117's),
+  `quickinfoTypeAtReturnPositionsInaccurate` (`entry`, `item`: reads a predicate narrows, done by INT-117),
   `typeAliasFunctionTypeSharedSymbol` (`ReturnTypeOf<typeof Mixin>`), `declarationEmitShadowingInferNotRenamed` (a bound
   whose alias conditionals keep, D-1461).
 - TypeScript: accepts them. Each has the row's error, so none is accepted here.
@@ -20278,7 +20287,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   Of 49,302 generated programs whose fixed form has no error of its own, 1,928 have other places than that form (8,001 at
   the base), 23 of them programs the base has right, 19 of those of a grammar of defaults and conditionals in each other.
 - TypeScript: the errors alone. Each program has one, so none is accepted.
-- Owner: INT-117 (D-1498).
+- Status: closed. Done by INT-117 (2026-12-30, D-1596 to D-1600); what its probes leave is I-2606. Tests:
+  `each_form_int116_left_is_refused_as_once_fixed` holds the forms above.
 
 ## I-2308 — A chain of array literals under `||` checks in exponential time
 
@@ -21024,3 +21034,112 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: go up the parentheses there; the hints that read it are to be looked at with it.
 - Owner: PRF-273.
 - Status: open.
+
+## I-2606 — Refusals beside an error that INT-117 leaves
+
+- Programs (INT-117's probes, generators and the pin's corpus, 2026-12-30), each beside `const f = (x) => x;` (TS7006) or
+  with the error shown, and its fixed form (`x: number`; `nope` a `1`; `any` an `unknown`); `X` is `ReturnType<typeof f>`,
+  `Y` is `(1 as unknown as symbol)`. As at the base (`9438c5e75`) but where said:
+  - a branch the error's `any` decides: `X extends number ? symbol : null`, `[X] extends [1] ? 1 : (x: symbol) => 1`,
+    `number extends X ? symbol : null`, `Exclude<symbol | number, X>`, `Exclude<{ a: symbol } | X, string>`,
+    `Extract<{ a: symbol; b: X } | 1, { b: number }>`, `[symbol | X, number][number]` are hidden; `{ x: string extends X ? {
+    a: symbol } : 1 }` is refused, and the fixed form lowers; `A1<X>` of a `type A1<T> = T extends string ? symbol : null` is
+    refused beside `A1`, the fixed form `A1` alone; `First<any>` hides what a `First<[symbol]>` is refused for;
+  - a type a literal is taken in by once it is fixed: `type A = symbol | 1; const u = (p: A | X) => Y;` refuses `A`, the
+    fixed program the closure too (the base has it right);
+  - an instance at a pattern's type: `const [{ a: m }] = [new A()]` of a `class A { a = 1; }` hides `new A()` ("a value of the
+    type `A` used as `{ a: any; }`") beside any error, wherever it is (`const zz: number = "s";`), or refuses `a: m` in its
+    place where `a` is a method; `(nope).a` of a method hides the access;
+  - an application that is refused only where the program has no error: `type A0 = symbol; type A1<O = A0, C = { a: O; b: O
+    }["a"]> = ((x: O) => A0); type A2 = A1<{ a: null }>;` beside `const zz: number = "s";` hides `A1<{ a: null }>`;
+  - a predicate whose type is the error itself: `u is Nope` or `u is any` in `if (typeof u === "symbol" || isK(u)) { const o =
+    [u]; }` hides `[u]`, which `u is keyof Nope` does not; `if (isS(u)) { if (!isK(u)) { [u] } else { [u] } [u] }` of a `u is
+    symbol`; `isK(o["x"])` for a read `o.x`;
+  - a pattern of a call's result with a part of its own: `const [z, y] = mk(); const p = [y];` of a `mk(): [X, symbol]`, of a
+    `() => [f(1), Y] as const` or of a `() => ({ z: f(1), y: Y })` hides `[y]`; a name that the head of a loop assigns by
+    a pattern (`for ([a, b] of [[f(1), Y]])` hides or refuses `[a]` and `[b]`); a pattern's computed key of a `const` (`{ [k]: a }`), `[f(1), Y].entries()`, a name spread in a
+    literal that is taken apart;
+  - `const c: Cd<string | number>[] = []` of a `type Cd<T> = T extends string ? X : symbol` hides the application (one of `{ a:
+    X }` for `X` is right);
+  - a class at a place written with a name of no type, `const m: Nope = Map`, `{ a = Map }: { a?: Nope }`, or whose fixed value
+    is an `unknown`, `const [a = Map] = [nope]`: refused, where `any` for `Nope` is right;
+  - the results of generators and of `[Map, n]` of a covered parameter `n`, and an enum of a cast or a member of an error's
+    type (`(1 as Nope)`, `cfg.a` of a `cfg` cast to `any`);
+  - an alias of an error's type: `type N = Nope; declare const n: N; const { a = Y } = n;` refuses `a = Y`, the fixed form `Y`;
+  - arguments and results: `pr(Map, nope)` of a `pr<T, U>(x: T, y: U): U` hides the call; `[new C(Map, f(1)).b, f(1)]` and a
+    result of `keyof T` beside `[1, f(1)]` are refused where the fixed form lowers; so are `Map` in `pr(f(1), Map)` of one
+    type parameter, in `[nope ?? Map]`, and `[f(1)].reduce((a, b) => b, Map)`, whose fixed form is an error of its own type;
+    `const w: unknown = f(1) ? Map : f(1);` hides the conditional;
+  - a name read in an argument of a covered call: `const v = f(1) || Map; const t = f(v ? 1 : 2); const [n = Y] = [t];`
+    refuses `n = Y`, the fixed form `Y`;
+  - the head of a loop that assigns a name refused for its own type: `let v: symbol; for (v of [nope]) { }` refuses `v` too;
+  - a pattern of two rests, an error of its own (TS2462), whose value spreads an array: `const [...a, ...b] = [Y, ...r, f(1)];
+    const p = [b];` of an `r: number[]` hides `[b]`, as does `[...b, ...c, ...d] = [Y, f(1), ...r]` for `[c]` (the base has both
+    right); `const [a, ...b] = [1, f(1), ...r]`, no error, hides `[b]` at the base too;
+  - a class beside or in a value whose fixed type is another error's or the fix's choice: `const { b: { a = Map } = { a: f(1) } } =
+    {} as { b?: { a: X } }` refuses `b: …`, the fixed form `a = Map`; `new (c.m as unknown as new () => object)()` of a method
+    `m` whose header the error is in refuses `c.m`, the fixed form the `new`;
+  - `() => w || A` of a class `A` and a `w` narrowed by an `isK(w): w is keyof Nope` refuses the closure, as the fixed form of a
+    `Nope` of an index signature; of a `{ a: 1 }`, whose key is never falsy, it is `A` alone (the base has the second right and
+    the first wrong);
+  - two functions that each declare a class: of `{ F } G`, `if (1) { G } F`, `class C { m() { G } } F` and `{ m() { G }, k: () => {
+    F } }` the class refused is not the one the fixed form refuses (the base refuses both, but of `F G` in a function, where both
+    are refused here too);
+  - methods that return each other: `class C { a() { return this.b; } b() { return this.c; } c() { return this.a; } }` (TS7023)
+    refuses the name `a`, the fixed form (`c` of a `1`) `this.b` and `this.c`;
+  - a predicate of one way in a `switch` clause two tests fall through to, then a loop left by another (`case m.is(u): case
+    typeof u === "string": for (;;) { if (isK(u)) { break; } … }`): refused after the loop, the fixed form lowers (3 of 20,000
+    generated programs; the base has them right);
+  - `type A0<O, C = O> = Readonly<string> extends { a: typeof Map; b: C }["a"] ? { a: C } : (C extends X ? C : X)` is refused,
+    and a literal an `unknown` element takes, `{ a: [n], b: { a: [nope, 1] as const, b: f(1) } }` (2 of 20,000 generated
+    programs; the base has them right);
+  - reads past the budget of the ways to one (4,096 walks in a program; 1,024 operands of a named condition, 64 deep) keep
+    their refusals; past 1,048,576 values taken apart (`for (const [a, b] of [[f(1), Y, ...r], …])` of 1,100 rows and an `r` of
+    1,000 elements `as const`) `const o = [a]` is hidden, which the base has right.
+- Of 80,000 generated programs, the 75,556 whose fixed form has no error of its own: 1,900 have other places than that form
+  (9,052 at the base), 17 of them programs the base has right (3 of a predicate past a loop, 7 of generic aliases and 7 of a
+  pattern's default beside a value of `unknown`). Of the pin's 3,240 single-file cases with a refusal and a
+  form the errors can be fixed in by their text, 21 are nearer the fixed form than at the base and one further, right by hand
+  (`witness.ts`).
+- TypeScript: the errors alone. Each program has one, so none is accepted.
+- Owner: INT-386 (D-1601).
+
+## I-2607 — An alias of an object that applies itself to a doubled tuple of an `any[]` parameter is an internal failure
+
+- Programs (INT-117's probes, 2026-12-30; its base gives the same): `type B<T extends any[]> = { a: B<[...T, ...T]> };` and `{
+  a: B<[...T, ...T]> | null }`.
+- TypeScript: accepts both. Ours: "internal compiler failure during Infer: nil node dereference", so row `any-ban`'s error,
+  which is due, is not published. With `unknown[]` for `any[]` it is refused as a type of no lowering (CD-034), and an
+  interface of the same member is.
+- Owner: HRD-002, with the programs as a test (I-985 and I-2094 give the same message for others).
+
+## I-2608 — A type predicate of a class's constructor type panics
+
+- Programs (INT-117's review, round 1, 2026-12-30; its base gives the same), with no error: `function isB(b: unknown): b is
+  typeof Map { return true; }`, and of a script's class, `b is typeof A`.
+- TypeScript: accepts both. Ours: "compiler unavailable: the compiler panicked": the rule of a written predicate
+  (`predicate_rules::check`) asks `type_arguments_of` of the constructor's type, and `resolve_type_arguments` reads the node of
+  a reference that has none (`crates/submilli-tsc-checker/src/checker/types/model.rs`, a nil node). Expected: the rule's
+  answer (the body does not narrow `b`), and the class value's own refusal.
+- Owner: HRD-002, with the programs as a test.
+
+## I-2609 — A method of an object literal that returns a declaration of its body is an internal failure
+
+- Programs (INT-117's review, round 1, 2026-12-30; its base gives the same), with no error: `const o = { m(n: unknown) { enum E {
+  X } return E.X; } };`, `return [E.X]`, and `{ interface I { a: symbol } return null as unknown as I; }`. Beside an error in
+  the header (`m(n: any) { type I = { a: symbol }; return null! as I; }`) too.
+- TypeScript: accepts them. Ours: "internal compiler failure during Infer: lowering: a construct was refused for a declaration
+  that has no error": the method's result is refused for a declaration of its body before the body is walked. A function
+  declaration (`function m() { enum E { X } return E.X; }`) lowers, and a class so returned is refused at its place
+  (`refuse_unvisited_class_expressions`).
+- Owner: HRD-002, with the programs as a test (an interface of a part of its own is a refusal at that part).
+
+## I-2610 — Many reads guarded one way by a predicate an error covers take about three times as long
+
+- Programs (INT-117's review, round 1, 2026-12-30), beside `function isK(u: unknown): u is keyof Nope`, timed with their fixed
+  form: `if (isS(u) || isK(u)) { const o = [u]; }` 1,000 times takes 7.6 s (3.5 s at INT-117's base, `9438c5e75`), 1,900 times
+  12.6 s (3.7 s), past `MAX_WAY_WALKS`, whose walks then give nothing; 900 tests `typeof u === "symbol" || isK(u)` of a `u` of
+  300 members, 108 s (75 s).
+- TypeScript: the error alone. The times end: at most 4,096 walks of the checker's are asked in a program, each of the flow
+  before the read; the wide union's time is the checker's own at the base.
+- Owner: HRD-002 (price the walks by their steps, as `MAX_FLOW_STEPS` prices the guards' own graph).

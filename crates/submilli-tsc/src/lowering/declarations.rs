@@ -51,7 +51,7 @@ use super::script::{Lowerer, Step, Stop, present};
 use super::structures::{SignaturePredicate, without_undefined};
 use super::types::{Lowered, NotLowered, Outside, Walk};
 use crate::ast::Ast;
-use crate::enum_values::{EnumValues, enum_values, run_time_value};
+use crate::enum_values::{EnumValues, enum_values, is_run_time_value};
 use crate::prelude::{
     Checker, IndexInfoId, LiteralValue, ModifierFlags, Node, SignatureId, SignatureKind,
     SymbolFlags, SymbolId, SyntaxKind, TypeId,
@@ -3958,8 +3958,8 @@ impl Lowerer<'_, '_> {
     /// Refuses the enum member `member`, whose value is no constant, as
     /// `construct`: an error elsewhere that makes the types in it (`A =
     /// f(1)` of an `f(x)` of an implicit `any`) covers nothing where it is
-    /// computed whatever those are ([`run_time_value`]), but one in it or
-    /// in a constant it is computed of does (I-551).
+    /// computed whatever those are ([`is_run_time_value`]), nor one in it
+    /// (`[nope].length`), but at the value itself (I-551).
     fn refuse_computed_member(&mut self, member: Node, construct: &str) -> Stop {
         match self.is_computed_past_errors(member) {
             Ok(true) => self.refuse_syntax(member, construct),
@@ -3974,16 +3974,19 @@ impl Lowerer<'_, '_> {
         if !self.has_errors() {
             return Ok(false);
         }
-        let Some(constants) = run_time_value(self.ast, self.checker, member) else {
+        if self.covering().is_at(self.span(member)?) {
             return Ok(false);
-        };
-        for node in std::iter::once(member).chain(constants) {
-            let span = self.span(node)?;
-            if self.covering().is_within(span) {
-                return Ok(false);
-            }
         }
-        Ok(true)
+        let (ast, files) = (self.ast, self.files);
+        let (covering, checker) = self.covering_and_checker();
+        let is_wrong = |node: Node| {
+            let root = crate::ast::get_source_file_of_node(ast, node);
+            let start = crate::prelude::get_token_pos_of_node(ast, node, root, false);
+            files
+                .span(root, start, node.end(ast).max(start))
+                .is_ok_and(|span| covering.is_at(span))
+        };
+        Ok(is_run_time_value(ast, checker, member, &is_wrong))
     }
 
     /// Refuses the declaration `declaration` of the enum `script_type`

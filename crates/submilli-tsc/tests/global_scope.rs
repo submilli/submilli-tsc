@@ -876,6 +876,25 @@ fn a_packages_declaration_of_any_is_rejected_where_it_is_read() {
 }
 
 #[test]
+fn a_packages_generic_function_of_an_any_default_read_as_a_value_is_the_rules_error_alone() {
+    // `const f = make;` of a `make<T = any>(): T`: nothing of the lowering's
+    // beside the `any` (I-2307); of an `unknown` default it lowers.
+    let read = |default: Type| {
+        let result = Type::TypeVar("T".to_string());
+        let mut make = generic_function("@acme/kit", "make", &["T"], Vec::new(), result);
+        if let ValueKind::Function { generics, .. } = &mut make.kind {
+            generics.defaults.insert("T".to_string(), default);
+        }
+        let mut kit = PackageDeclaration::with_package("@acme/kit");
+        kit.values.insert("make".to_string(), make);
+        let source = "import { make } from \"@acme/kit\";\nconst f = make;\n";
+        infer_with(source, vec![kit], &[]).unwrap()
+    };
+    assert_eq!(read(Type::Unknown), []);
+    assert_eq!(read(Type::Error), []);
+}
+
+#[test]
 fn a_reference_no_package_declares_is_an_unknown_type_not_a_failure() {
     // `@acme/units` left out: `Point.unit` names a type no package declares.
     let source =

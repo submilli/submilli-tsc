@@ -193,6 +193,7 @@ mod templates;
 mod tests;
 mod types;
 mod validate;
+mod value_sources;
 mod variadic_rests;
 mod variadic_uses;
 

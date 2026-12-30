@@ -83,8 +83,14 @@ pub(super) struct BuiltTypes {
     /// Those of [`selected_part`], by the builder's node.
     selected: FxHashMap<Node, Node>,
     /// The names an alias's body and its defaults write, by its declaration
-    /// ([`Self::is_unnamed_argument`]).
+    /// ([`Self::is_unnamed_argument`]), and those a conditional's true branch
+    /// does, by that branch ([`Self::is_taken_where_assignable`]).
     named: FxHashMap<Node, FxHashSet<String>>,
+    /// Those of [`Self::is_asked_of_made`], by the conditional type's node.
+    asked: FxHashMap<Node, bool>,
+    /// Those of [`Self::is_branch_of_made`] of a conditional type, by its node
+    /// and the type it is written in: each is climbed past once.
+    branches: FxHashMap<(Node, Node), bool>,
 }
 
 impl BuiltTypes {
@@ -232,10 +238,31 @@ impl BuiltTypes {
         builder: Builder,
         node: Node,
     ) -> bool {
-        if builder.conditional || !self.holds(ast, checker, builder, node) {
+        // (A conditional's that may take another part of the same type, `any`;
+        // not of a type its own node declares, `Exclude<(new () => X) | 1, 1>`,
+        // but where an `any` in it may be why the conditional takes it, or one in
+        // what a written conditional asks why it takes the branch it is in.)
+        if builder.conditional
+            && (!declares_type(ast, node)
+                || self.is_taken_where_assignable(ast, checker, node, builder.node)
+                    && self.is_made(ast, checker, node)
+                || self.is_branch_of_made(ast, checker, node, builder.node))
+        {
             return false;
         }
-        !self.leaves_out(ast, checker, builder.node, node)
+        if self.holds(ast, checker, builder, node) {
+            return !self.leaves_out(ast, checker, builder.node, node);
+        }
+        // (A member of a union the error's `any` takes in, `[symbol | X, 1][0]`:
+        // of the part an operator takes alone.)
+        let union = union_of_any(ast, checker, node);
+        union != node
+            && self.holds(ast, checker, builder, union)
+            && !self.leaves_out(ast, checker, builder.node, node)
+            && self
+                .selected
+                .get(&builder.node)
+                .is_some_and(|selected| *selected != builder.node)
     }
 
     /// Whether the type written at `built` leaves out what is written at
@@ -255,6 +282,7 @@ impl BuiltTypes {
             .or_insert_with(|| selected_part(ast, checker, built));
         !(is_within(ast, node, selected) || is_within(ast, selected, node))
             || is_left_out(ast, checker, node, built)
+            || is_asked_by_conditional(ast, node, built)
             || self.is_unnamed_argument(ast, checker, node, built)
     }
 
@@ -294,6 +322,114 @@ impl BuiltTypes {
             part = around;
         }
         false
+    }
+
+    /// Whether `node`, written in the type `built`, is in an argument of an alias
+    /// that takes it where it is assignable (`T extends U ? T : never`,
+    /// `Extract`): an error's `any` in it is assignable to what the fixed program's
+    /// type may not be. (What an alias takes where it is not, `Exclude`'s, it
+    /// takes whatever the error's type is.)
+    fn is_taken_where_assignable(
+        &mut self,
+        ast: &Ast,
+        checker: &Checker<'_>,
+        node: Node,
+        built: Node,
+    ) -> bool {
+        let mut part = node;
+        while part != built {
+            let around = part.parent(ast);
+            if around.is_nil() {
+                return false;
+            }
+            if around.kind(ast) == SyntaxKind::TypeReference
+                && let Some(index) = around
+                    .type_arguments(ast)
+                    .iter()
+                    .position(|argument| argument == part)
+                && let Some(symbol) = referred_alias(checker, around)
+                && let Some(alias) = checker
+                    .sym(symbol)
+                    .declarations
+                    .iter()
+                    .copied()
+                    .find(|declaration| declaration.kind(ast) == SyntaxKind::TypeAliasDeclaration)
+                && let Some(parameter) = alias.type_parameters(ast).iter().nth(index)
+            {
+                let body = skip_parenthesized_types(ast, alias.type_(ast));
+                if body.kind(ast) == SyntaxKind::ConditionalType {
+                    let taken = body.true_type(ast);
+                    let named = self
+                        .named
+                        .entry(taken)
+                        .or_insert_with(|| names_in(ast, vec![taken]));
+                    if named.contains(&*parameter.name(ast).text(ast)) {
+                        return true;
+                    }
+                }
+            }
+            part = around;
+        }
+        false
+    }
+
+    /// Whether `node`, written in the type `built`, is in a branch of a
+    /// conditional type the checker decided on a type that holds an `any`
+    /// (`string extends X ? { a: symbol } : 1`): the fixed program's may take the
+    /// other one. (One it keeps undecided holds both.)
+    fn is_branch_of_made(
+        &mut self,
+        ast: &Ast,
+        checker: &mut Checker<'_>,
+        node: Node,
+        built: Node,
+    ) -> bool {
+        let mut passed = Vec::new();
+        let mut part = node;
+        let mut is_branch = false;
+        while part != built {
+            let around = part.parent(ast);
+            if around.is_nil() {
+                break;
+            }
+            if around.kind(ast) == SyntaxKind::ConditionalType {
+                if (around.true_type(ast) == part || around.false_type(ast) == part)
+                    && !super::covering::is_of_flags(checker, around, TypeFlags::CONDITIONAL)
+                    && self.is_asked_of_made(ast, checker, around)
+                {
+                    is_branch = true;
+                    break;
+                }
+                if let Some(known) = self.branches.get(&(around, built)) {
+                    is_branch = *known;
+                    break;
+                }
+                passed.push(around);
+            }
+            part = around;
+        }
+        for conditional in passed {
+            self.branches.insert((conditional, built), is_branch);
+        }
+        is_branch
+    }
+
+    /// Whether an `any` may decide the conditional type `node`: what it asks, or
+    /// what it asks it of, is one, or both are objects and one holds one (a class
+    /// extends no `number`, whatever its type arguments are).
+    fn is_asked_of_made(&mut self, ast: &Ast, checker: &mut Checker<'_>, node: Node) -> bool {
+        if let Some(asked) = self.asked.get(&node) {
+            return *asked;
+        }
+        let asked = [node.check_type(ast), node.extends_type(ast)];
+        let types = asked.map(|part| checker.get_type_from_type_node(part));
+        let are =
+            |checker: &Checker<'_>, flags| types.map(|ty| checker.ty(ty).flags.intersects(flags));
+        let is_asked = are(checker, TypeFlags::ANY).contains(&true)
+            || !are(checker, TypeFlags::OBJECT).contains(&false)
+                && asked.iter().any(|part| self.is_made(ast, checker, *part));
+        self.asked.insert(node, is_asked);
+        is_asked
     }
 
     /// Whether the type `builder` builds holds the type of `node`, or each
@@ -387,13 +523,18 @@ fn script_alias(ast: &Ast, checker: &Checker<'_>, node: Node) -> Option<Node> {
 /// The names written in the body of the alias `alias` and in the defaults of
 /// its type parameters, which a reference that leaves one out takes.
 pub(super) fn names_of_alias(ast: &Ast, alias: Node) -> FxHashSet<String> {
-    let mut names = FxHashSet::default();
     let defaults = alias.type_parameters(ast).iter();
     let mut pending: Vec<Node> = defaults
         .map(|parameter| parameter.default_type(ast))
         .filter(|default| !default.is_nil())
         .collect();
     pending.push(alias.type_(ast));
+    names_in(ast, pending)
+}
+
+/// The identifiers written in the nodes `pending`.
+fn names_in(ast: &Ast, mut pending: Vec<Node>) -> FxHashSet<String> {
+    let mut names = FxHashSet::default();
     while let Some(node) = pending.pop() {
         if node.kind(ast) == SyntaxKind::Identifier {
             names.insert(node.text(ast).to_string());
@@ -474,6 +615,26 @@ fn is_left_out(ast: &Ast, checker: &Checker<'_>, node: Node, built: Node) -> boo
             if is_prelude_alias(ast, checker, holder, left_by) {
                 return true;
             }
+        }
+        part = around;
+    }
+    false
+}
+
+/// Whether `node`, written in the type `built`, is in what a conditional type
+/// in it asks of (`{ p: symbol }` of a `1 extends { p: symbol } ? 1 : 2`): the
+/// branch it takes is its type, not what it asks.
+fn is_asked_by_conditional(ast: &Ast, node: Node, built: Node) -> bool {
+    let mut part = node;
+    while part != built {
+        let around = part.parent(ast);
+        if around.is_nil() {
+            return false;
+        }
+        if around.kind(ast) == SyntaxKind::ConditionalType
+            && (around.check_type(ast) == part || around.extends_type(ast) == part)
+        {
+            return true;
         }
         part = around;
     }
@@ -622,6 +783,33 @@ pub(super) fn is_rest_tuple(checker: &Checker<'_>, ty: TypeId) -> bool {
     false
 }
 
+/// Whether the type node `node` declares a type of its own, that no other
+/// node's is: an object, a function's or a constructor's.
+fn declares_type(ast: &Ast, node: Node) -> bool {
+    matches!(
+        node.kind(ast),
+        SyntaxKind::TypeLiteral | SyntaxKind::FunctionType | SyntaxKind::ConstructorType
+    )
+}
+
+/// The outermost union around the type `node`, a member of it, that the
+/// checker types `any`: `node` where there is none.
+pub(super) fn union_of_any(ast: &Ast, checker: &mut Checker<'_>, node: Node) -> Node {
+    let mut outermost = node;
+    let mut around = node.parent(ast);
+    while matches!(
+        around.kind(ast),
+        SyntaxKind::UnionType | SyntaxKind::ParenthesizedType
+    ) {
+        let ty = checker.get_type_from_type_node(around);
+        if checker.ty(ty).flags.intersects(TypeFlags::ANY) {
+            outermost = around;
+        }
+        around = around.parent(ast);
+    }
+    outermost
+}
+
 /// Whether the type `ty` of a use holds a part of a shape the lowering has
 /// no form for whatever its parts are: a `symbol`, a tuple of a rest
 /// element, a constructor (a class's value), a callable of more than one
@@ -654,18 +842,42 @@ pub(super) fn keeps_refused_shape(checker: &mut Checker<'_>, ty: TypeId) -> bool
         && holds_refused_shape(checker, ty) == Some(true)
 }
 
+/// Whether `ty` is an intersection of an object of such a shape, or a union of
+/// such alone: what a type predicate leaves of the object, whatever its type is
+/// (an object has no part in common with a primitive that is `never`, as a
+/// `symbol` has).
+pub(super) fn is_of_refused_objects(checker: &mut Checker<'_>, ty: TypeId) -> bool {
+    let members = match &checker.ty(ty).data {
+        TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+        _ => vec![ty],
+    };
+    members.into_iter().all(|member| {
+        let TypeData::Intersection(intersection) = &checker.ty(member).data else {
+            return false;
+        };
+        let parts = intersection.union_or_intersection.types.to_vec();
+        parts.into_iter().any(|part| {
+            checker.ty(part).flags.intersects(TypeFlags::OBJECT)
+                && is_refused_shape_type(checker, part)
+        })
+    })
+}
+
 /// Whether the type `ty` holds a class's own value (`typeof Map`), or more
 /// parts than the walk takes.
 pub(super) fn holds_class_value(checker: &mut Checker<'_>, ty: TypeId) -> bool {
-    holds_part(checker, ty, |checker, part| {
-        let object = checker.ty(part);
-        object.object_flags.intersects(ObjectFlags::ANONYMOUS)
-            && !object.symbol.is_nil()
-            && checker
-                .sym(object.symbol)
-                .flags
-                .intersects(SymbolFlags::CLASS)
-    }) != Some(false)
+    holds_part(checker, ty, is_class_value) != Some(false)
+}
+
+/// Whether the type `ty` is a class's own value's (`typeof Map`).
+pub(super) fn is_class_value(checker: &Checker<'_>, ty: TypeId) -> bool {
+    let object = checker.ty(ty);
+    object.object_flags.intersects(ObjectFlags::ANONYMOUS)
+        && !object.symbol.is_nil()
+        && checker
+            .sym(object.symbol)
+            .flags
+            .intersects(SymbolFlags::CLASS)
 }
 
 /// Whether `ty` itself is of such a shape ([`holds_refused_shape`]).

@@ -1527,14 +1527,8 @@ impl Lowerer<'_, '_> {
             if !parameter_is_lowerable(ast, parameter) {
                 continue;
             }
-            if let Some(initializer) = present(parameter.initializer(ast)) {
-                self.report_unlowered_under(initializer)?;
-            }
-            // A pattern's defaults (`patterns`, INT-057).
-            let name = parameter.name(ast);
-            if super::patterns::is_pattern(ast, name) {
-                self.report_unlowered_in_pattern(name)?;
-            }
+            // (With a pattern's defaults, `patterns`, INT-057.)
+            self.report_in_covered_binding(parameter)?;
         }
         Ok(())
     }

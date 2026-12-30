@@ -257,7 +257,16 @@ impl Lowerer<'_, '_> {
             // (So is a value of such a type, I-549.)
             Ok(Some(_)) if self.is_value_decided(at, t) => Err(self.refuse_decided_value(at, t)),
             Ok(Some(lowered)) => Ok(lowered),
-            Ok(None) => Err(self.refuse_type(at, t)),
+            Ok(None) => {
+                let stop = self.refuse_type(at, t);
+                if matches!(stop, Stop::Covered)
+                    && self.checker.ty(t).flags.intersects(TypeFlags::ANY)
+                    && annotation.is_some_and(|written| self.takes_in_rooted_elsewhere(written))
+                {
+                    return Err(self.stop_elsewhere());
+                }
+                Err(stop)
+            }
             Err(exceeded) => {
                 let span = self.span(at)?;
                 Err(Stop::Failed(exceeded.into_failure(Some(span))))
@@ -266,12 +275,10 @@ impl Lowerer<'_, '_> {
     }
 
     /// The refusal at `at` of the checker's type `t`, which holds its error
-    /// type where what decides `at` holds a part of its own and no error
-    /// the fixed program fixes (`is_mixed_error_type`: an error-typed
-    /// expression whose error no reported root covers): the fixed program reads
-    /// the error type there as `any`, refused for itself, where this one
-    /// would lower the contract's `Error` (I-543); covered as such a
-    /// refusal is (`covers_type_refusal`).
+    /// type where what decides `at` holds a part of its own
+    /// (`is_mixed_error_type`): the fixed program refuses `at` for that
+    /// part, where this one would lower the contract's `Error` (I-543);
+    /// covered as such a refusal is (`covers_type_refusal`).
     pub(super) fn refuse_hidden_error_type(&mut self, t: TypeId, at: Node) -> Step<()> {
         if self.hides_own_part(t, at)? {
             return Err(self.refuse_type_for_itself(at, t));

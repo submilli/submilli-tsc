@@ -169,9 +169,9 @@ pub(super) struct ContextLink {
 /// place, and `context` where that one's declared type makes no `any` of
 /// its own but the instance does. An element of a declared rest parameter is
 /// a part of its type, so linked only where its own type holds an `any`.
-/// Nothing for a signature the closure itself declares (a type parameter
-/// inferred from it), which the call's own links decide
-/// ([`contextual_parameters`]). Linear in the parameters and the union's
+/// Of a signature the closure itself declares (a type parameter inferred from
+/// it), which the call's own links decide ([`contextual_parameters`]), what is
+/// written at `context` ([`written_context_links`]). Linear in the parameters and the union's
 /// members.
 pub(super) fn context_links(
     ast: &Ast,
@@ -197,6 +197,7 @@ pub(super) fn context_links(
         let declared = declared_signature(checker, member);
         let declaration = checker.sig(declared).declaration;
         if declaration == closure {
+            links.extend(written_context_links(ast, checker, memo, (&own, context)));
             continue;
         }
         let written = if declaration.is_nil() {
@@ -245,6 +246,48 @@ pub(super) fn context_links(
                     mixes: memo.holds_refused_shape(checker, ty),
                 });
             }
+        }
+    }
+    links
+}
+
+/// [`context_links`] of the parameters `own` of a closure whose context is a
+/// type parameter a call infers of the context written at `context` (`id((k) =>
+/// …)` of an `h: (k: keyof X) => void`): the parameter that one's written
+/// function type declares at its place, else what is written there.
+fn written_context_links(
+    ast: &Ast,
+    checker: &mut Checker<'_>,
+    memo: &mut InstanceMemo,
+    (own, context): (&[Node], Option<Node>),
+) -> Vec<ContextLink> {
+    let Some(context) = context else {
+        return Vec::new();
+    };
+    let annotation = if crate::ast::is_type_node(ast, context) {
+        context
+    } else {
+        context.type_(ast)
+    };
+    let annotation = super::alias_operators::skip_parenthesized_types(ast, annotation);
+    let written = if !annotation.is_nil() && annotation.kind(ast) == SyntaxKind::FunctionType {
+        value_parameters(ast, annotation)
+    } else {
+        Vec::new()
+    };
+    let mut links = Vec::new();
+    for (index, parameter) in own.iter().copied().enumerate() {
+        let symbol = checker.get_symbol_of_declaration(parameter);
+        if !parameter.type_(ast).is_nil() || symbol.is_nil() {
+            continue;
+        }
+        let ty = checker.get_type_of_symbol(symbol);
+        if memo.holds_any(checker, ty) == Some(true) || ty == checker.string_number_symbol_type {
+            links.push(ContextLink {
+                parameter,
+                sources: vec![written.get(index).copied().unwrap_or(context)],
+                mixes: memo.holds_refused_shape(checker, ty),
+            });
         }
     }
     links

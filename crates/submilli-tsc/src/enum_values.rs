@@ -84,28 +84,31 @@ pub(crate) fn is_mixed_enum(ast: &Ast, checker: &mut Checker<'_>, declarations: 
 /// Whether the value the enum member `member` writes is computed at run
 /// time whatever the types and the names in it are (a call, a member of an
 /// object, a `let`), so that no fix of an error elsewhere makes it a
-/// constant TypeScript evaluates (its evaluator's `evaluate`): the
-/// initializers of the constants it is computed of, which such an error may
-/// be in, or `None` where it may be constant. A constant's initializer is
-/// followed once: linear in what it reaches.
-pub(crate) fn run_time_value(
+/// constant TypeScript evaluates (its evaluator's `evaluate`). A part an error
+/// is at (`is_wrong`: `null` in `1 << null`, `foo` in `foo()`) is no reason:
+/// its fix writes another. A constant's initializer is followed once: linear in
+/// what it reaches.
+pub(crate) fn is_run_time_value(
     ast: &Ast,
     checker: &mut Checker<'_>,
     member: Node,
-) -> Option<Vec<Node>> {
+    is_wrong: &dyn Fn(Node) -> bool,
+) -> bool {
     let initializer = member.initializer(ast);
     if initializer.is_nil() {
-        return None;
+        return false;
     }
-    let mut constants = Vec::new();
     let mut followed: FxHashSet<Node> = FxHashSet::default();
     let mut pending = vec![initializer];
-    let mut computed = false;
     while let Some(node) = pending.pop() {
+        if is_wrong(node) {
+            continue;
+        }
         match node.kind(ast) {
             SyntaxKind::StringLiteral
             | SyntaxKind::NoSubstitutionTemplateLiteral
             | SyntaxKind::NumericLiteral => {}
+            SyntaxKind::CallExpression if is_wrong(node.expression(ast)) => {}
             SyntaxKind::ParenthesizedExpression => pending.push(node.expression(ast)),
             SyntaxKind::PrefixUnaryExpression => pending.push(node.operand(ast)),
             SyntaxKind::BinaryExpression => pending.extend([node.left(ast), node.right(ast)]),
@@ -118,31 +121,36 @@ pub(crate) fn run_time_value(
             SyntaxKind::Identifier => match value_of_name(ast, checker, node) {
                 Named::Constant(value) => {
                     if followed.insert(value) {
-                        constants.push(value);
                         pending.push(value);
                     }
                 }
-                Named::Variable => computed = true,
+                Named::Variable => return true,
                 Named::Unknown => {}
             },
             // (A member of a name may be another enum's.)
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
                 let receiver = node.expression(ast);
-                computed |= match receiver.kind(ast) {
+                if is_wrong(receiver) {
+                    continue;
+                }
+                let computed = match receiver.kind(ast) {
                     SyntaxKind::Identifier => {
                         !matches!(value_of_name(ast, checker, receiver), Named::Unknown)
                     }
                     SyntaxKind::PropertyAccessExpression => false,
                     _ => true,
                 };
+                if computed {
+                    return true;
+                }
             }
-            _ => computed = true,
+            _ => return true,
         }
     }
-    computed.then_some(constants)
+    false
 }
 
-/// What a name in an enum member's value is of ([`run_time_value`]).
+/// What a name in an enum member's value is of ([`is_run_time_value`]).
 enum Named {
     /// A `const` of no written type, by its initializer, which TypeScript
     /// evaluates.

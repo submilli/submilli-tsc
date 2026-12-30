@@ -503,12 +503,11 @@ fn a_hole_of_an_iterated_pattern_binds_nothing() {
 fn a_method_or_getter_written_again_keeps_what_it_refuses() {
     // A getter writing a key again: the literal stops at it, as the fixed
     // program's does, and the overwritten property's own refusal is not
-    // reported (I-553 (1)). An earlier method or getter written again
-    // is kept in the literal (a hole would hide the refusal the fixed
-    // program makes of it): the literal refused whole, as at the base
-    // (I-553 (8)(b)).
-    // (And a nested pattern over array rows, whose name the link does not
-    // take: `{ a }` stays covered, as at the base, I-553 (9)(d).)
+    // reported (I-553 (1)). An earlier method or getter written again is no
+    // part of the literal, which stops at its own refusal, as the fixed
+    // program's does (I-553 (8)(b)).
+    // (And a nested pattern over array rows, whose name is linked to each
+    // row's element, I-553 (9)(d).)
     for (program, refused) in [
         (
             format!(
@@ -517,6 +516,7 @@ fn a_method_or_getter_written_again_keeps_what_it_refuses() {
             vec![
                 "[[[(1 as unknown as symbol)], [f(1)]], [[(1 as unknown as symbol)], [1], [2]]]",
                 "[[a], b]",
+                "{ a }",
             ],
         ),
         (
@@ -525,23 +525,26 @@ fn a_method_or_getter_written_again_keeps_what_it_refuses() {
         ),
         (
             format!("const w = {{ a() {{ return {SYM}; }}, a: f(1) }};"),
-            vec!["{ a() { return (1 as unknown as symbol); }, a: f(1) }"],
+            vec!["a() { return (1 as unknown as symbol); }"],
         ),
         (
             format!("const w = {{ get a() {{ return {SYM}; }}, a: f(1) }};"),
-            vec!["{ get a() { return (1 as unknown as symbol); }, a: f(1) }"],
+            vec!["get a() { return (1 as unknown as symbol); }"],
         ),
     ] {
-        let (found, _) = beside_implicit_any(&program);
+        let (found, fixed) = beside_implicit_any(&program);
+        assert_eq!(found, fixed, "{program}");
         assert_eq!(found, refused, "{program}");
     }
 }
 
 #[test]
-fn the_forms_left_to_int117_keep_the_bases_refusals() {
-    // A row of a reference beside a literal row: the binding is linked by
-    // no row of that reference, so it stays the whole value's, covered
-    // (I-553 (6)).
+fn the_forms_int113_left_are_refused_as_once_fixed() {
+    // A row of a reference beside a literal row, a closure called through a
+    // name, an element at a tuple spread's index, a method or getter a later
+    // spread replaces, a rest that is not the sole one, an assignment head and
+    // an alias callee (I-553 (2), (6), (7)(a), (8)(b), (10)).
+    let k3 = "function k3<T>(x: T, y: symbol[]): T { return x; }\n";
     for (program, refused) in [
         (
             format!(
@@ -551,6 +554,7 @@ fn the_forms_left_to_int117_keep_the_bases_refusals() {
                 "[(1 as unknown as symbol), 1]",
                 "[[f(1), 1] as const, t]",
                 "[a, b]",
+                "{ a }",
             ],
         ),
         (
@@ -559,54 +563,44 @@ fn the_forms_left_to_int117_keep_the_bases_refusals() {
             ),
             vec![
                 "[{ a: f(1), b: 1 }, t]",
+                "{ a }",
                 "{ a, b }",
                 "{ a: (1 as unknown as symbol), b: 1 }",
             ],
         ),
-    ] {
-        let (found, _) = beside_implicit_any(&program);
-        assert_eq!(found, refused, "{program}");
-    }
-    // The forms the fixed program refuses otherwise, each kept as it is
-    // (I-553 (2), (7)(a), (8)(b), (10)): a closure called through a
-    // name, an element at a tuple spread's index, a method or getter a
-    // later spread replaces, a rest that is not the sole one, an assignment head
-    // and an alias callee.
-    let k3 = "function k3<T>(x: T, y: symbol[]): T { return x; }\n";
-    for (program, refused) in [
         (
             format!("const h = () => () => [f(1), {SYM}];\nconst v = h()();\nconst o = {{ v }};"),
-            vec!["() => () => [f(1), (1 as unknown as symbol)]"],
+            vec!["() => () => [f(1), (1 as unknown as symbol)]", "{ v }"],
         ),
         (
             format!(
                 "const t: [symbol] = [{SYM}];\nconst [a, b] = [...t, f(1)];\nconst o = {{ a }};"
             ),
-            vec!["[...t, f(1)]", "[symbol]"],
+            vec!["[...t, f(1)]", "[symbol]", "{ a }"],
         ),
         (
             format!("const w = {{ a() {{ return {SYM}; }}, ...{{ a: f(1) }} }};"),
-            vec!["{ a() { return (1 as unknown as symbol); }, ...{ a: f(1) } }"],
+            vec!["a() { return (1 as unknown as symbol); }"],
         ),
         (
             format!("const w = {{ get a() {{ return {SYM}; }}, ...{{ a: f(1) }} }};"),
-            vec!["{ get a() { return (1 as unknown as symbol); }, ...{ a: f(1) } }"],
+            vec!["get a() { return (1 as unknown as symbol); }"],
         ),
         (
             format!("const [...a, ...b] = [{SYM}, f(1)];\nconst o = {{ b }};"),
-            vec!["[(1 as unknown as symbol), f(1)]", "{ b }"],
+            vec!["[(1 as unknown as symbol), f(1)]"],
         ),
         (
             format!("let a;\nlet b;\nfor ([a, b] of [[{SYM}, f(1)]]) {{ const o = {{ a }}; }}"),
-            vec!["[[(1 as unknown as symbol), f(1)]]", "{ a }"],
+            vec!["[[(1 as unknown as symbol), f(1)]]", "[a, b]", "{ a }"],
         ),
         (
             format!("{k3}const k = k3;\nconst v = k(f(1), [{SYM}]);\nconst o = {{ v }};"),
-            vec!["symbol[]", "{ v }"],
+            vec!["symbol[]"],
         ),
     ] {
         let (found, fixed) = beside_implicit_any(&program);
-        assert_ne!(found, fixed, "{program}");
+        assert_eq!(found, fixed, "{program}");
         assert_eq!(found, refused, "{program}");
     }
     // A key of a declaration of the error type under a directive, which
@@ -642,25 +636,29 @@ fn the_forms_left_to_int117_keep_the_bases_refusals() {
 }
 
 #[test]
-fn an_error_values_pattern_is_searched_for_its_defaults() {
-    // A value the pin rejects at the pattern (TS2488): the pattern's
-    // refusals, its default's own; a value of an unknown name: each
-    // element's default searched, as the fixed program refuses it.
-    for (program, refused) in [
-        (
-            format!("const [a = {SYM}] = {{ k: 1 }};\nconst o = {{ a }};"),
-            vec!["1 as unknown as symbol", "{ a }"],
-        ),
+fn an_error_values_pattern_is_refused_for_its_defaults() {
+    // A value the pin rejects at the pattern (TS2488), which the fixed `f`
+    // leaves so: the pattern's refusals, its default's own.
+    let program = format!("const [a = {SYM}] = {{ k: 1 }};\nconst o = {{ a }};");
+    let (found, fixed) = beside_implicit_any(&program);
+    assert_eq!(found, fixed, "{program}");
+    assert_eq!(found, vec!["1 as unknown as symbol", "{ a }"], "{program}");
+    // A value of an unknown name, taken apart once the name is known: an
+    // element of a default of a part of its own is refused, and what holds it.
+    for (program, value, refused) in [
         (
             format!("const {{ a = {SYM} }} = nope3;\nconst o = {{ a }};"),
-            vec!["1 as unknown as symbol"],
+            "{ a: 1 }",
+            vec!["a = (1 as unknown as symbol)", "{ a }"],
         ),
         (
             format!("const {{ a = {SYM}, b }} = nope3;\nconst o = {{ b }};"),
-            vec!["1 as unknown as symbol"],
+            "({ b: 1 } as { a?: number; b: number })",
+            vec!["a = (1 as unknown as symbol)"],
         ),
     ] {
-        let (found, fixed) = beside_implicit_any(&program);
+        let source = format!("{program}\nfunction main(): void {{}}\n");
+        let (found, fixed) = beside(&source, &source.replace("nope3", value));
         assert_eq!(found, fixed, "{program}");
         assert_eq!(found, refused, "{program}");
     }

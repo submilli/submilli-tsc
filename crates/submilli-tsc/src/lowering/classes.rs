@@ -2153,25 +2153,77 @@ impl Lowerer<'_, '_> {
             operand = operand.parent(ast);
         }
         let parent = operand.parent(ast);
-        let called = match parent.kind(ast) {
-            SyntaxKind::CallExpression => parent.expression(ast) == operand,
-            SyntaxKind::TaggedTemplateExpression => parent.tag(ast) == operand,
-            _ => false,
-        };
-        if called || crate::ast::is_assignment_target(ast, operand) {
+        // (A call through `!` or a cast calls the method on its receiver, a
+        // built-in's one only tested is a function that throws, and one of a
+        // value that is an instance and more (`"a" in u && u.m`) is no class's
+        // read.)
+        let is_called = self.is_called(node)
+            || self.is_cast_callee(node)
+            || parent.kind(ast) == SyntaxKind::TaggedTemplateExpression
+                && parent.tag(ast) == operand;
+        let is_lowered = member.is_some_and(|(declaration, _)| {
+            self.checker.is_prelude_declaration(declaration) && self.is_only_tested(node)
+        }) || self.is_read_off_intersection(node);
+        if is_called || is_lowered || crate::ast::is_assignment_target(ast, operand) {
             return None;
         }
         let receiver = super::expressions::skip_parentheses(ast, node.expression(ast));
         if receiver.kind(ast) == SyntaxKind::SuperKeyword {
             let construct = format!("the method `{}` read as a value", self.source_text(node));
-            return Some(self.refuse_with_note(node, &construct, unbound_method_note()));
+            return Some(self.refuse_unless_at_member(node, &construct, unbound_method_note()));
         }
         let Some((declaration, holder)) = member else {
             return Some(self.refuse_method_value(node));
         };
         let class = crate::sources::literal_text(holder.name(ast).text(ast));
         let method = self.class_member_name(declaration)?;
-        Some(self.refuse_class_method_value(node, &class, &method))
+        // (An optional one of no body reads as a field, of its type.)
+        if !self.is_prototype_method(symbol) {
+            return Some(self.refuse_class_method_value(node, &class, &method));
+        }
+        let construct = class_method_value(&class, &method);
+        Some(self.refuse_unless_at_member(node, &construct, unbound_method_note()))
+    }
+
+    /// The refusal of `node`, in a program with errors, where it reads a method
+    /// of a class of the script as a value: the fixed program refuses it so
+    /// before its receiver, whatever an error covers of either
+    /// ([`Self::refuse_past_method_value`]). Not off an instance of a class
+    /// refused for a part of its own, whose refusal is the root there too.
+    pub(super) fn refuse_covered_method_value(&mut self, node: Node) -> Option<Stop> {
+        if !self.has_errors() || !self.is_instance_method_access(node) {
+            return None;
+        }
+        let symbol = self.expression_facts(node)?.symbol?;
+        if !self.is_prototype_method(symbol) || self.is_read_off_refused_class(node) {
+            return None;
+        }
+        self.refuse_past_method_value(node)
+    }
+
+    /// Whether the receiver of the access `node` is an instance of a class of
+    /// the script refused for a part of its own, which the fixed program
+    /// refuses too: the read is no refusal of its own there.
+    fn is_read_off_refused_class(&mut self, node: Node) -> bool {
+        let receiver = super::expressions::skip_parentheses(self.ast, node.expression(self.ast));
+        let Some(receiver) = self.expression_facts(receiver) else {
+            return false;
+        };
+        let class = self.checker.ty(receiver.ty).symbol;
+        !class.is_nil()
+            && self.is_refused_declaration(class)
+            && !self.is_refused_through_alias(class)
+    }
+
+    /// Whether the receiver of the access `node` is of an intersection.
+    fn is_read_off_intersection(&self, node: Node) -> bool {
+        let receiver = super::expressions::skip_parentheses(self.ast, node.expression(self.ast));
+        self.expression_facts(receiver).is_some_and(|facts| {
+            self.checker
+                .ty(facts.ty)
+                .flags
+                .intersects(TypeFlags::INTERSECTION)
+        })
     }
 
     /// Whether `node` is a property or element access naming a method that
@@ -2319,6 +2371,102 @@ impl Lowerer<'_, '_> {
         self.refuse(node, &format!("the class `{name}` read as a value"))
     }
 
+    /// Whether the type `slot` of the place of the value `node`, of no
+    /// lowering, holds an `any` that a value beside `node` made of an error
+    /// (`f(1) || Map`), and no part refused for itself. Not the `any` of a place
+    /// typed whatever flows to it (`const m: any = Map`, `g(Map)` of a parameter
+    /// of no written type): an `unknown`, which it is once fixed, takes the
+    /// class.
+    fn is_slot_of_error(&mut self, node: Node, slot: TypeId) -> Step<bool> {
+        Ok(self.has_errors()
+            && self.is_untyped_operand(node)
+            && super::covering::holds_any(self.checker, slot) == Some(true)
+            && super::built_types::holds_refused_shape(self.checker, slot) == Some(false)
+            && !self.is_beside_written_any(node)?)
+    }
+
+    /// Whether `node` is an operand of an operator, or a part of a literal,
+    /// that no context types: its place is of the type of the whole.
+    fn is_untyped_operand(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        let mut whole = node;
+        // Up the source: bounded by its size.
+        loop {
+            let around = whole.parent(ast);
+            match around.kind(ast) {
+                // (An assignment's target types its value.)
+                SyntaxKind::BinaryExpression if is_giving(around.operator_token(ast).kind(ast)) => {
+                    break;
+                }
+                SyntaxKind::ParenthesizedExpression
+                | SyntaxKind::ConditionalExpression
+                | SyntaxKind::BinaryExpression
+                | SyntaxKind::PropertyAssignment
+                | SyntaxKind::ObjectLiteralExpression
+                | SyntaxKind::ArrayLiteralExpression => whole = around,
+                _ => break,
+            }
+        }
+        whole != node
+            && self
+                .checker
+                .get_contextual_type(whole, crate::prelude::ContextFlags::NONE)
+                .is_nil()
+    }
+
+    /// Whether the value `node` is given to a declaration of no written type,
+    /// its place: of a name or a default, whose own type `node`'s is a part of
+    /// (`const m = f(1) ? Map : 1`), or of a pattern no error is in, whose own
+    /// `any` TypeScript gives it for context (`{ a: f(1) || Map }` of a `const {
+    /// a } = …`). No error's `any` there is why the place takes no class. Nor
+    /// is it beside an `unknown` (`[Map, u, f(1)]`), which is the place's type
+    /// once the error is fixed.
+    fn is_given_to_untyped(&self, node: Node) -> bool {
+        let ast = self.ast;
+        let mut part = node;
+        // (The right operand of a `||` or a `??` of no context is of its left
+        // one's, and a literal's part of no place of its own.)
+        let (mut of_left, mut nested) = (false, false);
+        loop {
+            let around = part.parent(ast);
+            if around.is_nil() {
+                return false;
+            }
+            if super::covering::is_absorbed(ast, self.checker, around) {
+                return true;
+            }
+            match around.kind(ast) {
+                SyntaxKind::ParenthesizedExpression | SyntaxKind::ConditionalExpression => {}
+                SyntaxKind::BinaryExpression => {
+                    of_left |= matches!(
+                        around.operator_token(ast).kind(ast),
+                        SyntaxKind::BarBarToken | SyntaxKind::QuestionQuestionToken
+                    );
+                }
+                SyntaxKind::PropertyAssignment
+                | SyntaxKind::ObjectLiteralExpression
+                | SyntaxKind::ArrayLiteralExpression => nested = true,
+                SyntaxKind::VariableDeclaration
+                | SyntaxKind::Parameter
+                | SyntaxKind::BindingElement => {
+                    let name = around.name(ast);
+                    if around.kind(ast) != SyntaxKind::BindingElement && !around.type_(ast).is_nil()
+                    {
+                        return false;
+                    }
+                    if !super::patterns::is_pattern(ast, name) {
+                        return !of_left && !nested;
+                    }
+                    return self.span(name).is_ok_and(|span| {
+                        !self.covering().is_within(span) && !self.covering().is_tainted_within(span)
+                    });
+                }
+                _ => return false,
+            }
+            part = around;
+        }
+    }
+
     /// Whether `node` (in parentheses or under `!` too) is the receiver of
     /// a property's or an element's access.
     fn is_access_receiver(&self, node: Node) -> bool {
@@ -2359,6 +2507,8 @@ impl Lowerer<'_, '_> {
     /// first: a static member through the class, a namespace's export, a
     /// prototype's method). (A package's class read as a value is its
     /// import's reference, refused there.)
+    /// (One an error alone leaves with no lowering, `f || Map` of an `f(x)` of
+    /// an implicit `any`, is such a place once it is fixed.)
     pub(super) fn lower_class_value(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         // The receiver of a static the class inherits from a built-in's
         // constructor (`Day.from`): that constructor (`host_statics`).
@@ -2401,7 +2551,8 @@ impl Lowerer<'_, '_> {
         if !self.is_left_of_and(node)
             && let Some(slot) = crate::generic_conversions::slot_type(self.checker, self.ast, node)
             && !self.holds_any_object(slot)
-            && matches!(self.lower_type(slot), Ok(Some(_)))
+            && (matches!(self.lower_type(slot), Ok(Some(_)))
+                || self.is_slot_of_error(node, slot)? && !self.is_given_to_untyped(node))
         {
             // A place the checker rejected the value at is its error's
             // alone (INT-026).
@@ -2486,13 +2637,7 @@ impl Lowerer<'_, '_> {
             SyntaxKind::ReturnStatement => return self.is_reported_at_construct(parent),
             SyntaxKind::BinaryExpression
                 if parent.right(ast) == child
-                    && matches!(
-                        parent.operator_token(ast).kind(ast),
-                        SyntaxKind::EqualsToken
-                            | SyntaxKind::BarBarEqualsToken
-                            | SyntaxKind::AmpersandAmpersandEqualsToken
-                            | SyntaxKind::QuestionQuestionEqualsToken
-                    ) =>
+                    && is_giving(parent.operator_token(ast).kind(ast)) =>
             {
                 parent.left(ast)
             }
@@ -2795,8 +2940,13 @@ impl Lowerer<'_, '_> {
             return stop;
         }
         // (An instance method read as a value through a cast of the class's
-        // `this`, `(this as C).n`: the fixed program's refusal, I-546.)
-        if !is_static && let Some(stop) = self.refuse_past_method_value(node) {
+        // `this`, `(this as C).n`: the fixed program's refusal, I-546.
+        // Not off an instance of a class refused for a part of its own, which
+        // extends the one walked.)
+        if !is_static
+            && !self.is_read_off_refused_class(node)
+            && let Some(stop) = self.refuse_past_method_value(node)
+        {
             return stop;
         }
         // (A receiver of the class's type that lowers is a defence: each
@@ -4646,7 +4796,7 @@ impl<'l> Lowerer<'l, '_> {
         class: &str,
         method: &str,
     ) -> Stop {
-        let construct = format!("the method `{method}` of the class `{class}` read as a value");
+        let construct = class_method_value(class, method);
         self.refuse_with_note(node, &construct, unbound_method_note())
     }
 
@@ -7019,6 +7169,12 @@ pub(super) fn skip_parentheses_and_assertions(ast: &crate::ast::Ast, node: Node)
     node
 }
 
+/// The method `method` of the class `class` read as a value, as a refusal names
+/// it.
+fn class_method_value(class: &str, method: &str) -> String {
+    format!("the method `{method}` of the class `{class}` read as a value")
+}
+
 /// The note of the STC0025 error of a class's method read as a value,
 /// JavaScript's unbound method (D-433; owner EXT-001).
 pub(super) fn unbound_method_note() -> String {
@@ -7028,4 +7184,15 @@ pub(super) fn unbound_method_note() -> String {
      where it is read, or pass an arrow function that calls it on its object \
      (`(x) => c.m(x)`)"
         .to_string()
+}
+
+/// Whether the operator `operator` gives its target the value on its right.
+fn is_giving(operator: SyntaxKind) -> bool {
+    matches!(
+        operator,
+        SyntaxKind::EqualsToken
+            | SyntaxKind::BarBarEqualsToken
+            | SyntaxKind::AmpersandAmpersandEqualsToken
+            | SyntaxKind::QuestionQuestionEqualsToken
+    )
 }

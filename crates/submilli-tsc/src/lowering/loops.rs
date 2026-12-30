@@ -616,9 +616,9 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The lowered type `t` of the head of the `for…of` `statement`, at
-    /// `at`: where it has no lowering and an error is reported in the
-    /// iterated value, whose iterated type is then the checker's error
-    /// recovery (`any`), the head is covered (INT-026).
+    /// `at`: where it has no lowering, the head is covered where the iterated
+    /// value is, whose type an error made (INT-026), and refused where that
+    /// one is for a part of its own (INT-117).
     fn lower_head_type(&mut self, statement: Node, t: TypeId, at: Node) -> Step<Type> {
         match self.lower_type(t) {
             Ok(Some(ty)) => {
@@ -629,8 +629,17 @@ impl<'l> Lowerer<'l, '_> {
                 Ok(ty)
             }
             Ok(None) => {
-                let iterated = self.span(statement.expression(self.ast))?;
-                if self.covering().is_within(iterated) {
+                let iterated = statement.expression(self.ast);
+                if self.is_mixed_node(iterated)? {
+                    let construct = format!("the type `{}`", self.type_text(t));
+                    return Err(self.refuse_syntax(at, &construct));
+                }
+                let covered = self.covering().is_within(self.span(iterated)?)
+                    || match self.recorded_checker_type(iterated) {
+                        Some(of) => self.covers_type_refusal(iterated, of)?,
+                        None => false,
+                    };
+                if covered {
                     Err(Stop::Covered)
                 } else {
                     Err(self.refuse_type(at, t))

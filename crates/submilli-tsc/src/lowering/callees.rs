@@ -24,7 +24,7 @@
 use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{ExprId, GenericArgument, GenericParameters, Member, Span, Type};
 
-use super::calls::covered_view;
+use super::calls::{ValueCall, covered_view};
 use super::script::{Lowerer, Step};
 use super::validate::{Arity, MethodKey};
 use crate::generic_conversions::ConditionalCallee;
@@ -193,10 +193,11 @@ impl Lowerer<'_, '_> {
         }
         // Its parameters bind the arguments (INT-037).
         let receiver = self.receiver_read(node, receiver)?;
-        let args =
-            self.bind_by_function_type(node, &params, optional, has_rest, &generics.names, None)?;
-        let ty = self.recorded_type(node)?;
-        let type_args = self.value_call_type_arguments(node, &generics)?;
+        let ValueCall {
+            args,
+            ty,
+            type_args,
+        } = self.bind_value_call(node, (&params, optional, has_rest), &generics)?;
         Ok((
             TypedExprKind::CallClosure {
                 callee: value,
@@ -276,10 +277,11 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_kind(node));
         };
         let receiver = self.receiver_read(node, Some(receiver))?;
-        let args =
-            self.bind_by_function_type(node, &params, optional, has_rest, &generics.names, None)?;
-        let ty = self.recorded_type(node)?;
-        let type_args = self.value_call_type_arguments(node, &generics)?;
+        let ValueCall {
+            args,
+            ty,
+            type_args,
+        } = self.bind_value_call(node, (&params, optional, has_rest), &generics)?;
         Ok((
             TypedExprKind::CallClosure {
                 callee: view,

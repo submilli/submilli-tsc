@@ -1,4 +1,4 @@
-types: 37 of 139 tsc entries compared, 6 differ
+types: 38 of 139 tsc entries compared, 6 differ
 
 line 22: obj
   tsc:  X & Y & Z

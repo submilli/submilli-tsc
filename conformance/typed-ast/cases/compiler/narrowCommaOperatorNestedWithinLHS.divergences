@@ -1,4 +1,4 @@
-types: 27 of 52 tsc entries compared, 0 differ
+types: 32 of 52 tsc entries compared, 0 differ
 
 errors:
 line 2: ours: The type 'any' is excluded from this language profile. (tsc accepts)

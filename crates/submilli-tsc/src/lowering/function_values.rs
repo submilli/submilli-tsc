@@ -1085,7 +1085,7 @@ impl<'l> Lowerer<'l, '_> {
     /// Whether the member read `node` is, out of parentheses, the operand
     /// of a cast (`as`, `<T>`) that is, out of parentheses,
     /// the callee of a call (`(xs.push as F)(1)`).
-    fn is_cast_callee(&self, node: Node) -> bool {
+    pub(super) fn is_cast_callee(&self, node: Node) -> bool {
         let ast = self.ast;
         let mut at = node;
         // Up the source: bounded by its size.

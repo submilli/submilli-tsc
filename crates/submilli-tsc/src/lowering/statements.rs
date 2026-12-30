@@ -153,6 +153,7 @@ impl Lowerer<'_, '_> {
             }
             let mark = self.kept_mark();
             let uses = self.rooted_search.uses_mark();
+            let plain = self.rooted_search.plain_mark();
             match self.lower_statement(statement) {
                 Ok(lowered) => {
                     self.rooted_search.forget_uses(uses);
@@ -167,7 +168,7 @@ impl Lowerer<'_, '_> {
                     if matches!(stop, Stop::Covered) || rooted {
                         let searched = self.refusal_mark();
                         self.report_unlowered_in(statement)?;
-                        self.note_rooted_declarators(statement, searched, rooted)?;
+                        self.note_rooted_declarators(statement, (searched, plain), rooted)?;
                     }
                     statements.extend(self.statement_placeholder(statement, mark)?);
                     statements.extend(self.declare_read_ahead(statement)?);
@@ -794,13 +795,7 @@ impl Lowerer<'_, '_> {
         }
         for declaration in list.declarations(ast).nodes(ast).iter() {
             // Its initializer, then a pattern's defaults (`patterns`).
-            if let Some(initializer) = present(declaration.initializer(ast)) {
-                self.report_unlowered_under(initializer)?;
-            }
-            let name = declaration.name(ast);
-            if is_pattern(ast, name) {
-                self.report_unlowered_in_pattern(name)?;
-            }
+            self.report_in_covered_binding(declaration)?;
         }
         Ok(())
     }

@@ -245,6 +245,12 @@ fn visit(
     let Some(source) = source_of(ast, assignment) else {
         return Visit::Stop;
     };
+    // (A name in a pattern is of what the literal writes for it alone.)
+    let source = if assignment.kind(ast) == SyntaxKind::BinaryExpression {
+        super::value_sources::taken_of_assignment(ast, checker, assignment, target)
+    } else {
+        source
+    };
     let given = given((ast, checker), known, declaration, source);
     if assignment.kind(ast) != SyntaxKind::BinaryExpression {
         return given;

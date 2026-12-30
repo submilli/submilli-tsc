@@ -376,10 +376,7 @@ impl Lowerer<'_, '_> {
     /// part whose walk started at `mark`: an error's cover or a refusal
     /// rooted at a refused alias, no error of its own after it, is a stop
     /// the rest of the construct is walked past ([`PastStop`]); any other
-    /// stop ends the construct, an error's cover still where one covers a
-    /// part before (its root, whose search reports what the construct
-    /// holds that the walk refuses for its syntax, as at the base), else
-    /// itself.
+    /// stop ends the construct, as it does in the fixed program.
     pub(super) fn past_stop(
         &self,
         found: Option<PastStop>,
@@ -391,7 +388,6 @@ impl Lowerer<'_, '_> {
             Stop::Refused if self.is_rooted_since(mark) => {
                 Ok(PastStop::join(found, PastStop::Rooted))
             }
-            Stop::Refused if found == Some(PastStop::Covered) => Err(Stop::Covered),
             stop => Err(stop),
         }
     }
@@ -538,11 +534,28 @@ impl Lowerer<'_, '_> {
             self.refuse_stopped_declarations(*parameter);
         }
         for parameter in stopped {
-            if let Some(initializer) = present(parameter.initializer(self.ast)) {
-                self.report_unlowered_under(initializer)?;
-            }
+            self.report_in_covered_binding(*parameter)?;
         }
         Ok(())
+    }
+
+    /// Searches the default of the parameter `parameter`, which the fixed
+    /// program lowers, and then, where that is refused for nothing of its own,
+    /// the pattern it names.
+    pub(super) fn report_in_covered_binding(&mut self, parameter: Node) -> Step<()> {
+        let mark = self.refusal_mark();
+        if let Some(initializer) = present(parameter.initializer(self.ast)) {
+            self.report_unlowered_under(initializer)?;
+        }
+        let name = parameter.name(self.ast);
+        if !super::patterns::is_pattern(self.ast, name) {
+            return Ok(());
+        }
+        if self.refusal_mark() == mark {
+            self.report_in_pattern_of(parameter)
+        } else {
+            self.report_unlowered_in_pattern(name)
+        }
     }
 
     /// The symbol the body's references to `parameter` resolve to: its
