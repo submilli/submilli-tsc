@@ -9,9 +9,9 @@ its own change: re-survey, update this file, the versions and the three
 lines of `scripts/fetch-references.sh` that `scripts/check-contract.py`
 holds the manifests, the locks and the releases to, and propose a row for
 anything that cannot follow upstream.
-PIN: f354577a (2026-12-25, "Release v0.6.7"), INT-160's re-pin (D-1018,
-D-1020): the source of `submilli-engine` 0.6.7, and of `submilli-front-end`
-0.8.0 (made from 784e18f8, whose contract sources are the pin's). Section 13 lists every contract change from b13b1727 to
+PIN: 8f37a4b9 (2026-12-30, "Release v0.6.8"), INT-446's re-pin (D-1748,
+D-1750): the source of `submilli-engine` 0.6.8, and of `submilli-front-end`
+0.9.0 (made from 4db80b63, whose contract sources are the pin's). Section 13 lists every contract change from b13b1727 to
 aa40a204 and is the description of the API (§13.1); section 14 lists every
 change from aa40a204 to 3f7ba121, section 15 every change from 3f7ba121
 to 00c48549, section 16 every change from 00c48549 to fe70ef28, section 17
@@ -20,8 +20,9 @@ every change from fe70ef28 to 15a099b1, section 18 every change from
 section 20 every change from d9907470 to a9c910fb, section 21 every
 change from a9c910fb to 465e9495, section 22 every change from
 465e9495 to 4df3e80e, section 23 every change from 4df3e80e to 19268bf9,
-section 24 every change from 19268bf9 to e319ffe7, and section 25 every
-change from e319ffe7 to the pin. Sections 1 to 7 and
+section 24 every change from 19268bf9 to e319ffe7, section 25 every
+change from e319ffe7 to f354577a, and section 26 every change from f354577a
+to the pin. Sections 1 to 7 and
 9 were
 surveyed at b13b1727 (first at e983a4f3, re-surveyed at ecfff0c7 for
 INT-001, moved to 88625380 for INT-012 and to b13b1727 for INT-017, §10 to
@@ -30,10 +31,10 @@ citations of the contract's files are at b13b1727 (`git show
 b13b1727:<path>`), whose files aa40a204 moved to
 `crates/submilli-front-end/src/` (§13). Section 8 is history.
 -->
-# Submilli compiler/runtime contract (submilli-public, pin f354577a)
+# Submilli compiler/runtime contract (submilli-public, pin 8f37a4b9)
 
-Read-only survey. Repository: `~/git/submilli-public` at the pin `f354577a`
-(2026-12-25, "Release v0.6.7"). The original survey (2026-10-28) was at
+Read-only survey. Repository: `~/git/submilli-public` at the pin `8f37a4b9`
+(2026-12-30, "Release v0.6.8"). The original survey (2026-10-28) was at
 `e983a4f3`; sections 1 to 9 were re-surveyed at `ecfff0c7` on 2026-11-07
 for INT-001, moved to `88625380` on 2026-11-09 for INT-012 (§11.10), to
 `b13b1727` on 2026-11-13 for INT-017 (§12.9), their changes to `aa40a204`
@@ -42,7 +43,8 @@ are §13 (INT-018), those to `3f7ba121` §14 (INT-029), those to `00c48549`
 §17 (INT-045), those to `e8c43808` §18 (INT-024), those to `d9907470`
 §19 (INT-054), those to `a9c910fb` §20 (INT-070), those to `465e9495`
 §21 (INT-091), those to `4df3e80e` §22 (INT-123), those to `19268bf9`
-§23 (INT-128), and those to the pin §24 (INT-150). Paths below are under `crates/interpreter/src/` unless
+§23 (INT-128), those to `e319ffe7` §24 (INT-150), those to `f354577a` §25 (INT-160), and those to
+the pin §26 (INT-446). Paths below are under `crates/interpreter/src/` unless
 they name another crate; sections 1 to 7 cite lines at `b13b1727`.
 Signatures are abbreviated (`PD` = `PackageDeclaration`).
 
@@ -4090,3 +4092,72 @@ and 1077. No entry joins it or changes its failure. Six scripts are added
 so two of its lines name other places. Of upstream's suites
 (`conformance/upstream`), five fixtures are new, and 26 more cases pass than at
 `e319ffe7`; no line has the reason `?`.
+
+## 26. Drift, f354577a to 8f37a4b9 (surveyed 2026-12-30)
+
+`f354577a` is an ancestor of `8f37a4b9` (2026-12-30, "Release v0.6.8"),
+seventeen commits. `submilli-front-end` 0.9.0 is made from `4db80b63` and
+`submilli-engine` 0.6.8 from `8f37a4b9`; the contract crate is the same at both.
+Method as in §17.
+
+**26.1 The contract crate.** One field, with a default, so a declaration written
+before it reads as before.
+
+- `ValueSymbol::type_only` (CD-103, SUB-2883): every export of the name is a
+  type-only one (`export type { f }`), so a consumer may write `typeof f` and
+  use no value. `PackageDeclaration::exported_value(name)`, hidden from the
+  documentation, is the value of a name that is not one. This compiler writes
+  `false`, and leaves such a name out of the declaration, until INT-214.
+
+**26.2 The engine.**
+
+- The runtime's fixes, each with its row of `docs/divergences.md` §12: SUB-2374,
+  SUB-2376, SUB-2455, SUB-2489, SUB-2640, SUB-2270 (with SUB-2848), SUB-2636 and
+  SUB-2858; in part SUB-2390 (row `array-base`), SUB-2465 (row
+  `erased-view-check`) and SUB-2828 (row `stale-library-values`).
+- Fixes of defects this compiler's tests had not met: arithmetic on an open type
+  parameter and operations on a value typed by a bare alias (SUB-2670, SUB-2827,
+  SUB-2626, SUB-2837), and the parse of host functions of the same parameters
+  (SUB-2605).
+- A spread's copy of a class's instance has no getter of the class: a read of one
+  off the copy throws `MissingValueError`, where it gave `undefined` or an earlier
+  value (SUB-2131).
+- `TextDecoder.decode` replaces invalid UTF-8 by U+FFFD, as JavaScript does.
+- The authority analysis reads an alias's body, and gives an element read and an
+  interface read the effect of a possible accessor (SUB-2679); a function or a
+  variable exported as a type alone is private to it (SUB-2883).
+- The check-discipline rule follows an element that a `for…of` takes (SUB-2814).
+- The rule of a derived constructor counts a `super(…)` in a `for` loop's head
+  (SUB-2489), and one that runs again throws a `ReferenceError`.
+- Upstream's front end reports compile errors in TypeScript's words, its own facts
+  and repairs in the help (SUB-2691), a duplicate import as TypeScript does
+  (SUB-2888). The engine's rules this compiler runs keep their words but those
+  TypeScript has too, which the profile's TypeScript options report first.
+- `scripts/diagnostics-parity.py` reads a message of a string literal and one
+  of `typescript_messages.rs` (D-1750); an
+  `expect-help` line of upstream's fixtures belongs to the error above it
+  (SUB-2889), and is compared no more than before (D-1524, DIA-008).
+
+**26.3 The runtime's declarations.** The prelude and eight packages differ; the
+others are byte for byte the same.
+
+- `ArrayConstructor` declares the call signatures `<T>(arrayLength: number): T[]`
+  and `<T>(...items: T[]): T[]` beside its construct ones (SUB-2823), run by
+  `ArrayConstructor#<call>`.
+- `assert` is `asserts condition` (CD-147, SUB-2884: `AssertsTruthy` of its first
+  parameter). The internal file's own `assert` stands in its place and stays
+  `void`, so nothing narrows by it until PRF-134.
+- The arrays a host function only reads are `readonly` (SUB-2773): the parameters
+  and fields of `submilli:code`, `csv`, `embedding`, `git`, `http`, `human`, `llm`
+  and `ws`, and `Uint8Array`'s `new` and `fromArray`. A field stays writable
+  (`RecordOptions.columns?: readonly string[]`), so a caller's own interface with a
+  writable `columns?: string[]` is TS2345 there (row `writable-member-invariance`).
+- `ObjectConstructor##getRequiredField`, a value codegen calls (SUB-2131).
+- The documentation of `MissingValueError`, `TypeError` and `TextDecoder`.
+
+**26.4 The parity ledger.** Ten entries leave it: scripts 141, 320, 496, 1103,
+1105, 1150, 1151, 1194 and 1202, and the package case `synthesized_alias_export`;
+361 keeps its entry with another failure. Six scripts are added (`1446` to
+`1451`), the last with an entry (SUB-2877). The curated packages' authority lines of I-664 and I-665 are gone. Of
+upstream's suites (`conformance/upstream`), whose fixtures changed in some 1,080
+files, no line has the reason `?`; `counts.tsv` holds the counts.

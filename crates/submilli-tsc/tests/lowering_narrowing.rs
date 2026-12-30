@@ -1286,6 +1286,7 @@ fn state() -> PackageDeclaration {
                 mangled_name: kit_name(name),
                 declaration_span: Span::at(FileId(0)),
                 kind,
+                type_only: false,
             },
         )
     };

@@ -1934,6 +1934,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
             type_predicate: None,
             doc: None,
         },
+        type_only: false,
     };
     let rest = |name: &str, ty: Type| Param {
         name: name.to_string(),
@@ -2606,6 +2607,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                 ty: Type::String,
                 doc: None,
             },
+            type_only: false,
         },
     );
     kitchen.values.insert(
@@ -2618,6 +2620,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                 ty: Type::Number,
                 doc: None,
             },
+            type_only: false,
         },
     );
     // Bounds (`GenericParameters`) and upstream's type operators:
@@ -3340,6 +3343,7 @@ fn forms() -> (PackageDeclaration, PackageDeclaration) {
                 type_predicate: None,
                 doc: None,
             },
+            type_only: false,
         };
     let mut bases = PackageDeclaration::with_package(BASES);
     bases.types.insert(
@@ -3922,6 +3926,7 @@ fn signature_forms() -> PackageDeclaration {
                 type_predicate: None,
                 doc: None,
             },
+            type_only: false,
         },
     );
     declaration.types.insert(
@@ -4589,6 +4594,7 @@ fn class_forms() -> PackageDeclaration {
             type_predicate: None,
             doc: None,
         },
+        type_only: false,
     };
     let mut declaration = PackageDeclaration::with_package(CLASSES);
     // An abstract class of private names of every kind of member.
@@ -4814,6 +4820,7 @@ fn class_forms() -> PackageDeclaration {
                 ty: Type::Number,
                 doc: None,
             },
+            type_only: false,
         },
     );
     for (name, class) in [("make", "Shape"), ("plain", "Plain"), ("w", "W")] {
@@ -5335,6 +5342,7 @@ fn with_value(mut package: PackageDeclaration, key: &str) -> PackageDeclaration 
             ty: Type::Number,
             doc: None,
         },
+        type_only: false,
     };
     package.values.insert(key.to_string(), value);
     package
@@ -5584,6 +5592,7 @@ fn class_package(name: &str, owner: &str, keys: &[(String, String)]) -> PackageD
                     doc: None,
                 },
                 declaration_span: class.declaration_span,
+                type_only: false,
             },
         );
     }

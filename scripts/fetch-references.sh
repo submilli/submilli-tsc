@@ -13,13 +13,13 @@ tsc/ directory holds the Go source (tsc/internal) and the corpus and
 baselines (tsc/testdata). scripts/check.sh reads it through TS_PIN_DIR.
 
 Ensures $SUBMILLI_PUBLIC_DIR (default ~/git/submilli-public) holds the
-runtime contract's pin f354577a (D-994, D-1018): it clones submilli/submilli-runtime
+runtime contract's pin 8f37a4b9 (D-994, D-1748): it clones submilli/submilli-runtime
 there when the directory does not exist, and otherwise fetches only the
 pinned commit's objects (no branch, ref or working tree changes), for
 reading upstream's source at the pin. cargo builds nothing from it: the
 contract crate and the engine are the crates.io releases made from it,
-submilli-front-end 0.8.0 (CONTRACT_FRONT_END) in the product crates and
-submilli-engine 0.6.7 (CONTRACT_ENGINE) in the parity harness. A re-pin
+submilli-front-end 0.9.0 (CONTRACT_FRONT_END) in the product crates and
+submilli-engine 0.6.8 (CONTRACT_ENGINE) in the parity harness. A re-pin
 moves the three together; scripts/check.sh's `contract` stage holds the
 manifests, the locks and the releases to them.
 
@@ -43,9 +43,9 @@ fi
 [[ -d $dir/tsc/testdata/tests/cases ]] || { echo "$dir/tsc/testdata is missing" >&2; exit 1; }
 echo "typescript: $dir at $(git -C "$dir" rev-parse --short HEAD)"
 
-CONTRACT_PIN=f354577a893ec892bdb7da609a1c29e88bf0bf0f
-CONTRACT_FRONT_END=0.8.0
-CONTRACT_ENGINE=0.6.7
+CONTRACT_PIN=8f37a4b93baa4b393e471791fa3c0d4f908cbbdb
+CONTRACT_FRONT_END=0.9.0
+CONTRACT_ENGINE=0.6.8
 CONTRACT_URL=https://github.com/submilli/submilli-runtime.git
 public=${SUBMILLI_PUBLIC_DIR:-$HOME/git/submilli-public}
 if [[ ! -d $public/.git ]]; then

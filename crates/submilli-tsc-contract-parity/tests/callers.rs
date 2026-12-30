@@ -75,6 +75,7 @@ fn value(name: &str, kind: contract::ValueKind) -> contract::ValueSymbol {
         mangled_name: mangled(name),
         declaration_span: contract::Span::at(contract::FileId(0)),
         kind,
+        type_only: false,
     }
 }
 
@@ -910,6 +911,7 @@ fn generics() -> contract::PackageDeclaration {
                 mangled_name: name(symbol),
                 declaration_span: contract::Span::at(contract::FileId(0)),
                 kind,
+                type_only: false,
             },
         );
     }
@@ -1466,6 +1468,7 @@ fn defaults() -> contract::PackageDeclaration {
         mangled_name: defaults_name(name),
         declaration_span: contract::Span::at(contract::FileId(0)),
         kind,
+        type_only: false,
     };
     let level = contract::Type::NumberEnum {
         mangled: defaults_name("Level"),

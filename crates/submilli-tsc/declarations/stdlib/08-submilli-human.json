@@ -21,12 +21,14 @@
                 {
                   "name": "questions",
                   "ty": {
-                    "Array": {
-                      "AliasRef": {
-                        "mangled": "submilli:human#Question",
-                        "package": "submilli:human",
-                        "name": "Question",
-                        "args": []
+                    "Readonly": {
+                      "Array": {
+                        "AliasRef": {
+                          "mangled": "submilli:human#Question",
+                          "package": "submilli:human",
+                          "name": "Question",
+                          "args": []
+                        }
                       }
                     }
                   },
@@ -981,12 +983,14 @@
             },
             "choices": {
               "ty": {
-                "Array": {
-                  "InterfaceRef": {
-                    "mangled": "submilli:human#Choice",
-                    "package": "submilli:human",
-                    "name": "Choice",
-                    "args": []
+                "Readonly": {
+                  "Array": {
+                    "InterfaceRef": {
+                      "mangled": "submilli:human#Choice",
+                      "package": "submilli:human",
+                      "name": "Choice",
+                      "args": []
+                    }
                   }
                 }
               },
@@ -1230,7 +1234,9 @@
               "String",
               "Boolean",
               {
-                "Array": "String"
+                "Readonly": {
+                  "Array": "String"
+                }
               }
             ]
           },

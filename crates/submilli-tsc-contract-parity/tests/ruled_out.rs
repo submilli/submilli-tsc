@@ -11,7 +11,7 @@ use common::on_big_stack;
 
 /// The statements of `f`, whose `users["z"]` is missing, JavaScript's result, and
 /// what the program catches, or the trap that ends it.
-const THROWN: [(&str, &str, &str); 19] = [
+const THROWN: [(&str, &str, &str); 17] = [
     // A member that the back end finds by the type of a library's value.
     (
         "return Log.list(!users['z'] || ['a']);",
@@ -89,12 +89,6 @@ const THROWN: [(&str, &str, &str); 19] = [
         "other",
     ),
     // A library's call of what a place of its type holds (I-917, SUB-2828): a trap.
-    ("return Log.cut(!users['z'] || 4);", "bc", "cast failure"),
-    (
-        "Log.last = !users['z'] || ';'; return ['a', 'b'].join(Log.last);",
-        "atrueb",
-        "cast failure",
-    ),
     (
         "return Log.has(!users['z'] || 's');",
         "false",

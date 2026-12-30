@@ -30,6 +30,7 @@ fn function(name: &str, mangled_name: MangledName, params: Vec<Param>) -> ValueS
             type_predicate: None,
             doc: None,
         },
+        type_only: false,
     }
 }
 

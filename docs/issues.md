@@ -1582,6 +1582,8 @@ fixes an entry removes it in the same change. IDs are never reused.
 
 ## I-118 — Upstream note: codegen fails on a member called through a bound that is an interface of another type parameter
 
+- Closed by INT-446 (2026-12-30, D-1750): fixed upstream at `8f37a4b9` (SUB-2270). Parity
+  `141_bound_of_another_type_parameter.ts` runs with no ledger entry.
 - Program: `function step<T, I extends Iterator<T>>(it: I): number {
   it.next(); return 1; }` and `function main(): number { return
   step("x,y".split(",").keys()); }` (found by the INT-005 review, round
@@ -2638,6 +2640,8 @@ INT-030.
 
 ## I-188 — Upstream note: `+` of a string and a value that may be an object
 
+- Closed by INT-446 (2026-12-30, D-1750): fixed upstream at `8f37a4b9` (SUB-2376). Parity
+  `320_plus_of_a_string_and_an_object.ts` runs with no ledger entry.
 - Program: `interface V { valueOf(): number; } function one(): number {
   return 1; } const v: V = { valueOf: one }; "b" + v`, and `"c" + o` of
   an object, `"d" + xs` of an array, `"e" + u` of an `unknown`, `s += v`
@@ -2679,6 +2683,8 @@ INT-030.
 
 ## I-190 — Upstream note: a comparison of two values of different kinds
 
+- Closed by INT-446 (2026-12-30, D-1750): fixed upstream at `8f37a4b9` (SUB-2374). Row
+  `relational-same-type` rejects every such comparison still.
 - Programs: `id(1) < id(2n)`, `id(3n) > id(2)` (a number and a bigint),
   `u < s` of a `string | number` and a `string`, `id(false) < id(true)`
   (booleans), `id([1]) < id([2])` (arrays), `a < b` of two objects with an
@@ -2999,6 +3005,15 @@ INT-030.
 
 ## I-204 — Upstream note: an interface whose base is an array type fails in codegen
 
+- Restated by INT-446 (2026-12-30, D-1750): since `8f37a4b9` such an interface compiles, and `xs.length`
+  and an element are right (parity `1202_elements_of_an_interface_over_a_tuple.ts`
+  left the ledger). What is left: a call of a method it inherits from the array,
+  `interface Tagged extends Array<number> {} function f(xs: Tagged): number[] {
+  return xs.map((x: number): number => x + 1); }`, and `xs.flat()`. JavaScript
+  runs them; the module does not load ("type mismatch: expected (ref $type),
+  found (ref $type)"). Parity `361_interface_over_an_array.ts` keeps its entry,
+  with that failure. A `for…of` over such an array is I-1707's. To do in Linear
+  (this session had no access): say so on SUB-2390.
 - Program: `interface Tagged extends Array<number> { tag?: string }
   interface Fixed extends ReadonlyArray<string> {}` with functions that
   read `xs.length`, `xs[i]`, `xs.map(…)` and `xs.flat()` of a `Tagged`
@@ -4327,6 +4342,10 @@ INT-030.
 
 ## I-275 — Upstream note: a closure fails the test of a type parameter refined by an intersection whose object part has a test
 
+- Closed by INT-446 (2026-12-30, D-1750): fixed upstream at `8f37a4b9` (SUB-2455). Parity
+  `1449_a_closure_at_a_function_intersection.ts` (its closures have the declared
+  type `Tagged`: a plain function there is an error of row
+  `optional-member-width` since PRF-020).
 - Program (found by INT-053's review round 1's fixes, 2026-11-22, through
   upstream's back end at `15a099b1`):
 
@@ -5629,6 +5648,8 @@ INT-030.
 
 ## I-330 — Upstream note: `super(…)` in a `for` loop's head stops the compile
 
+- Closed by INT-446 (2026-12-30, D-1750): fixed upstream at `8f37a4b9` (SUB-2489). Parity
+  `1448_super_in_the_head_of_a_for_loop.ts`.
 - Program (found by INT-066, 2026-11-24, through upstream's back end at
   `e8c43808`; I-329's form): `class A { v: number = 1; } class Looped
   extends A { constructor() { for (super(); false; ) {} this.v = 9; } }
@@ -9892,6 +9913,10 @@ said:
 
 ## I-573 — The length form through a value of another type, and the uses of its `any[]`, once the prelude declares the signatures
 
+- Restated by INT-446 (2026-12-30, D-1750): the prelude at `8f37a4b9` declares the call signatures too
+  (SUB-2823), so the forms of (a) that call the value (`g(Array)`, `[1, 2].map(Array)`,
+  `{ make: Array }`) type check now, and each is the planned refusal it names
+  (STC0025); nothing runs. Its owners stay.
 - (b) is closed by INT-160 (2026-12-25, D-1020): the prelude at `f354577a`
   has no `any[]` signature, so `new Array(n)` is a `T[]` and its uses have no
   error beside STC0040. (a) was run again there: each form is refused as it
@@ -10324,6 +10349,10 @@ said:
 
 ## I-595 — An interface extending `ReadonlyMap` is rejected by the back end's codegen
 
+- Closed by INT-446 (2026-12-30, D-1750): fixed upstream at `8f37a4b9` (SUB-2636). Parity
+  `1450_an_interface_over_a_read_only_collection.ts` (with no `extra`: a `Map` at an
+  interface of an optional member it does not declare is an error of row
+  `optional-member-width` since PRF-020).
 - Program (found by INT-123's rust review, round 2, 2026-12-05; the base
   ran it): `interface RM extends ReadonlyMap<string, number> { extra?:
   number } function f(m: RM): number { return m.size + (m.extra ?? 0) +
@@ -10882,6 +10911,11 @@ said:
 
 ## I-621 — Upstream: `exported_signature_types` takes a synthesized utility alias for a private type
 
+- Closed by INT-446 (2026-12-30, D-1750): fixed upstream at `8f37a4b9` (SUB-2640). The parity
+  case `packages/modules/synthesized_alias_export` runs with no ledger entry. Its
+  script passes `count` a copy, `{ ...n }`: a `Node` itself is no writable
+  `Partial<Node>` (row `writable-member-invariance`, O-21, as in one file), which
+  the engine's rejection of the package hid.
 - Program (found by INT-007's rust review, round 6, 2026-12-06, probe
   `cases14/synth`): a package of modules `b` (`export interface Node {
   name: string; kids: Partial<Node>[] }`, `export function make(): Node {
@@ -11044,6 +11078,9 @@ said:
 
 ## I-627 — A class value in the operators that fail for a function value
 
+- Restated by INT-446 (2026-12-30, D-1750): `m + ""` and `+=` of a class value are JavaScript's since
+  `8f37a4b9` (SUB-2376), and `Map < Set` compiles (SUB-2374); `throw Map` and the
+  cast are as they were.
 - Restated by INT-160 (2026-12-25, D-1020): `in` of a function value answers
   since `f354577a` (SUB-2435); the other forms are as they were.
 - Programs (INT-071's guard audit, 2026-12-06; D-195): a class of the
@@ -11749,6 +11786,8 @@ said:
 
 ## I-662 — The engine's authority analysis reads a member of an `AliasRef` as no structural property
 
+- Closed by INT-446 (2026-12-30, D-1750): fixed upstream at `8f37a4b9` (SUB-2679): the analysis
+  reads an alias's body. The cause `ALIAS_REFERENCE` and the curated lines are gone.
 - Program (INT-008, D-763; upstream's authority test
   `typed_call_and_text_record_the_same_llm_call_capability_effect`):
   `import llm from "submilli:llm"; export function untyped(): boolean {
@@ -11794,6 +11833,8 @@ said:
 
 ## I-664 — The engine's authority analysis gives an element read no accessor effect
 
+- Closed by INT-446 (2026-12-30, D-1750): fixed upstream at `8f37a4b9` (SUB-2679): an element read
+  has the effect. The curated lines are gone.
 - Program (INT-008's behavior review, round 1): `/** F. @param r R.
   @returns V. */ export function f(r: Record<string, unknown>): unknown {
   return r["x"]; }` (and `{ [k: string]: unknown }`).
@@ -11812,6 +11853,9 @@ said:
 
 ## I-665 — The engine's authority analysis gives an interface read no accessor effect outside a chain
 
+- Closed by INT-446 (2026-12-30, D-1750): fixed upstream at `8f37a4b9` (SUB-2679): an interface read
+  has the effect in a chain and outside one. The curated lines are gone; the
+  harness's cause `HELD_CHAIN` stays, for the reasons that name an optional call.
 - Program (INT-008's behavior review, round 1): `export interface
   Options { unfurl: boolean; notify: string[] } /** S. @param options O.
   @returns N. */ export function send(options: Options | null): number {
@@ -14429,6 +14473,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `strict_check_sites.rs`.
 ## I-801 — Upstream note: the runtime's declarations type read-only inputs as mutable arrays
 
+- Closed by INT-446 (2026-12-30, D-1750): fixed upstream at `8f37a4b9` (SUB-2773): each array a host
+  function only reads is `readonly` in its declaration (`llm.batch` and `texts`,
+  `http`'s bodies, `csv`, `code`, `embedding`, `git`, `human`, `ws`), so upstream's
+  `llm_package_typed_caller_generic` compiles. The curated packages' own programs
+  that the rows reject (below) are as they were.
 - Program (PRF-020, 2026-12-18, upstream's own fixture
   `packages/upstream/imports/llm_package_typed_caller_generic`):
   `function each<T>(model: string, tickets: string[]) { return
@@ -15713,6 +15762,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-868 — Upstream note: a type parameter's value viewed through its bound is tested against its type argument
 
+- Restated by INT-446 (2026-12-30, D-1750): (2) is right since `8f37a4b9` (by SUB-2455's change), and
+  parity `496_intersection_callees.ts` left the ledger; the `push` of (1) still throws
+  (`459_rest_parameter_of_a_type_parameter_in_its_scope.ts`).
 - Programs (INT-150's re-pin, 2026-12-23, through upstream's back end at
   `e319ffe7`; each runs at `19268bf9`):
   1. `function f<T extends number>(x: T): number { x++; return x * 1; }
@@ -16370,7 +16422,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   by an index that is no name or literal (`isNarrowableReference`), so no way tells its outcome. Repair, which the proof
   follows: `const e = v[ks[i]]; if (typeof e !== "string") …`, or a name of the key. And a list of an object's keys, entries or
   values that is given to a call or to another name. *Why:* what may change it is not known.
-- **The prelude's `assert(…)`**: CD-147, `Approved` (D-1449; SUB-2884; PRF-134).
+- **The prelude's `assert(…)`**: CD-147, an assertion in the prelude since INT-446 (SUB-2884); the guards that rest on it are PRF-134's.
 - **A `forEach` that assigns a flag in a `try` whose `catch` may run** (D-1555), though it throws on or returns,
   and one past a `break` that something else than the flag or the elements decides. *Why:* its call may have
   ended early, or not run, and the flow graph joins the ways there.
@@ -16554,6 +16606,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-908 — Upstream note: the prelude's `ArrayConstructor` declares no call signature
 
+- Closed by INT-446 (2026-12-30, D-1750): fixed upstream at `8f37a4b9` (SUB-2823): the prelude
+  declares both call signatures. What is left, the element type of a filled one, is I-3056. Parity `1446_array_called_without_new.ts`; row
+  `array-constructor-signature`.
 - Program (INT-160, 2026-12-25): `function main(): number { return Array(1,
   2).length + Array(3).fill(0).length; }`.
 - TypeScript (its `lib.d.ts`) accepts it and JavaScript gives `5`: `Array(…)`
@@ -16679,6 +16734,13 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-917 — A library call traps, or runs, on a stale narrowed value
 
+- Restated by INT-446 (2026-12-30, D-1750): since `8f37a4b9` `.slice` and `.substring` of a string,
+  `Number.parseInt("11", b.n)`, `b.n.toString()`, an array's `.join`, `new Error` and the stale
+  keys `"abc"[b.n]` and `q[b.n] = 5` take such a value as JavaScript does (parity `1103`,
+  `1105`, `1447`; the others by INT-446's review). `.toUpperCase()`, `.slice` and `.split` of a
+  function's text (`1104`), a regular expression's `test`, `"a".concat` and what
+  `tests/ruled_out.rs` lists are as they were. To do in Linear (this session had no access): say so on
+  SUB-2828.
 - Upstream note (D-190): SUB-2828.
 - Programs (PRF-034's behavior review, round 1; parity `1103` to `1105`):
   `type Box = { n: number | string }; function change(b: Box): void { b.n =
@@ -16949,6 +17011,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-984 — A value TypeScript rules out, where the back end needs the type of its place
 
+- Restated by INT-446 (2026-12-30, D-1750): since `8f37a4b9` an object joined to a string is JavaScript's
+  (SUB-2376), and so are the `slice` and the `join` below (SUB-2828).
 - Found by INT-161 (D-1046), which lowers the `!` TypeScript types `false` though
   its operand may be missing as a `boolean`, and stores what follows from it as it
   is in every place that carries any value. With
@@ -17062,7 +17126,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `toJson`, which JavaScript does not know: O-17 decides both).
 - The back end at the pin: `String(c)` traps, `cast failure`; `toJson(k: string)`
   traps; `toJson(): { … }` throws `TypeError: type mismatch: expected string, got
-  object`. (`"" + c` does not load for a plain `toString(): string` either: row
+  object`. (`"" + c` of a plain `toString(): string` is right since `8f37a4b9`: row
   `plus-object-operand`, SUB-2376.)
 - The tree is the program's: the member is declared with its signature.
 - Proposed fix: register the class's method as the conversion's only where its
@@ -17166,6 +17230,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-1106 — Upstream note: codegen fails on a host call at a generic interface nested in its own type argument
 
+- Closed by INT-446 (2026-12-30, D-1750): fixed upstream at `8f37a4b9` (SUB-2848, by SUB-2270's
+  change). Parity `1151_a_host_type_argument_nested_in_itself.ts` runs with no
+  ledger entry.
 - Programs (PRF-009's behavior review, 2026-12-27), of `interface Box<T> { v: T }`:
   `session.get<Box<Box<number>>>("k")`, `llm.call<Box<Box<Box<number>>>>("m", "p")`.
 - TypeScript: accepted; the value stored.
@@ -17418,6 +17485,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-1314 — A function or a variable a package exports as a type alone is not in its declaration
 
+- The field is at the pin since INT-446 (2026-12-30, D-1750, `ValueSymbol::type_only`);
+  this compiler writes `false` until INT-214.
 - Program (INT-136, 2026-12-27): `@t/base` is `export function f(): number {
   return 1; }`; `@t/mid` is `export type { f } from "@t/base";` (or, of its
   own `f`, `export type { f };`); a script `import type { f } from "@t/mid";
@@ -18006,6 +18075,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-1467 — Upstream: a generic interface that names itself at a type argument with a field no other code names fails in codegen
 
+- Closed by INT-446 (2026-12-30, D-1750): fixed upstream at `8f37a4b9` (SUB-2858). Parity
+  `1194_generic_interface_at_a_type_argument_of_its_own.ts` runs with no ledger
+  entry.
 - Program (PRF-010's generated programs, 2026-12-28): `interface A<V> { v:
   number; n?: A<{ q: number }> } function f(a: A<string>): number { return a.v; }
   function main(): number { return f({ v: 1 }); }`.
@@ -18677,6 +18749,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   mismatch: expected () => Iterator<number>, got undefined". TypeScript accepts both of
   its `[Symbol.iterator]`, which gives an array's elements; `it.iterator()` itself and a
   loop over `p` run.
+- And an array at an interface whose base is an array type (found by INT-446's review, 2026-12-30, at
+  `8f37a4b9`, the first that compiles one): `interface Tagged extends Array<number> {}`, a `for…of`
+  of a `Tagged`; its spread runs. Parity `1451_a_loop_over_an_interface_over_an_array.ts`. To do in
+  Linear (this session had no access): say so on SUB-2877.
 - Proposed fix (a runtime change): the member is called through the interface that
   declares it, or `method_dispatches_live` answers for an interface over `Iterable`.
 - Upstream issue: SUB-2877. Records: row `interface-over-iterable` (§12); parity
@@ -21619,3 +21695,30 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
     a field that an empty list of the module gives (`w: R = cp(E)`).
 - TypeScript: accepts each. *Why it stays:* each is a store, or a run, by a way of its own that neither row asks of; none is new. Repair in the program: test the row for `undefined` and `null` where it is read.
 - Owner: PRF-317.
+
+## I-3056 — `Array(n).fill(v)` with no type argument is an `unknown[]`
+
+- Found by INT-446's behavior review (2026-12-30, round 1). At the base each was TS2348 (I-908).
+- Program: `function main(): string { const xs: number[] = Array(3).fill(0); const dp = Array(4).fill(0);
+  dp[1] = dp[0] + 1; return String(xs.length + dp.length); }`.
+- TypeScript: no error (`Array(n)` is `any[]`), and it runs. With `new Array(n)` ours has none either: O-592
+  gives it the type of `v`.
+- Ours: TS2322 at `xs`, with the repair `Array<number>(3).fill(0)`, and TS2571 at `dp[0] + 1`, whose help names no
+  type argument. So do these TS2322 and TS2345, which say to give a `number[]`: `[...Array(3).fill(0)]` at a
+  `number[]`; `a.slice(1)`, `a.map((x) => x)` and `for (const x of a) { const n: number = x; }` of a
+  `const a = Array(3).fill(0)`; `[9].concat(Array(2).fill(0))`; `b ? Array(3).fill(0) : []`; `Array(3).fill(0, 1)`
+  and `Array(3).fill(0).fill(1)`. At the base each was TS2348 with the rewrite `new`, whose program type checks.
+- Cause: the operator approved O-592 for `new Array(n)`, and `hook_filled_array` runs from `resolve_new_expression` alone.
+- Owner: PRF-321, once the operator answers row `filled-array-call` (`Proposed`).
+- Status: open.
+
+## I-3057 — A long run of compound assignments to one variable checks in about cubic time
+
+- Found by INT-446's rust review (2026-12-30), at the base too, and with `--pin`.
+- Program: `function main(): string { const xs = [1, 2]; let n = 0;`, then `n += xs.length;` k times, then
+  `return String(n); }`.
+- Measured: `check` takes 0.37 s at k = 1,000 and 2.7 s at 2,000. With `n += new Array(...xs, i).length` the whole
+  pipeline takes 3.2 s at 1,000 and 25 s at 2,000 and at 3,000, where the pin's TS2563 (too large for control flow analysis) is
+  given too.
+- Owner: HRD-002.
+- Status: open.

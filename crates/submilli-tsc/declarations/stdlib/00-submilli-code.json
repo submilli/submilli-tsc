@@ -693,7 +693,9 @@
                         },
                         "exclude": {
                           "ty": {
-                            "Array": "String"
+                            "Readonly": {
+                              "Array": "String"
+                            }
                           },
                           "optional": true,
                           "readonly": false,
@@ -701,7 +703,9 @@
                         },
                         "include": {
                           "ty": {
-                            "Array": "String"
+                            "Readonly": {
+                              "Array": "String"
+                            }
                           },
                           "optional": true,
                           "readonly": false,

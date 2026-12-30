@@ -1,5 +1,5 @@
 // Ported from upstream's `crates/interpreter/src/authority.rs` at the contract
-// pin (f354577a), its tests of a source through a front end, run
+// pin (8f37a4b9), its tests of a source through a front end, run
 // through `harness` (INT-008): the paths of upstream's `test_util` read
 // `crate::harness`; any other change is noted where it is. Left out: the test of the
 // analysis's own budget helpers (`check_limit`, `checked_authority_budget`),
@@ -14,7 +14,10 @@
 // constructor and statics, a value subclass, a value export beside it, a static
 // function field) are ported with `export type` in
 // `a_type_only_class_keeps_its_constructor_and_statics_private` and
-// `static_function_fields_through_a_value_subclass`. Restated for our tree:
+// `static_function_fields_through_a_value_subclass`. Left out too, until
+// INT-214 writes `ValueSymbol::type_only`:
+// `a_type_only_value_is_private_unless_it_is_also_exported_as_a_value`, which
+// marks the declaration's values by hand. Restated for our tree:
 // `inherited_mutable_static_function_preserves_effects_and_rebindability`
 // (`an_inherited_static_function_written_through_a_subclass_is_unresolved`).
 
@@ -141,9 +144,6 @@ export function unchecked(): void { get("https://example.com"); }
     /// same effect.
     #[test]
     fn typed_call_and_text_record_the_same_llm_call_capability_effect() {
-        // (`llm.text`'s result is the `AliasRef` of `Completion` on ours,
-        // whose `.ok` the analysis reads as no structural property.)
-        crate::harness::expect_difference(crate::harness::ALIAS_REFERENCE);
         let map = compile(&[(
             "lib",
             r#"
@@ -288,6 +288,7 @@ export function unchecked(): void { get("https://example.com"); }
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         );
 
@@ -564,6 +565,106 @@ export function unchecked(): void { get("https://example.com"); }
         assert!(route(&map, "#read").effects.iter().any(|effect| {
             effect.effect.known_bindings.get("name") == Some(&"\"OPTIONAL\"".to_string())
         }));
+    }
+
+    /// A getter can run behind a property read, an element read or an interface
+    /// read alike, so each form of the read reports it.
+    #[test]
+    fn every_form_of_a_structural_read_may_invoke_an_accessor() {
+        const STRUCTURAL: &str = "structural property may invoke an accessor";
+        let map = compile(&[(
+            "lib",
+            r#"
+                import llm from "submilli:llm";
+                export interface Options { notify: string[]; name: string }
+                export type Fields = { [key: string]: unknown };
+                export type Tree = { [key: string]: Tree | string };
+
+                export function hostAlias(): boolean { return llm.text("m", "p").ok; }
+                export function recursiveAlias(tree: Tree): unknown { return tree["a"]; }
+
+                export function element(r: Record<string, unknown>): unknown { return r["x"]; }
+                export function elementOfAlias(r: Fields): unknown { return r["x"]; }
+                export function elementOfOptional(r: Fields | undefined): unknown { return r?.["x"]; }
+                export function elementOfNullable(r: Fields | null): unknown { return r?.["x"]; }
+                export function elementWrite(r: Fields): void { r["x"] = 1; }
+
+                export function property(o: Options): string { return o.name; }
+                export function propertyOfOptional(o: Options | undefined): string | undefined { return o?.name; }
+
+                export function matchIndex(m: RegExpExecArray): number { return m.index; }
+                export function matchIndexChained(m: RegExpExecArray | null): number { return m?.index ?? 0; }
+
+                export function arrayElement(a: string[]): string { return a[0]!; }
+                export function arrayLength(a: string[]): number { return a.length; }
+                export function arrayLengthChained(a: string[] | null): number { return a?.length ?? 0; }
+                export function textLength(s: string): number { return s.length; }
+                export function textLengthChained(s: string | null): number { return s?.length ?? 0; }
+                export function bytesElement(b: Uint8Array): number { return b[0]!; }
+
+                export function matchElement(m: RegExpExecArray): string { return m[0]!; }
+                export function matchLength(m: RegExpExecArray): number { return m.length; }
+                export function functionLength(f: () => void): number { return f.length; }
+
+                export class Leaky { get secret(): string { return "s"; } plain: string = ""; }
+                export class Other { secret: string = ""; }
+                export function className(c: Leaky): string { return c.plain; }
+                export function classUnion(c: Leaky | Other): string { return c.secret; }
+                export function classElement<K extends keyof Leaky>(c: Leaky, k: K): unknown { return c[k]; }
+                export function genericElement<T, K extends keyof T>(c: T, k: K): T[K] { return c[k]; }
+                export function unionElement(r: Record<string, string> | string[]): unknown { return Array.isArray(r) ? r[0] : r["x"]; }
+                export function unionProperty(c: Other | { secret: string }): string { return c.secret; }
+
+                export function nested(o: Options): number { return o.notify.length; }
+                export function nestedChained(o: Options | null): number { return o?.notify.length ?? 0; }
+            "#,
+        )]);
+        let reasons = |name: &str| -> Vec<String> {
+            route(&map, name)
+                .effects
+                .iter()
+                .filter_map(|effect| effect.effect.reason.clone())
+                .collect()
+        };
+        for name in [
+            "#hostAlias",
+            "#recursiveAlias",
+            "#element",
+            "#elementOfAlias",
+            "#elementOfOptional",
+            "#elementOfNullable",
+            "#elementWrite",
+            "#property",
+            "#propertyOfOptional",
+            "#nested",
+            "#nestedChained",
+            "#classElement",
+            "#genericElement",
+            "#unionElement",
+            "#unionProperty",
+        ] {
+            assert_eq!(reasons(name), [STRUCTURAL], "{name}");
+        }
+        assert_eq!(
+            reasons("#classUnion"),
+            ["virtual accessor target may be overridden"]
+        );
+        for name in [
+            "#arrayElement",
+            "#arrayLength",
+            "#arrayLengthChained",
+            "#textLength",
+            "#textLengthChained",
+            "#bytesElement",
+            "#matchElement",
+            "#matchIndex",
+            "#matchIndexChained",
+            "#matchLength",
+            "#functionLength",
+            "#className",
+        ] {
+            assert_eq!(reasons(name), Vec::<String>::new(), "{name}");
+        }
     }
 
     #[test]

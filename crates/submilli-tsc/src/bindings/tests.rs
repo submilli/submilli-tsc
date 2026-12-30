@@ -142,6 +142,7 @@ fn calc(default: bool) -> PackageDeclaration {
                 mangled_name: submilli_front_end::mangle::package_symbol("@acme/calc", key),
                 declaration_span: Span::at(FileId(0)),
                 kind,
+                type_only: false,
             },
         );
     };

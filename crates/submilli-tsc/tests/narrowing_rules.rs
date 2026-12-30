@@ -1322,6 +1322,7 @@ fn found_with_a_library_predicate(second: Type, source: &str) -> Vec<(String, St
             }),
             doc: None,
         },
+        type_only: false,
     };
     let [prelude, mut host, stdlib] = common::runtime_groups();
     host.iter_mut()

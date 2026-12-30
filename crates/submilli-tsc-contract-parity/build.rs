@@ -13,7 +13,7 @@
 //!   stand-in there;
 //! - the directory they read the cases from, `CARGO_MANIFEST_DIR`, becomes
 //!   the exported crate's;
-//! - `#[test]` goes, as the `upstream` test drives the cases one by one, and
+//! - a line `#[test]` goes, as the `upstream` test drives the cases one by one, and
 //!   a leading `//!` becomes `//`, which `include!` needs.
 //!
 //! A re-pin moves the suites with the engine; a line that still names the
@@ -30,6 +30,7 @@ const REFERENCES: &str = "../../scripts/fetch-references.sh";
 const EXPORTED: &[&str] = &[
     "crates/interpreter/tests/fixtures",
     "crates/interpreter/tests/fixtures.rs",
+    "crates/interpreter/tests/support/expectations.rs",
     "crates/interpreter/tests/snapshots",
     "crates/interpreter/tests/diagnostic_snapshots.rs",
     "crates/interpreter/tests/package_diagnostic_snapshots.rs",
@@ -43,6 +44,9 @@ fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed={REFERENCES}");
     println!("cargo::rerun-if-env-changed=SUBMILLI_PUBLIC_DIR");
+    // With it set, upstream's runner writes its result into the export: a
+    // build without it exports the case again.
+    println!("cargo::rerun-if-env-changed=SUBMILLI_UPDATE_FIXTURES");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
     let root = out.join("upstream");
     export(&checkout(), &pin(), &root);
@@ -59,29 +63,46 @@ fn main() {
     );
     let engine = ("submilli_engine", "UPSTREAM_INTERPRETER_DIR");
     let alias = ("interpreter", "UPSTREAM_CONFORMANCE_DIR");
-    for (file, (crate_name, directory), snapshots) in [
-        (interpreter.join("tests/fixtures.rs"), engine, false),
+    for (file, (crate_name, directory), added) in [
+        (
+            interpreter.join("tests/fixtures.rs"),
+            engine,
+            Added::Nothing,
+        ),
+        (
+            interpreter.join("tests/support/expectations.rs"),
+            engine,
+            Added::States,
+        ),
         (
             interpreter.join("tests/diagnostic_snapshots.rs"),
             engine,
-            true,
+            Added::SnapshotTests,
         ),
         (
             interpreter.join("tests/package_diagnostic_snapshots.rs"),
             engine,
-            true,
+            Added::SnapshotTests,
         ),
-        (conformance.join("tests/conformance.rs"), alias, false),
-        (conformance.join("tests/typescript.rs"), alias, false),
+        (
+            conformance.join("tests/conformance.rs"),
+            alias,
+            Added::Nothing,
+        ),
+        (
+            conformance.join("tests/typescript.rs"),
+            alias,
+            Added::Nothing,
+        ),
         (
             conformance.join("tests/support/case_errors.rs"),
             alias,
-            false,
+            Added::Nothing,
         ),
         (
             conformance.join("tests/support/typed_reachability.rs"),
             alias,
-            false,
+            Added::Nothing,
         ),
     ] {
         let source = read(&file);
@@ -92,13 +113,38 @@ fn main() {
                 file.display()
             );
         }
-        if snapshots {
-            adapted.push_str(&snapshot_tests(&source));
+        match added {
+            Added::Nothing => {}
+            Added::SnapshotTests => adapted.push_str(&snapshot_tests(&source)),
+            Added::States => adapted.push_str(STATES),
         }
         std::fs::write(&file, adapted)
             .unwrap_or_else(|error| panic!("{}: {error}", file.display()));
     }
 }
+
+/// What is written after a runner's text, for `suites.rs` to call.
+enum Added {
+    Nothing,
+    SnapshotTests,
+    States,
+}
+
+/// What a fixture's directives state, which upstream's reader of them keeps
+/// to itself.
+const STATES: &str = "
+impl Expectations {
+    /// Whether they expect a diagnostic.
+    pub(crate) fn state_diagnostics(&self) -> bool {
+        self.count.is_some() || self.expected().next().is_some()
+    }
+
+    /// Whether they state the warnings too, by a line or by the count.
+    pub(crate) fn state_warnings(&self) -> bool {
+        self.count.is_some() || self.expected().any(|one| !one.is_error())
+    }
+}
+";
 
 /// The contract's pin, the `CONTRACT_PIN=` line of `REFERENCES`.
 fn pin() -> String {

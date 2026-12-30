@@ -199,6 +199,7 @@ fn constant(name: &str, ty: Type) -> (String, ValueSymbol) {
             mangled_name: kit_name(name),
             declaration_span: Span::at(FileId(0)),
             kind: ValueKind::Const { ty, doc: None },
+            type_only: false,
         },
     )
 }
@@ -550,6 +551,7 @@ fn the_error_of_an_unsupplied_type_quotes_its_names_shortened() {
                 type_predicate: None,
                 doc: None,
             },
+            type_only: false,
         },
     )]);
     // And a type of a package of such a name.
@@ -573,6 +575,7 @@ fn the_error_of_an_unsupplied_type_quotes_its_names_shortened() {
                 type_predicate: None,
                 doc: None,
             },
+            type_only: false,
         },
     )]);
     let source = format!(
@@ -941,6 +944,7 @@ fn a_result_a_declaration_refines_is_one_of_the_scope() {
                 type_predicate: None,
                 doc: None,
             },
+            type_only: false,
         },
     )]);
     let source = format!("{IMPORT}const v = kit.make();\n");

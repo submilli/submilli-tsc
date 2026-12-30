@@ -495,7 +495,9 @@ Every line also gets the excerpt and caret of the text renderer (DIA-001, done:
   error site of the runtime at the contract pin (`scripts/diagnostics-parity.py
   write` makes the generated columns from `~/git/submilli-public`: the site,
   the severity, the message pattern and the `expect-error` fixtures that
-  meet it; `check` fails when the table is not the pin's). The manual columns
+  meet it; `check` fails when the table is not the pin's). The message is
+  TypeScript's sentence where the runtime gives it (SUB-2691), and a fact that a
+  row's `facts` places in the "message" may then stand in the runtime's help. The manual columns
   keep across a rewrite: `family` (F1 unknown member, F2 unknown name, F3
   unknown export, F4 unknown package, … F8 tuple or array index, F9
   record read, F10 definite assignment, F11 cast, F12 a Submilli rule, F13 code

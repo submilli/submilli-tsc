@@ -238,6 +238,7 @@ impl Lowerer<'_, '_> {
                         ty: evaluation.ty,
                         doc: None,
                     },
+                    type_only: false,
                 },
             );
         }
@@ -435,6 +436,7 @@ mod tests {
                 ty: evaluation_type(),
                 doc: None,
             },
+            type_only: false,
         }
     }
 

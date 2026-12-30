@@ -1082,6 +1082,7 @@ fn built(source: &str) -> Vec<Diagnostic> {
             type_predicate: None,
             doc: None,
         },
+        type_only: false,
     };
     tools.values.insert(make.name.clone(), make);
     let inner = PackageDeclaration::with_package("@acme/inner");

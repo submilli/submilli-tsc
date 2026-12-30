@@ -3814,3 +3814,35 @@ function main(): void { }
 /** @capability x/op { a: "x } */
 function f(a: number): void { }
 function main(): void { }
+=== P-0817
+class C { name!: string; constructor() { this.name = "a"; } }
+new C().name;
+=== P-0818
+class C { x; }
+=== P-0819
+function f({ a }): void {}
+=== P-0820
+let a = 1;
+let b = 2;
+[a, b] = [b, a];
+=== P-0821
+const x = 1;
+class A extends x {}
+=== P-0822
+class A { m(): void { super.m(); } }
+=== P-0824
+function f(x: null): void { x.f = 1; }
+=== P-0825
+class Box { v = 1; }
+const b = Box();
+=== P-0826
+function f(v: object): boolean { const k = 1; return v instanceof k; }
+=== P-0827
+function each<T>(xs: T[]): void {}
+each(5);
+=== P-0829
+const limit = 5;
+const y: limit = 5;
+=== P-0830
+enum E { A, B }
+E.A = E.B;

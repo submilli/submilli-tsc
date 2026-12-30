@@ -30,17 +30,19 @@
                   "String",
                   "Uint8Array",
                   {
-                    "Array": {
-                      "Alias": {
-                        "mangled": "submilli:ws#Message",
-                        "package": "submilli:ws",
-                        "name": "Message",
-                        "args": [],
-                        "ty": {
-                          "Union": [
-                            "String",
-                            "Uint8Array"
-                          ]
+                    "Readonly": {
+                      "Array": {
+                        "Alias": {
+                          "mangled": "submilli:ws#Message",
+                          "package": "submilli:ws",
+                          "name": "Message",
+                          "args": [],
+                          "ty": {
+                            "Union": [
+                              "String",
+                              "Uint8Array"
+                            ]
+                          }
                         }
                       }
                     }
@@ -423,7 +425,9 @@
             },
             "subprotocols": {
               "ty": {
-                "Array": "String"
+                "Readonly": {
+                  "Array": "String"
+                }
               },
               "readonly": false,
               "optional": true,

@@ -2,15 +2,6 @@
 # `curated.rs`): one line a difference, `<package>\t<part>\t<item>\t<cause>`.
 # `errors` lines are our check's errors (TypeScript's, at the pin); the other
 # parts are what the engine gives on one tree and not the other. The causes:
-# - I-662: a member of a value TypeScript types as an intersection (`object &
-#   Record<"plain_text", unknown>`, by an `in` test), which the engine's
-#   authority analysis takes for no structural object;
-# - I-664: an element read of a record (`r["x"]`), which the engine's
-#   authority analysis gives the accessor effect on its own front end's tree
-#   (a field read there) and passes by on ours (an index read);
-# - I-665: an optional chain, our held parts (D-403), whose structural read
-#   gets the accessor effect on ours and none in the engine's chain part
-#   (its receiver keeps `undefined`);
 # - I-670: a built-in constructed (`new TextEncoder()`), an unresolved direct
 #   call target on the engine's front end's tree, a runtime's callable on ours;
 # - I-671: upstream's dialect TypeScript rejects (an interface's value at a
@@ -23,121 +14,47 @@
 #   package then compiling on the engine's tree alone;
 # (The rows `catch-binding-error`, `typed-multi-catch` and
 # `named-iterator-protocol` stopped three packages until PRF-012 built them,
-# D-791: `browserbase-stagehand`, `google-docs` and `posthog` compile since,
-# and their record reads are I-664's.)
+# D-791: `browserbase-stagehand`, `google-docs` and `posthog` compile since.)
 @submilli/browserbase-stagehand	compiles	the engine's alone compiles	I-801
 @submilli/browserbase-stagehand	errors	lib:576: Argument of type '{ matchJson: { id: number; }; timeoutMs: number; }' is not assignable to parameter of type 'ExchangeOptions'.	I-801
 @submilli/browserbase-stagehand	errors	lib:577: Argument of type '{ matchJson: { id: number; }; timeoutMs: number; }' is not assignable to parameter of type 'ExchangeOptions'.	I-801
 @submilli/browserbase-stagehand	errors	lib:578: Argument of type '{ matchJson: { id: number; }; timeoutMs: number; }' is not assignable to parameter of type 'ExchangeOptions'.	I-801
 @submilli/browserbase-stagehand	errors	lib:579: Argument of type '{ matchJson: { id: number; }; timeoutMs: number; }' is not assignable to parameter of type 'ExchangeOptions'.	I-801
-@submilli/fathom	authority	callable Function appendErrorArrayEntry: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
 @submilli/fathom	authority	callable Function downloadTranscript: direct the engine's alone: unresolved unresolved direct call target	I-670
-@submilli/fathom	authority	callable Function extractErrorDetails: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/fathom	authority	edge the engine's alone: edge Function appendErrorArrayEntry -> ? unresolved structural property may invoke an accessor	I-664
 @submilli/fathom	authority	edge the engine's alone: edge Function downloadTranscript -> ? unresolved unresolved direct call target	I-670
-@submilli/fathom	authority	edge the engine's alone: edge Function extractErrorDetails -> ? unresolved structural property may invoke an accessor	I-664
 @submilli/github	compiles	the engine's alone compiles	I-1826
-@submilli/github	errors	lib:2756: Argument of type 'string | {}' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
-@submilli/github	errors	lib:2772: Argument of type 'string | {}' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
+@submilli/github	errors	lib:2775: Argument of type 'string | {}' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
+@submilli/github	errors	lib:2791: Argument of type 'string | {}' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
 @submilli/gmail	compiles	the engine's alone compiles	I-671
-@submilli/gmail	errors	lib:582: Argument of type 'DraftRequest' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/gmail	errors	lib:652: Argument of type 'RawMessageRequest' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/gmail	errors	lib:702: Argument of type 'LabelCreateRequest' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/gmail	errors	lib:728: Argument of type 'LabelModifyRequest' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/gmail	errors	lib:756: Argument of type 'LabelModifyRequest' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/gmail	errors	lib:582: Argument of type 'DraftRequest' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/gmail	errors	lib:652: Argument of type 'RawMessageRequest' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/gmail	errors	lib:702: Argument of type 'LabelCreateRequest' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/gmail	errors	lib:728: Argument of type 'LabelModifyRequest' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/gmail	errors	lib:756: Argument of type 'LabelModifyRequest' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
 @submilli/google-calendar	compiles	the engine's alone compiles	I-671
-@submilli/google-calendar	errors	lib:588: Argument of type 'EventCreateBody' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/google-calendar	errors	lib:667: Argument of type 'EventUpdateBody' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/google-calendar	errors	lib:828: Argument of type 'FreeBusyRequest' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/google-calendar	errors	lib:588: Argument of type 'EventCreateBody' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/google-calendar	errors	lib:667: Argument of type 'EventUpdateBody' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/google-calendar	errors	lib:828: Argument of type 'FreeBusyRequest' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
 @submilli/google-docs	compiles	the engine's alone compiles	I-801
 @submilli/google-docs	errors	request:1128: Type 'URL' is not assignable to type '{ protocol: string; host: string; port?: number | undefined; path: string; }'.	I-801
 @submilli/google-drive	compiles	the engine's alone compiles	I-671
-@submilli/google-drive	errors	lib:1022: Argument of type 'ContentUpdateBody' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/google-drive	errors	lib:1085: Argument of type '{}' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
-@submilli/google-drive	errors	lib:585: Argument of type 'FileUploadMetadata' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/google-drive	errors	lib:636: Argument of type 'FileCreateBody' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/google-drive	errors	lib:656: Argument of type 'FileCopyBody' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/google-drive	errors	lib:774: Argument of type 'PermissionCreateBody' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/google-drive	errors	lib:922: Argument of type 'CommentCreateBody' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/google-drive	errors	lib:947: Argument of type 'ContentUpdateBody' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/google-drive	errors	lib:995: Argument of type 'ReplyCreateBody' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/google-sheets	authority	callable Function firstErrorReason: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	callable Function parseAppendValuesResult: direct the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	callable Function parseBatchClearValuesResult: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	callable Function parseBatchGetValues: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	callable Function parseBatchUpdateValuesResult: direct the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	callable Function parseClearValuesResult: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	callable Function parseColorStyleOrColor: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	callable Function parseCommentThread: direct the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	callable Function parseFilterCriteriaMap: direct the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	callable Function parseGridData: direct the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	callable Function parseNamedRange: direct the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	callable Function parseSpreadsheet: direct the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	callable Function parseValueRange: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	callable Function rgbRecordToHex: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	edge the engine's alone: edge Function firstErrorReason -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	edge the engine's alone: edge Function parseAppendValuesResult -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	edge the engine's alone: edge Function parseBatchClearValuesResult -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	edge the engine's alone: edge Function parseBatchGetValues -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	edge the engine's alone: edge Function parseBatchUpdateValuesResult -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	edge the engine's alone: edge Function parseClearValuesResult -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	edge the engine's alone: edge Function parseColorStyleOrColor -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	edge the engine's alone: edge Function parseCommentThread -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	edge the engine's alone: edge Function parseFilterCriteriaMap -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	edge the engine's alone: edge Function parseGridData -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	edge the engine's alone: edge Function parseNamedRange -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	edge the engine's alone: edge Function parseSpreadsheet -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	edge the engine's alone: edge Function parseValueRange -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-sheets	authority	edge the engine's alone: edge Function rgbRecordToHex -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	callable Function firstErrorReason: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	callable Function parseBatchUpdateResult: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	callable Function parseDimensionPt: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	callable Function parseOptionalColor: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	callable Function parsePage: direct the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	callable Function parsePageElement: direct the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	callable Function parsePageElementContent: direct the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	callable Function parsePresentation: direct the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	callable Function parseSizePt: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	callable Function parseSlideProperties: direct the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	callable Function parseTextContent: direct the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	callable Function parseUpdateReply: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	edge the engine's alone: edge Function firstErrorReason -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	edge the engine's alone: edge Function parseBatchUpdateResult -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	edge the engine's alone: edge Function parseDimensionPt -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	edge the engine's alone: edge Function parseOptionalColor -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	edge the engine's alone: edge Function parsePage -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	edge the engine's alone: edge Function parsePageElement -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	edge the engine's alone: edge Function parsePageElementContent -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	edge the engine's alone: edge Function parsePresentation -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	edge the engine's alone: edge Function parseSizePt -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	edge the engine's alone: edge Function parseSlideProperties -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	edge the engine's alone: edge Function parseTextContent -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/google-slides	authority	edge the engine's alone: edge Function parseUpdateReply -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/linear	authority	callable Function buildPageVars: direct ours alone: unresolved structural property may invoke an accessor; transitive ours alone: unresolved structural property may invoke an accessor	I-665
-@submilli/linear	authority	edge ours alone: edge Function buildPageVars -> ? unresolved structural property may invoke an accessor	I-665
+@submilli/google-drive	errors	lib:1022: Argument of type 'ContentUpdateBody' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/google-drive	errors	lib:1085: Argument of type '{}' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
+@submilli/google-drive	errors	lib:585: Argument of type 'FileUploadMetadata' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/google-drive	errors	lib:636: Argument of type 'FileCreateBody' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/google-drive	errors	lib:656: Argument of type 'FileCopyBody' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/google-drive	errors	lib:774: Argument of type 'PermissionCreateBody' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/google-drive	errors	lib:922: Argument of type 'CommentCreateBody' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/google-drive	errors	lib:947: Argument of type 'ContentUpdateBody' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/google-drive	errors	lib:995: Argument of type 'ReplyCreateBody' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
 @submilli/notion	compiles	the engine's alone compiles	I-1826
-@submilli/notion	errors	transport:239: Argument of type 'string | unknown[] | Uint8Array | {} | undefined' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
-@submilli/notion	errors	transport:243: Argument of type 'string | unknown[] | Uint8Array | {}' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
-@submilli/salesforce	authority	callable Function cellValue: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/salesforce	authority	callable Function idOf: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/notion	errors	transport:239: Argument of type 'string | unknown[] | Uint8Array | {} | undefined' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
+@submilli/notion	errors	transport:243: Argument of type 'string | unknown[] | Uint8Array | {}' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
 @submilli/salesforce	authority	callable Function noteContent: direct the engine's alone: unresolved unresolved direct call target; transitive the engine's alone: unresolved unresolved direct call target	I-670
-@submilli/salesforce	authority	callable Function recordFrom: transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/salesforce	authority	callable Function typeOf: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/salesforce	authority	edge the engine's alone: edge Function cellValue -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/salesforce	authority	edge the engine's alone: edge Function idOf -> ? unresolved structural property may invoke an accessor	I-664
 @submilli/salesforce	authority	edge the engine's alone: edge Function noteContent -> ? unresolved unresolved direct call target	I-670
-@submilli/salesforce	authority	edge the engine's alone: edge Function typeOf -> ? unresolved structural property may invoke an accessor	I-664
 @submilli/slack-bot	compiles	the engine's alone compiles	I-801
 @submilli/slack-bot	errors	lib:546: Argument of type 'HistoryRequest' is not assignable to parameter of type 'PageRequest'.	I-801
-@submilli/slack-bot	errors	lib:568: Argument of type '{}' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
+@submilli/slack-bot	errors	lib:568: Argument of type '{}' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
 @submilli/slack-user	compiles	the engine's alone compiles	I-801
 @submilli/slack-user	errors	lib:797: Argument of type 'HistoryRequest' is not assignable to parameter of type 'PageRequest'.	I-801
-@submilli/slack-user	errors	lib:819: Argument of type '{}' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
-@submilli/x	authority	callable Function readMetrics: direct ours alone: unresolved structural property may invoke an accessor; transitive ours alone: unresolved structural property may invoke an accessor	I-665
-@submilli/x	authority	edge ours alone: edge Function readMetrics -> ? unresolved structural property may invoke an accessor	I-665
-@submilli/xai	authority	callable Function readUsage: direct ours alone: unresolved structural property may invoke an accessor; transitive ours alone: unresolved structural property may invoke an accessor	I-665
-@submilli/xai	authority	edge ours alone: edge Function readUsage -> ? unresolved structural property may invoke an accessor	I-665
-@submilli/zendesk	authority	callable Function macroChanges: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/zendesk	authority	callable Function macroPreviewFrom: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
-@submilli/zendesk	authority	edge the engine's alone: edge Function macroChanges -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/zendesk	authority	edge the engine's alone: edge Function macroPreviewFrom -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/slack-user	errors	lib:819: Argument of type '{}' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826

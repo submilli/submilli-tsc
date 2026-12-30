@@ -1654,6 +1654,7 @@ fn types() -> PackageDeclaration {
                 mangled_name: types_name(name),
                 declaration_span: Span::at(FileId(0)),
                 kind: ValueKind::Const { ty, doc: None },
+                type_only: false,
             },
         )
     };

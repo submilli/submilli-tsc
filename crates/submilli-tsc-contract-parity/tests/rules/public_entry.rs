@@ -1,5 +1,5 @@
 // Ported from upstream's `crates/interpreter/src/typechecker/rules/mod.rs` at the contract
-// pin (f354577a), its tests of a source through a front end, run
+// pin (8f37a4b9), its tests of a source through a front end, run
 // through `harness` (INT-008): the paths of upstream's `test_util` read
 // `crate::harness`; any other change is noted where it is.
 
@@ -27,7 +27,7 @@ mod public_entry_tests {
         let full = check_script(&typed_ast, &[]).unwrap();
         assert!(
             full.iter()
-                .any(|diagnostic| diagnostic.message.contains("unreachable"))
+                .any(|diagnostic| diagnostic.message.contains("Unreachable code detected."))
         );
         assert!(check_script_submilli(&typed_ast, &[]).unwrap().is_empty());
         let (without_main, _) = infer_script("function helper(): void {}");

@@ -14,8 +14,7 @@
 //! operand that cannot hold an object is converted the same way; one that
 //! may (`maybeTypeOfKindConsideringBaseConstraint` with an object's kinds,
 //! `unknown`, `any` and `void`) stays as it is, `+` of the string and the value,
-//! which is JavaScript's addition and runs an own `valueOf` (D-275; the
-//! back end at the pin does not load it: SUB-2376, row
+//! which is JavaScript's addition and runs an own `valueOf` (D-275, row
 //! `plus-object-operand`).
 //!
 //! A template's parts are concatenated in a balanced tree of `+`, its

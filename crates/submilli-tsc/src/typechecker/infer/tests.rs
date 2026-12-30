@@ -83,6 +83,7 @@ fn function(mangled: submilli_front_end::MangledName, name: &str, ret: Type) -> 
             type_predicate: None,
             doc: None,
         },
+        type_only: false,
     }
 }
 

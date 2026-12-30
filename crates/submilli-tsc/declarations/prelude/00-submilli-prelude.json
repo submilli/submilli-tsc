@@ -466,7 +466,11 @@
             }
           ],
           "ret": "Void",
-          "type_predicate": null,
+          "type_predicate": {
+            "parameter_index": 0,
+            "asserted_type": "Unknown",
+            "kind": "AssertsTruthy"
+          },
           "doc": {
             "span": {
               "file": 4294967295,
@@ -2521,6 +2525,43 @@
         }
       }
     },
+    "submilli:prelude#ArrayConstructor#<call>": {
+      "name": "Array",
+      "mangled_name": "submilli:prelude#ArrayConstructor#<call>",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "args",
+              "ty": {
+                "Array": {
+                  "TypeVar": "T"
+                }
+              },
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "Array": {
+              "TypeVar": "T"
+            }
+          },
+          "type_predicate": null,
+          "doc": null
+        }
+      }
+    },
     "submilli:prelude#ArrayConstructor#<new>": {
       "name": "Array",
       "mangled_name": "submilli:prelude#ArrayConstructor#<new>",
@@ -3790,6 +3831,42 @@
     "submilli:prelude#ObjectConstructor#%23getField": {
       "name": "#getField",
       "mangled_name": "submilli:prelude#ObjectConstructor#%23getField",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "object",
+              "ty": "Unknown",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "key",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Unknown",
+          "type_predicate": null,
+          "doc": null
+        }
+      }
+    },
+    "submilli:prelude#ObjectConstructor#%23getRequiredField": {
+      "name": "#getRequiredField",
+      "mangled_name": "submilli:prelude#ObjectConstructor#%23getRequiredField",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -16721,6 +16798,74 @@
               }
             }
           },
+          "call": {
+            "overloads": [
+              {
+                "generics": {
+                  "names": [
+                    "T"
+                  ],
+                  "constraints": {}
+                },
+                "params": [
+                  {
+                    "name": "items",
+                    "ty": {
+                      "Array": {
+                        "TypeVar": "T"
+                      }
+                    },
+                    "default": null,
+                    "optional": false,
+                    "rest": true
+                  }
+                ],
+                "ret": {
+                  "Array": {
+                    "TypeVar": "T"
+                  }
+                },
+                "predicate": null
+              }
+            ],
+            "optional": false,
+            "generics": {
+              "names": [
+                "T"
+              ],
+              "constraints": {}
+            },
+            "params": [
+              {
+                "name": "arrayLength",
+                "ty": "Number",
+                "default": null,
+                "optional": false,
+                "rest": false
+              }
+            ],
+            "ret": {
+              "Array": {
+                "TypeVar": "T"
+              }
+            },
+            "predicate": null,
+            "doc": {
+              "span": {
+                "file": 4294967295,
+                "start": 0,
+                "end": 170
+              },
+              "summary": "Builds an array from its arguments, as `new Array` does: `Array(1, 2)` is `[1, 2]`. A single number is a length, which throws unless it is 0: arrays have no holes.",
+              "params": [],
+              "returns": null,
+              "capabilities": [],
+              "throws": [],
+              "deprecated": null,
+              "examples": [],
+              "unknown_tags": []
+            }
+          },
           "construct": {
             "overloads": [
               {
@@ -19619,9 +19764,9 @@
             "span": {
               "file": 4294967295,
               "start": 0,
-              "end": 247
+              "end": 383
             },
-            "summary": "A read found no value (`extends Error`): an array or string index out of range, a key a record does not have, or a regex group that did not take part in the match. Check the read where it happens: `r[k] ?? fallback`, `k in r`, or `a.at(i)`.",
+            "summary": "A read found no value (`extends Error`): an array or string index out of range, a key a record does not have, or a regex group that did not take part in the match. Check the read where it happens: `r[k] ?? fallback`, `k in r`, or `a.at(i)`. A read of a class getter's property from a spread's copy throws it too: test `\"x\" in copy` first, or set the property after the spread.",
             "params": [],
             "returns": null,
             "capabilities": [],
@@ -40913,21 +41058,21 @@
                 "span": {
                   "file": 4294967295,
                   "start": 0,
-                  "end": 142
+                  "end": 173
                 },
-                "summary": "Decode `bytes` as UTF-8 into a UTF-16 string. Throws a catchable `TypeError` on invalid UTF-8.",
+                "summary": "Decode `bytes` as UTF-8 into a UTF-16 string. Each invalid sequence becomes U+FFFD, and a leading byte order mark is dropped.",
                 "params": [
                   {
                     "tag_span": {
                       "file": 4294967295,
-                      "start": 105,
-                      "end": 111
+                      "start": 136,
+                      "end": 142
                     },
                     "name": "bytes",
                     "name_span": {
                       "file": 4294967295,
-                      "start": 112,
-                      "end": 117
+                      "start": 143,
+                      "end": 148
                     },
                     "description": "The bytes to decode."
                   }
@@ -41002,9 +41147,9 @@
               "span": {
                 "file": 4294967295,
                 "start": 0,
-                "end": 105
+                "end": 112
               },
-              "summary": "Construct a new `TextDecoder` instance. v1 takes no options (UTF-8 only; throws on invalid bytes).",
+              "summary": "Construct a new `TextDecoder` instance. v1 takes no options (UTF-8 only; invalid bytes decode as U+FFFD).",
               "params": [],
               "returns": null,
               "capabilities": [],
@@ -41328,9 +41473,9 @@
             "span": {
               "file": 4294967295,
               "start": 0,
-              "end": 403
+              "end": 364
             },
-            "summary": "The built-in type-error class (`extends Error`, `name` = `\"TypeError\"`). Thrown by the runtime when a value fails a type-shaped runtime check: a non-null assertion (`x!`) applied to `null` or `undefined`, a runtime-checked `as` cast that doesn't match (including `JSON.parse` result shapes), `TextDecoder.decode` of invalid UTF-8, or an invalid URL. Catch selectively with `catch (e: TypeError)`.",
+            "summary": "The built-in type-error class (`extends Error`, `name` = `\"TypeError\"`). Thrown by the runtime when a value fails a type-shaped runtime check: a non-null assertion (`x!`) applied to `null` or `undefined`, a runtime-checked `as` cast that doesn't match (including `JSON.parse` result shapes), or an invalid URL. Catch selectively with `catch (e: TypeError)`.",
             "params": [],
             "returns": null,
             "capabilities": [],
@@ -43085,7 +43230,9 @@
                 {
                   "name": "values",
                   "ty": {
-                    "Array": "Number"
+                    "Readonly": {
+                      "Array": "Number"
+                    }
                   },
                   "default": null,
                   "optional": false,
@@ -43275,10 +43422,12 @@
                 "name": "values",
                 "ty": {
                   "Union": [
+                    "Number",
                     {
-                      "Array": "Number"
-                    },
-                    "Number"
+                      "Readonly": {
+                        "Array": "Number"
+                      }
+                    }
                   ]
                 },
                 "default": {

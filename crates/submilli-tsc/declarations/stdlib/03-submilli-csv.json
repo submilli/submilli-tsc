@@ -489,8 +489,12 @@
             {
               "name": "rows",
               "ty": {
-                "Array": {
-                  "Array": "String"
+                "Readonly": {
+                  "Array": {
+                    "Readonly": {
+                      "Array": "String"
+                    }
+                  }
                 }
               },
               "default": null,
@@ -707,7 +711,9 @@
           "properties": {
             "columns": {
               "ty": {
-                "Array": "String"
+                "Readonly": {
+                  "Array": "String"
+                }
               },
               "readonly": false,
               "optional": true,

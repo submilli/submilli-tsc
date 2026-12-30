@@ -232,7 +232,7 @@ stage_parity() {
 # log for each host call of a case, some 1,700, which are left out.
 stage_upstream() {
   (
-    unset UPSTREAM_FILTER UPSTREAM_UPDATE UPSTREAM_REPORT
+    unset UPSTREAM_FILTER UPSTREAM_UPDATE UPSTREAM_REPORT SUBMILLI_UPDATE_FIXTURES
     cd crates/submilli-tsc-contract-parity &&
       cargo clippy --release --locked --test upstream -- -D warnings &&
       cargo test --release --locked --test upstream 2>&1 | grep -v '^\[security\] '

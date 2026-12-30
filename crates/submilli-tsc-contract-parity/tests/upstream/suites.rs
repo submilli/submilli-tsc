@@ -183,7 +183,7 @@ impl Case {
                 diagnostics: file.exists(),
                 warnings: file.exists(),
             }),
-            Source::Test262(path) => Ok(test262::states(&read(path))),
+            Source::Test262(path) => test262::states(&read(path)),
             // It states `tsc`'s, which its runner compares.
             Source::TypeScript(_) => Ok(States::default()),
         }
@@ -234,7 +234,13 @@ mod fixtures {
         }
 
         pub fn run(&self, case: &Path, tokio: &tokio::runtime::Runtime) -> Result<(), String> {
-            run_one(case, &self.0, tokio)
+            run_one(case, &self.0, tokio).map_err(|failure| match failure {
+                Failure::Failed(message) => message,
+                Failure::Rewritten(_) => {
+                    "SUBMILLI_UPDATE_FIXTURES rewrote the exported case: unset it, and build again"
+                        .to_string()
+                }
+            })
         }
     }
 
@@ -253,15 +259,14 @@ mod fixtures {
             files.clear();
             collect_source_files(path, &mut files);
         }
-        let mut states = super::States::default();
+        let mut expectations = Expectations::default();
         for file in files {
-            let expectations = parse_expectations(&super::read(&file))?;
-            let warnings =
-                !expectations.warnings.is_empty() || expectations.diagnostic_count.is_some();
-            states.warnings |= warnings;
-            states.diagnostics |= warnings || !expectations.errors.is_empty();
+            expectations.add_source(&file, &super::read(&file))?;
         }
-        Ok(states)
+        Ok(super::States {
+            diagnostics: expectations.state_diagnostics(),
+            warnings: expectations.state_warnings(),
+        })
     }
 }
 
@@ -295,11 +300,11 @@ mod test262 {
         paths
     }
 
-    pub fn states(source: &str) -> super::States {
-        super::States {
-            diagnostics: !parse_directives(source).expect_errors.is_empty(),
+    pub fn states(source: &str) -> Result<super::States, String> {
+        Ok(super::States {
+            diagnostics: !parse_directives(source)?.expect_errors.is_empty(),
             warnings: false,
-        }
+        })
     }
 
     pub struct Runtime {

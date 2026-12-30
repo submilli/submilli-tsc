@@ -142,6 +142,7 @@ fn value(package: &str, key: &str, name: &str, kind: ValueKind) -> (String, Valu
             mangled_name: mangled(package, name),
             declaration_span: Span::at(FileId(0)),
             kind,
+            type_only: false,
         },
     )
 }
@@ -259,6 +260,7 @@ fn a_dependencys_value_keyed_default_is_imported_by_name() {
                 ty: Type::String,
                 doc: None,
             },
+            type_only: false,
         },
     );
     let found = script(

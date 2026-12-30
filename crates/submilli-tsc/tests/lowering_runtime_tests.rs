@@ -318,6 +318,7 @@ fn constant(name: &str, ty: Type) -> (String, ValueSymbol) {
             mangled_name: kit_name(name),
             declaration_span: Span::at(FileId(0)),
             kind: ValueKind::Const { ty, doc: None },
+            type_only: false,
         },
     )
 }
@@ -696,6 +697,7 @@ fn kit_values() -> Vec<(String, ValueSymbol)> {
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         ),
     ]
@@ -1794,6 +1796,7 @@ fn chain(links: usize) -> PackageDeclaration {
                 ty: reference(0),
                 doc: None,
             },
+            type_only: false,
         },
     );
     declaration
@@ -1897,6 +1900,7 @@ fn an_enum_of_a_package_that_is_not_supplied_is_an_error_at_its_use() {
                     type_predicate: None,
                     doc: None,
                 },
+                type_only: false,
             },
         )
     };

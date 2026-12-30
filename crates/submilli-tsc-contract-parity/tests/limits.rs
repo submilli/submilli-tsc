@@ -3900,6 +3900,7 @@ fn wide(parameters: usize) -> contract::PackageDeclaration {
                 mangled_name: mangled(name),
                 declaration_span: contract::Span::at(contract::FileId(0)),
                 kind,
+                type_only: false,
             },
         );
     }
@@ -4026,6 +4027,7 @@ fn host_function(parameters: usize) -> contract::PackageDeclaration {
                 type_predicate: None,
                 doc: None,
             },
+            type_only: false,
         },
     );
     declaration

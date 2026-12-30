@@ -2611,6 +2611,7 @@ fn function_of(
                 type_predicate,
                 doc: None,
             },
+            type_only: false,
         },
     )
 }
@@ -2803,6 +2804,7 @@ fn constant(name: &str, ty: Type) -> (String, ValueSymbol) {
             mangled_name: kit_name(name),
             declaration_span: Span::at(FileId(0)),
             kind: ValueKind::Const { ty, doc: None },
+            type_only: false,
         },
     )
 }
@@ -4131,6 +4133,7 @@ fn wide(parameters: usize) -> PackageDeclaration {
                 mangled_name: wide_name(name),
                 declaration_span: Span::at(FileId(0)),
                 kind,
+                type_only: false,
             },
         );
     }
@@ -4220,6 +4223,7 @@ fn heavy() -> PackageDeclaration {
                 type_predicate: None,
                 doc: None,
             },
+            type_only: false,
         },
     );
     declaration
@@ -4494,6 +4498,7 @@ fn odd(member: Type) -> PackageDeclaration {
                 },
                 doc: None,
             },
+            type_only: false,
         },
     );
     declaration
@@ -4787,6 +4792,7 @@ fn aliases_package() -> PackageDeclaration {
                 mangled_name: name(text),
                 declaration_span: Span::at(FileId(0)),
                 kind,
+                type_only: false,
             },
         )
     };
@@ -5568,6 +5574,7 @@ fn signatures() -> PackageDeclaration {
                 ty: fn_ref,
                 doc: None,
             },
+            type_only: false,
         },
     );
     declaration

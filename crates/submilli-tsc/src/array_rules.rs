@@ -40,10 +40,8 @@
 //! that cannot be a number (`new Array("s")`, `new Array(a, b)`), which
 //! JavaScript makes the array of; a tagged template (`` Array`…` ``),
 //! whose first argument is the template's strings; an argument of the
-//! pin's error type (an unknown name, TS2304), which is that error's; a
-//! callee of `any` (row `no-any`'s); and the pin's TS2348 of the call
-//! `Array(n)`, for which the prelude's `ArrayConstructor` declares no
-//! signature (I-908), and which stands beside the rule's error.
+//! pin's error type (an unknown name, TS2304), which is that error's; and a
+//! callee of `any` (row `no-any`'s).
 
 #![deny(
     clippy::unwrap_used,

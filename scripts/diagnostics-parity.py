@@ -7,12 +7,17 @@ Lists every compile diagnostic the runtime reports at the contract pin
 docs/diagnostics-parity.tsv: each call of its typechecker's, parser's and
 lexer's reporting functions (`error`, `error_with_help`,
 `error_with_help_and_notes`, `error_with_narrowing_hint`,
-`error_type_mismatch*`, `warning`, `error_at*`) and each `Diagnostic` it
-builds with a severity, outside its tests, with the message's first string
-literal and the runtime's fixtures whose `// expect-error:` needle holds
-the message's longest literal part. It reads upstream's checkout
-(`~/git/submilli-public`, or `$SUBMILLI_PUBLIC_DIR`) at the pin by `git show`,
-never its working tree.
+`error_with_fact`, `error_type_mismatch`, `error_argument_mismatch`,
+`report_mismatch`, `warning`, `error_at*`) and each `Diagnostic` it builds
+with a severity, outside its tests, with the message's text and the runtime's
+fixtures whose `// expect-error:` needle holds the message's longest literal
+part. The text is the first string literal of the message's argument, or the
+one that upstream's function of TypeScript's messages
+(`typescript_messages.rs`, SUB-2691) fills in; a message another function
+writes is that function's name (`<argument_count_message>`), and of several
+that the arms of one `match` or `if` write, the first is read. It reads
+upstream's checkout (`~/git/submilli-public`, or `$SUBMILLI_PUBLIC_DIR`) at the
+pin by `git show`, never its working tree.
 
 The table's own columns (family, code, facts, repairs, carried, owner,
 check) are written by hand and kept: a row is known again by its file,
@@ -53,11 +58,12 @@ SOURCES = (
     "crates/interpreter/src/stdlib/mod.rs",
     "crates/submilli-front-end/src/doc_comment.rs",
 )
+MESSAGES = "crates/interpreter/src/typescript_messages.rs"
 FIXTURES = ("crates/interpreter/tests/fixtures/", "crates/conformance/cases/")
 
 CALL = re.compile(
-    r"\b(error|error_with_help|error_with_help_and_notes|error_with_narrowing_hint|"
-    r"error_type_mismatch|error_type_mismatch_with_context|warning|error_at|"
+    r"\b(error|error_with_help|error_with_fact|error_with_help_and_notes|error_with_narrowing_hint|"
+    r"error_type_mismatch|error_argument_mismatch|report_mismatch|warning|error_at|"
     r"error_at_peek|error_at_with_help|error_at_peek_with_help)\s*\("
 )
 BUILT = re.compile(r"severity:\s*(?:crate::)?(?:Severity::)(Error|Warning)\b")
@@ -134,19 +140,121 @@ def first_literal(text):
     return re.sub(r"\\\n\s*", "", match.group(1)) if match else None
 
 
-def message_of(lines, index, call):
-    """The call's first string literal; else, for a message held in a
-    local (`let message = format!(…)`), the first literal of the nearest
-    `let` before the call (30 lines) of a name the call passes."""
-    found = first_literal(call)
+def arguments(call):
+    """The arguments of `call`, a text in parentheses, split at its commas
+    outside brackets and string literals."""
+    text = without_char_quotes(call)
+    found, depth, start, position = [], 0, 1, 0
+    while position < len(text):
+        char = text[position]
+        literal = LITERAL.match(text, position) if char == '"' else None
+        if literal:
+            position = literal.end()
+            continue
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        if (char == "," and depth == 1) or (char == ")" and depth == 0):
+            found.append(call[start:position].strip())
+            start = position + 1
+        position += 1
+    return [argument for argument in found if argument]
+
+
+def message_argument(function, call):
+    """The argument of `call` that is the message: the first of a function
+    that reports at the next token, else the one after the span; a list of
+    diagnostics that a plain function is given stands before both."""
+    if function.endswith("_mismatch"):
+        # Its arguments are the two types: `mismatch_message` writes it.
+        return "mismatch_message()"
+    given = arguments(call)
+    position = 0 if function.startswith("error_at_peek") else 1
+    if given and SINK.match(given[0]):
+        position += 1
+    return given[position] if position < len(given) else call
+
+
+def message_field(window):
+    """The `message` field of the `Diagnostic` that `window` builds: what it
+    is given, or its name where a local of that name is."""
+    field = re.search(r"\bmessage\s*(:|,)", window)
+    if not field:
+        return ""
+    if field.group(1) == ",":
+        return "message"
+    given = arguments("(" + window[field.end():] + ")")
+    return given[0] if given else ""
+
+
+SINK = re.compile(r"(?:&mut\s+)?(?:\w+\.)*diagnostics$")
+TYPESCRIPT = re.compile(r"\b(?:ts|typescript_messages)::([a-z_]\w*)")
+ENTRY = re.compile(r"^\s*TS\d+\s+(\w+)\([^)]*\)\s*=\s*" + LITERAL.pattern + ";", re.M)
+WRITER = re.compile(r"^&?(?:self\.|Self::|\w+::)*(\w+)\s*\(")
+
+
+def typescript_messages(text):
+    """The text each function of upstream's `typescript_messages.rs` fills in."""
+    return dict(ENTRY.findall(text))
+
+
+def spelled(text, messages):
+    """The message `text` spells: the text of the first of `messages` it
+    calls, else its first string literal where that is a sentence."""
+    called = TYPESCRIPT.search(text)
+    if called:
+        return messages.get(called.group(1), f"<{called.group(1)}>")
+    literal = first_literal(text)
+    # A sentence, not an operator or a name the statement compares with.
+    return literal if literal is not None and " " in literal.strip() else None
+
+
+def statement(lines, index):
+    """The text of the `let` statement at `lines[index]`, up to its `;`
+    outside brackets and string literals (at most 30 lines)."""
+    text = without_char_quotes("\n".join(lines[index:index + 30]))
+    depth, position = 0, 0
+    while position < len(text):
+        char = text[position]
+        literal = LITERAL.match(text, position) if char == '"' else None
+        if literal:
+            position = literal.end()
+            continue
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == ";" and depth == 0:
+            return text[:position]
+        position += 1
+    return text
+
+
+def message_of(lines, index, argument, messages, depth=3):
+    """What the message's argument spells; else the name of the function
+    that writes it; else, for a message held in a local (`let message =
+    format!(…)`), what the nearest `let` before the call (60 lines) of a name
+    the argument holds spells, through at most `depth` such locals."""
+    found = spelled(argument, messages)
     if found is not None:
         return found
-    for name in re.findall(r"\b[a-z_]\w*\b", call):
-        for back in range(index, max(index - 30, -1), -1):
+    writer = WRITER.match(argument)
+    if writer and writer.group(1) == "message_and_help":
+        # The sentence is its first argument.
+        given = arguments(argument[writer.end() - 1:])
+        return message_of(lines, index, given[0], messages, depth) if given else "<computed>"
+    if writer and writer.group(1) != "match" and not argument.startswith("String::"):
+        return f"<{writer.group(1)}>"
+    for name in re.findall(r"(?<![.:\w])[a-z_]\w*\b(?!\s*[(:!])", argument) if depth else ():
+        for back in range(index, max(index - 60, -1), -1):
             match = LET.search(lines[back])
             if match and match.group(1) == name:
-                found = first_literal("\n".join(lines[back:back + 6]))
-                return found if found is not None else "<computed>"
+                value = statement(lines, back).partition("=")[2].strip()
+                found = message_of(lines, back - 1, value, messages, depth - 1)
+                if found != "<computed>":
+                    return found
+                break
     return "<computed>"
 
 
@@ -156,6 +264,7 @@ def sites(repo, rev):
         if path.endswith(".rs") and path.startswith(SOURCES) and not is_test_path(path)
     ]
     found = []
+    messages = typescript_messages(git(repo, "show", f"{rev}:{MESSAGES}"))
     for path in sorted(files):
         lines = production_lines(git(repo, "show", f"{rev}:{path}"))
         for index, line in enumerate(lines):
@@ -169,13 +278,16 @@ def sites(repo, rev):
                 if before.endswith("::"):
                     continue
                 severity = "warning" if match.group(1) == "warning" else "error"
-                message = message_of(lines, index, call_text(lines, index, match.end() - 1))
+                message = message_of(
+                    lines, index,
+                    message_argument(match.group(1), call_text(lines, index, match.end() - 1)),
+                    messages,
+                )
                 found.append((path, index + 1, severity, message))
             built = BUILT.search(line)
             if built:
-                window = "\n".join(lines[index:index + 12])
-                literal = re.search(r"message:\s*(?:format!\(\s*)?" + LITERAL.pattern, window)
-                message = literal.group(1) if literal else "<computed>"
+                window = "\n".join(lines[index:index + 30])
+                message = message_of(lines, index, message_field(window), messages)
                 found.append((path, index + 1, built.group(1).lower(), message))
     return found
 
@@ -300,8 +412,33 @@ def selftest():
     expect("first_literal continuation", first_literal('("a \\\n     b")'), "a b")
     # A message in a local: the nearest `let` of a name the call passes.
     lines = ['let other = "no";', 'let message = format!("yes {x}");', "self.error(span, message);"]
-    expect("message_of let", message_of(lines, 2, "(span, message)"), "yes {x}")
-    expect("message_of computed", message_of(["self.error(span, m);"], 0, "(span, m)"), "<computed>")
+    expect("message_of let", message_of(lines, 2, "message", {}), "yes {x}")
+    expect("message_of computed", message_of(["self.error(span, m);"], 0, "m", {}), "<computed>")
+    expect("message_of writer", message_of([""], 0, "self.count_message(1)", {}), "<count_message>")
+    expect("statement", statement(['let s = f("a;b", {', "  x; y", "});", 'g("no");'], 0), 'let s = f("a;b", {\n  x; y\n})')
+    # A message of TypeScript's, by the function that fills it in, not the
+    # help beside it.
+    table = typescript_messages('messages! {\n    TS1 bad(name) = "Bad \'{name}\'.";\n}')
+    expect("typescript_messages", table, {"bad": "Bad '{name}'."})
+    call = '(span(a, b), ts::bad("x, y"), vec!["the help".to_string()])'
+    expect("arguments", arguments(call), ["span(a, b)", 'ts::bad("x, y")', 'vec!["the help".to_string()]'])
+    expect("message_argument", message_argument("error_with_help", call), 'ts::bad("x, y")')
+    expect("message_argument peek", message_argument("error_at_peek_with_help", '(ts::bad(x), h)'), "ts::bad(x)")
+    expect("message_argument mismatch", message_argument("error_type_mismatch", "(s, a, b, h)"), "mismatch_message()")
+    expect("message_of typescript", message_of([""], 0, 'ts::bad("x, y")', table), "Bad '{name}'.")
+    lines = ['let sentence = (t != "x").then(|| ts::bad(t));', "self.error_with_fact(s, sentence, f, h);"]
+    expect("message_of sentence", message_of(lines, 1, "sentence", table), "Bad '{name}'.")
+    lines = ["let (message, help) = message_and_help(ts::bad(t), fact, vec![]);", "self.error(s, message);"]
+    expect("message_of message_and_help", message_of(lines, 1, "message", table), "Bad '{name}'.")
+    # A writer's name goes before a local's that it is given.
+    lines = ["let arity = required_count(f);", 'self.error(s, count_message(arity), vec![]);']
+    expect("message_of writer first", message_of(lines, 1, "count_message(arity)", table), "<count_message>")
+    # A plain function is given the list of diagnostics before the span.
+    expect("message_argument sink", message_argument("error", '(diagnostics, span, "m", h)'), '"m"')
+    # The field of a `Diagnostic` that is built.
+    built = '    severity: Severity::Error,\n    span,\n    message: ts::bad(a, b),\n    help: vec!["no".into()],\n}'
+    expect("message_field", message_field(built), "ts::bad(a, b)")
+    expect("message_field shorthand", message_field("severity: x,\nmessage,\nhelp: h }"), "message")
     # The longest literal part, and the fixtures whose needle holds it.
     expect("longest_part", longest_part("field `{name}` does not exist on `{ty}`"), "does not exist on")
     fixtures = {"a.ts": ["field `x` does not exist on `T`"], "b.ts": ["other"]}

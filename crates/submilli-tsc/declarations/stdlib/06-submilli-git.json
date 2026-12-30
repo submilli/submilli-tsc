@@ -36,7 +36,9 @@
                 {
                   "name": "paths",
                   "ty": {
-                    "Array": "String"
+                    "Readonly": {
+                      "Array": "String"
+                    }
                   },
                   "default": null,
                   "optional": false,

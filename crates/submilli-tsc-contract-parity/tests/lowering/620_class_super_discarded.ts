@@ -3,7 +3,7 @@
 // O-152: any other use is rejected): a statement, in parentheses, the
 // operand of `void`, a comma's left operand, the right operand of a
 // comma that is a statement, and under a cast or a `satisfies` (a `for`
-// loop's head is I-330's, SUB-2489; a `!` reads the value, O-42).
+// loop's head is `1448`'s, SUB-2489; a `!` reads the value, O-42).
 // Each runs the base's constructor once, in the statement's order.
 let failed = 0;
 function check(ok: boolean, id: number): void {

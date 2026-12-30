@@ -8,9 +8,8 @@
 //! number that `.fill(v)` fills at once (D-1003, INT-154). TypeScript accepts each rejected program
 //! with its `lib.d.ts` (`tsc --strict`), and under the runtime's prelude,
 //! whose `ArrayConstructor` declares the construct signatures since 0.8.0
-//! (SUB-2628), a `new` has the rule's error alone; the call `Array(…)`,
-//! which it declares no signature of (row `array-constructor-signature`,
-//! I-908), has the pin's TS2348 beside it, and nothing else.
+//! (SUB-2628) and the call signatures since 0.9.0 (SUB-2823), a `new` and
+//! a call have the rule's error alone.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -27,10 +26,9 @@ const FILE: FileId = FileId(4);
 const MESSAGE: &str = "`new Array(n)` makes an array of `n` holes, which Submilli does not have";
 const HELP: &str = "`Array.from({ length: n }, (_, i) => …)` builds it with a value at each index; for one element, write `[x]`";
 
-/// The pin's error of a call of the prelude's `Array`, whose
-/// `ArrayConstructor` has no call signature (I-908).
-const NOT_CALLABLE: &str =
-    "Value of type 'ArrayConstructor' is not callable. Did you mean to include 'new'?";
+/// The error of an optional call of a generic function value (O-141,
+/// STC0036), which the prelude's `Array` is.
+const OPTIONAL_CALL: &str = "a call in an optional chain of a value of the generic function type";
 
 /// Each diagnostic of `source`: the text it is at, its message and its
 /// help.
@@ -90,14 +88,14 @@ fn split(source: &str) -> (Vec<String>, Vec<(usize, usize, String)>) {
     let rule = rule
         .into_iter()
         .map(|(start, end)| {
-            // Nothing else is at or inside the call but the pin's error of
-            // a call of the prelude's `Array`, and that of elements of two
-            // types (the lowering's refusals there are the rule's error's,
-            // INT-026).
+            // Nothing else is at or inside the call but the error of an
+            // optional call of a generic function value (O-141), and the
+            // pin's of elements of two types (the lowering's refusals there
+            // are the rule's error's, INT-026).
             for (other_start, other_end, message) in &others {
                 assert!(
                     !(start <= *other_start && *other_end <= end)
-                        || message == NOT_CALLABLE
+                        || message.starts_with(OPTIONAL_CALL)
                         || mixed(message),
                     "{source}: {message}"
                 );
@@ -289,16 +287,16 @@ fn an_instantiation_expression_of_the_constructor_is_the_constructor() {
     }
 }
 
-/// The call form has the pin's TS2348 alone, until the prelude declares it
-/// (I-908).
+/// The call form as its `new` (the prelude declares both, SUB-2823).
 #[test]
 fn a_call_that_fill_fills_at_once_has_no_error_of_the_rules() {
     let n = "const n: number = 3;\n";
     for filled in ["Array(n).fill(\"x\")", "Array<string>(n).fill(\"x\")"] {
-        let (rule, others) = split(&format!("{n}const a = {filled};\n"));
-        assert!(rule.is_empty(), "{filled}");
-        assert_eq!(others.len(), 1, "{filled}: {others:?}");
-        assert_eq!(others[0].2, NOT_CALLABLE, "{filled}");
+        assert_eq!(
+            split(&format!("{n}const a = {filled};\n")),
+            (Vec::new(), Vec::new()),
+            "{filled}"
+        );
     }
     rejected(&format!("{n}const a = Array(n).join();\n"), &["Array(n)"]);
 }

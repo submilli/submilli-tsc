@@ -175,7 +175,6 @@ fn cause_text(cause: &str) -> crate::harness::Cause {
         "typescript-rejects" => crate::harness::TYPESCRIPT_REJECTS,
         "held-chain" => crate::harness::HELD_CHAIN,
         "built-in-constructed" => crate::harness::BUILT_IN_CONSTRUCTED,
-        "alias-reference" => crate::harness::ALIAS_REFERENCE,
         "typescript-narrows" => crate::harness::TYPESCRIPT_NARROWS,
         "literal-type" => crate::harness::LITERAL_TYPE,
         "type-only-export" => crate::harness::TYPE_ONLY_EXPORT,

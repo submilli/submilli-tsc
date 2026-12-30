@@ -942,21 +942,18 @@ mod tests {
         };
         let agreeing = compile(Through::Ours, expected(&upstream), MISTYPED);
         assert_eq!(agreeing.given, upstream.given);
-        assert_ne!(
-            agreeing.compiles[0].reported[0].message,
-            upstream.given[0][0].message
-        );
+        // (The messages are both TypeScript's since 0.6.8, SUB-2691: the
+        // help tells them apart.)
+        let ours = compile(Through::Ours, None, MISTYPED);
+        assert_ne!(ours.given, upstream.given);
         // Errors at other lines keep our words, as does a call the case
         // expects nothing of.
         let mut above = expected(&upstream).expect("upstream's");
         above.calls[0][0].span = Span::at(FileId(0));
         let differing = compile(Through::Ours, Some(above), MISTYPED);
-        assert_eq!(
-            differing.given[0][0].message,
-            differing.compiles[0].reported[0].message
-        );
+        assert_eq!(differing.given, ours.given);
         let unexpected = compile(Through::Ours, expected(&Calls::default()), MISTYPED);
-        assert_ne!(unexpected.given, upstream.given);
+        assert_eq!(unexpected.given, ours.given);
     }
 
     #[test]

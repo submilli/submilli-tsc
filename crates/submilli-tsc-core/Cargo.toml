@@ -15,7 +15,7 @@ categories = ["compilers", "development-tools"]
 [dependencies]
 # failure.rs: the runtime's failure, stage and span types (INT-001), from
 # upstream's released contract crate (D-994; the `contract` stage checks it).
-submilli-front-end = "0.8"
+submilli-front-end = "0.9"
 rustc-hash = "=2.1.2"
 indexmap = "=2.14.0"
 memchr = "=2.8.2"

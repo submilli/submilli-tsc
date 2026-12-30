@@ -348,12 +348,12 @@ help: interface String {
 }
     |
 note: 'toUpperCase' is declared here.
-   --> submilli:///declarations/submilli.globals.d.ts:265:1
+   --> submilli:///declarations/submilli.globals.d.ts:267:1
     |
-264 | toString(): string;
-265 | toUpperCase(): string;
+266 | toString(): string;
+267 | toUpperCase(): string;
     | ^^^^^^^^^^^^^^^^^^^^^^
-266 | toWellFormed(): string;
+268 | toWellFormed(): string;
 
 error[TS2339]: Property 'add' does not exist on type 'Map<string, number>'.
   --> probe.ts:11:3

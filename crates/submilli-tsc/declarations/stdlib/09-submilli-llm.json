@@ -28,18 +28,20 @@
             {
               "name": "prompts",
               "ty": {
-                "Array": {
-                  "Union": [
-                    "String",
-                    {
-                      "InterfaceRef": {
-                        "mangled": "submilli:llm#Prompt",
-                        "package": "submilli:llm",
-                        "name": "Prompt",
-                        "args": []
+                "Readonly": {
+                  "Array": {
+                    "Union": [
+                      "String",
+                      {
+                        "InterfaceRef": {
+                          "mangled": "submilli:llm#Prompt",
+                          "package": "submilli:llm",
+                          "name": "Prompt",
+                          "args": []
+                        }
                       }
-                    }
-                  ]
+                    ]
+                  }
                 }
               },
               "default": null,
@@ -203,7 +205,9 @@
               "ty": {
                 "Union": [
                   {
-                    "Array": "String"
+                    "Readonly": {
+                      "Array": "String"
+                    }
                   },
                   "Undefined"
                 ]
@@ -460,7 +464,9 @@
               "ty": {
                 "Union": [
                   {
-                    "Array": "String"
+                    "Readonly": {
+                      "Array": "String"
+                    }
                   },
                   "Undefined"
                 ]
@@ -624,18 +630,20 @@
             {
               "name": "prompts",
               "ty": {
-                "Array": {
-                  "Union": [
-                    "String",
-                    {
-                      "InterfaceRef": {
-                        "mangled": "submilli:llm#Prompt",
-                        "package": "submilli:llm",
-                        "name": "Prompt",
-                        "args": []
+                "Readonly": {
+                  "Array": {
+                    "Union": [
+                      "String",
+                      {
+                        "InterfaceRef": {
+                          "mangled": "submilli:llm#Prompt",
+                          "package": "submilli:llm",
+                          "name": "Prompt",
+                          "args": []
+                        }
                       }
-                    }
-                  ]
+                    ]
+                  }
                 }
               },
               "default": null,
@@ -1197,7 +1205,9 @@
           "properties": {
             "files": {
               "ty": {
-                "Array": "String"
+                "Readonly": {
+                  "Array": "String"
+                }
               },
               "readonly": true,
               "optional": true,

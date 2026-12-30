@@ -1330,29 +1330,16 @@ impl Script {
     /// as a value, the comma after a call, or `void` of a value.
     fn operator_value(&mut self, depth: usize) -> String {
         let inner = self.value(depth + 1);
-        let plain = self.plus_operand(&inner);
         match self.rng.below(6) {
             // In `String(…)`, whose parameter gives the template no literal
             // context: one typed as a template literal type the back end at
             // the pin rejects (SUB-2378, parity 321).
             0 => format!("String(`<${{{inner}}}>`)"),
-            1 => format!("(\"<\" + {plain})"),
-            2 => format!("({plain} + \">\")"),
+            1 => format!("(\"<\" + {inner})"),
+            2 => format!("({inner} + \">\")"),
             3 => format!("(typeof {inner})"),
             4 => format!("(String(0), {inner})"),
             _ => format!("(void {inner})"),
-        }
-    }
-
-    /// `value` as an operand of `+` with a string: as it is where the
-    /// profile's values are primitives, through `String` where they may be
-    /// objects (opaque and boxed values), whose `+` the back end at the pin
-    /// does not load (SUB-2376, parity 320).
-    fn plus_operand(&self, value: &str) -> String {
-        if self.profile.opaque || self.profile.boxed {
-            format!("String({value})")
-        } else {
-            value.to_string()
         }
     }
 
@@ -1690,9 +1677,8 @@ impl Script {
     /// INT-020's forms, by `+=` or a template.
     fn accumulate(&mut self, value: &str, indent: &str) -> String {
         if self.profile.operators {
-            let plain = self.plus_operand(value);
             match self.rng.below(3) {
-                0 => return format!("{indent}acc += {plain} + \",\";\n"),
+                0 => return format!("{indent}acc += {value} + \",\";\n"),
                 1 => return format!("{indent}acc = `${{acc}}${{{value}}},`;\n"),
                 _ => {}
             }

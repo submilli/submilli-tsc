@@ -4640,6 +4640,7 @@ fn kit_value(
             mangled_name,
             declaration_span: Span::at(FileId(0)),
             kind,
+            type_only: false,
         },
     )
 }
@@ -4947,6 +4948,7 @@ fn guarded_chain(links: usize, deep: usize) -> submilli_front_end::PackageDeclar
             mangled_name: name("first"),
             declaration_span: Span::at(FileId(0)),
             kind: kit_const(class_ref("Link0")),
+            type_only: false,
         },
     );
     declaration
@@ -19645,6 +19647,7 @@ fn a_refinement_to_a_type_named_by_another_kind_is_refused_without_the_check() {
             },
             doc: None,
         },
+        type_only: false,
     };
     let (mangled, package, name) = (
         mangle::package_symbol(kit, "Id"),
@@ -20448,6 +20451,7 @@ fn an_overloaded_functions_value_is_valid_and_each_defect_found() {
                 }],
                 doc: None,
             },
+            type_only: false,
         },
     );
     let defect_after = |body: &str, mutate: &dyn Fn(&mut TypedAst)| {

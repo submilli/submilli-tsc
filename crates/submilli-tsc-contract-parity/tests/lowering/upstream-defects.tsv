@@ -36,16 +36,14 @@ callers/a host writer at a method interface	SUB-664	throws	TypeError: Cannot rea
 139_json_stringify_bytes.ts	SUB-2271	result	"AQID"	(nothing)
 limits/validator-steps/a fan of interfaces	SUB-2272	codegen	the runtime check of `F1` exceeds the compiler limit of 32768 steps
 limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too deep: found depth 64, cannot exceed depth 63
-141_bound_of_another_type_parameter.ts	SUB-2270	codegen	type descriptor allocated
-361_interface_over_an_array.ts	SUB-2390	codegen	type nesting exceeds the compiler limit of 512 levels
+361_interface_over_an_array.ts	SUB-2390	load	type mismatch: expected (ref $type), found (ref $type)
 223_in_inherited_member.ts	SUB-2340	result	1	(nothing)
 253_intersection_member_of_a_built_in.ts	SUB-2357	codegen	cannot assign to named property `tag` on an array
 236_array_method_write.ts	SUB-2391	throws	TypeError: Object.assign cannot add named properties to an array	(nothing)
 297_match_array_element_through_a_bound.ts	SUB-2296	throws	TypeError: type mismatch: expected string, got number	(nothing)
-320_plus_of_a_string_and_an_object.ts	SUB-2376	load	type mismatch: expected (ref $type)
 334_compound_write_of_a_built_in_expando.ts	SUB-2357	codegen	cannot assign to named property `extra` on an array
 366_object_assign_onto_an_array.ts	SUB-2391	codegen	cannot assign named property `extra` onto an array with `Object.assign`
-# 459 and 496: since `e319ffe7` the back end tests a type parameter's
+# 459: since `e319ffe7` the back end tests a type parameter's
 # runtime type argument at a `Cast` of no check of an erased value (I-868,
 # SUB-2465's fix).
 383_omitted_argument_through_a_function_type.ts	SUB-2115	result	1	1\n2\n3\n
@@ -55,7 +53,6 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 424_fixed_function_in_a_dispatched_tuple_rest_field.ts	SUB-1828	throws	TypeError: type mismatch: expected (...arg0: [number, number]) => number, got function	(nothing)
 459_rest_parameter_of_a_type_parameter_in_its_scope.ts	SUB-2465	throws	type mismatch: expected T & number[], got array	(nothing)
 485_written_method_of_a_built_in_at_the_script_interface.ts	SUB-2357	throws	TypeError: Cannot set property 'join' of a built-in value	(nothing)
-496_intersection_callees.ts	SUB-2465	throws	cannot validate an unresolved type operator at runtime	(nothing)
 498_function_length_of_optional_parameters.ts	SUB-1829	result	1	1\n2\n3\n
 500_built_in_function_length.ts	SUB-1829	result	1	1\n2\n5\n6\n
 509_for_in_key_order.ts	SUB-2168	result	1	1\n2\n
@@ -77,29 +74,23 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 901_member_named_as_a_host_class_internal_slot.ts	SUB-2657	codegen	the member `[[MapData]]` of the class `Counted` has the name a private name's slot or an internal slot is stored under
 939_private_names_before_their_class_installs_them.ts	SUB-2618	result	1	1\n2\n3\n4\n5\n6\n
 944_brand_check_before_the_field_is_defined.ts	SUB-2618	result	true true	(nothing)
-packages/modules/synthesized_alias_export	SUB-2640	codegen	uses private type `Partial`
 985_literal_field_test_of_a_host_value.ts	SUB-2689	result	1	1\n
 986_required_object_member_of_a_structural_value.ts	SUB-2526	result	1	1\n
 1015_falsy_primitive_at_a_structural_object_type.ts	SUB-2762	result	1	1\n2\n3\n4\n5\n6\n7\n8\n9\n
 1091_stale_read_of_a_class_reads_another_classs_field.ts	SUB-2824	result	d	(nothing)
 1092_stale_read_of_an_error_reads_another_classs_field.ts	SUB-2824	throws	out of bounds array access	(nothing)
 1102_a_local_assigned_by_a_switch_over_a_stale_value.ts	SUB-2829	throws	cast failure	(nothing)
-1103_a_stale_argument_of_a_library_call.ts	SUB-2828	throws	cast failure	(nothing)
 1104_a_library_method_of_a_stale_string.ts	SUB-2828	result	[OBJECT FUNCTION]	(nothing)
-1105_a_stale_message_of_an_error.ts	SUB-2828	throws	cast failure	(nothing)
 1116_a_dictionary_of_undefined.ts	SUB-2830	codegen	error cannot occupy a value slot
 1131_to_string_of_another_signature.ts	SUB-2844	throws	cast failure	(nothing)
 packages/modules/reserved_export_names	SUB-2677	load	duplicate export name `@t/fin#finalizer:argument` already defined
 1149_regular_expression_classes_and_angles.ts	SUB-2847	result	1	1\n2\n3\n4\n5\n6\n7\n8\n
-1150_a_host_type_argument_that_grows.ts	SUB-2270	codegen	type descriptor allocated
-1151_a_host_type_argument_nested_in_itself.ts	SUB-2848	codegen	type descriptor allocated
 1152_a_regular_expression_of_a_large_count.ts	SUB-2849	throws	SyntaxError	(nothing)
 1153_the_elements_of_an_array_like.ts	SUB-2850	result	,|	(nothing)
 1172_date_utc_held_with_arguments_left_out.ts	SUB-2115	result	1	1\n2\n3\n
 1187_object_assign_onto_a_primitive.ts	SUB-2855	throws	TypeError: Object.assign target must be an object; primitive wrappers are unsupported	(nothing)
 1188_object_assign_of_an_instance_onto_an_instance.ts	SUB-2129	result	9:1	(nothing)
 1201_elements_beside_an_index_signature.ts	SUB-2816	throws	type mismatch: expected NumericKeyX & NumericKeyR, got array	(nothing)
-1202_elements_of_an_interface_over_a_tuple.ts	SUB-2390	codegen	type nesting exceeds the compiler limit of 512 levels
 1207_members_inherited_from_object_beside_a_field.ts	SUB-2526	throws	non-null assertion failed	(nothing)
 1208_a_built_in_function_read_two_ways.ts	SUB-2857	result	false	(nothing)
 1209_a_narrowed_field_of_an_intersection_with_a_class.ts	SUB-2859	result	objectTEobject / objectobjectobject	(nothing)
@@ -108,7 +99,6 @@ packages/modules/test_merged_type_and_const	SUB-2853	throws	unknown import: `@t/
 packages/modules/test_function_identity	SUB-2854	result	2 false	(nothing)
 1190_a_type_argument_with_a_utility_part.ts	SUB-2856	throws	cannot validate an unresolved type operator at runtime	(nothing)
 1193_falsy_primitive_at_an_intersection.ts	SUB-2762	result	5	5\n8\n
-1194_generic_interface_at_a_type_argument_of_its_own.ts	SUB-2858	codegen	per-name string global recorded for cast-target field
 1242_a_local_of_a_type_parameters_type_holds_a_present_undefined.ts	SUB-2873	result	9	a chain\nan assigned chain\na conditional\na `??`\na comma\nan assignment's value\nan annotated local\nan absent member by a generic key\na member's assignment as a value\n
 1250_field_over_regexp_accessor.ts	SUB-2649	result	4	4\n5\n6\n7\n8\n9\n
 1251_field_over_temporal_duration_accessor.ts	SUB-2649	result	4	4\n5\n6\n7\n8\n9\n
@@ -134,3 +124,4 @@ packages/modules/overloaded_generic_direct_call_of_fewer_arguments	SUB-2882	load
 packages/modules/overloaded_value_at_a_rest_type	SUB-1828	result	a/1,2 a/	(nothing)
 1316_a_method_read_through_an_index_signature_by_an_element.ts	SUB-2816	result	TypeError: type mismatch: expected X & { [key: string]: number }, got array / TypeError: type mismatch: expected X & { [key: string]: number }, got array / TypeError: type mismatch: expected X & { [key: string]: number }, got array	(nothing)
 1397_inherited_members_of_empty_utilities.ts	SUB-2526	result	function,undefined / function3,undefinedundefined	(nothing)
+1451_a_loop_over_an_interface_over_an_array.ts	SUB-2877	throws	TypeError: Value is not callable	(nothing)

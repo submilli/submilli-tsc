@@ -40,6 +40,7 @@ fn function(package: &str, name: &str, generics: GenericParameters, ret: Type) -
             type_predicate: None,
             doc: None,
         },
+        type_only: false,
     }
 }
 

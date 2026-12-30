@@ -747,6 +747,7 @@ fn function(package: &str, name: &str, params: Vec<Param>, ret: Type) -> ValueSy
             type_predicate: None,
             doc: None,
         },
+        type_only: false,
     }
 }
 
@@ -1005,6 +1006,7 @@ fn constant(package: &str, name: &str, ty: Type) -> ValueSymbol {
         mangled_name: mangled(package, name),
         declaration_span: Span::at(FileId(0)),
         kind: ValueKind::Const { ty, doc: None },
+        type_only: false,
     }
 }
 

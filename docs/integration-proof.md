@@ -281,11 +281,9 @@ The earlier `Approved` rows are `Implemented` at the pin.
 
 ### The engine's analyses
 
-- I-662: `accessor_for_type` resolves an `AliasRef` (SUB-2679).
-- I-664: an element read of a record is a structural read of its
-  value type, on both trees alike.
-- I-665: a held chain over a structural receiver, and its mirror case
-  (`strip_null` keeps `undefined`).
+- I-662, I-664, I-665: done at `8f37a4b9` (SUB-2679; INT-446, D-1750): the
+  analysis reads an alias's body, and an element and a held chain over a
+  structural receiver as a property. Their lines left the curated comparison.
 - I-670: the analysis's known functions hold the prelude's class
   constructors.
 - I-666: a template's value named `toString`, not `String`.
@@ -352,7 +350,7 @@ conformance notes:
 - I-205 (`needs_box`): no suite failure is a boxed union's. Closed as
   harmless.
 - I-654 (`imported_packages`): no embedder fails to link. Closed.
-- I-070, I-662, I-664, I-665, I-666: on the adoption list above.
+- I-070, I-666: on the adoption list above. I-662, I-664, I-665: closed (INT-446).
 - I-125 (`@call`): done by INT-029 (D-240).
 
 The entries INT-009 found: I-670 to I-683 (I-672 and I-678 fixed here;

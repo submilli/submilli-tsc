@@ -2,8 +2,8 @@
 // `+` and `+=` of a string and a value that may hold an object (INT-020's
 // review, D-275): JavaScript converts the value by ToPrimitive, which runs
 // an own `valueOf`, then ToString; a template converts by ToString alone.
-// Each failing check is printed. The back end at the pin makes a module
-// that does not load (SUB-2376, in the ledger).
+// Each failing check is printed. The back end's module did not load before
+// `submilli-engine` 0.6.8 (SUB-2376).
 interface V { valueOf(): number; }
 function one(): number { return 1; }
 function check(ok: boolean, label: string): number { if (!ok) { console.log(label); return 1; } return 0; }

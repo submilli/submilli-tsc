@@ -1,7 +1,8 @@
 # I-621: a utility applied inside its own argument's definition
 # (`Partial<Node>` in `Node`) is the alias the lowering synthesizes
 # (SUB-2154's form), which an exported signature names; the engine's
-# `exported_signature_types` rule reads it as a private type (SUB-2640,
-# in the ledger).
+# `exported_signature_types` rule read it as a private type before 0.6.8
+# (SUB-2640). `count` takes a copy: a `Node` itself is no writable
+# `Partial<Node>` (row `writable-member-invariance`).
 @test/nodes   nodes   -
 main          app     @test/nodes   root

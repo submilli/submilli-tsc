@@ -443,8 +443,8 @@ const NOT_AS_DECLARED: [&str; 9] = [
     "package.008.submilli-human.d.ts:submilli:human.DismissCondition.params: { [key: string]: DismissParamValue } / { [key: string]: DismissParamValue }",
     "package.008.submilli-human.d.ts:submilli:human.ask(0): Question / Question",
     "package.008.submilli-human.d.ts:submilli:human.ask(): Answer / Answer",
-    // (Of `ask`'s overload, `ask(questions: Question[])`, INT-091.)
-    "package.008.submilli-human.d.ts:submilli:human.ask(0): Question[] / Question[]",
+    // (Of `ask`'s overload, `ask(questions: readonly Question[])`, INT-091.)
+    "package.008.submilli-human.d.ts:submilli:human.ask(0): readonly Question[] / readonly Question[]",
     "package.009.submilli-llm.d.ts:submilli:llm.batch(): Completion<T>[] / Completion<T>[]",
     "package.009.submilli-llm.d.ts:submilli:llm.call(): Completion<T> / Completion<T>",
     "package.009.submilli-llm.d.ts:submilli:llm.text(): Completion<string> / Completion<string>",

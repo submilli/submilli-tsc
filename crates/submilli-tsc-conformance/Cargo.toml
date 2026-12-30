@@ -54,7 +54,7 @@ submilli-tsc = { path = "../submilli-tsc", features = ["test-support"] }
 # The contract's types and the runtime's declarations the `typed_ast` test
 # checks against. `CONTRACT_FRONT_END` of
 # scripts/fetch-references.sh is its version (the `contract` stage checks it).
-submilli-front-end = "0.8"
+submilli-front-end = "0.9"
 serde_json = "=1.0.150"
 # `Ast::for_tests` for the unit suites that parse with no program.
 submilli-tsc-syntax = { path = "../submilli-tsc-syntax", features = ["test-support"] }

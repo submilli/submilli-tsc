@@ -1325,6 +1325,53 @@ fn a_filled_array_is_given_the_element_type_of_its_place() {
     }
 }
 
+/// `Array(n).fill(v)`, without `new`, whose elements are `unknown` (I-3056), is
+/// given the element type of its place too, and none where the place takes no
+/// such value.
+#[test]
+fn an_array_called_and_filled_is_given_the_element_type_of_its_place() {
+    const CALLED: &str = "`Array(n).fill(v)` with no type argument is an `unknown[]`; write the type of its elements";
+    for (source, code, argument) in [
+        (
+            "const xs: number[] = Array(3).fill(0);\n",
+            "TS2322",
+            "number",
+        ),
+        (
+            "function f(xs: number[]): void {}\nf(Array(3).fill(0));\n",
+            "TS2345",
+            "number",
+        ),
+        (
+            "const a = Array(3).fill(0);\nconst x: number = a[0];\n",
+            "TS2322",
+            "number",
+        ),
+        (
+            "const g: number[][] = Array(3).fill(Array(2).fill(0));\n",
+            "TS2322",
+            "number[]>(3).fill(Array<number",
+        ),
+    ] {
+        let helps = one(source, code);
+        let expected = format!("[rewrite] {CALLED}: `<{argument}>`");
+        assert!(helps.contains(&expected), "{source}: {helps:?}");
+        for rewritten in applied(source, code) {
+            assert!(codes(&rewritten).is_empty(), "{rewritten}");
+        }
+    }
+    for source in [
+        "const xs: number[] = Array(3).fill(\"a\");\n",
+        "const xs: number[] = Array<unknown>(3).fill(0);\n",
+    ] {
+        let helps = one(source, "TS2322");
+        assert!(
+            !helps.iter().any(|help| help.contains(CALLED)),
+            "{source}: {helps:?}"
+        );
+    }
+}
+
 /// One repair takes each value that a call, a literal or an operator stores at
 /// once, and an array that another array takes the place of.
 #[test]

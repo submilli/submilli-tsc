@@ -1167,7 +1167,9 @@
                     }
                   },
                   {
-                    "Array": "Unknown"
+                    "Readonly": {
+                      "Array": "Unknown"
+                    }
                   },
                   "Null",
                   "Undefined"
@@ -1414,7 +1416,9 @@
                     }
                   },
                   {
-                    "Array": "Unknown"
+                    "Readonly": {
+                      "Array": "Unknown"
+                    }
                   },
                   "Null",
                   "Undefined"
@@ -1661,7 +1665,9 @@
                     }
                   },
                   {
-                    "Array": "Unknown"
+                    "Readonly": {
+                      "Array": "Unknown"
+                    }
                   },
                   "Null",
                   "Undefined"
@@ -1915,7 +1921,9 @@
                     }
                   },
                   {
-                    "Array": "Unknown"
+                    "Readonly": {
+                      "Array": "Unknown"
+                    }
                   },
                   "Null",
                   "Undefined"

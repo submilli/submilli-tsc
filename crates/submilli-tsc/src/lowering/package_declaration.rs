@@ -209,6 +209,7 @@ pub(super) fn tree_values(
                     type_predicate: function.type_predicate.clone(),
                     doc: function.doc.clone(),
                 },
+                type_only: false,
             },
         )
     });
@@ -230,6 +231,7 @@ pub(super) fn tree_values(
                 mangled_name: global.mangled_name.clone(),
                 declaration_span: global.name.span,
                 kind,
+                type_only: false,
             },
         )
     });

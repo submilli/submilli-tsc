@@ -153,10 +153,7 @@ pub const FILLED_LENGTH_FORM: Cause = Cause {
 
 /// An optional chain is our tree's held parts (D-403), where the engine's
 /// front end writes an `OptionalChain`: the engine's rules name what a
-/// held part reads, an optional call is a call of a held value, and the
-/// authority analysis gives a chain's interface property no "interface
-/// property may invoke an accessor" effect, which it gives the chain part
-/// (I-665).
+/// held part reads, and an optional call is a call of a held value.
 pub const HELD_CHAIN: Cause = Cause {
     text: "an optional chain's held parts (D-403)",
     parts: &[Part::Rules, Part::Authority],
@@ -169,15 +166,6 @@ pub const HELD_CHAIN: Cause = Cause {
 /// unresolved one, and ours as a call of a runtime's value.
 pub const BUILT_IN_CONSTRUCTED: Cause = Cause {
     text: "a built-in constructed through its constructor interface",
-    parts: &[Part::Authority],
-};
-
-/// A type our tree names as the package declares it (`AliasRef`), where
-/// the engine's front end writes the alias with its body (`Alias`): the
-/// engine's authority analysis reads a member of an `AliasRef` as no
-/// structural property (I-662).
-pub const ALIAS_REFERENCE: Cause = Cause {
-    text: "an alias named by `AliasRef`",
     parts: &[Part::Authority],
 };
 

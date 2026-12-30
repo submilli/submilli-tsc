@@ -1,13 +1,13 @@
 # The counts of upstream's suites through this compiler (INT-156): the cases
 # of each suite by outcome, and the lines of ledger.tsv by reason (a line of
 # two reasons counts at both). Written by the update, as ledger.tsv.
-fixtures	cases	3158
-fixtures	pass	2632
-fixtures	refused	32
-fixtures	rejected	204
-fixtures	accepted	106
-fixtures	differs	180
-fixtures	fails	4
+fixtures	cases	3170
+fixtures	pass	2661
+fixtures	refused	35
+fixtures	rejected	183
+fixtures	accepted	107
+fixtures	differs	181
+fixtures	fails	3
 snapshots	cases	45
 snapshots	pass	39
 snapshots	accepted	2
@@ -25,13 +25,11 @@ reason	class runner-held-chain	6
 reason	class runner-same-span	3
 reason	class type-rendering	7
 reason	defect SUB-1828	1
-reason	defect SUB-2376	2
 reason	defect SUB-2873	1
 reason	dropped annotations-required	3
 reason	dropped case-clause-early-write	1
 reason	dropped compared-operand-write	1
 reason	dropped duplicate-case	1
-reason	dropped empty-body-result	1
 reason	dropped finally-jump-narrowing	1
 reason	dropped for-init-capture	2
 reason	dropped front-end-grammar-gaps	3
@@ -50,7 +48,7 @@ reason	dropped self-applied-utility	2
 reason	dropped string-escapes	1
 reason	dropped type-query-order	2
 reason	dropped unknown-condition	2
-reason	owner EXT-001	29
+reason	owner EXT-001	32
 reason	owner INT-047	1
 reason	owner INT-098	26
 reason	row absent-globals	3
@@ -58,7 +56,7 @@ reason	row accessor-half-redefinition	4
 reason	row and-falsy-operand	4
 reason	row any-ban	5
 reason	row array-api	4
-reason	row array-invariance	19
+reason	row array-invariance	17
 reason	row assertion-predicates	3
 reason	row builtin-namespace-write	1
 reason	row cast-call-missing-argument	1
@@ -67,6 +65,7 @@ reason	row cast-targets	61
 reason	row catch-binding-error	1
 reason	row class-forms	1
 reason	row curated-prelude	1
+reason	row definite-assignment-field	1
 reason	row empty-object-type	7
 reason	row eq-null	2
 reason	row exhaustive-switch	4
@@ -80,14 +79,16 @@ reason	row generic-update-write	2
 reason	row generic-value-conversions	1
 reason	row guard-false-branch	8
 reason	row import-cycles	1
-reason	row index-variance	10
+reason	row index-variance	11
+reason	row instance-rest	1
+reason	row interface-function-property-spread	1
 reason	row interface-instance-spread	3
 reason	row interface-merging	2
 reason	row method-parameter-variance	1
 reason	row method-slot-write	10
 reason	row method-write-by-call	3
 reason	row missing-return	17
-reason	row named-iterator-protocol	1
+reason	row missing-value	1
 reason	row narrowing-across-calls	49
 reason	row never-type-argument	2
 reason	row no-evolving-any	21
@@ -97,7 +98,7 @@ reason	row nominal-enums	3
 reason	row nominal-method-interfaces	1
 reason	row object-assign-member-type	7
 reason	row object-assign-primitive-source	1
-reason	row object-instance-spread	1
+reason	row object-instance-spread	2
 reason	row optional-inherited-member-type	1
 reason	row optional-member-width	25
 reason	row path-narrowing-across-calls	1
@@ -116,7 +117,7 @@ reason	row this-outside-class	9
 reason	row throw-error-only	1
 reason	row to-string-shape	7
 reason	row tuple-element-order	2
-reason	row tuple-mutators	2
+reason	row tuple-mutators	1
 reason	row typed-json-slot	1
 reason	row union-member-write	2
 reason	row unreachable-code	17
@@ -125,4 +126,4 @@ reason	row user-predicates	4
 reason	row void-member-narrowing	4
 reason	row void-position	7
 reason	row writable-member-invariance	48
-reason	typescript	225
+reason	typescript	204

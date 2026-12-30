@@ -192,6 +192,7 @@ fn function(package: &str, name: &str, params: Vec<Param>, ret: Type) -> ValueSy
             type_predicate: None,
             doc: None,
         },
+        type_only: false,
     }
 }
 

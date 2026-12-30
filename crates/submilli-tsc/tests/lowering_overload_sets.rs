@@ -72,6 +72,7 @@ fn declaring(functions: Vec<(&str, Vec<MethodOverload>)>) -> PackageDeclaration 
                     overloads,
                     doc: None,
                 },
+                type_only: false,
             },
         );
     }

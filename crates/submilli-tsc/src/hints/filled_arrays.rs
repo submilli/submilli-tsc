@@ -10,7 +10,7 @@
 //! null)[]>(2).fill(new Array<number | null>(2).fill(null))`). A place that
 //! takes no such value has an error of its own, and no repair here; a type
 //! that nothing tells, or whose name does not mean it there, is asked for in
-//! words.
+//! words. `Array(n).fill(v)`, without `new`, gets the same repair.
 //!
 //! It is given where the error's value, or the array it is stored in, is such
 //! an array, an element or a spread of one, what a callback gives an array of
@@ -50,6 +50,11 @@ const REWRITTEN: usize = 200;
 /// Why the array needs its type argument.
 const LABEL: &str = "`new Array(n).fill(v)` with no type argument is an array of the type of `v`; write the type of its elements";
 
+/// The same of `Array(n).fill(v)`, which row `filled-array-element` does not
+/// type (I-3056).
+const CALL_LABEL: &str =
+    "`Array(n).fill(v)` with no type argument is an `unknown[]`; write the type of its elements";
+
 /// The methods of an array that store arguments as its elements, each with
 /// the position of the first it stores.
 const STORES: [(&str, usize); 4] = [("push", 0), ("unshift", 0), ("fill", 0), ("splice", 2)];
@@ -65,7 +70,7 @@ enum Element {
     AnotherError,
 }
 
-/// A `new Array(n).fill(v)` of no type argument, and a use of it.
+/// A `new Array(n).fill(v)`, or `Array(n).fill(v)`, of no type argument, and a use of it.
 struct FilledArray {
     /// The array's own call of `fill`.
     call: Node,
@@ -182,12 +187,15 @@ impl Hinter<'_, '_, '_, '_> {
         let (Some(&(outer, _)), Some(&(inner, value))) = (nested.first(), nested.last()) else {
             return Ok(None);
         };
-        let note = Help::Note {
-            text: format!(
-                "{LABEL}, with each type that is stored there later: `new Array<T>(n).fill(v)`"
-            ),
+        let (label, form) = if self.is_of_new(outer) {
+            (LABEL, "new Array<T>(n).fill(v)")
+        } else {
+            (CALL_LABEL, "Array<T>(n).fill(v)")
         };
-        let element = match self.element_of(filled, nested.len(), (value, outer), stored) {
+        let note = Help::Note {
+            text: format!("{label}, with each type that is stored there later: `{form}`"),
+        };
+        let element = match self.element_of(filled, &nested, (value, outer), stored) {
             Element::Told(element) => element,
             Element::Untold => return Ok(Some(note)),
             Element::AnotherError => return Ok(None),
@@ -200,8 +208,13 @@ impl Hinter<'_, '_, '_, '_> {
         Ok(Some(Help::Rewrite {
             span: self.files.span(root, outer.end(ast), inner.end(ast))?,
             replacement,
-            label: LABEL.to_owned(),
+            label: label.to_owned(),
         }))
+    }
+
+    /// Whether `constructor` is a `new`'s, and not a call's.
+    fn is_of_new(&self, constructor: Node) -> bool {
+        constructor.parent(self.ast).kind(self.ast) == SyntaxKind::NewExpression
     }
 
     /// Where `value` is stored: at the assignment's target, or by the array's
@@ -423,7 +436,7 @@ impl Hinter<'_, '_, '_, '_> {
     }
 
     /// The constructor and the value of `call`, where it is a `new
-    /// Array(n).fill(v)` with no type argument, nor a cast that gives one.
+    /// Array(n).fill(v)` or an `Array(n).fill(v)` with no type argument, nor a cast that gives one.
     fn filled_with_no_type(&mut self, call: Node) -> Option<(Node, Node)> {
         let ast = self.ast;
         let member = skip_parentheses(ast, call.expression(ast));
@@ -434,9 +447,9 @@ impl Hinter<'_, '_, '_, '_> {
             return None;
         }
         let form = skip_parentheses(ast, member.expression(ast));
-        if form.kind(ast) != SyntaxKind::NewExpression
+        // (A `new` or a call, which alone have type arguments.)
+        if crate::filled_length::filled_receiver(self.checker, ast, form).is_none()
             || form.type_arguments(ast).iter().next().is_some()
-            || crate::filled_length::filled_receiver(self.checker, ast, form).is_none()
         {
             return None;
         }
@@ -487,14 +500,14 @@ impl Hinter<'_, '_, '_, '_> {
         (0..reads).try_fold(ty, |array, _| self.element_asked(array))
     }
 
-    /// The type to write of the innermost elements of `filled`, `forms` arrays
-    /// deep, each of the value `value`: that the place asks for, or the
+    /// The type to write of the innermost elements of `filled`, in the arrays
+    /// `nested`, each of the value `value`: that the place asks for, or the
     /// value's own with that of what is stored, where it takes the value.
     /// `at`: where it is written; `stored`: the value stored, and its type.
     fn element_of(
         &mut self,
         filled: &FilledArray,
-        forms: usize,
+        nested: &[(Node, Node)],
         (value, at): (Node, Node),
         stored: Option<(Node, TypeId)>,
     ) -> Element {
@@ -502,6 +515,7 @@ impl Hinter<'_, '_, '_, '_> {
             return Element::Untold;
         };
         let own = self.widened(given);
+        let forms = nested.len();
         // The use is of one of the innermost elements, of an array of them,
         // or of a part of the value itself, an array, `past` reads into it.
         let past = filled.reads.saturating_sub(forms);
@@ -519,7 +533,12 @@ impl Hinter<'_, '_, '_, '_> {
                 None => return Element::Untold,
             },
         };
-        if element == part {
+        // (The elements are of `v`'s type already, but for those of an
+        // `Array(n)`, which are `unknown`.)
+        let is_typed = nested
+            .iter()
+            .all(|&(constructor, _)| self.is_of_new(constructor));
+        if element == part && is_typed {
             return Element::AnotherError;
         }
         if let Some((node, ty)) = stored {

@@ -253,41 +253,26 @@ fn an_element_form_that_fill_fills_keeps_its_construct_signature() {
     );
 }
 
-/// `Array(n).fill(v)` lowers as its `new` does once the prelude declares
-/// `Array`'s call signatures (I-908, SUB-2823): here the construct ones.
+/// `Array(n).fill(v)` and `Array(…)` of elements lower as their `new` does,
+/// by the call signatures the prelude declares (I-908, SUB-2823).
 #[test]
-fn a_call_of_array_that_fill_fills_is_the_preludes_with_length() {
-    let mut prelude = runtime().remove(0);
-    let mut patched = 0;
-    for symbol in prelude.types.values_mut() {
-        if symbol.mangled_name == submilli_front_end::mangle::prelude("ArrayConstructor")
-            && let TypeKind::Interface {
-                call, construct, ..
-            } = &mut symbol.kind
-        {
-            call.clone_from(construct);
-            patched += 1;
-        }
-    }
-    assert_eq!(patched, 1);
-    let source = "const n: number = 3;\nconst a = Array(n).fill(\"x\");\nconst b = Array<string>(n).fill(\"x\");\n";
-    let (typed_ast, diagnostics) = inferred_with(source, &[prelude.clone()], &[]);
-    assert_eq!(diagnostics, []);
-    let lengths: Vec<String> = described_calls(&typed_ast)
+fn a_call_of_array_is_the_preludes_as_its_new_is() {
+    let typed_ast = lowered(
+        "const n: number = 3;\nconst a = Array(n).fill(\"x\");\nconst b = Array<string>(n).fill(\"x\");\nconst c = Array(1, 2);\nconst d = Array<string>();\n",
+    );
+    let made: Vec<String> = described_calls(&typed_ast)
         .into_iter()
         .filter(|call| call.contains("ArrayConstructor"))
         .collect();
     assert_eq!(
-        lengths,
+        made,
         [
             "submilli:prelude#ArrayConstructor#withLength(1): unknown[]",
             "submilli:prelude#ArrayConstructor#withLength(1): string[]",
+            "submilli:prelude#ArrayConstructor.(call)(1): number[]",
+            "submilli:prelude#ArrayConstructor.(call)(1): string[]",
         ]
     );
-    // The bare form stays the rule's.
-    let (_, diagnostics) = inferred_with("const a = Array(3);\n", &[prelude], &[]);
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-    assert!(diagnostics[0].message.contains("holes"));
 }
 
 #[test]
@@ -431,6 +416,7 @@ fn constant(package: &str, name: &str, ty: Type) -> (String, ValueSymbol) {
             mangled_name: submilli_front_end::mangle::package_symbol(package, name),
             declaration_span: Span::at(FileId(0)),
             kind: ValueKind::Const { ty, doc: None },
+            type_only: false,
         },
     )
 }
@@ -518,6 +504,7 @@ fn function(
                 type_predicate,
                 doc: None,
             },
+            type_only: false,
         },
     )
 }

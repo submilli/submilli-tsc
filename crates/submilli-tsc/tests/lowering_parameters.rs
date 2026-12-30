@@ -560,6 +560,7 @@ fn function_value(name: &str, params: Vec<Param>) -> (String, ValueSymbol) {
                 type_predicate: None,
                 doc: None,
             },
+            type_only: false,
         },
     )
 }
@@ -650,6 +651,7 @@ fn defaults() -> PackageDeclaration {
                     ty: Type::Number,
                     doc: None,
                 },
+                type_only: false,
             },
         ),
     ]);
@@ -673,6 +675,7 @@ fn defaults() -> PackageDeclaration {
                 type_predicate: None,
                 doc: None,
             },
+            type_only: false,
         },
     )]);
     declaration.types.extend([(
