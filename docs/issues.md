@@ -20001,6 +20001,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `lowering_missing_reads::many_packed_arguments_and_many_json_texts_are_decided_in_linear_time` fails at
   both (106 ms, then 1.06 s for four times the program, where 8 times is allowed).
   `lowering_alias_roots::the_values_the_walk_follows_are_found_in_bounded_time` has parts of 13.5 s of 20 s at both.
+  `generic_rules::the_references_of_a_large_program_are_checked_in_linear_time` (PRF-233) fails about half its runs alone (75 ms,
+  then 1.2 s for eight times the program, where 14 times is allowed), and its program takes the same time at PRF-233's
+  review base; with `--release`, as the gate runs it, it passed each of six.
 - Neither is a wrong result. The first fails on a busy machine; the second says that work grows faster
   than the program.
 - Owner: HRD-002 (D-984).
@@ -20446,8 +20449,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepts them. JavaScript: `undefined` for (1) and for the `length`, a `TypeError` for the call. The spread and
   the rest of (1) are errors (O-638); a value of the built-in's own type, given to `T`, is one too (O-637).
 - Fix: row `object-assign-of-built-in-interface` (O-670), approved by the operator (D-1595).
-- Owner: PRF-233.
-- Status: open.
+- Status: closed. Built by PRF-233 (D-1575): STC0037. `undefined` and `null` given: I-2546.
 
 ## I-2397 — A value held at an interface that declares a method, given to a type parameter that `Object.assign` copies
 
@@ -20472,8 +20474,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: leave out of what the calls give a type that a test of the parameter, which leaves the function, takes away
   before the copy. A relaxation of two approved rows, approved by the
   operator (D-1595).
-- Owner: PRF-233.
-- Status: open.
+- Status: closed. Built by PRF-233 (D-1577, D-1578), for O-670 too. The tests that are not read: I-2547.
 
 ## I-2399 — Writes onto an `Object.assign`'s value with an array that TypeScript rejects in other forms
 
@@ -20840,3 +20841,89 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - `Proposed` row `catch-block-enum` (O-677), with the recommendation to keep TypeScript's behavior.
 - Owner: none: nothing is to be built unless the operator approves the rule.
 - Status: open, for the operator.
+
+## I-2546 — `undefined` and `null` given to a type parameter that `Object.assign` copies
+
+- Program (found by PRF-233, the same at its review base): `function merge<T, U>(t: T, u: U): T & U { return
+  Object.assign({}, t, u); }`, `function f(o: { b: number } | undefined): number { return merge({ a: 1 }, o).b; }`.
+- TypeScript: accepts it. JavaScript: `f(undefined)` is `undefined`, and `merge({ a: 1 }, o).b.toFixed()` a `TypeError`.
+- Fix: row `object-assign-parameter-nullish` (O-709), `Proposed`; the recommendation is to keep TypeScript's behavior.
+- Owner: PRF-253.
+
+## I-2547 — Tests before an `Object.assign` that its rules do not read
+
+- Right programs with STC0037 (PRF-233's search), by the rows O-582, O-637 (at the review base too) and O-670 (new with it):
+  1. `function isObject(v: unknown): v is object { return typeof v === "object" && v !== null; }`, `if (!isObject(t)) return
+     t; return Object.assign({}, t);` and `clone(() => 1)()`: to TypeScript a function is an `object`, so the walk lets it by.
+  2. `for (let i = 0; i < 2; i++) { if (typeof t !== "object") return t; }` before the copy: the loop may not run.
+  3. `if (typeof this.v !== "object") return this.v; return Object.assign({}, this.v);`, of an element and of a getter too:
+     what is no name may have another value at the copy. The repair: `const v = this.v;` first. So of a test before
+     `new Box(u).copy()`, where `copy` copies `this.v`: another call may set `v`.
+  4. `if ("m" in t) return Object.assign({}, t); return t;` and a call that gives a function, which has no `m`.
+  5. `if (isP(t)) return t; if (t instanceof Twin) return t;` before the copy, of an `isP(v: unknown): v is P` and a value
+     of a class `Twin` of the same members: past the predicate the walk tells nothing of one (D-1578; at the base too).
+  6. `if (t instanceof P) return t;` and a value held at a `Readonly<P>`, where the program has another class of `P`'s members
+     whose instance never comes there (at the base too).
+  7. A predicate `v is Row[]` of an interface `Row`, given a `Row[]` or a `P[]`; and `v is Box<P>`, given an instance of a
+     `class SB<V> extends Box<V>`: no class tells the elements, or the arguments of the class claimed. So of a type of more
+     than 256 type arguments within one another (`MAX_PAIRS_COMPARED`).
+- TypeScript: accepts them. JavaScript: right. The repair: the test itself before the copy (`if (typeof t !== "object")
+  return t;`, `instanceof`), in the function that copies.
+- Fix: for (3), a test with no call and no write between it and the copy, and what the constructor's calls give, where nothing
+  else assigns the field; for (1), the body of the predicate.
+- Owner: PRF-253.
+
+## I-2548 — Upstream note: a method of an array on a narrowed type parameter gives a module that does not load
+
+- Program (found by PRF-233's search, the same at its review base): `function f<T>(t: T): number { if (Array.isArray(t))
+  return t.slice().length; return 0; }`, `f([1, 2])`; the same of `indexOf`, `join` and `map`, and of a parameter typed
+  `T & unknown[]`. The guard's program of I-2398, `return t.slice() as unknown as T;`, is one.
+- TypeScript: accepts it. JavaScript: `2`.
+- The back end (the contract pin): "type mismatch: expected (ref $type), found (ref null $type)" when the module loads. Our
+  tree is a `MethodCall` of `Array`'s `slice` on a receiver of the type `T & unknown[]`; of a `T extends unknown[]`, of
+  `[...t]`, and of a `const u: unknown[] = t` it runs, and so do `t.length` and `t[0]`.
+- Proposed fix (a runtime change): cast the receiver out of the erased slot to the array that the called method takes, for an
+  intersection of a type parameter and an array as for a bounded parameter.
+- Upstream issue: to file (this session has no Linear access). Records: row `narrowed-parameter-array-method` (§12). The parity
+  script (the program above, `// result: 2`) and its ledger entry (`load`, the message above) wait for the issue's id.
+
+## I-2549 — A literal given to a type parameter hides an instance that another value of it is, for an `Object.assign`
+
+- Programs (found by PRF-233's reviews, accepted at its review base too), of a `class P { x = 1; m(): number { return 2; } }`
+  and a `type R = { z: number }`:
+  1. `function copy<T extends object>(o: { v: T }, w: T): T { return Object.assign({}, o.v); }`, `copy({ v: new P() }, { x: 1,
+     m: () => 3 }).m()`.
+  2. `function f<T extends object>(a: T, b: T): T { return Object.assign({}, b); }`, `function o<U extends object>(u: U, ws: [U,
+     U]): U { return f(...ws); }`, `"m" in o<P | R>({ z: 1 }, [{ z: 1 }, new P()])`.
+  3. `class Box<T extends object> { v: T; constructor(v: T) { this.v = v; } copy(w: T): T { this.v = w; return Object.assign({},
+     this.v); } }`, `"m" in new Box<P | R>({ z: 1 }).copy(new P())`.
+- TypeScript: accepts them. JavaScript: `m` is not copied: (1) a `TypeError`, (2) and (3) `false`; here `true`. STC0037 is due
+  by row `object-assign-held-instance` (O-582).
+- Cause: `given_in` (`copy_rules/instantiations.rs`) takes what a call gives `T` for made by a literal where each argument of
+  the type `T` or `T[]` is one, though `T` is of another argument's part, or of another call's.
+- Owner: PRF-253.
+
+## I-2550 — The classes of a held value are searched again for each copy, where only the caller tests it
+
+- Program (PRF-233's rust review, `callers(K, N, C)`): `function copy<T extends object>(t: T)` with K copies of `t` and no test, C
+  classes `extends P`, and N calls `copy(p)` after `if (p instanceof P) return;`, of a `p` held at an interface of `P`'s members.
+- 800 copies, 100 calls and 150 classes take 4.2 s, where the base took 0.23 s; 400 copies 2.1 s. The result is right, and N x C is
+  bounded (`MAX_WALKS`, `copy_rules/guards.rs`), so that the time grows with K alone.
+- Cause: `kept_by_own` (`copy_rules.rs`) records what the copy's own read tells of the classes, not what an argument's does.
+- Owner: HRD-002 (D-984).
+
+## I-2551 — A test of a value held at an interface over a class, and a `Pick` by a type parameter, hide an instance from a copy
+
+- Programs (found by PRF-233's behavior review, accepted at its review base too), of a `class P { x = 1; m(): number { return 2; } }`:
+  1. `interface Named extends P { label: string }`, `class Other { x = 1; label = "o"; m(): number { return 8; } }`, `function
+     outer<U extends Named>(u: U): U { if (u instanceof P) return u; return Object.assign({}, u); }`, `function f(n: Named):
+     number { return outer(n).m(); }`, `f(new Other())`. Without the test the copy is an error (O-169).
+  2. `function cp<T extends object>(t: T): T { return Object.assign({}, t); }`, `function outer<K extends "m" | "x">(u: Pick<P, K>):
+     object { return cp(u); }`, `"m" in outer(v)` of a `v: Pick<P, "m">`.
+  3. The `cp` of (2), a `class Twin` of `P`'s members, `function outer<U extends P | Twin>(u: U): U { if (u instanceof P) return
+     u; return cp(u); }`, `outer<P | Twin>(new Twin()).m()`.
+- TypeScript: accepts them. JavaScript: (1) and (3) a `TypeError`, (2) `false`; here `8`, a throw at the run and `true`. STC0037 is due by the rows
+  `interface-instance-spread` (O-169) and `object-assign-held-instance` (O-582).
+- Cause: (1) TypeScript narrows `u` to `never` past the test, for `Named` extends `P`; (2) `parameter_of` (`copy_rules/given.rs`)
+  follows no `K` of a `Pick`.
+- Owner: PRF-253.

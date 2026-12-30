@@ -272,6 +272,82 @@ fn a_copy_a_row_of_prf_157_rejects_is_typescripts_in_pin_mode() {
     }
 }
 
+/// Generic functions whose `Object.assign` writes onto a type parameter's
+/// value, or copies one.
+const GENERIC_ASSIGNS: &str = "function g<T extends object>(t: T) { return Object.assign({}, t); }
+function any<T>(t: T) { return Object.assign({}, t); }
+function row<T extends object>(t: T, xs: number[]) { return Object.assign(t, xs); }
+function record<T extends object>(t: T, m: Record<string, number>) { return Object.assign(t, m); }
+function onto<T extends object, U extends object>(t: T, u: U): T { return Object.assign(t, u); }
+function put<T extends object>(t: T, m: Record<string, number>): void { Object.assign(t, m); }
+interface MyErr extends Error { code: number }
+interface Table extends Map<string, number> { id: string }
+interface I { id: string; m(): number }
+const m: Record<string, number> = { a: 1 };
+const o: { a: string } = { a: \"x\" };
+";
+
+#[test]
+fn an_object_assign_of_a_built_in_interface_is_rejected_by_its_row_alone() {
+    // `object-assign-of-built-in-interface` (O-670): each member is
+    // `undefined` in JavaScript, and the function an object that is called.
+    for program in [
+        "function f(e: MyErr): string { return Object.assign({}, e).message; }\nconsole.log(f);",
+        "function f(e: Pick<Error, \"message\">): string { return Object.assign({}, e).message; }\nconsole.log(f);",
+        "function f(e: Readonly<Error>): string { return Object.assign({}, e).message; }\nconsole.log(f);",
+        "function f(e: MyErr): string { return g(e).message; }\nconsole.log(f);",
+        "function f(t: Table): number { return g(t).size; }\nconsole.log(f);",
+        "const v: number = any(\"ab\").length;\nconsole.log(v);",
+        "const v: number = g(() => 1)();\nconsole.log(v);",
+    ] {
+        rejected_by_its_row_alone("STC0037", &format!("{GENERIC_ASSIGNS}{program}\n"));
+    }
+}
+
+#[test]
+fn an_object_assign_of_a_dropped_row_is_typescripts_in_both_modes() {
+    // TypeScript's behavior, which the operator keeps (D-1595). JavaScript's
+    // result, by Node, is beside each.
+    for program in [
+        // `object-assign-parameter-target` (O-669): a number each.
+        "const v: boolean = row({ 0: true }, [4])[0];\nconsole.log(v);",
+        "const v: string = record({ a: \"x\" }, m).a;\nconsole.log(v);",
+        "const v: string = onto(o, { a: 1 }).a;\nconsole.log(v);",
+        "put(o, m);\nconst v: string = o.a;\nconsole.log(v);",
+        // `object-assign-given-interface` (O-671): 5 of this literal, and a
+        // `TypeError` of a package's instance.
+        "function f(i: I): number { return g(i).m(); }\nconsole.log(f({ id: \"a\", m: () => 5 }));",
+        // Right in JavaScript, beside the programs of these rows and O-670.
+        "const v: number = record({ a: 5 }, m).a;\nconsole.log(v);",
+        "function f(e: MyErr): string { return Object.assign({}, e, { name: e.name, message: e.message }).message; }\nconsole.log(f);",
+        "function f(e: MyErr): string { return Object.assign(new Error(\"n\"), e).message; }\nconsole.log(f);",
+    ] {
+        let source = format!("{GENERIC_ASSIGNS}{program}\n");
+        assert_eq!(codes(&source), (Vec::new(), Vec::new()), "{source}");
+    }
+}
+
+#[test]
+fn a_guard_before_an_object_assign_is_read_by_the_rules_of_a_type_parameter() {
+    let class = "class P { x = 1; m(): number { return 2; } }\n";
+    for program in [
+        "function clone<T>(t: T): T { if (Array.isArray(t)) return t.slice() as unknown as T; if (typeof t === \"object\" && t !== null) return Object.assign({}, t); return t; }\nconsole.log(clone([1, 2]).length, clone(\"ab\").length);",
+        "function clone<T extends object>(t: T): T { return Array.isArray(t) ? t : Object.assign({}, t); }\nconsole.log(clone([1, 2]).length);",
+        "function clone<T extends object>(t: T): T { if (t instanceof P) return t; return Object.assign({}, t); }\nconsole.log(clone(new P()).m());",
+        "function isP(v: unknown): v is P { return v instanceof P; }\nfunction clone<T extends object>(t: T): T { if (isP(t)) return t; return Object.assign({}, t); }\nconsole.log(clone(new P()).m());",
+    ] {
+        let source = format!("{class}{program}\n");
+        assert_eq!(codes(&source), (Vec::new(), Vec::new()), "{source}");
+    }
+    for program in [
+        // The guard is of another class, or lets the array through.
+        "class Q { y = 1; m(): number { return 3; } }\nfunction clone<T extends object>(t: T): T { if (t instanceof P) return t; return Object.assign({}, t); }\nconsole.log(clone(new Q()).m());",
+        "function clone<T>(t: T): T { if (typeof t === \"object\" && t !== null) return Object.assign({}, t); return t; }\nconsole.log(clone([1, 2]).length);",
+    ] {
+        rejected_by_its_row_alone("STC0037", &format!("{class}{program}\n"));
+    }
+}
+
 #[test]
 fn a_setter_alone_read_past_a_cast_or_a_generic_is_typescripts_in_pin_mode() {
     // `setter-only-read` (O-120), past a cast, by a key of a type parameter,

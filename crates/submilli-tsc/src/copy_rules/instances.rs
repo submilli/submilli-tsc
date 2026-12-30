@@ -358,31 +358,33 @@ impl Instances {
         let first = if let Some(&known) = self.instances.get(&ty) {
             known
         } else {
-            let found = self.instance_of(checker, (ast, roots), ty, &FxHashSet::default());
+            let none = FxHashSet::default();
+            let found = self.instance_among(checker, (ast, roots), (ty, &none), |_, _| true);
             self.instances.insert(ty, found);
             found
         }?;
         if !left_out.contains(&checker.sym(first.member).name) {
             return Some(first);
         }
-        self.instance_of(checker, (ast, roots), ty, left_out)
+        self.instance_among(checker, (ast, roots), (ty, left_out), |_, _| true)
     }
 
-    /// [`Self::instance_at`], which is not recorded.
-    fn instance_of(
+    /// [`Self::instance_at`] of the classes whose instances' types `is_asked`
+    /// takes, which is not recorded.
+    pub(super) fn instance_among<'a>(
         &mut self,
-        checker: &mut Checker<'_>,
+        checker: &mut Checker<'a>,
         (ast, roots): (&Ast, &[Node]),
-        ty: TypeId,
-        left_out: &FxHashSet<Name>,
+        (ty, left_out): (TypeId, &FxHashSet<Name>),
+        mut is_asked: impl FnMut(&mut Checker<'a>, TypeId) -> bool,
     ) -> Option<InstanceMember> {
         let properties = self.spread_properties(checker, ty);
         let classes = self
             .classes
             .take()
             .unwrap_or_else(|| classes_by_member(checker, ast, roots));
-        let is_asked = |(name, _): &&(Name, TypeId)| !left_out.contains(name);
-        let mut asked = properties.order.iter().filter(is_asked);
+        let is_kept = |(name, _): &&(Name, TypeId)| !left_out.contains(name);
+        let mut asked = properties.order.iter().filter(is_kept);
         let found = asked.find_map(|&(name, property)| {
             classes.get(&name)?.iter().find_map(|&class| {
                 let instance = instance_of_any(checker, class);
@@ -390,7 +392,8 @@ impl Instances {
                 checker.begin_query();
                 (member.is_some()
                     && takes(checker, property, member)
-                    && checker.is_type_assignable_in_profile(instance, ty))
+                    && checker.is_type_assignable_in_profile(instance, ty)
+                    && is_asked(checker, instance))
                 .then_some(InstanceMember { class, member })
             })
         });

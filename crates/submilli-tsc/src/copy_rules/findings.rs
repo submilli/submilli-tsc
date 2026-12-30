@@ -21,8 +21,10 @@
     clippy::cast_precision_loss
 )]
 
+use super::built_ins::GivenBuiltIn;
+use super::given::GivenMember;
 use super::instances::InstanceMember;
-use super::{GivenMember, Lost, Rules, assign};
+use super::{Lost, Rules, assign};
 use crate::ast::Ast;
 use crate::diagnostic::Stc;
 use crate::prelude::{Node, TypeId};
@@ -52,6 +54,10 @@ impl Finding {
 /// built-in's.
 const BUILT_IN_INTERFACE: &str = "built-in-interface-copy";
 
+/// The row of an `Object.assign` of such a value, and of a function or a
+/// primitive that a call gives a type parameter.
+const ASSIGN_OF_BUILT_IN: &str = "object-assign-of-built-in-interface";
+
 /// The repair of a copy of `this`.
 const FIELDS_BY_INTERFACE: &str =
     "copy the fields by name, or spread a value typed by an interface of the fields";
@@ -78,6 +84,10 @@ const ASSIGN_BY_NAME: &str = "give the call an object of the needed properties, 
 /// The repair of a source of a type parameter, for which a call gives a
 /// class's instance.
 const ASSIGN_BY_CALL: &str = "give the call a value typed by its fields alone (`const fields: { id: string } = value`), or assign the fields by name";
+
+/// The repair of a source of a type parameter, for which a call gives a value
+/// that is no object.
+const ASSIGN_AFTER_TEST: &str = "return what is no object before the copy (`if (typeof value !== \"object\" || value === null) return value;`), or bound the type parameter by an object type of named fields (`T extends { id: string }`)";
 
 impl Rules<'_, '_, '_> {
     /// The error of the spread of a value of the type `ty`.
@@ -272,7 +282,8 @@ impl Rules<'_, '_, '_> {
     }
 
     /// The error of a source of the type `ty` of an `Object.assign` whose
-    /// value is used (O-169 and row `object-assign-held-instance`, O-582).
+    /// value is used (O-169 and rows `object-assign-held-instance`, O-582, and
+    /// `object-assign-of-built-in-interface`, O-670).
     /// What else a source may be, the call's type says (O-215 to O-217).
     pub(super) fn source_finding(&mut self, ty: TypeId, lost: &Lost) -> Option<Finding> {
         match *lost {
@@ -300,10 +311,19 @@ impl Rules<'_, '_, '_> {
                     ASSIGN_BY_TYPE,
                 ))
             }
+            Lost::OfBuiltIn { held, member } => {
+                let (name, member) = (self.text(held), self.name(member));
+                Some(Finding::class_form(
+                    ASSIGN_OF_BUILT_IN,
+                    format!(
+                        "`Object.assign` copies the own enumerable fields only of a value of type `{name}`, which is made from a built-in's: the copy has no `{member}`, which its type gives it"
+                    ),
+                    PROPERTIES_BY_NAME,
+                ))
+            }
             Lost::This { .. }
             | Lost::BuiltIn(_)
             | Lost::Inherited { .. }
-            | Lost::OfBuiltIn { .. }
             | Lost::BoundInstance { .. }
             | Lost::Bound { .. } => None,
         }
@@ -311,8 +331,8 @@ impl Rules<'_, '_, '_> {
 
     /// The error of a source of the type `ty` of an `Object.assign` whose
     /// value is used, for whose type parameter a call gives a value of the
-    /// member `given` (O-582 and row `object-assign-parameter-built-in`,
-    /// O-637).
+    /// member `given` (O-582 and rows `object-assign-parameter-built-in`,
+    /// O-637, and `object-assign-of-built-in-interface`, O-670).
     pub(super) fn given_finding(&mut self, ty: TypeId, given: GivenMember) -> Finding {
         let name = self.text(ty);
         let (row, given, help) = match given {
@@ -332,12 +352,42 @@ impl Rules<'_, '_, '_> {
                     ASSIGN_BY_CALL,
                 )
             }
-            GivenMember::OfBuiltIn { built_in, member } => {
-                let (built_in, member) = (self.text(built_in), self.name(member));
+            GivenMember::OfBuiltIn(GivenBuiltIn {
+                value,
+                member,
+                of_interface,
+            }) => {
+                let (built_in, member) = (self.text(value), self.name(member));
                 (
-                    "object-assign-parameter-built-in",
+                    if of_interface {
+                        ASSIGN_OF_BUILT_IN
+                    } else {
+                        "object-assign-parameter-built-in"
+                    },
                     format!("a `{built_in}`, whose `{member}` is no field that is copied"),
                     ASSIGN_BY_NAME,
+                )
+            }
+            GivenMember::OfFunction {
+                function,
+                is_called,
+            } => {
+                let function = self.text(function);
+                let used = if is_called { "called" } else { "constructed" };
+                (
+                    ASSIGN_OF_BUILT_IN,
+                    format!(
+                        "a `{function}`, a function, and the copy is an object that cannot be {used}"
+                    ),
+                    ASSIGN_AFTER_TEST,
+                )
+            }
+            GivenMember::OfPrimitive { primitive } => {
+                let primitive = self.text(primitive);
+                (
+                    ASSIGN_OF_BUILT_IN,
+                    format!("a `{primitive}`, and the copy is an object, no `{primitive}`"),
+                    ASSIGN_AFTER_TEST,
                 )
             }
         };

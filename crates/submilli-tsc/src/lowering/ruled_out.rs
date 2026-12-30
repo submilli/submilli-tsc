@@ -61,6 +61,7 @@ use super::dispatch::Temporary;
 use super::expressions::skip_parentheses;
 use super::script::{Lowerer, Step, present};
 use super::stale_reads::{comma_result, is_value_operator};
+use crate::flow_walks::left_by_the_walk;
 use crate::getter_reads::operator_type;
 use crate::narrowing_rules::parts;
 use crate::prelude::{
@@ -1125,45 +1126,10 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    /// What the checker's flow walk leaves of a value of `member` at the read
-    /// `node`, as it narrows the read of a variable (`checkIdentifier`): of a
-    /// variable a function reads that another assigns, from that function's
-    /// start alone.
+    /// [`left_by_the_walk`], of a read with its recorded symbol.
     fn left_by_the_walk(&mut self, node: Node, member: TypeId) -> TypeId {
         let symbol = self.recorded_facts(node).and_then(|facts| facts.symbol);
-        let container = match symbol {
-            Some(symbol) if node.kind(self.ast) == SyntaxKind::Identifier => {
-                self.walk_container(node, symbol)
-            }
-            _ => self.checker.get_control_flow_container(node),
-        };
-        self.checker.begin_query();
-        // (The check is over: a function it left out of its flow analysis
-        // stays so, and no other becomes one.)
-        let disabled = std::mem::replace(&mut self.checker.flow_analysis_disabled, false);
-        let left = self.checker.get_flow_type_of_reference_ex(
-            node,
-            member,
-            member,
-            container,
-            node.flow_node(self.ast),
-        );
-        let is_limited = std::mem::replace(&mut self.checker.flow_analysis_disabled, disabled);
-        if is_limited { member } else { left }
-    }
-
-    fn walk_container(&mut self, node: Node, symbol: SymbolId) -> Node {
-        let declaration = self.checker.sym(symbol).value_declaration;
-        let own = self.checker.get_control_flow_container(node);
-        let is_settled = declaration.is_some()
-            && (self.checker.is_constant_variable(symbol)
-                || self.checker.is_parameter_or_mutable_local_variable(symbol)
-                    && self.checker.is_past_last_assignment(symbol, node));
-        if is_settled {
-            self.checker.get_control_flow_container(declaration)
-        } else {
-            own
-        }
+        left_by_the_walk(self.checker, self.ast, (node, symbol), node, member)
     }
 
     /// Whether `declaration` declares a local, or a variable of the script, by

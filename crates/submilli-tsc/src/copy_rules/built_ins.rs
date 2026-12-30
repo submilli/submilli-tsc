@@ -1,6 +1,7 @@
 //! What a copy of a value that the runtime makes lacks (rows
-//! `built-in-subclass-spread`, O-580, `built-in-interface-copy`, O-638, and
-//! `object-assign-parameter-built-in`, O-637): the members that the prelude
+//! `built-in-subclass-spread`, O-580, `built-in-interface-copy`, O-638,
+//! `object-assign-parameter-built-in`, O-637, and
+//! `object-assign-of-built-in-interface`, O-670): the members that the prelude
 //! declares of a built-in are on its prototype or not enumerable (an error's
 //! `message`, an array's `length`), and a type made from the built-in's, a
 //! class's, an interface's or a mapped type, keeps them.
@@ -40,6 +41,18 @@ pub(super) struct BuiltIns {
     lacked: FxHashMap<(TypeId, Kept), Rc<[SymbolId]>>,
 }
 
+/// What a call gives that the runtime makes, or that extends it.
+#[derive(Clone, Copy)]
+pub(super) struct GivenBuiltIn {
+    /// The value's type.
+    pub(super) value: TypeId,
+    /// The member that its copy lacks.
+    pub(super) member: SymbolId,
+    /// Whether an interface over a built-in's tells it (O-670), and not the
+    /// value's own type (O-637).
+    pub(super) of_interface: bool,
+}
+
 /// Which members of a value TypeScript keeps in the type of its copy.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Kept {
@@ -52,7 +65,7 @@ enum Kept {
 /// The types that the mapped type `ty` is made from, each no mapped type: the
 /// one that its properties are of, a part of an intersection each (`Readonly`
 /// of a `Pick<Error, "message">` is of `Error`).
-fn mapped_from(checker: &mut Checker<'_>, ty: TypeId) -> Vec<TypeId> {
+pub(super) fn mapped_from(checker: &mut Checker<'_>, ty: TypeId) -> Vec<TypeId> {
     let mut found = Vec::new();
     let mut seen = FxHashSet::default();
     let mut pending = vec![ty];
@@ -102,33 +115,32 @@ impl BuiltIns {
     }
 
     /// [`Self::first_lacked`] of a value that a call gives a type parameter,
-    /// with the value's type (`Error` for the `T` of a `Readonly<T>`): an
-    /// interface's type is no sign of a built-in's value.
+    /// with the value's type (`Error` for the `T` of a `Readonly<T>`).
     pub(super) fn first_given(
         &mut self,
         checker: &mut Checker<'_>,
         ast: &Ast,
         ty: TypeId,
         left_out: &FxHashSet<Name>,
-    ) -> Option<(TypeId, SymbolId)> {
-        let is_mapped = checker.ty(ty).object_flags.intersects(ObjectFlags::MAPPED);
-        let mut value = ty;
-        if is_mapped {
-            let sources = mapped_from(checker, ty);
-            let are_values = sources.iter().all(|&source| {
-                is_made_by_runtime(checker, source) || checker.is_class_instance(source)
-            });
-            if !are_values {
-                return None;
-            }
-            if let &[source] = sources.as_slice() {
-                value = source;
-            }
-        } else if !is_made_by_runtime(checker, ty) && !checker.is_class_instance(ty) {
-            return None;
-        }
+    ) -> Option<GivenBuiltIn> {
         let member = self.first(checker, ast, (ty, Kept::All), left_out)?;
-        Some((value, member))
+        let sources = if checker.ty(ty).object_flags.intersects(ObjectFlags::MAPPED) {
+            mapped_from(checker, ty)
+        } else {
+            vec![ty]
+        };
+        let of_interface = !sources.iter().all(|&source| {
+            is_made_by_runtime(checker, source) || checker.is_class_instance(source)
+        });
+        let value = match sources.as_slice() {
+            &[source] => source,
+            _ => ty,
+        };
+        Some(GivenBuiltIn {
+            value,
+            member,
+            of_interface,
+        })
     }
 
     /// The first of [`Self::lacked`] of none of the names `left_out`.

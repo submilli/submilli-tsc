@@ -23,6 +23,10 @@
 //!
 //! The checker's flow queries that the rules' visits ask are counted
 //! ([`FlowWalks::take_query`]): each is a flow walk of its own.
+//!
+//! [`left_by_the_walk`] is such a query: what the checker's own walk leaves of
+//! a value of some type at a read, which the lowering (`ruled_out`) and the
+//! rules of copies (`copy_rules`) ask.
 
 #![deny(
     clippy::unwrap_used,
@@ -47,7 +51,53 @@ use std::hash::Hash;
 use rustc_hash::FxHashMap;
 
 use crate::ast::Ast;
-use crate::prelude::{FlowFlags, FlowNode, FlowNodeId};
+use crate::prelude::{
+    Checker, FlowFlags, FlowNode, FlowNodeId, Node, SymbolId, SyntaxKind, TypeId,
+};
+
+/// What the checker's flow walk leaves of a value of `member` at the read
+/// `node`, of the variable `symbol` where it is a name, as it narrows the read
+/// of a variable (`checkIdentifier`): of a variable a function reads that
+/// another assigns, from that function's start alone. The walk starts at the
+/// node `at`: the read itself, or a place that the read's value reaches.
+pub(crate) fn left_by_the_walk(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    (node, symbol): (Node, Option<SymbolId>),
+    at: Node,
+    member: TypeId,
+) -> TypeId {
+    let container = match symbol {
+        Some(symbol) if node.kind(ast) == SyntaxKind::Identifier => {
+            walk_container(checker, at, symbol)
+        }
+        _ => checker.get_control_flow_container(at),
+    };
+    checker.begin_query();
+    // (The check is over: a function it left out of its flow analysis
+    // stays so, and no other becomes one.)
+    let disabled = std::mem::replace(&mut checker.flow_analysis_disabled, false);
+    let left =
+        checker.get_flow_type_of_reference_ex(node, member, member, container, at.flow_node(ast));
+    let is_limited = std::mem::replace(&mut checker.flow_analysis_disabled, disabled);
+    if is_limited { member } else { left }
+}
+
+/// The function whose start the walk from the node `node` of `symbol` goes back
+/// to: the declaration's, where nothing assigns it any more.
+fn walk_container(checker: &mut Checker<'_>, node: Node, symbol: SymbolId) -> Node {
+    let declaration = checker.sym(symbol).value_declaration;
+    let own = checker.get_control_flow_container(node);
+    let is_settled = declaration.is_some()
+        && (checker.is_constant_variable(symbol)
+            || checker.is_parameter_or_mutable_local_variable(symbol)
+                && checker.is_past_last_assignment(symbol, node));
+    if is_settled {
+        checker.get_control_flow_container(declaration)
+    } else {
+        own
+    }
+}
 
 /// What a walk does at a node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

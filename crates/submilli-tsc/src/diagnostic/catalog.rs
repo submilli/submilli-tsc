@@ -492,6 +492,7 @@ impl Stc {
                 "interface-function-property-spread",
                 "object-assign-held-instance",
                 "object-assign-parameter-built-in",
+                "object-assign-of-built-in-interface",
             ],
             Stc::BuiltinNamespaceWrite => &["builtin-namespace-write"],
             Stc::CircularPatternRead => &["circular-pattern-read"],

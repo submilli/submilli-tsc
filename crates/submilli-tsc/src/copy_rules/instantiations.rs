@@ -29,6 +29,7 @@ use std::rc::Rc;
 use indexmap::IndexSet;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
+use super::guards::{ReadParameter, Way};
 use super::is_made_by_literal;
 use crate::ast::{Ast, skip_parentheses};
 use crate::generic_conversions::{
@@ -73,13 +74,27 @@ impl Giving {
 pub(super) struct Given {
     pub(super) types: Vec<TypeId>,
     pub(super) giving: Giving,
+    /// The way of the source's value, where that is asked: of none, by no read.
+    pub(super) way: Way,
+}
+
+/// A call that gives a type for a type parameter.
+#[derive(Clone)]
+struct Call {
+    mappers: Mappers,
+    giving: Giving,
+    /// The call, and the function that it calls; no node where a place calls
+    /// a function passed as a value.
+    at: (Node, Node),
 }
 
 /// By a type parameter, the calls of the caller's sources that give a type
 /// for it, in their order: of those that give all the same, the first.
 #[derive(Default)]
 pub(super) struct Instantiations {
-    calls: FxHashMap<TypeId, Vec<(Mappers, Giving)>>,
+    calls: FxHashMap<TypeId, Vec<Call>>,
+    /// The others, which tell only by the tests before them.
+    repeated: FxHashMap<TypeId, Vec<Call>>,
     seen: FxHashSet<(SignatureId, Vec<(TypeId, Giving)>)>,
 }
 
@@ -157,36 +172,73 @@ impl Instantiations {
             given.push((given_by(checker, &mappers, parameter), giving));
         }
         // (A class's type arguments too tell two calls of its method apart.)
-        if mappers.len() == 1 && !self.seen.insert((declared, given.clone())) {
-            return;
-        }
+        let is_repeated = mappers.len() == 1 && !self.seen.insert((declared, given.clone()));
+        let call = match caller {
+            Caller::Call(call) => call,
+            Caller::Place => Node::NIL,
+        };
+        let at = (call, checker.sig(declared).declaration);
         for (parameter, (given, giving)) in parameters.into_iter().zip(given) {
-            if given != parameter {
-                let calls = self.calls.entry(parameter).or_default();
-                calls.push((mappers.clone(), giving));
-            }
+            // (A function that calls itself with its own `T` gives no other
+            // type, but another value.)
+            let calls = if is_repeated || given == parameter {
+                &mut self.repeated
+            } else {
+                &mut self.calls
+            };
+            calls.entry(parameter).or_default().push(Call {
+                mappers: mappers.clone(),
+                giving,
+                at,
+            });
         }
     }
 
-    /// What each of `types` is in the calls that give a type for the type
-    /// parameter `parameter`, where the source is a value given by `giving`:
-    /// once for the calls in which all are the same.
+    /// What each type of `given` is in the calls that give a type for the type
+    /// parameter `parameter`: once for the calls in which all are the same.
     pub(super) fn given_for(
         &self,
         checker: &mut Checker<'_>,
         parameter: TypeId,
-        types: &[TypeId],
-        giving: Giving,
+        given: &Given,
     ) -> IndexSet<Given, FxBuildHasher> {
-        let mut found = IndexSet::default();
-        for (mappers, next) in self.calls.get(&parameter).into_iter().flatten() {
-            let given = types.iter().map(|&ty| given_by(checker, mappers, ty));
-            found.insert(Given {
-                types: given.collect(),
-                giving: giving.then(*next),
-            });
-        }
-        found
+        let calls = self.calls.get(&parameter).into_iter().flatten();
+        calls
+            .map(|call| given_in_call(checker, call, given, Way::default()))
+            .collect()
+    }
+
+    /// [`Self::given_for`], with the way that the source's value comes by
+    /// through each call, before which it is that of the parameter `read`.
+    pub(super) fn given_by_ways(
+        &self,
+        checker: &mut Checker<'_>,
+        ast: &Ast,
+        parameter: TypeId,
+        given: &Given,
+        read: Option<&ReadParameter>,
+    ) -> IndexSet<Given, FxBuildHasher> {
+        let calls = self.calls.get(&parameter).into_iter().flatten();
+        let repeated = self.repeated.get(&parameter).into_iter().flatten();
+        calls
+            .chain(repeated)
+            .map(|call| {
+                let way = given.way.through(ast, read, call.at);
+                given_in_call(checker, call, given, way)
+            })
+            .collect()
+    }
+}
+
+/// What the call `call` gives for each type of `given`, by `way`.
+fn given_in_call(checker: &mut Checker<'_>, call: &Call, given: &Given, way: Way) -> Given {
+    let types = given.types.iter();
+    Given {
+        types: types
+            .map(|&ty| given_by(checker, &call.mappers, ty))
+            .collect(),
+        giving: given.giving.then(call.giving),
+        way,
     }
 }
 
