@@ -29,7 +29,8 @@
 //! boolean of a value that may be another of its truth (O-587, `case_truth`),
 //! a test of the value a variable had before a later operand wrote it (O-588,
 //! `later_writes`), an `===` or a `case` with a value whose object may be of a
-//! type TypeScript leaves out (O-253, O-585, `equal_objects`), and a loop whose finished analysis gives a type that
+//! type TypeScript leaves out (O-253, O-585, `equal_objects`), a `typeof` for a
+//! primitive's name of a literal type beside `void` (O-661, `void_members`), and a loop whose finished analysis gives a type that
 //! TypeScript's lacks (O-130). TypeScript's type past a loop is what its
 //! analysis's order left in its caches: the walk for a note, whose loops
 //! the pin's analysis types with caches of their own, gives TypeScript's
@@ -157,6 +158,9 @@ pub enum EndKind {
     /// An `===`, or a `case`, with a value whose object may be of a type that
     /// TypeScript leaves out (O-253, O-585).
     EqualObjects,
+    /// A test by `typeof` for the name of a primitive type, of a value that is
+    /// a literal type of it or `void` (O-661).
+    VoidTest,
     /// A loop whose later turn gives the variable a type that TypeScript's
     /// analysis leaves out (O-130).
     Loop,
@@ -199,6 +203,11 @@ impl WalkEnds {
         !(self.own_call || self.grown || self.other)
     }
 
+    /// The walk keeps no end past the first `kept`.
+    pub(super) fn keep_first(&mut self, kept: usize) {
+        self.kept.truncate(kept);
+    }
+
     /// How many are kept.
     pub(crate) fn kept(&self) -> usize {
         self.kept.len()
@@ -216,7 +225,8 @@ impl WalkEnds {
             | EndKind::CaseValue
             | EndKind::BooleanComparison
             | EndKind::LaterWrite
-            | EndKind::EqualObjects => self.other = true,
+            | EndKind::EqualObjects
+            | EndKind::VoidTest => self.other = true,
         }
     }
 
@@ -443,6 +453,26 @@ impl<'a> Checker<'a> {
             }
         }
         f.meet_end_at(at, kind, t);
+    }
+
+    /// The tests of row `void-value-test` (O-661) that the walk `f`, one for a
+    /// note, kept since it held `from` ends let through what is in `t`, the
+    /// type of a join that `void` comes to, alone: their primitive types are
+    /// the literal ones there again.
+    #[inline(never)]
+    pub(super) fn end_void_tests(&mut self, f: &mut FlowState<'a>, from: usize, t: TypeId) {
+        for index in from..f.ends.kept.len() {
+            let Some(end) = f.ends.kept.get(index).copied() else {
+                return;
+            };
+            if end.kind != EndKind::VoidTest {
+                continue;
+            }
+            let reach = self.shared_members(t, end.reach);
+            if let Some(end) = f.ends.kept.get_mut(index) {
+                end.reach = reach;
+            }
+        }
     }
 
     /// The members of `t` that are members of `of`.
@@ -885,6 +915,7 @@ impl WalkEnd {
             EndKind::BooleanComparison => RefusedNarrowing::BooleanComparison { at },
             EndKind::LaterWrite => RefusedNarrowing::LaterWrite { at },
             EndKind::EqualObjects => RefusedNarrowing::EqualObjects { at },
+            EndKind::VoidTest => RefusedNarrowing::VoidTest { at },
             EndKind::Loop => RefusedNarrowing::LaterTurn { at },
         }
     }

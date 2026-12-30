@@ -183,6 +183,12 @@
 //! - `hook_void_of_type_name` and `hook_beside_void` (row `void-object-test`,
 //!   O-586; `void_members`): a test that an object may pass leaves `void`.
 //!
+//! And of PRF-229: `hook_void_value_test` (row `void-value-test`, O-661;
+//! `void_members`): a `typeof` for the name of a primitive type leaves that
+//! type in the place of its literal types beside `void`; and
+//! `hook_past_void_test`, `hook_joined_void_tests` and `hook_loop_void_tests`:
+//! where `void` is there again, the type is TypeScript's.
+//!
 //! (Row `negated-chain-condition-narrowing`, O-589, is the binder's.) And of
 //! PRF-112's rows: what a function or a class gives back is read from its body
 //! where its type does not tell (`given_values`, O-434).
@@ -283,6 +289,7 @@ pub use relations::{SignatureHooks, Strictness};
 pub(crate) use stability::{CallNodeSkips, Stability};
 pub use stability::{RefusedNarrowing, call_node_antecedent};
 pub(crate) use stability::{own_call_in, ran_own_call, written_target};
+pub use void_members::VoidTests;
 pub(crate) use walk_ends::WalkNote;
 pub use walk_ends::{EndKind, WalkEnds, WalkKind};
 pub(crate) use written_types::WrittenNames;

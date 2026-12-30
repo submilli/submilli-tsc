@@ -1567,3 +1567,40 @@ fn a_read_in_a_case_of_an_object_names_the_row_of_the_case() {
         []
     );
 }
+
+#[test]
+fn a_literal_type_that_a_typeof_of_a_void_gives_names_the_test() {
+    // Row `void-value-test` (O-661).
+    let head = "export function f(g: () => \"ok\" | void): void { const o = g(); ";
+    let noted = |test: &str| {
+        format!(
+            "`o` is any value of the type that `{test}` names, not a literal type of its declaration: a value typed `void` may be any value, as a function that returns one may stand for a function of the result `void` (row `void-value-test`); compare `o` with the value itself (`o === …`), or declare the function's result with `undefined` in place of `void`"
+        )
+    };
+    let of_an_if = format!("{head}if (typeof o === \"string\") {{ const v: \"ok\" = o; }} }}\n");
+    let of_a_switch =
+        format!("{head}switch (typeof o) {{ case \"string\": {{ const v: \"ok\" = o; }} }} }}\n");
+    // (Not the first test, whose branch has ended.)
+    let of_the_second = format!(
+        "{head}if (typeof o === \"string\") {{ console.log(o); }} if (typeof (o) === \"string\") {{ const v: \"ok\" = o; }} }}\n"
+    );
+    let text = noted("typeof o");
+    let of_the_other = noted("typeof (o)");
+    let found = "this finds what a `void` of `o` holds too";
+    notes_name(
+        "void-value-test",
+        &[
+            (&of_an_if, &text, "typeof o", found),
+            (&of_a_switch, &text, "typeof o", found),
+            (&of_the_second, &of_the_other, "typeof (o)", found),
+        ],
+    );
+    // Its two repairs, and a value that is of the type it had past the test.
+    for source in [
+        of_an_if.replace("typeof o === \"string\"", "o === \"ok\""),
+        of_an_if.replace("| void)", "| undefined)"),
+        "export function f(g: () => \"ok\" | void): \"ok\" | void { const o = g(); if (typeof o === \"string\") { console.log(o); } return o; }\n".to_string(),
+    ] {
+        assert_eq!(structured(&source), [], "{source}");
+    }
+}

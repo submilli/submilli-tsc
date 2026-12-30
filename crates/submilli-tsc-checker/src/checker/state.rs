@@ -319,6 +319,11 @@ pub struct FlowLoopInfo {
     /// union (`Checker::fold_frame_read`, row
     /// `loop-incomplete-narrowing`); Go: checker/checker.go:FlowLoopInfo
     pub read: bool,
+    /// SUBMILLI INTERVENTION (O-661): the union of `types` by TypeScript's
+    /// tests, where it is another (`LoopAnalysis::by_typescript`, row
+    /// `void-value-test`); nil in `pin` mode; Go:
+    /// checker/checker.go:FlowLoopInfo
+    pub by_typescript: TypeId,
 }
 
 // Go: checker/checker.go:364 intrinsicTypeKinds
@@ -882,6 +887,11 @@ pub struct Checker<'a> {
     /// D-1209); `Reference` at any other time and in `pin` mode; Go:
     /// checker.go:Checker.
     pub(crate) next_walk: super::profile::WalkKind,
+    /// SUBMILLI INTERVENTION (O-661): beside `flow_loop_cache`, the type of a
+    /// loop by TypeScript's tests, where it is another
+    /// (`hook_loop_void_tests`, row `void-value-test`); empty in `pin` mode;
+    /// Go: checker.go:Checker.
+    pub(crate) loop_void_tests: FxHashMap<FlowLoopKey, TypeId>,
     /// SUBMILLI INTERVENTION (O-132): by `switch` statement and reading
     /// function, whether the statement's expression or a `case` test holds
     /// a call that may run the function again (`tests_past_own_call`), so
@@ -1482,6 +1492,9 @@ impl<'a> Checker<'a> {
             undefined_reads: FxHashSet::default(),
             // SUBMILLI INTERVENTION (O-190): an ordinary one; Go: checker.go:NewChecker.
             next_walk: Default::default(),
+            // SUBMILLI INTERVENTION (O-661): none yet; Go:
+            // checker/checker.go:NewChecker
+            loop_void_tests: Default::default(),
             // SUBMILLI INTERVENTION (O-132): none tested yet; Go: checker.go:NewChecker.
             switch_own_calls: FxHashMap::default(),
             // SUBMILLI INTERVENTION (O-205): not made yet; Go: checker.go:NewChecker.

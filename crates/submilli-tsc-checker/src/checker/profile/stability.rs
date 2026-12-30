@@ -191,6 +191,10 @@ pub enum RefusedNarrowing {
     /// `narrowing-equality-overlap`, O-253, and `switch-equality-overlap`,
     /// O-585).
     EqualObjects { at: Node },
+    /// The test `at`, by `typeof` for the name of a primitive type, found any
+    /// value of it: the variable was a literal type of it or `void` (row
+    /// `void-value-test`, O-661).
+    VoidTest { at: Node },
     /// A later turn of the loop `at` gives the variable a type that
     /// TypeScript's analysis leaves out (row `loop-incomplete-narrowing`,
     /// O-130).
@@ -219,6 +223,7 @@ impl RefusedNarrowing {
                 | Self::BooleanComparison { .. }
                 | Self::LaterWrite { .. }
                 | Self::EqualObjects { .. }
+                | Self::VoidTest { .. }
                 | Self::LaterTurn { .. }
         )
     }

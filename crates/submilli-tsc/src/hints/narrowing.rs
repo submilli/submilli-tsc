@@ -22,7 +22,8 @@
 //! (O-588), and a truthy one of a `case`, or of a comparison with a boolean,
 //! that is not `true` (O-212, O-587). And so is one that an `===`, or a `case`,
 //! compares with a value whose object may be of a type TypeScript leaves out (O-253, O-585,
-//! PRF-052).
+//! PRF-052), and one that a `typeof` found a primitive value, where it was a literal
+//! type or `void` (O-661, PRF-229).
 //!
 //! Two rows of PRF-027 give a read another type than TypeScript's and are
 //! noted the same way: `evolving-variable-fallback` (O-186), a read of a
@@ -795,6 +796,19 @@ impl Hinter<'_, '_, '_, '_> {
                         format!("this comparison does not tell which type `{name}` is of"),
                     )),
                 ),
+                RefusedNarrowing::VoidTest { at } => {
+                    let file = crate::ast::get_source_file_of_node(ast, at);
+                    let test = crate::quoting::quoted_source(ast, file, at);
+                    (
+                        format!(
+                            "`{name}` is any value of the type that `{test}` names, not a literal type of its declaration: a value typed `void` may be any value, as a function that returns one may stand for a function of the result `void` (row `void-value-test`); compare `{name}` with the value itself (`{name} === …`), or declare the function's result with `undefined` in place of `void`"
+                        ),
+                        Some((
+                            at,
+                            format!("this finds what a `void` of `{name}` holds too"),
+                        )),
+                    )
+                }
                 RefusedNarrowing::LaterTurn { at } => (
                     format!(
                         "`{name}` holds no narrowing across the turns of the loop: a later turn may give it another type than the first (row `loop-incomplete-narrowing`); test `{name}` right before its use, or read it into a `const` there and narrow that"

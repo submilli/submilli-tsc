@@ -4,7 +4,7 @@
 use crate::prelude::*;
 use std::borrow::Cow;
 
-use super::super::profile::{JoinedWays, KeptLoop, LoopEntry};
+use super::super::profile::{JoinedWays, KeptLoop, LoopEntry, VoidTests};
 
 // Go: checker/flow.go:19 FlowType
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,6 +41,10 @@ pub struct SharedFlow {
     /// the node's type read, if any, past whose end the entry holds no
     /// more (row `loop-incomplete-narrowing`); Go: checker/flow.go:SharedFlow
     pub dependency: Option<FlowDependency>,
+    /// SUBMILLI INTERVENTION (O-661): the node's type by TypeScript's tests,
+    /// where it is another (`VoidTests::other`, row `void-value-test`); nil in
+    /// `pin` mode; Go: checker/flow.go:SharedFlow
+    pub by_typescript: TypeId,
 }
 
 /// Go `*ast.FlowReduceLabelData` on the flow state: the target label and
@@ -132,6 +136,11 @@ pub struct FlowState<'a> {
     /// (`hook_untold_past_left_way`); never in `pin` mode; Go:
     /// checker/flow.go:FlowState
     pub past_left_way: bool,
+    /// SUBMILLI INTERVENTION (O-661): of the ways that the walk came by, the
+    /// type that the reference has by TypeScript's tests (`VoidTests`, row
+    /// `void-value-test`); its own in `pin` mode; Go:
+    /// checker/flow.go:FlowState
+    pub void_tests: VoidTests,
 }
 
 /// All flow nodes of the file of `flow`, indexed by `local_index`.
@@ -171,6 +180,9 @@ impl Default for FlowState<'_> {
             // SUBMILLI INTERVENTION (O-210): it starts on a way of the pin's;
             // Go: checker/flow.go:FlowState
             past_left_way: false,
+            // SUBMILLI INTERVENTION (O-661): it came by none; Go:
+            // checker/flow.go:FlowState
+            void_tests: VoidTests::default(),
         }
     }
 }
@@ -487,12 +499,22 @@ impl<'a> Checker<'a> {
 
     // Go: checker/flow.go:117 getTypeAtFlowNode
     pub fn get_type_at_flow_node(&mut self, f: &mut FlowState<'a>, flow: FlowNodeId) -> FlowType {
+        // SUBMILLI INTERVENTION (O-661): the step leaves the type that the
+        // reference has by TypeScript's tests to the step that asked, beside
+        // its own (`VoidTests`, row `void-value-test`); one that is done again
+        // from that type is given it (`VoidTests::given`); Go:
+        // checker/flow.go:getTypeAtFlowNode
+        if let Some(given) = f.void_tests.given() {
+            return given;
+        }
         // SUBMILLI INTERVENTION (O-130): the step notes the loop analyses
         // whose union so far its type read, from none, and leaves them to
         // the step that asked (`start_flow_question`, row
         // `loop-incomplete-narrowing`); Go: checker/flow.go:getTypeAtFlowNode
         let before = self.start_flow_question();
+        let around = f.void_tests.enter();
         let flow_type = self.get_type_at_flow_node_noted(f, flow);
+        f.void_tests.leave(around, flow_type);
         self.end_flow_question(before);
         flow_type
     }
@@ -542,6 +564,7 @@ impl<'a> Checker<'a> {
         // The guard holds a flow node of this checker. flowcost1: a file's
         // flow nodes come from the walk's cache (`Checker::flow_data`).
         let mut flow_data_guard = None;
+        let met = f.ends.kept();
         loop {
             // SUBMILLI INTERVENTION (O-43): the walk of the layer's rule of
             // a written type predicate ends at a write of the body, with
@@ -577,6 +600,11 @@ impl<'a> Checker<'a> {
                         if self.holds_unfinished(entry.dependency) {
                             self.charge_loop_lookup(i.saturating_sub(start).saturating_add(1));
                             f.depth -= 1;
+                            // SUBMILLI INTERVENTION (O-661): with the type that
+                            // the node has by TypeScript's tests
+                            // (`SharedFlow::by_typescript`); Go:
+                            // checker/flow.go:getTypeAtFlowNode
+                            f.void_tests.other = entry.by_typescript;
                             return entry.flow_type;
                         }
                         if stale_entry.is_none() {
@@ -740,6 +768,11 @@ impl<'a> Checker<'a> {
                     incomplete: false,
                 };
             }
+            // SUBMILLI INTERVENTION (O-661): what a test by `typeof` for the
+            // name of a primitive type left in the place of a literal type ends
+            // where `void` is there still (`hook_past_void_test`, row
+            // `void-value-test`); Go: checker/flow.go:getTypeAtFlowNode
+            let t = self.hook_past_void_test(f, flow, flow_data, met, t);
             if shared_flow.is_some() {
                 // Record visited node and the associated type in the cache.
                 // SUBMILLI INTERVENTION (O-130): with the loop analysis its
@@ -750,6 +783,7 @@ impl<'a> Checker<'a> {
                     flow: shared_flow,
                     flow_type: t,
                     dependency,
+                    by_typescript: f.void_tests.other,
                 };
                 // SUBMILLI INTERVENTION (O-130): in the place of the node's
                 // entry that no longer held, where it is still the node's
@@ -1102,7 +1136,12 @@ impl<'a> Checker<'a> {
         } else if expr.kind(self.ast) == SyntaxKind::TypeOfExpression
             && self.is_matching_flow_reference(f, expr.expression(self.ast))
         {
-            t = self.narrow_type_by_switch_on_type_of(t, &data);
+            // SUBMILLI INTERVENTION (O-661): in `submilli` mode a literal type
+            // beside `void` is left as the primitive type whose name the
+            // clause tests for (`hook_void_value_test`, row
+            // `void-value-test`); Go: checker/flow.go:getTypeAtSwitchClause
+            let tested = self.narrow_type_by_switch_on_type_of(t, &data);
+            t = self.hook_void_value_test(f, expr, t, tested);
         } else if expr.kind(self.ast) == SyntaxKind::TrueKeyword {
             t = self.narrow_type_by_switch_on_true(f, t, &data);
         } else {
@@ -1229,9 +1268,19 @@ impl<'a> Checker<'a> {
                 if flow_type.incomplete {
                     seen_incomplete = true;
                 }
+            } else {
+                // SUBMILLI INTERVENTION (O-661): the way past an exhaustive
+                // `switch` is none into the join (`VoidTests::leave_out_way`);
+                // Go: checker/flow.go:getTypeAtFlowBranchLabel
+                let types = self.antecedent_types.get(antecedent_start..);
+                f.void_tests.leave_out_way(types.unwrap_or(&[]));
             }
         }
         let types: Vec<TypeId> = self.antecedent_types[antecedent_start..].to_vec();
+        // SUBMILLI INTERVENTION (O-661): where a way has `void`, each is of the
+        // type that it has by TypeScript's tests (`hook_joined_void_tests`, row
+        // `void-value-test`); Go: checker/flow.go:getTypeAtFlowBranchLabel
+        let (types, subtype_reduction) = self.hook_joined_void_tests(f, types, subtype_reduction);
         // SUBMILLI INTERVENTION (D-924): the join notes no member it drops
         // where each value was held at its type before the branches
         // (`join_ways`, I-882); Go: checker/flow.go:getTypeAtFlowBranchLabel
@@ -1349,6 +1398,12 @@ impl<'a> Checker<'a> {
             // (`note_unfinished_read`, row `loop-incomplete-narrowing`); Go:
             // checker/flow.go:getTypeAtFlowLoopLabel
             self.note_unfinished_read(index);
+            // SUBMILLI INTERVENTION (O-661): with the union by TypeScript's
+            // tests (`FlowLoopInfo::by_typescript`); Go:
+            // checker/flow.go:getTypeAtFlowLoopLabel
+            if let Some(frame) = self.flow_loop_stack.get(index) {
+                f.void_tests.other = frame.by_typescript;
+            }
             let union =
                 self.get_union_or_evolving_array_type(f, &loop_types, UnionReduction::LITERAL);
             return self.new_flow_type(union, true /*incomplete*/);
@@ -1360,7 +1415,7 @@ impl<'a> Checker<'a> {
         // Go: checker/flow.go:getTypeAtFlowLoopLabel
         let start = match self.unfinished_loop_type(f, key) {
             KeptLoop::Answer(flow_type) => return flow_type,
-            KeptLoop::Start(start) => Some(start),
+            KeptLoop::Start(start, by_typescript) => Some((start, by_typescript)),
             KeptLoop::Nothing => None,
         };
         // Add the flow loop junction and reference to the in-process stack and analyze
@@ -1387,7 +1442,13 @@ impl<'a> Checker<'a> {
         // saw less of it (`next_loop_antecedent`, row
         // `loop-incomplete-narrowing`); Go: checker/flow.go:getTypeAtFlowLoopLabel
         if let Some(start) = start {
-            self.start_from(f, start, &mut antecedent_types, &mut subtype_reduction);
+            self.start_from(
+                f,
+                &mut analysis,
+                start,
+                &mut antecedent_types,
+                &mut subtype_reduction,
+            );
         }
         while let Some(antecedent) =
             self.next_loop_antecedent(f, &mut analysis, &flow_data.antecedents, &antecedent_types)
@@ -1428,6 +1489,10 @@ impl<'a> Checker<'a> {
                     prefix,
                     lineage: analysis.lineage(),
                     read: false,
+                    // SUBMILLI INTERVENTION (O-661): with the union by
+                    // TypeScript's tests; Go:
+                    // checker/flow.go:getTypeAtFlowLoopLabel
+                    by_typescript: analysis.by_typescript(),
                 });
                 // PORT: Go sets `c.flowTypeCache = nil`; the map field is taken and
                 // restored instead.
@@ -1461,6 +1526,17 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            // SUBMILLI INTERVENTION (O-661): where a way into the loop has
+            // `void`, each is of the type that it has by TypeScript's tests
+            // (`hook_loop_void_tests`, row `void-value-test`); Go:
+            // checker/flow.go:getTypeAtFlowLoopLabel
+            let flow_type = self.hook_loop_void_tests(
+                f,
+                &mut analysis,
+                &mut antecedent_types,
+                &mut subtype_reduction,
+                flow_type,
+            );
             if !antecedent_types.contains(&flow_type.t) {
                 antecedent_types.push(flow_type.t);
             }
@@ -1500,6 +1576,10 @@ impl<'a> Checker<'a> {
         // type in the walk for a note (`meet_loops_end`); Go:
         // checker/flow.go:getTypeAtFlowLoopLabel
         let result = self.meet_loops_end(f, &analysis, &antecedent_types, flow_data.node, result);
+        // SUBMILLI INTERVENTION (O-661): the loop's type by TypeScript's tests
+        // (`note_loop_void_tests`, row `void-value-test`); Go:
+        // checker/flow.go:getTypeAtFlowLoopLabel
+        self.note_loop_void_tests(f, &analysis);
         // SUBMILLI INTERVENTION (O-130): a loop whose analysis read the
         // union so far of an enclosing one has no finished type: it is not
         // cached, and is incomplete to its caller, as where the type before
@@ -1533,6 +1613,12 @@ impl<'a> Checker<'a> {
         if !f.ends.is_empty() {
             self.flow_loop_ends.insert(key, f.ends.clone());
         }
+        // SUBMILLI INTERVENTION (O-661): the loop's type by TypeScript's
+        // tests, beside the cached one (`Checker::loop_void_tests`); Go:
+        // checker/flow.go:getTypeAtFlowLoopLabel
+        if f.void_tests.other.is_some() {
+            self.loop_void_tests.insert(key, f.void_tests.other);
+        }
         FlowType {
             t: result,
             incomplete: false,
@@ -1546,6 +1632,12 @@ impl<'a> Checker<'a> {
     fn meet_loop_ends(&mut self, f: &mut FlowState<'a>, key: FlowLoopKey) {
         if let Some(ends) = self.flow_loop_ends.get(&key) {
             f.ends.join(ends);
+        }
+        // SUBMILLI INTERVENTION (O-661): and has the loop's type by
+        // TypeScript's tests (`Checker::loop_void_tests`); Go:
+        // checker/flow.go:getTypeAtFlowLoopLabel
+        if let Some(&other) = self.loop_void_tests.get(&key) {
+            f.void_tests.other = other;
         }
     }
 

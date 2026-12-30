@@ -891,7 +891,12 @@ impl<'a> Checker<'a> {
             }
             return t;
         }
-        self.narrow_type_by_literal_expression(t, literal, assume_true)
+        // SUBMILLI INTERVENTION (O-661): in `submilli` mode a literal type
+        // beside `void` is left as the primitive type that the test names
+        // (`hook_void_value_test`, row `void-value-test`); Go:
+        // checker/flow.go:narrowTypeByTypeof
+        let tested = self.narrow_type_by_literal_expression(t, literal, assume_true);
+        self.hook_void_value_test(f, type_of_expr, t, tested)
     }
 }
 

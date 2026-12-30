@@ -20429,9 +20429,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-2368 — A test for a primitive leaves a literal type where a `void` may be another value
 
-- Fix: row `void-value-test` (O-661), approved by the operator (D-1595), with its program; found by PRF-159, at the base too.
+- Row `void-value-test` (O-661), approved by the operator (D-1595), with its program; found by PRF-159, at the base too.
 - TypeScript: no error. JavaScript: `k` is `"bad"` at the type `"ok"`.
-- Owner: PRF-229.
+- Status: closed by PRF-229 (D-1545): the test leaves `string`. Of types narrower than the primitive that are no plain
+  literal types: I-2456. Of `===` and of a guard: I-2457.
 
 ## I-2369 — A guard's argument that a later argument writes is narrowed
 
@@ -20927,3 +20928,46 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Cause: (1) TypeScript narrows `u` to `never` past the test, for `Named` extends `P`; (2) `parameter_of` (`copy_rules/given.rs`)
   follows no `K` of a `Pick`.
 - Owner: PRF-253.
+
+## I-2456 — A test for a primitive leaves an `enum`, a template type, a brand or a type parameter where a `void` may be another value
+
+- `Proposed` row `void-narrower-value-test` (O-685), with its programs; found by PRF-229, at the base too.
+- TypeScript: no error. JavaScript: `k` is `"bad"` at `` `a${string}` ``, at an `Id` and at a `T extends string` that is
+  `"ok"`, and `5` at an `enum` of the one member `1`.
+- Owner: PRF-241.
+
+## I-2457 — An equality with a value and a guard leave a type where a `void` may be another value
+
+- `Proposed` row `void-equal-value` (O-686), with its programs; found by PRF-229, at the base too.
+- TypeScript: no error. JavaScript: `k` is `"bad"` at the type `"ok"` past `o === d`, `case d:` and `isStr(o)`, and `null`
+  at the type `{ a: number }` past `n === null`.
+- Owner: PRF-241.
+
+## I-2458 — An error at a body's end does not say which row left a value of the `switch` untold
+
+- Program (PRF-229's review): `export function f6(g: () => "ok" | void): number { const o = g(); if (typeof o ===
+  "string") { switch (o) { case "ok": return 1; } } else { return 0; } }`.
+- TypeScript: accepted. Ours: TS2366 at the result type, as `o` is any `string` there (row `void-value-test`, O-661), with
+  the note of the code alone. So with each row that gives a read a wider type (`Checker::refused_narrowings`): the notes are
+  of a read within the error's place, and the `switch` is not.
+- Fix: at TS2366, TS7030 and TS2355, the note of the refused read that the body's last `switch` tests.
+- Owner: PRF-241.
+
+## I-2459 — A read past a `typeof` for `undefined` of a `void` lacks TypeScript's TS2454
+
+- Program (PRF-229's review, at the base too): `export function f(g: () => true | void, c: boolean): true | void { let o =
+  g(); if (typeof o === "undefined") { if (c) { o = true; } } return o; }`.
+- TypeScript: TS2454 at `return o` (`o` is used before it is assigned), though `o` has its initializer. Ours in `submilli`
+  mode: no error, and the program is right in JavaScript.
+- Cause, not verified: TypeScript takes the `undefined` that the test leaves for that of a variable not assigned yet.
+- Owner: PRF-241 (record it as a row, or report it).
+
+## I-2460 — Loops within loops whose variables take their values from one another reach the work limit one level earlier
+
+- Program (PRF-229's review): N loops, one within another, over three `let`s of no written type, each with `if (typeof o
+  === "string" && x) { p = o; continue; }` before the inner one and `o = p; p = q; q = o;` past it, of an `o` that starts as
+  a `"w0" | "w1" | "w2" | 0 | void`.
+- TypeScript's result: no error. Ours: STC0002 from N = 10, where it was from 11 before row `void-value-test` (O-661); 1.0 s
+  against 0.24 s at 8, 3.1 s against 0.69 s at 9. The time grew by a factor for each loop before too (O-130's passes).
+- Cause, not measured: within the test `p = o` gives a `string`, one type more for each variable's loop to find.
+- Owner: HRD-002.

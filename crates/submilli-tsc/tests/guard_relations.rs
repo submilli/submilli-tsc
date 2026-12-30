@@ -548,13 +548,15 @@ function hasY(v: { y: number | null }): v is { y: number } { return v.y !== null
 }
 
 /// A member that is not comparable to the guard's type is left out as TypeScript
-/// leaves it (O-437 names the comparable ones; `Proposed` row
+/// leaves it (O-437 names the comparable ones; dropped row
 /// `guard-drops-incomparable-member`, O-663; I-1828).
 #[test]
 fn a_guard_s_true_leaves_out_a_member_that_is_not_comparable_to_its_type() {
     for source in [
         "interface An { readonly n: string }\ninterface Dg extends An { readonly w: number }\ntype Af = { k: \"a\"; readonly y: Dg };\ntype U = { k: \"b\"; readonly y: An };\nfunction hasY(v: { readonly y: An }): v is { readonly y: Dg } { return \"w\" in v.y && typeof v.y.w === \"number\"; }\nexport function f(v: Af | U): \"a\" | \"none\" { if (hasY(v)) { const k = v.k; return k; } return \"none\"; }\n",
         "type Ok = { value: number; ms: number };\ntype Err = { error: string };\nfunction hasValue(r: object): r is { value: number } { return \"value\" in r && typeof r.value === \"number\"; }\nexport function f(r: Ok | Err): number { return hasValue(r) ? r.value + r.ms : r.error.length; }\n",
+        // At a guard of an index signature, an interface (I-2366).
+        "type A = { k: \"a\"; readonly m: Record<string, number> };\ninterface N { n: number }\ntype B = { k: \"b\"; readonly m: N };\nfunction isR(v: { readonly m: object }): v is { readonly m: Record<string, number> } { return Object.values(v.m).every((e) => typeof e === \"number\"); }\nexport function f(v: A | B): \"a\" | \"none\" { if (isR(v)) { const k = v.k; return k; } return \"none\"; }\n",
         // Of a guard's type whose type argument a loop has not told yet.
         "interface None { readonly none: string }\ninterface Some<A> { readonly some: A }\ntype Optional<A> = Some<A> | None;\nconst none: None = { none: \"\" };\nfunction isSome<A>(v: Optional<A>): v is Some<A> { return \"some\" in v; }\nfunction someFrom<A>(some: A): { some: A } { return { some }; }\nexport function f<R>(more: () => boolean, make: () => R): Optional<R> { let r: Optional<R> = none; while (more()) { r = someFrom(isSome(r) ? r.some : make()); } return r; }\n",
     ] {

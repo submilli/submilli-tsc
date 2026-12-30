@@ -196,6 +196,9 @@ pub(crate) struct UnfinishedLoop {
     prefix: Option<NonZeroU64>,
     lineage: NonZeroU64,
     ends: WalkEnds,
+    /// Its type by TypeScript's tests, where it is another
+    /// (`LoopAnalysis::by_typescript`).
+    by_typescript: TypeId,
 }
 
 /// SUBMILLI INTERVENTION (O-130): what a number of the flow walk's frames
@@ -206,6 +209,8 @@ pub(crate) struct UnfinishedLoop {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum FrameNumbered {
     Contents(FlowLoopKey, Option<NonZeroU64>, TypeId),
+    /// The contents, with another union by TypeScript's tests.
+    ByTypeScript(NonZeroU64, TypeId),
     Prefix(Option<NonZeroU64>, NonZeroU64),
 }
 
@@ -376,7 +381,9 @@ enum Keeping {
 /// checker/flow.go:getTypeAtFlowLoopLabel
 pub(crate) enum KeptLoop {
     Answer(FlowType),
-    Start(TypeId),
+    /// The union, and the one by TypeScript's tests
+    /// (`LoopAnalysis::by_typescript`).
+    Start(TypeId, TypeId),
     Nothing,
 }
 
@@ -407,6 +414,10 @@ pub(crate) struct LoopAnalysis {
     first_pass: Option<usize>,
     /// Whether it analyses again a loop the pin would have cached.
     again: bool,
+    /// The union so far of the types that the loop's ways have by TypeScript's
+    /// tests, where one has another and none has `void` (O-661,
+    /// `hook_loop_void_tests`); else nil.
+    pub(super) by_typescript: TypeId,
 }
 
 impl LoopAnalysis {
@@ -425,6 +436,21 @@ impl LoopAnalysis {
     /// it, so its lineage names theirs too.
     pub(crate) const fn lineage(&self) -> NonZeroU64 {
         self.lineage
+    }
+
+    /// The union so far by TypeScript's tests, which its frames carry.
+    pub(crate) const fn by_typescript(&self) -> TypeId {
+        self.by_typescript
+    }
+
+    /// The union by TypeScript's tests has grown, though the one of the types
+    /// may not have: what a read of the frames saw in this pass is not final,
+    /// so what came of it is not kept (`keep_shared_flows`), and the analysis
+    /// makes another pass (`analyse_loop_again`).
+    pub(super) fn outgrow_reads(&mut self) {
+        if self.least_read.is_some() {
+            self.least_read = Some(0);
+        }
     }
 }
 
@@ -726,7 +752,12 @@ impl<'a> Checker<'a> {
                 Some(self.frame_number(FrameNumbered::Contents(analysis.key, analysis.content, t)));
         }
         analysis.counted = types.len();
-        analysis.content
+        let content = analysis.content?;
+        if analysis.by_typescript.is_nil() {
+            return Some(content);
+        }
+        let other = FrameNumbered::ByTypeScript(content, analysis.by_typescript);
+        Some(self.frame_number(other))
     }
 
     /// SUBMILLI INTERVENTION (O-130): the number of the flow loop stack
@@ -1289,7 +1320,7 @@ impl<'a> Checker<'a> {
         };
         if below.prefix != kept.prefix {
             return if below.lineage == kept.lineage {
-                KeptLoop::Start(kept.flow_type)
+                KeptLoop::Start(kept.flow_type, kept.by_typescript)
             } else {
                 KeptLoop::Nothing
             };
@@ -1298,8 +1329,10 @@ impl<'a> Checker<'a> {
             flow_type,
             floor,
             ends,
+            by_typescript,
             ..
         } = kept;
+        f.void_tests.other = by_typescript;
         self.note_read(floor);
         self.note_read(below_index);
         for index in floor..=below_index {
@@ -1420,7 +1453,17 @@ impl<'a> Checker<'a> {
             next: 0,
             first_pass: None,
             again,
+            by_typescript: TypeId::NIL,
         }
+    }
+
+    /// Row `void-value-test` (O-661): the types of the loop of `analysis` are
+    /// others from here (`hook_loop_void_tests`): what its reads saw is of
+    /// none of them, so it makes another pass (`analyse_loop_again`).
+    pub(super) fn start_types_again(&self, analysis: &mut LoopAnalysis) {
+        analysis.content = None;
+        analysis.counted = 0;
+        analysis.least_read = Some(0);
     }
 
     /// SUBMILLI INTERVENTION (O-130): the union `start` an earlier analysis
@@ -1432,11 +1475,13 @@ impl<'a> Checker<'a> {
     pub(crate) fn start_from(
         &mut self,
         f: &FlowState<'_>,
-        start: TypeId,
+        analysis: &mut LoopAnalysis,
+        (start, by_typescript): (TypeId, TypeId),
         types: &mut Vec<TypeId>,
         subtype_reduction: &mut bool,
     ) {
         types.push(start);
+        analysis.by_typescript = by_typescript;
         if !self.is_type_subset_of(start, f.initial_type) {
             *subtype_reduction = true;
         }
@@ -1654,6 +1699,7 @@ impl<'a> Checker<'a> {
                     prefix,
                     lineage,
                     ends: f.ends.clone(),
+                    by_typescript: f.void_tests.other,
                 };
                 self.finished_loops.unfinished.insert(key, kept);
             }

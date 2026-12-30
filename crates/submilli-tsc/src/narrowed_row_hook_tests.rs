@@ -6,7 +6,8 @@
 //! `negated-chain-condition-narrowing` (O-589: a member read of the `false` of
 //! a `!(a || b)`), `switch-equality-overlap` (O-585: a `case` of an object that
 //! the other side may be) and `void-object-test` (O-586: a test for an object
-//! leaves `void`).
+//! leaves `void`); and PRF-229's `void-value-test` (O-661: a test for a primitive
+//! leaves the primitive in the place of its literal types beside `void`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -425,6 +426,484 @@ fn a_test_for_another_kind_than_an_object_leaves_no_void() {
 }
 
 // ---------------------------------------------------------------------
+// void-value-test (O-661)
+
+const VOIDS: &str = "enum E { A = 1 } type Id = string & { readonly __id: true }; type P = { a: number }; function isStr(v: unknown): v is string { return typeof v === \"string\"; } function sure(v: unknown): asserts v { if (!v) { throw new Error(\"no\"); } } ";
+
+/// A function whose `o` is a `{member} | void`, and whose body is `body`.
+fn voided(member: &str, body: &str) -> String {
+    format!(
+        "{VOIDS}function f(g: () => {member} | void, d: string, c: boolean): void {{ const o = g(); {body} }}"
+    )
+}
+
+#[test]
+fn a_test_for_a_primitive_beside_void_leaves_the_primitive() {
+    for (member, test, pinned, ours) in [
+        ("\"ok\"", "typeof o === \"string\"", "\"ok\"", "string"),
+        ("\"ok\"", "\"string\" == typeof o", "\"ok\"", "string"),
+        ("\"ok\"", "!(typeof o !== \"string\")", "\"ok\"", "string"),
+        (
+            "(\"ok\" | \"no\")",
+            "typeof o === \"string\"",
+            "\"no\" | \"ok\"",
+            "string",
+        ),
+        ("0", "typeof o === \"number\"", "0", "number"),
+        ("true", "typeof o === \"boolean\"", "true", "boolean"),
+        ("1n", "typeof o === \"bigint\"", "1n", "bigint"),
+        // Of the types that the test finds alone.
+        (
+            "(\"ok\" | 0 | P | Id)",
+            "typeof o === \"number\"",
+            "0",
+            "number",
+        ),
+        (
+            "(\"ok\" | 0)",
+            "typeof o === \"string\" || typeof o === \"number\"",
+            "\"ok\" | 0",
+            "string | number",
+        ),
+        (
+            "(\"ok\" | 0)",
+            "typeof o === \"string\" && c",
+            "\"ok\"",
+            "string",
+        ),
+    ] {
+        changed(
+            &voided(member, &format!("if ({test}) {{ const probe = o; }}")),
+            pinned,
+            ours,
+        );
+    }
+    for (body, pinned, ours) in [
+        (
+            "switch (typeof o) { case \"string\": { const probe = o; } }",
+            "\"ok\"",
+            "string",
+        ),
+        (
+            "switch (typeof o) { case \"number\": case \"string\": { const probe = o; } }",
+            "\"ok\" | 0",
+            "string | number",
+        ),
+        (
+            "switch (true) { case typeof o === \"string\": { const probe = o; } }",
+            "\"ok\"",
+            "string",
+        ),
+        (
+            "const s = typeof o === \"string\"; if (s) { const probe = o; }",
+            "\"ok\"",
+            "string",
+        ),
+        (
+            "sure(typeof o === \"string\"); const probe = o;",
+            "\"ok\"",
+            "string",
+        ),
+        (
+            "if (typeof o !== \"string\") { return; } while (c) { d; } const probe = o;",
+            "\"ok\"",
+            "string",
+        ),
+        (
+            "const h = { o }; if (typeof h.o === \"string\") { const probe = h.o; }",
+            "\"ok\"",
+            "string",
+        ),
+    ] {
+        changed(&voided("(\"ok\" | 0)", body), pinned, ours);
+    }
+}
+
+#[test]
+fn a_test_for_a_primitive_leaves_what_the_value_is_of_beside_void() {
+    for (member, test, left) in [
+        // The row's repair, past the test too.
+        ("\"ok\"", "o === \"ok\"", "\"ok\""),
+        (
+            "\"ok\"",
+            "typeof o === \"string\" && o === \"ok\"",
+            "\"ok\"",
+        ),
+        // Any value the test finds is of these.
+        ("string", "typeof o === \"string\"", "string"),
+        ("boolean", "typeof o === \"boolean\"", "boolean"),
+        ("(\"ok\" | string)", "typeof o === \"string\"", "string"),
+        // `void` is left where the test finds none of the others.
+        ("\"ok\"", "typeof o === \"number\"", "void"),
+        ("\"ok\"", "typeof o !== \"string\"", "void"),
+        ("\"ok\"", "typeof o !== \"undefined\"", "void | \"ok\""),
+        // `Proposed` rows void-narrower-value-test (O-685) and void-equal-value
+        // (O-686): TypeScript's behavior, until the operator decides.
+        ("`a${string}`", "typeof o === \"string\"", "`a${string}`"),
+        ("E", "typeof o === \"number\"", "E"),
+        ("Id", "typeof o === \"string\"", "Id"),
+        ("(\"ok\" | Id)", "typeof o === \"string\"", "\"ok\" | Id"),
+        ("\"ok\"", "o === d", "\"ok\""),
+        ("\"ok\"", "isStr(o)", "\"ok\""),
+    ] {
+        let source = voided(member, &format!("if ({test}) {{ const probe = o; }}"));
+        let pinned = match test {
+            "typeof o === \"number\"" if left == "void" => "never",
+            "typeof o !== \"undefined\"" => "\"ok\"",
+            _ => left,
+        };
+        if pinned == left {
+            kept(&source, left);
+        } else {
+            changed(&source, pinned, left);
+        }
+    }
+    kept(
+        &voided("\"ok\"", "switch (o) { case d: { const probe = o; } }"),
+        "\"ok\"",
+    );
+    kept(
+        &voided("P", "if (o === null) { const probe = o; }"),
+        "never",
+    );
+    kept(
+        "function f<T extends string>(g: () => T | void): void { const o = g(); if (typeof o === \"string\") { const probe = o; } }",
+        "T",
+    );
+    // No `void`: the value is of the type stated.
+    kept(
+        "function f(o: \"ok\" | undefined): void { if (typeof o === \"string\") { const probe = o; } }",
+        "\"ok\"",
+    );
+}
+
+#[test]
+fn past_a_test_for_a_primitive_a_value_that_may_be_void_is_of_the_type_it_had() {
+    for (member, body, left) in [
+        (
+            "\"ok\"",
+            "if (typeof o === \"string\") { d; } const probe = o;",
+            "void | \"ok\"",
+        ),
+        (
+            "\"ok\"",
+            "if (typeof o !== \"string\") { d; } const probe = o;",
+            "void | \"ok\"",
+        ),
+        // Without the literal type that another test took away.
+        (
+            "(\"ok\" | \"no\")",
+            "if (o === \"no\") { return; } if (typeof o === \"string\") { d; } const probe = o;",
+            "void | \"ok\"",
+        ),
+        (
+            "(true | 0)",
+            "if (typeof o === \"boolean\") { d; } else if (typeof o === \"number\") { d; } const probe = o;",
+            "void | 0 | true",
+        ),
+        (
+            "(\"ok\" | P)",
+            "if (typeof o === \"string\") { d; } const probe = o;",
+            "void | \"ok\" | P",
+        ),
+        (
+            "\"ok\"",
+            "switch (typeof o) { case \"string\": d; break; default: c; } const probe = o;",
+            "void | \"ok\"",
+        ),
+        (
+            "\"ok\"",
+            "for (const x of [1, 2]) { if (typeof o !== \"string\") { continue; } x; } const probe = o;",
+            "void | \"ok\"",
+        ),
+        (
+            "(\"ok\" | \"no\")",
+            "if (o === \"no\") { return; } if (typeof o === \"string\") { while (c) { o; } o; } const probe = o;",
+            "void | \"ok\"",
+        ),
+        (
+            "\"ok\"",
+            "const s = typeof o === \"string\" || c; if (s) { const probe = o; }",
+            "void | \"ok\"",
+        ),
+        // Each join has the literal types left at its own test.
+        (
+            "(\"ok\" | \"no\" | \"may\")",
+            "if (o === \"no\") { return; } if (typeof o === \"string\") { d; } if (o === \"may\") { return; } if (typeof o === \"string\") { d; } const probe = o;",
+            "void | \"ok\"",
+        ),
+        (
+            "(\"ok\" | \"no\")",
+            "if (c) { if (o === \"no\") { return; } if (typeof o !== \"string\") { return; } } else if (typeof o === \"string\") { d; } const probe = o;",
+            "void | \"no\" | \"ok\"",
+        ),
+        // One that the primitive type took in on the way.
+        (
+            "(\"ok\" | \"no\")",
+            "if (o === \"no\" || typeof o === \"string\") { d; } const probe = o;",
+            "void | \"no\" | \"ok\"",
+        ),
+        (
+            "(\"ok\" | \"no\")",
+            "const s = o === \"no\" || typeof o === \"string\"; if (s) { d; } const probe = o;",
+            "void | \"no\" | \"ok\"",
+        ),
+        (
+            "\"ok\"",
+            "if (typeof o === \"string\") { if (c) { if (o) { d; } } } const probe = o;",
+            "void | \"ok\"",
+        ),
+        // Past a further test of the primitive that the first one left.
+        (
+            "true",
+            "if (typeof o === \"boolean\" && o) { d; } const probe = o;",
+            "void | true",
+        ),
+        (
+            "true",
+            "const s = typeof o === \"boolean\" && !o || c; if (s) { const probe = o; }",
+            "void | true",
+        ),
+        (
+            "\"ok\"",
+            "if (typeof o === \"string\" || c) { const probe = o; }",
+            "void | \"ok\"",
+        ),
+        (
+            "\"ok\"",
+            "sure(typeof o === \"string\" || c); const probe = o;",
+            "void | \"ok\"",
+        ),
+        (
+            "\"ok\"",
+            "switch (true) { case typeof o === \"string\": case c: { const probe = o; } }",
+            "void | \"ok\"",
+        ),
+        (
+            "\"ok\"",
+            "let k; k = g(); if (typeof k === \"string\") { d; } const probe = k;",
+            "void | \"ok\"",
+        ),
+        // Without what a further test within the branch took away.
+        (
+            "(\"ok\" | \"no\")",
+            "if (typeof o === \"string\" && o === \"no\") { return; } const probe = o;",
+            "void | \"ok\"",
+        ),
+        (
+            "(\"ok\" | \"no\")",
+            "if (typeof o === \"string\") { if (o !== \"ok\") { return; } } const probe = o;",
+            "void | \"ok\"",
+        ),
+    ] {
+        kept(&voided(member, body), left);
+    }
+}
+
+/// Each way into a join has the type of its own tests and writes, whichever
+/// the walk went first.
+#[test]
+fn a_way_past_a_test_for_a_primitive_has_the_literal_types_of_its_own() {
+    let words = "(\"ok\" | \"no\")";
+    for (member, body, left) in [
+        // An earlier test of more literal types, before a nested join.
+        (
+            words,
+            "if (typeof o === \"string\") { d; } if (o === \"no\") { return; } if (typeof o === \"string\" && c) { d; } const probe = o;",
+            "void | \"ok\"",
+        ),
+        (
+            words,
+            "if (typeof o === \"string\") { d; } if (o === \"no\") { return; } if (typeof o === \"string\") { d; } else if (c) { d; } const probe = o;",
+            "void | \"ok\"",
+        ),
+        // The two branches, in either order.
+        (
+            words,
+            "if (c) { if (typeof o !== \"string\") { return; } if (o !== \"ok\") { return; } } else { if (o === \"no\") { return; } if (typeof o === \"string\") { d; } } const probe = o;",
+            "void | \"ok\"",
+        ),
+        (
+            words,
+            "if (c) { if (o === \"no\") { return; } if (typeof o === \"string\") { d; } } else { if (typeof o !== \"string\") { return; } if (o !== \"ok\") { return; } } const probe = o;",
+            "void | \"ok\"",
+        ),
+        // A join that a way of the declared type ends early.
+        (
+            words,
+            "if (c && typeof o === \"string\") { d; } if (o === \"no\") { return; } if (typeof o === \"string\") { d; } const probe = o;",
+            "void | \"ok\"",
+        ),
+        // A way around a later test of fewer literal types.
+        (
+            words,
+            "x: { if (typeof o === \"string\") { if (c) { break x; } } if (o === \"no\") { return; } if (d) { break x; } if (typeof o !== \"string\") { return; } } const probe = o;",
+            "void | \"no\" | \"ok\"",
+        ),
+        (
+            words,
+            "for (;;) { if (typeof o === \"string\") { if (c) { break; } } if (o === \"no\") { return; } if (d) { break; } if (typeof o !== \"string\") { return; } } const probe = o;",
+            "void | \"no\" | \"ok\"",
+        ),
+        // A literal type that is written on the way.
+        (
+            words,
+            "let k: \"no\" | \"ok\" | void = o; k = \"ok\"; for (const x of [1, 2]) { if (typeof k !== \"string\") { k = \"no\"; } x; } const probe = k;",
+            "\"no\" | \"ok\"",
+        ),
+        (
+            words,
+            "let k: \"no\" | \"ok\" | void = o; if (typeof k !== \"string\") { k = g(); } if (typeof k === \"string\") { d; } else if (c) { d; } const probe = k;",
+            "void | \"no\" | \"ok\"",
+        ),
+        // A variable of no written type: a primitive type that a write gave.
+        (
+            "\"ok\"",
+            "let k; k = g(); if (typeof k === \"string\") { if (c) { k = d; } } const probe = k;",
+            "void | string",
+        ),
+        (
+            "\"ok\"",
+            "let k; k = g(); if (typeof k === \"string\") { if (c) { k = \"late\"; } } const probe = k;",
+            "void | string",
+        ),
+        (
+            "0",
+            "let k; if (c) { k = 5; } else { k = g(); if (typeof k === \"number\") { d; } } const probe = k;",
+            "void | number",
+        ),
+        (
+            "0",
+            "let k; k = g(); if (typeof k === \"number\") { k++; } const probe = k;",
+            "void | number",
+        ),
+        // Loops: one in the branch, one that `void` comes to by a later turn,
+        // one that a walk of another variable asks about, one within another.
+        (
+            "\"ok\"",
+            "if (typeof o === \"string\") { while (c) { d; } } const probe = o;",
+            "void | \"ok\"",
+        ),
+        (
+            words,
+            "let k: \"no\" | \"ok\" | void = o; if (typeof k !== \"string\") { return; } while (c) { const probe = k; k = g(); }",
+            "void | \"no\" | \"ok\"",
+        ),
+        (
+            words,
+            "let k; k = g(); let x; for (const e of [c]) { x = k; if (typeof k === \"string\" && e) { continue; } k = x; } const probe = k;",
+            "void | \"no\" | \"ok\"",
+        ),
+        (
+            "(\"ok\" | \"no\" | 5)",
+            "while (c) { if (typeof o === \"string\") { while (c) { d; } } switch (typeof o) { case \"string\": } } const probe = o;",
+            "void | \"no\" | \"ok\" | 5",
+        ),
+        // A write in an inner loop: by its own type, a `string`, the loop has it
+        // already, and by TypeScript's tests it is one more.
+        (
+            words,
+            "let k: \"no\" | \"ok\" | void = o; if (k === \"no\") { return; } while (c) { if (typeof k === \"string\") { while (c) { if (c) { continue; } k = \"no\"; } if (k === \"ok\") { d; } } } const probe = k;",
+            "void | \"no\" | \"ok\"",
+        ),
+        (
+            "(0 | 1)",
+            "let k: 0 | 1 | void = o; if (k === 1) { return; } while (c) { if (typeof k === \"number\") { while (c) { if (c) { continue; } k = 1; } if (k === 0) { d; } } } const probe = k;",
+            "void | 0 | 1",
+        ),
+        (
+            words,
+            "try { if (typeof o === \"string\") { sure(c); } } finally { d; } const probe = o;",
+            "void | \"no\" | \"ok\"",
+        ),
+    ] {
+        kept(&voided(member, body), left);
+    }
+    // (TypeScript's own analysis of this loop is not finished: O-130.)
+    changed(
+        &voided(
+            words,
+            "let k: \"no\" | \"ok\" | void = o; if (k === \"no\") { return; } while (c) { if (typeof k === \"string\") { for (const x of [1, 2]) { if (x === 1) { k = \"no\"; } } if (k === \"ok\") { d; } } } const probe = k;",
+        ),
+        "void | \"ok\"",
+        "void | \"no\" | \"ok\"",
+    );
+    // Within the branch, past a join that no `void` comes to.
+    for (body, pinned) in [
+        (
+            "if (typeof o === \"string\") { if (o === \"no\") { d; } const probe = o; }",
+            "\"no\" | \"ok\"",
+        ),
+        (
+            "if (typeof o === \"string\") { while (c) { d; } const probe = o; }",
+            "\"no\" | \"ok\"",
+        ),
+        (
+            "if (typeof o !== \"string\") { return; } for (const x of [1]) { const probe = o; x; }",
+            "\"no\" | \"ok\"",
+        ),
+    ] {
+        changed(&voided(words, body), pinned, "string");
+    }
+}
+
+// ---------------------------------------------------------------------
+// guard-argument-write (O-662), dropped: TypeScript's behavior
+
+#[test]
+fn a_guard_tells_of_an_argument_that_a_later_one_writes() {
+    all_kept(
+        "function isStr(v: unknown, w: unknown): v is string { return typeof v === \"string\"; } function sureStr(v: unknown, w: unknown): asserts v is string { if (typeof v !== \"string\") { throw new Error(\"no\"); } } function sure(v: unknown, w: unknown): asserts v { if (!v) { throw new Error(\"no\"); } } interface O { v: string | number } class A { isB(w: unknown): this is B { return this instanceof B; } } class B extends A { b(): string { return \"b\"; } } ",
+        &[
+            (
+                "function f(s0: string | number, d: string | number): void { let s = s0; if (isStr(s, s = d)) { const probe = s; } }",
+                "string",
+            ),
+            (
+                "function f(s0: string | number, d: string | number): void { let s = s0; sureStr(s, s = d); const probe = s; }",
+                "string",
+            ),
+            (
+                "function f(s0: string | null, d: string | null): void { let s = s0; sure(s !== null, s = d); const probe = s; }",
+                "string",
+            ),
+            (
+                "function f(o: O, p: O): void { let q = o; if (isStr(q.v, q = p)) { const probe = q.v; } }",
+                "string",
+            ),
+            (
+                "function f(s0: string | number, d: string | number): void { let s = s0; if (isStr(s, (() => { s = d; return 0; })())) { const probe = s; } }",
+                "string",
+            ),
+            (
+                "function f(o: A, p: A): void { let q = o; if (q.isB(q = p)) { const probe = q; } }",
+                "B",
+            ),
+            // An equality whose right side writes what its left side read.
+            (
+                "function f(s0: string | null, d: string | null): void { let s = s0; if (s !== (s = d, null)) { const probe = s; } }",
+                "string",
+            ),
+            // Right by any value: the write is before the test, or of another
+            // variable.
+            (
+                "function isLast(w: unknown, v: unknown): v is string { return typeof v === \"string\"; } function f(s0: string | number, d: string | number): void { let s = s0; if (isLast(s = d, s)) { const probe = s; } }",
+                "string",
+            ),
+            (
+                "function f(s0: string | number, d: string | number): void { let s = s0; let t = d; if (isStr(s, t = s0)) { const probe = s; } }",
+                "string",
+            ),
+        ],
+    );
+    // A `typeof` in such an equality tells nothing already.
+    kept(
+        "function f(s0: string | number, d: string | number): void { let s = s0; if (typeof s === (s = d, \"string\")) { const probe = s; } }",
+        "string | number",
+    );
+}
+
+// ---------------------------------------------------------------------
 // Bounds
 
 #[test]
@@ -489,6 +968,36 @@ fn the_narrowings_cost_what_the_program_does() {
                 "?.toString()))".repeat(60)
             ),
             "\"\"",
+        ),
+        // Tests of a `void`, one after the other and of a wide union.
+        (
+            format!(
+                "function f(g: () => \"ok\" | 0 | void): void {{ const o = g(); {} const probe = o; }}",
+                "if (typeof o === \"string\") { o; } ".repeat(300)
+            ),
+            "void | \"ok\" | 0",
+        ),
+        (
+            format!(
+                "function f(g: () => {} | void): void {{ const o = g(); {} if (typeof o === \"string\") {{ const probe = o; }} }}",
+                (0..300)
+                    .map(|index| format!("\"w{index}\""))
+                    .collect::<Vec<_>>()
+                    .join(" | "),
+                (0..300)
+                    .map(|index| format!("if (o === \"w{index}\") {{ return; }} if (typeof o === \"string\") {{ o; }} "))
+                    .collect::<String>()
+            ),
+            "void",
+        ),
+        // Loops within loops, whose variables take their values from one another.
+        (
+            format!(
+                "function f(g: () => \"a\" | \"b\" | 0 | void, c: boolean): void {{ let o; o = g(); let p; p = g(); let q; q = g(); {}{} const probe = c; }}",
+                "while (c) { if (typeof o === \"string\" && c) { p = o; continue; } ".repeat(6),
+                "o = p; p = q; q = o; } ".repeat(6)
+            ),
+            "false",
         ),
         (switched, "boolean"),
         (
