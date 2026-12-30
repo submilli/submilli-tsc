@@ -1064,7 +1064,30 @@ enum StrictCache {
     ReadingMembers,
 }
 
+/// The sites of a file's check that wait for its end
+/// ([`StrictCheck::set_sites_aside`]).
+pub(in crate::checker) struct SitesAside {
+    deferred: Vec<DeferredSite>,
+    absorbing: Vec<super::absorbed::AbsorbingUnion>,
+}
+
 impl StrictCheck {
+    /// Takes the sites that wait for the end of a file's check, so that a
+    /// check of a part of it again (`Checker::check_anew`) ends with its
+    /// own alone.
+    pub(in crate::checker) fn set_sites_aside(&mut self) -> SitesAside {
+        SitesAside {
+            deferred: std::mem::take(&mut self.deferred),
+            absorbing: std::mem::take(&mut self.absorbing),
+        }
+    }
+
+    /// Puts back what [`Self::set_sites_aside`] took.
+    pub(in crate::checker) fn put_sites_back(&mut self, sites: SitesAside) {
+        self.deferred = sites.deferred;
+        self.absorbing = sites.absorbing;
+    }
+
     /// Whether a cast's strict comparability is running (no relation of
     /// the pin's inside it).
     pub(super) fn in_cast(&self) -> bool {

@@ -124,6 +124,10 @@ pub(crate) struct Made {
     /// which stand for no diagnostic (`any_rules::Found::hidden`): a use of a
     /// `var x: any` is that `any`'s, as one of a `let`'s is (I-761).
     pub(crate) hidden_anys: Vec<Diagnostic>,
+    /// The reads in a pattern's defaults that are not sound (rows
+    /// `circular-pattern-read` and `any-ban`), whose errors cover their
+    /// refusals.
+    pub(crate) circular_reads: crate::pattern_rules::CircularReads,
 }
 
 /// A form found in a file: its range, its rule, the node its error is at

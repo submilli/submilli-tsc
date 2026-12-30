@@ -110,10 +110,10 @@ of `new this(…)` the lowering shares in `this_construct`) and
 a write to a built-in namespace's member (`namespace_rules`, INT-054,
 D-433: STC0038 for row `builtin-namespace-write`, O-151) and a pattern's
 read TypeScript types `any` while its type is circular (`pattern_rules`,
-INT-076: STC0039 for row `circular-pattern-read`, O-171, with the reading
-the lowering shares; since INT-088, D-523, the reading decides the place the
-read's value reaches by TypeScript's criterion there, and the lowering reads
-a sound read and the nodes on its way at the resolved type) and the length
+INT-076: STC0039 for row `circular-pattern-read`, O-171; since INT-104,
+D-1656, TypeScript's own check of the part of the default around the read,
+asked again before any rule at the names' types, `Checker::check_anew`,
+decides it, and gives the rules and the lowering the facts of a sound one) and the length
 form of the `Array` constructor (`array_rules`, INT-122, D-680: STC0040 for
 row `array-length-constructor`, O-180, but for the form `.fill` fills at once,
 whose reading the lowering shares in `filled_length`, INT-154) and the array methods whose types a run

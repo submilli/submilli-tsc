@@ -546,11 +546,6 @@ pub(super) struct Lowerer<'l, 'a> {
     /// The temporaries that hold such a value, by name: the candidates each
     /// name is read off (`patterns`' `unreached_pattern_view`).
     pub(super) unreached_held: FxHashMap<String, super::patterns::UnreachedHeld>,
-    /// The sound reads TypeScript typed `any` while their variable's type
-    /// was circular, and the nodes their value goes through, by node: the
-    /// type TypeScript gives each at the variable's resolved type, which
-    /// [`Self::expression_facts`] gives it (`note_circular_reads`, I-454).
-    pub(super) circular_reads: FxHashMap<Node, crate::pattern_rules::Retyped>,
     /// The narrowed reads of getters lowered at their type before the test,
     /// and the operators and members around them (`note_getter_reads`).
     pub(super) getter_reads: FxHashMap<Node, crate::getter_reads::Taken>,
@@ -560,8 +555,6 @@ pub(super) struct Lowerer<'l, 'a> {
     /// The view of each utility type over a type parameter
     /// (`named`' `utility_view`), found once each.
     pub(super) utility_views: FxHashMap<TypeId, Option<TypeId>>,
-    /// What the places of those reads share (`pattern_rules::Places`).
-    pub(super) circular_places: crate::pattern_rules::Places,
     /// The declarations of the static methods of the script's classes that
     /// a write names (`C.sm = f`), found by one walk of the script the
     /// first time a class is built (`static_shadows`): each is held in a
@@ -965,7 +958,6 @@ impl Lowerer<'_, '_> {
         let roots: Vec<Node> = self.modules.roots().collect();
         self.covering
             .add_recovered(self.checker, self.files, &roots)?;
-        self.note_circular_reads();
         self.note_getter_reads();
         self.note_ruled_out();
         self.settle_mixed(false)?;
@@ -1433,10 +1425,8 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             unreached_members: FxHashMap::default(),
             unreached_pattern_values: FxHashSet::default(),
             unreached_held: FxHashMap::default(),
-            circular_reads: FxHashMap::default(),
             getter_reads: FxHashMap::default(),
             ruled_out: super::ruled_out::RuledOut::default(),
-            circular_places: crate::pattern_rules::Places::default(),
             utility_views: FxHashMap::default(),
             written_static_methods: None,
             script_subclasses: FxHashMap::default(),
@@ -3370,19 +3360,6 @@ impl Lowerer<'_, '_> {
                     .get_export_symbol_of_value_symbol_if_exported(own),
             );
         }
-        // A sound circular read, or a node its value goes through, at the
-        // type TypeScript gives it at the variable's resolved type (I-454):
-        // the read of the slot, of its declared type; before a class's
-        // `this` type is read as the class, as a recorded one is.
-        if let Some(retyped) = self.circular_reads.get(&node) {
-            facts.ty = retyped.ty;
-            if retyped.read || facts.declared.is_some() {
-                facts.declared = Some(retyped.ty);
-            }
-            if let Some(symbol) = retyped.symbol {
-                facts.symbol = Some(symbol);
-            }
-        }
         if let Some(taken) = self.getter_reads.get(&node) {
             facts.ty = taken.ty;
             facts.narrowed_inside = false;
@@ -5280,6 +5257,14 @@ impl Lowerer<'_, '_> {
                 || self.is_reported_at_wrapper(node)?
                 || self.covering.is_within(written)
                 || self.covering.is_tainted_within(written));
+        }
+        // (An `any` a circular read made on its value's way, or that a call
+        // of one gives, a callback of it too, whose declaration has no error
+        // of its own.)
+        if (self.covering.is_on_circular_way(node) || self.covering.is_of_circular_call(span))
+            && super::covering::holds_any(self.checker, t) == Some(true)
+        {
+            return Ok(true);
         }
         if let Some(covered) = self.mixed_cover(node)? {
             return Ok(covered);

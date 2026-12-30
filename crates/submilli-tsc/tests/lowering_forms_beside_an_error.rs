@@ -644,7 +644,7 @@ fn a_written_any_covers_what_reads_it() {
             &[],
         ),
         (
-            "function id<T>(x: T): T { return x; } const [s, t = new Set([«s¦\"x\"»])] = id([\"x\"]);",
+            "function id<T>(x: T): T { return x; } const [s, t = id([«s¦\"x\"»])] = id([\"x\"]);",
             &[],
         ),
         (

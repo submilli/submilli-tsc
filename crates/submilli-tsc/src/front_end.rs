@@ -518,6 +518,8 @@ pub(crate) fn submilli_checks(
     // (The pin's errors, before the checks after it add theirs: a rule
     // leaves a construct the pin reports an error inside to that error.)
     let pin_errors = crate::span_sets::Inners::pin_errors(reported);
+    // (Before any rule reads the typed facts, which it completes.)
+    let circular_reads = crate::pattern_rules::settle(program, pool, files, reported)?;
     let mut gate = crate::gate::check(program, pool, files, features, &pin_errors)?;
     gate.relate_global_types(reported);
     gate.place(reported);
@@ -554,7 +556,11 @@ pub(crate) fn submilli_checks(
     reported.extend(crate::copy_rules::check(program, pool, files, &pin_errors)?);
     reported.extend(crate::override_rules::check(program, pool, files)?);
     reported.extend(crate::namespace_rules::check(program, pool, files)?);
-    reported.extend(crate::pattern_rules::check(program, pool, files)?);
+    reported.extend(crate::pattern_rules::check(
+        program,
+        files,
+        &circular_reads,
+    )?);
     reported.extend(crate::array_rules::check(
         program,
         pool,
@@ -645,11 +651,12 @@ pub(crate) fn submilli_checks(
         files,
         &pin_errors,
     )?);
-    let anys = crate::any_rules::check(program, pool, files, &gate, reported)?;
+    let anys = crate::any_rules::check(program, pool, files, &gate, &circular_reads, reported)?;
     reported.extend(anys.diagnostics);
     crate::directive_rules::check(program.ast(), files, reported)?;
     let mut made = found.made;
     made.hidden_anys = anys.hidden;
+    made.circular_reads = circular_reads;
     Ok((gate, made))
 }
 

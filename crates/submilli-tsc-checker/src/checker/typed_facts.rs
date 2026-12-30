@@ -51,6 +51,13 @@
 //! which does not read a generic value at its constraint, as the
 //! initializer's own check does (D-1178).
 //!
+//! A part of a default that the pin checked only while the pattern's names
+//! were `any` (an argument of a call whose signature it kept) can be
+//! checked again once they have their types ([`Checker::check_anew`],
+//! D-1656): that check records apart, over the table, and its records
+//! replace the table's only where they are kept
+//! ([`Checker::keep_checked_anew`]).
+//!
 //! The property is audited in tests ([`TypedFacts::mixed_record`], with the
 //! crate's `test-support`): each record keeps the types its check got
 //! from the node's operands, and the lowering fails where one is not the
@@ -140,12 +147,29 @@ struct Elaboration {
     pending: usize,
 }
 
+// SUBMILLI INTERVENTION (D-1656): what `Checker::check_anew` gives; Go: none
+/// What a check of a part of the program again gave
+/// ([`Checker::check_anew`]).
+#[derive(Debug)]
+pub struct CheckedAnew {
+    /// The errors of the check, those the program's check reported among
+    /// them.
+    pub errors: Vec<Diagnostic>,
+    /// The records it made.
+    records: FxHashMap<Node, Recorded>,
+}
+
 /// The recorded facts by expression node (D-156).
 #[derive(Debug, Default)]
 pub struct TypedFacts {
     /// Whether the checker records: in `submilli` mode only.
     recording: bool,
     expressions: FxHashMap<Node, Recorded>,
+    // SUBMILLI INTERVENTION (D-1656): the program's records while an
+    // expression is checked again; Go: none
+    /// The table while [`Checker::check_anew`] runs, whose own records
+    /// are in `expressions` meanwhile and are read first; empty otherwise.
+    beneath: FxHashMap<Node, Recorded>,
     // SUBMILLI INTERVENTION (D-230): the three fields below, by which the
     // table follows the checks in progress; Go: checker.go:checkExpressionEx
     /// The checks of expressions in progress, innermost last.
@@ -225,6 +249,32 @@ impl Operands {
         #[cfg(not(any(test, feature = "test-support")))]
         let _ = (operand, ty);
     }
+
+    // SUBMILLI INTERVENTION (D-1656): new; Go: none
+    /// The operands of this check that keep the records they had are of
+    /// the types `kept` gives them ([`Checker::keep_checked_anew`]).
+    fn see_kept(&mut self, kept: impl Fn(Node) -> Option<TypeId>) {
+        #[cfg(any(test, feature = "test-support"))]
+        for (operand, seen) in &mut self.seen {
+            if let Some(ty) = kept(*operand) {
+                *seen = ty;
+            }
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        let _ = kept;
+    }
+
+    // SUBMILLI INTERVENTION (D-1656): new; Go: none
+    /// `operand`, where this check saw it, is of `ty` now
+    /// ([`Checker::keep_checked_anew`]).
+    fn now_sees(&mut self, operand: Node, ty: TypeId) {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(seen) = self.seen.get_mut(&operand) {
+            *seen = ty;
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        let _ = (operand, ty);
+    }
 }
 
 /// A record that is of another check than an operand's (the audit,
@@ -292,6 +342,7 @@ impl TypedFacts {
         TypedFacts {
             recording,
             expressions: FxHashMap::default(),
+            beneath: FxHashMap::default(),
             frames: Vec::new(),
             pending: Vec::new(),
             to_pin: None,
@@ -306,7 +357,10 @@ impl TypedFacts {
     /// The facts of the expression `node`, when its check recorded any.
     #[must_use]
     pub fn expression(&self, node: Node) -> Option<&ExpressionFacts> {
-        self.expressions.get(&node).map(|recorded| &recorded.facts)
+        self.expressions
+            .get(&node)
+            .or_else(|| self.beneath.get(&node))
+            .map(|recorded| &recorded.facts)
     }
 
     // SUBMILLI INTERVENTION (D-1526): new; read by the check of a write by a
@@ -319,6 +373,7 @@ impl TypedFacts {
         waits
             .filter_map(|pending| pending.records.get(&node))
             .chain(self.expressions.get(&node))
+            .chain(self.beneath.get(&node))
             .map(|recorded| &recorded.facts)
             .next()
     }
@@ -764,6 +819,17 @@ impl Checker<'_> {
         if !self.typed_facts.recording {
             return check(self);
         }
+        // SUBMILLI INTERVENTION (D-1656): while a part of a default is
+        // checked again, this check tells nothing of the part: neither
+        // record nor error of it is kept; Go: checker.go:getTypeFromBindingElement
+        if !self.typed_facts.beneath.is_empty() {
+            self.typed_facts.recording = false;
+            let errors = std::mem::take(&mut self.diagnostics);
+            let result = check(self);
+            self.diagnostics = errors;
+            self.typed_facts.recording = true;
+            return result;
+        }
         let saved = self.typed_facts.to_imply.replace(default);
         let result = check(self);
         self.typed_facts.to_imply = saved;
@@ -870,6 +936,252 @@ impl Checker<'_> {
     /// mode nothing is recorded anyway.
     pub fn settle_typed_facts(&mut self) {
         self.typed_facts.check_over = true;
+    }
+
+    // SUBMILLI INTERVENTION (D-1656): new; asked after the check by the
+    // rule of row `circular-pattern-read` (`pattern_rules`); Go: none
+    /// Runs `check`, a check of a part of the program again after the
+    /// program's, as the pin checks it now, with what it kept of the calls
+    /// in it (their signatures): a part of a pattern's default that the pin
+    /// checked only while the pattern's names were `any` is so checked with
+    /// their types. What the pin kept of the nodes `stale` alone (the type
+    /// of an expression, the type and the name of a computed one, the
+    /// resolution of an `instanceof`) is found again; but a key of an
+    /// object literal that names no one member stays the `any` it was kept
+    /// as, for what the literal gives was typed by it (`[x: number]`), and
+    /// is of the same members.
+    ///
+    /// The program's records and diagnostics stay as they are: this check's
+    /// are given apart, those of the strict check's sites that wait for the
+    /// end of a file's check among them (`checkSourceFile`; D-907, D-924), and
+    /// of a property that does not exist, which the pin tells once for each
+    /// name (`reportNonexistentProperty`).
+    pub fn check_anew<T>(
+        &mut self,
+        stale: &[Node],
+        check: impl FnOnce(&mut Self) -> T,
+    ) -> (T, CheckedAnew) {
+        self.begin_query();
+        let ast = self.ast;
+        let mut keys: Vec<(Node, TypeId)> = Vec::new();
+        for node in stale {
+            let links = self.type_node_links.get(*node);
+            let kept = std::mem::replace(&mut links.resolved_type, TypeId::NIL);
+            match node.kind(ast) {
+                SyntaxKind::PropertyAccessExpression => {
+                    self.node_links.get(node.name(ast)).flags &= !NodeCheckFlags::TYPE_CHECKED;
+                }
+                SyntaxKind::BinaryExpression => {
+                    self.signature_links.get(*node).resolved_signature = SignatureId::NIL;
+                }
+                SyntaxKind::ComputedPropertyName => {
+                    self.computed_name_links.get(*node).has_name = None;
+                    if self.is_key_of_value(*node) {
+                        keys.push((*node, kept));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let of_program = std::mem::take(&mut self.typed_facts.expressions);
+        let beneath = std::mem::replace(&mut self.typed_facts.beneath, of_program);
+        let check_over = std::mem::replace(&mut self.typed_facts.check_over, false);
+        let program_errors = std::mem::take(&mut self.diagnostics);
+        let suggestions = std::mem::take(&mut self.suggestion_diagnostics);
+        let deferred = std::mem::take(&mut self.deferred_diagnostic_callbacks);
+        let missing = std::mem::take(&mut self.non_existent_properties);
+        let sites = self.strict_check.set_sites_aside();
+        // (The pin turns it off for the rest of a function that is past its
+        // limit alone, `checkBlock`.)
+        let unanalyzed = std::mem::replace(&mut self.flow_analysis_disabled, false);
+        for (name, kept) in keys {
+            let ty = self.check_computed_property_name(name);
+            if self.is_type_any(kept) && !self.is_type_usable_as_property_name(ty) {
+                self.type_node_links.get(name).resolved_type = kept;
+            }
+        }
+        let result = check(self);
+        self.produce_deferred_diagnostics();
+        if let Some(node) = stale.first() {
+            self.strict_check_absorbed(get_source_file_of_node(ast, *node));
+        }
+        self.check_deferred_sites();
+        // (Those that a site's check left.)
+        self.produce_deferred_diagnostics();
+        self.flow_analysis_disabled = unanalyzed;
+        self.strict_check.put_sites_back(sites);
+        self.non_existent_properties = missing;
+        self.deferred_diagnostic_callbacks = deferred;
+        let found = std::mem::replace(&mut self.diagnostics, program_errors);
+        self.suggestion_diagnostics = suggestions;
+        self.typed_facts.check_over = check_over;
+        let of_program = std::mem::replace(&mut self.typed_facts.beneath, beneath);
+        let records = std::mem::replace(&mut self.typed_facts.expressions, of_program);
+        let errors = found.get_diagnostics(ast);
+        (result, CheckedAnew { errors, records })
+    }
+
+    // SUBMILLI INTERVENTION (D-1656): new; Go: none
+    /// Whether the computed name `name` is of a member of an object literal
+    /// that is a value, no pattern of an assignment.
+    fn is_key_of_value(&self, name: Node) -> bool {
+        let literal = name.parent(self.ast).parent(self.ast);
+        literal.kind(self.ast) == SyntaxKind::ObjectLiteralExpression
+            && !is_assignment_target(self.ast, literal)
+    }
+
+    // SUBMILLI INTERVENTION (D-1656): new; Go: none
+    /// Keeps the records of a check again ([`Checker::check_anew`]) in the
+    /// program's table, but those of a node `apart` names, in place of the
+    /// records of the check that read a pattern's names as `any`: each node
+    /// stands as it stood, under the operands' types it has now.
+    pub fn keep_checked_anew(&mut self, again: CheckedAnew, apart: impl Fn(Node) -> bool) {
+        let mut kept: Vec<(Node, Recorded)> = again
+            .records
+            .into_iter()
+            .filter(|(node, _)| !apart(*node))
+            .collect();
+        for (node, record) in &mut kept {
+            if let Some(before) = self.typed_facts.expressions.get(node) {
+                record.standing = before.standing;
+            }
+            record.operands.see_kept(|operand| {
+                let before = self.typed_facts.expressions.get(&operand);
+                before
+                    .filter(|_| apart(operand))
+                    .map(|before| before.facts.ty)
+            });
+        }
+        let types: Vec<(Node, TypeId)> = kept
+            .iter()
+            .map(|(node, record)| (*node, record.facts.ty))
+            .collect();
+        self.typed_facts.expressions.extend(kept);
+        for (node, ty) in types {
+            for parent in self.parent_expressions(node) {
+                if let Some(parent) = self.typed_facts.expressions.get_mut(&parent) {
+                    parent.operands.now_sees(node, ty);
+                }
+            }
+        }
+    }
+
+    // SUBMILLI INTERVENTION (D-1656): new; Go: none
+    /// Checks the written arguments of the call-like `call` that `asked`
+    /// takes against `signature`, the one its resolution chose, as the
+    /// resolution checks a candidate's (`hasCorrectArity`,
+    /// `isSignatureApplicable`), and reports each that does not fit; past a
+    /// spread among them, whose tuple may move those after it, every one.
+    /// Gives those whose values [`Checker::check_value_again`] finds to fit;
+    /// one of a rest parameter is related with the others of it, as one
+    /// tuple, and is none of them.
+    pub fn check_arguments_again(
+        &mut self,
+        call: Node,
+        signature: SignatureId,
+        asked: impl Fn(Node) -> bool,
+    ) -> Vec<Node> {
+        let ast = self.ast;
+        let args: Vec<Node> = self.get_effective_call_arguments(call).iter().collect();
+        if !self.has_correct_arity(call, &args, signature, false) {
+            let error = self.get_argument_arity_error(call, &[signature], &args, None);
+            self.add_diagnostic(error);
+        }
+        let head = diag::Argument_of_type_0_is_not_assignable_to_parameter_of_type_1;
+        let count = i32::try_from(args.len()).unwrap_or(i32::MAX);
+        let rest = self.get_non_array_rest_type(signature);
+        let fixed = if rest.is_some() {
+            count.min(self.get_parameter_count(signature).saturating_sub(1))
+        } else {
+            count
+        };
+        // (Its tuple may make no argument at all.)
+        let spread = call
+            .arguments(ast)
+            .iter()
+            .find(|argument| argument.kind(ast) == SyntaxKind::SpreadElement && asked(*argument));
+        let mut in_rest = None;
+        let mut fitting = Vec::new();
+        for (position, argument) in (0i32..).zip(args.iter().copied()) {
+            let written = if argument.kind(ast) == SyntaxKind::SyntheticExpression {
+                argument.parent(ast)
+            } else {
+                argument
+            };
+            let is_moved = spread.is_some_and(|spread| spread.pos(ast) <= written.pos(ast));
+            if !(is_moved || asked(written)) || argument.kind(ast) == SyntaxKind::OmittedExpression
+            {
+                continue;
+            }
+            if position >= fixed {
+                in_rest = in_rest.or(Some(argument));
+                continue;
+            }
+            let parameter = self.get_type_at_position(signature, position);
+            let ty = self.check_expression_with_contextual_type(
+                argument,
+                parameter,
+                InferenceContextId::NIL,
+                CheckMode::NORMAL,
+            );
+            let at = self.get_effective_check_node(argument);
+            if self.check_value_again(ty, parameter, at, Some(head)) {
+                fitting.push(argument);
+            }
+        }
+        if rest.is_some() && (spread.is_some() || in_rest.is_some()) {
+            let ty = self.get_spread_argument_type(
+                &args,
+                fixed,
+                count,
+                rest,
+                InferenceContextId::NIL,
+                CheckMode::NORMAL,
+            );
+            self.check_type_assignable_to(ty, rest, in_rest.unwrap_or(call), Some(head));
+        }
+        fitting
+    }
+
+    // SUBMILLI INTERVENTION (D-1656): new; Go: none
+    /// Reports where the value `at`, of the type `ty`, does not fit
+    /// `target`; whether it fits. An object literal is related as the value
+    /// it is and, where that fits, as one just written: a property `target`
+    /// does not name (TS2353) hides no misfit of another. A value that does
+    /// not fit may have more misfits than the one reported.
+    pub fn check_value_again(
+        &mut self,
+        ty: TypeId,
+        target: TypeId,
+        at: Node,
+        head: Option<&'static crate::diagnostics::Message>,
+    ) -> bool {
+        let value = self.get_regular_type_of_object_literal(ty);
+        let is_literal = value != ty;
+        let fits = is_literal && self.names_none_of(value, target)
+            || self.check_type_assignable_to_and_optionally_elaborate(
+                value, target, at, at, head, None,
+            );
+        if fits && is_literal {
+            self.check_type_assignable_to_and_optionally_elaborate(ty, target, at, at, head, None);
+        }
+        fits
+    }
+
+    // SUBMILLI INTERVENTION (D-1656): new; Go: none
+    /// Whether the object literal of the type `value` has no member of
+    /// `target`, or of one type of that union, whose members are all
+    /// optional: a value of it that has none of them (TS2559 of a value,
+    /// TS2353 of the literal).
+    fn names_none_of(&mut self, value: TypeId, target: TypeId) -> bool {
+        let members = if self.ty(target).flags.intersects(TypeFlags::UNION) {
+            self.ty(target).types().to_vec()
+        } else {
+            vec![target]
+        };
+        members
+            .into_iter()
+            .any(|member| self.is_weak_type(member) && !self.has_common_properties(value, member))
     }
 
     // SUBMILLI INTERVENTION (I-820): new; called around an error's

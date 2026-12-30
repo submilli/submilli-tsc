@@ -93,7 +93,7 @@ use crate::ast::{
 };
 use crate::diagnostic::{Diagnostic, Stc};
 use crate::gate::Gate;
-use crate::pattern_rules::{CircularRead, Undecided};
+use crate::pattern_rules::{CircularRead, CircularReads};
 use crate::prelude::{
     Checker, ExpressionFacts, Node, SymbolFlags, SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId,
 };
@@ -139,8 +139,9 @@ enum Finding {
     /// A read (its text) of a variable a pattern declares, in a default of
     /// the pattern, which TypeScript reads as `any` while the variable's
     /// type waits for the pattern's initializer, and whose place it types
-    /// `any` from it (`pattern_rules`, I-301).
-    Circular { read: String },
+    /// `any` from it (`pattern_rules`, I-301); hidden where another error
+    /// lies in that place.
+    Circular { read: String, is_hidden: bool },
     /// An expression of the type (its text), of an `any` TypeScript makes
     /// otherwise, or a declaration of another file holds.
     Made { ty: String },
@@ -165,7 +166,7 @@ impl Finding {
             Finding::Pattern { ty } => format!(
                 "TypeScript types this parameter's pattern '{ty}', whose 'any' is excluded from this language profile."
             ),
-            Finding::Circular { read } => format!(
+            Finding::Circular { read, .. } => format!(
                 "TypeScript reads '{read}' here as 'any', its type waiting for the pattern's initializer where this default is checked, and types the expression its value reaches 'any' from it; 'any' is excluded from this language profile."
             ),
         }
@@ -195,9 +196,10 @@ enum Step {
 pub(crate) struct Found {
     /// The errors of the rule.
     pub(crate) diagnostics: Vec<Diagnostic>,
-    /// Those inside a construct the syntax gate rejected, never reported: the
-    /// lowering's covering reads them (`feature_rules::Made`), as it runs
-    /// without the gate's errors (D-859).
+    /// Those inside a construct the syntax gate rejected, and of a circular
+    /// read whose place has another error, never reported: the lowering's
+    /// covering reads them (`feature_rules::Made`), as it runs without the
+    /// gate's errors (D-859).
     pub(crate) hidden: Vec<Diagnostic>,
 }
 
@@ -213,6 +215,7 @@ pub(crate) fn check(
     pool: &mut CheckerPool<'_>,
     files: &Files<'_>,
     gate: &Gate,
+    circular_reads: &CircularReads,
     reported: &[Diagnostic],
 ) -> Result<Found, CompilerFailure> {
     let ast = program.ast();
@@ -226,13 +229,7 @@ pub(crate) fn check(
     // (The rule's questions one question, as `feature_rules` asks its: the
     // count of instantiations the previous rules left is no part of it,
     // and a question past the limit is undecided, no `any`. A budget per
-    // expression would let each expression's walk run to the limit. The
-    // one exception: a circular read, `pattern_rules::circular_read_place`,
-    // asks each step of its place's chain with a budget of its own, as the
-    // rule of row `circular-pattern-read` asks it of the same read, and the
-    // walk goes on with the budget its last step left: one budget a step
-    // of such reads, each a read of a pattern's name in its own default,
-    // bounded by the source's nesting.)
+    // expression would let each expression's walk run to the limit.)
     let checker = pool.checker();
     checker.begin_query();
     let mut rule = Rule {
@@ -242,7 +239,6 @@ pub(crate) fn check(
         holds: FxHashMap::default(),
         of_sources: FxHashMap::default(),
         bound_to_any: FxHashMap::default(),
-        places: crate::pattern_rules::Places::default(),
     };
     let mut anys = Found::default();
     for root in files.roots() {
@@ -253,9 +249,6 @@ pub(crate) fn check(
         let mut below: Vec<bool> = Vec::new();
         // (The expressions whose value is dropped, decided top down.)
         let mut dropped: FxHashSet<Node> = FxHashSet::default();
-        // (The nodes a circular read's value goes through to its place,
-        // `pattern_rules`: of the read's type, its finding or none.)
-        let mut circular: FxHashSet<Node> = FxHashSet::default();
         let mut stack = vec![Step::Enter(root)];
         while let Some(step) = stack.pop() {
             match step {
@@ -314,37 +307,24 @@ pub(crate) fn check(
                     {
                         continue;
                     }
-                    // (A circular read: its finding where its place is
-                    // `any`, the nodes on the way none of their own.)
-                    if circular.contains(&node) {
-                        if held_below && let Some(parent) = below.last_mut() {
+                    // (A read TypeScript typed `any` in a default of its own
+                    // pattern: its finding, hidden where an error lies in the
+                    // place it makes `any`, TypeScript's of that `any`
+                    // there, `o[s]`'s TS7053.)
+                    if let Some(CircularRead::AnyTyped(reached)) = circular_reads.of(node) {
+                        let start = get_token_pos_of_node(ast, node, root, false);
+                        let reached_start = get_token_pos_of_node(ast, reached, root, false);
+                        let reached_span = files.span(root, reached_start, reached.end(ast))?;
+                        found.push((
+                            start,
+                            node.end(ast),
+                            Finding::Circular {
+                                read: crate::quoting::quoted_source(ast, root, node),
+                                is_hidden: errors.any_within(reached_span),
+                            },
+                        ));
+                        if let Some(parent) = below.last_mut() {
                             *parent = true;
-                        }
-                        continue;
-                    }
-                    if let Some((read, chain)) = rule.circular_read(node, &facts) {
-                        // (The place its value reaches, the parent of the
-                        // last node it goes through: an error within it,
-                        // TypeScript's of the read's `any` there, `o[s]`'s
-                        // TS7053, is the finding.)
-                        let place = chain.last().copied().unwrap_or(node).parent(ast);
-                        circular.extend(chain);
-                        if read == CircularRead::Undecided(Undecided::AnyTyped) {
-                            let start = get_token_pos_of_node(ast, node, root, false);
-                            let place_start = get_token_pos_of_node(ast, place, root, false);
-                            let place_span = files.span(root, place_start, place.end(ast))?;
-                            if !errors.any_within(place_span) {
-                                found.push((
-                                    start,
-                                    node.end(ast),
-                                    Finding::Circular {
-                                        read: crate::quoting::quoted_source(ast, root, node),
-                                    },
-                                ));
-                            }
-                            if let Some(parent) = below.last_mut() {
-                                *parent = true;
-                            }
                         }
                         continue;
                     }
@@ -373,7 +353,14 @@ pub(crate) fn check(
             // error is the construct's one: a `yield`'s value of a
             // generator, a written `any` of a `var`'s.)
             let span = files.span(root, start, end)?;
-            let into = if gate.holds_construct(span) {
+            let is_hidden = matches!(
+                finding,
+                Finding::Circular {
+                    is_hidden: true,
+                    ..
+                }
+            );
+            let into = if is_hidden || gate.holds_construct(span) {
                 &mut anys.hidden
             } else {
                 &mut anys.diagnostics
@@ -430,8 +417,6 @@ struct Rule<'r, 'c> {
     /// ([`Rule::is_bound_to_written_any`]), asked once per type: a bound is
     /// as long as its declaration, and read at each use.
     bound_to_any: FxHashMap<TypeId, bool>,
-    /// What the places of circular reads share (`pattern_rules`).
-    places: crate::pattern_rules::Places,
 }
 
 impl Rule<'_, '_> {
@@ -492,39 +477,6 @@ impl Rule<'_, '_> {
         }
         let ty = self.checker.get_type_of_symbol(symbol);
         self.holds_any(ty).then_some(ty)
-    }
-
-    /// Of a read the check made while its variable's type was circular, in
-    /// a default of the pattern that declares it
-    /// ([`crate::pattern_rules::circular_read_place`]): what its place is,
-    /// and the nodes its value goes through to it (the read left out).
-    fn circular_read(
-        &mut self,
-        node: Node,
-        facts: &ExpressionFacts,
-    ) -> Option<(CircularRead, Vec<Node>)> {
-        if node.kind(self.ast) != SyntaxKind::Identifier || facts.declared.is_some() {
-            return None;
-        }
-        // (Of an export's local, its export symbol, whose declaration the
-        // pattern's binding is, as the lowering reads it, I-197.)
-        let symbol = self
-            .checker
-            .get_export_symbol_of_value_symbol_if_exported(facts.symbol?);
-        let (read, retyped) = crate::pattern_rules::circular_read_place(
-            self.checker,
-            self.ast,
-            node,
-            symbol,
-            facts.ty,
-            &mut self.places,
-        )?;
-        let chain = retyped
-            .iter()
-            .filter(|retyped| !retyped.read)
-            .map(|retyped| retyped.node)
-            .collect();
-        Some((read, chain))
     }
 
     /// Whether `node` is a logical assignment (`??=`, `||=`, `&&=`) of a

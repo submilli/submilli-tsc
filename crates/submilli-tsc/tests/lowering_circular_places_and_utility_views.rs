@@ -33,12 +33,6 @@ enum Expected {
     /// It takes it, and the construct there is refused for itself: no
     /// STC0039.
     Decided,
-    /// No STC0039, and a refusal whose note names the given text: a place
-    /// no criterion decides yet (I-496).
-    Refused(&'static str),
-    /// No STC0039 and no refusal: the read whose place TypeScript types
-    /// `any` from it is row `any-ban`'s STC0065, which covers it (PRF-015).
-    Banned,
 }
 
 /// The program of the declaration `default` (`const [s, t = …]`) of the
@@ -67,23 +61,6 @@ fn check(prelude: &str, default: &str, items: &str, expected: Expected) {
         Expected::Rejected => assert!(rule >= 1, "{source}\n{diagnostics:#?}"),
         Expected::Decided => assert!(
             rule == 0 && !diagnostics.is_empty(),
-            "{source}\n{diagnostics:#?}"
-        ),
-        Expected::Banned => assert!(
-            rule == 0
-                && diagnostics.iter().any(|diagnostic| diagnostic
-                    .message
-                    .contains("'any' is excluded from this language profile"))
-                && diagnostics.iter().all(|diagnostic| !diagnostic
-                    .message
-                    .starts_with("this compiler cannot lower")),
-            "{source}\n{diagnostics:#?}"
-        ),
-        Expected::Refused(note) => assert!(
-            rule == 0
-                && diagnostics
-                    .iter()
-                    .any(|diagnostic| diagnostic.notes.iter().any(|(_, text)| text.contains(note))),
             "{source}\n{diagnostics:#?}"
         ),
     }
@@ -142,9 +119,10 @@ fn the_circular_read_at_an_element_key_is_decided_by_typescripts_criterion() {
         ),
         (
             "const tup: [number, string] = [7, \"x\"];",
+            // (Row `tuple-index`, as of any key that is no literal.)
             "const [s, t = id(tup[s])]",
             "[0 as const]",
-            Expected::Lowered,
+            Expected::Decided,
         ),
         (
             "const ns: number[] = [1, 2];",
@@ -263,22 +241,23 @@ fn the_circular_read_at_an_element_key_of_a_write_is_decided_by_typescripts_crit
             "const w: { a: \"x\"; [k: string]: string } = { a: \"x\" };",
             "const [s, t = id((w[s] += \"y\"))]",
             "[\"a\" as const]",
-            Expected::Lowered,
+            Expected::Decided,
         ),
         // (Round 2) A compound target flow analysis tracks is of its
         // literal's base type (`getTypeAtFlowAssignment`): TypeScript takes
-        // `*= 2` of a `1 | 2`.
+        // `*= 2` of a `1 | 2`, and row `update-write-soundness` rejects it,
+        // as of any other key of that type (INT-104).
         (
             "const w: { a: 1 | 2; [k: string]: number } = { a: 1 };",
             "const [s, t = id((w[s] *= 2))]",
             "[\"a\" as const]",
-            Expected::Lowered,
+            Expected::Decided,
         ),
         (
             "const w: { a: 1 | 2; [k: string]: number } = { a: 1 };",
             "let [s, t = id((w[s] *= 2))]",
             "[\"a\" as const]",
-            Expected::Lowered,
+            Expected::Decided,
         ),
         // (Round 3's fix check) Of a receiver that is no reference too:
         // every write's target reads its property at its literal's base
@@ -287,7 +266,7 @@ fn the_circular_read_at_an_element_key_of_a_write_is_decided_by_typescripts_crit
             "const w: { a: 1 | 2; [k: string]: number } = { a: 1 };\nfunction getW(): { a: 1 | 2; [k: string]: number } {\n  return w;\n}",
             "const [s, t = id((getW()[s] *= 2))]",
             "[\"a\" as const]",
-            Expected::Lowered,
+            Expected::Decided,
         ),
         // `delete` by the key: TS2704 of a read-only property, TS2790 of a
         // required one, as `delete` of a property read by name.
@@ -566,13 +545,13 @@ const COMPUTED_KEYS: [(&str, &str, &str, Expected); 26] = [
         "",
         "const [s, t = id(class {\n  m() {\n    return 0;\n  }\n  [s]() {\n    return 1;\n  }\n})]",
         "[\"m\" as const]",
-        Expected::Decided,
+        Expected::Rejected,
     ),
     (
         "",
         "const [s, t = id(class {\n  static m() {\n    return 0;\n  }\n  static [s]() {\n    return 1;\n  }\n})]",
         "[\"m\" as const]",
-        Expected::Decided,
+        Expected::Rejected,
     ),
     (
         "",
@@ -587,8 +566,7 @@ const COMPUTED_KEYS: [(&str, &str, &str, Expected); 26] = [
         Expected::Rejected,
     ),
     // (Rounds 9, 12) A class's getter beside a setter or a getter of its
-    // name: not decided (I-496, D-584; TypeScript's TS2300 of the second),
-    // no STC0039, the class refused for itself.
+    // name (TypeScript's TS2300 of the second; INT-104).
     (
         "",
         "const [s, t = id(class {\n  get [s]() {\n    return 1;\n  }\n  set a(v: number) {}\n})]",
@@ -599,7 +577,7 @@ const COMPUTED_KEYS: [(&str, &str, &str, Expected); 26] = [
         "",
         "const [s, t = id(class {\n  get [s]() {\n    return 1;\n  }\n  get a() {\n    return 2;\n  }\n})]",
         "[\"a\" as const]",
-        Expected::Decided,
+        Expected::Rejected,
     ),
 ];
 
@@ -686,27 +664,25 @@ const AUDITED_GUARDS: [(&str, &str, &str, Expected); 40] = [
         "[\"a\" as const]",
         Expected::Rejected,
     ),
-    // A property's update target: TypeScript types the property's read
-    // `any` from the circular read, row `any-ban`'s STC0065 there (PRF-015),
-    // never lowered, a read-only one (TS2540) neither.
+    // A property's update target, and a read-only one's (TS2540; INT-104).
     (
         "",
         "const [o, t = id(o.a++)]",
         "[{ a: 0 }]",
-        Expected::Banned,
+        Expected::Lowered,
     ),
     (
         "",
         "const [o, t = id(o.a++)]",
         "[{ a: 0 } as { readonly a: number }]",
-        Expected::Banned,
+        Expected::Rejected,
     ),
-    // A compound assignment's right operand: not decided (I-496).
+    // A compound assignment's right operand (INT-104).
     (
         "let n = 1;",
         "const [s, t = id((n -= s))]",
         "[2]",
-        Expected::Refused("I-496, owner INT-104"),
+        Expected::Lowered,
     ),
     // A compound result that does not fit the target (TS2322).
     (
@@ -831,25 +807,25 @@ const AUDITED_GUARDS: [(&str, &str, &str, Expected); 40] = [
         Expected::Lowered,
     ),
     // (Rounds 10, 12) A class's parameter property of the name, a property
-    // declaration of an inherited name, a method of it: not decided
-    // (I-496, D-584; TypeScript's TS2300, TS2416), no STC0039.
+    // declaration of an inherited name, a method of it (TypeScript's
+    // TS2300, TS2416, TS2425; INT-104).
     (
         "",
         "const [s, t = id(class {\n  constructor(public a: () => number) {}\n  [s]() {\n    return 1;\n  }\n})]",
         "[\"a\" as const]",
-        Expected::Decided,
+        Expected::Rejected,
     ),
     (
         "class B {\n  a: number = 1;\n}",
         "const [s, t = id(class extends B {\n  [s] = \"x\";\n})]",
         "[\"a\" as const]",
-        Expected::Decided,
+        Expected::Rejected,
     ),
     (
         "class B {\n  a: number = 1;\n}",
         "const [s, t = id(class extends B {\n  [s](): string {\n    return \"x\";\n  }\n})]",
         "[\"a\" as const]",
-        Expected::Decided,
+        Expected::Rejected,
     ),
     // (Round 11) A spread the check recorded as a tuple of more elements
     // than its tuple at the resolved key moves the later arguments back
@@ -899,13 +875,13 @@ const AUDITED_GUARDS: [(&str, &str, &str, Expected); 40] = [
         "[sum, [1, 2]] as [typeof sum, number[]]",
         Expected::Decided,
     ),
-    // (Round 13) A computed key of a binding pattern: not decided (I-496);
+    // (Round 13) A computed key of a binding pattern (INT-104);
     // a `delete` of the read itself: the pin's TS1102 and TS2703.
     (
         "const o: Record<string, number> = { a: 1 };",
         "const [s, { [s]: q } = o]",
         "[\"a\"]",
-        Expected::Refused("I-496, owner INT-104"),
+        Expected::Lowered,
     ),
     ("", "let [s, t = id(delete s)]", "[1]", Expected::Decided),
     // A callee declared to return `any` is decided by its parameters
@@ -922,31 +898,31 @@ const AUDITED_GUARDS: [(&str, &str, &str, Expected); 40] = [
         "[[1]]",
         Expected::Decided,
     ),
-    // (Rounds 11, 12) An override of another kind: not decided (I-496,
-    // D-584; TypeScript's TS2425, TS2424, TS2423, TS2611), no STC0039.
+    // (Rounds 11, 12) An override of another kind (TypeScript's TS2425,
+    // TS2423, TS2611; INT-104).
     (
         "class B {\n  a: () => number = () => 1;\n}",
         "const [s, t = id(class extends B {\n  [s]() {\n    return 1;\n  }\n})]",
         "[\"a\" as const]",
-        Expected::Decided,
+        Expected::Rejected,
     ),
     (
         "class B {\n  get a(): number {\n    return 1;\n  }\n}",
         "const [s, t = id(class extends B {\n  [s](): number {\n    return 1;\n  }\n})]",
         "[\"a\" as const]",
-        Expected::Decided,
+        Expected::Rejected,
     ),
     (
         "class B {\n  a(): number {\n    return 1;\n  }\n}",
         "const [s, t = id(class extends B {\n  get [s](): number {\n    return 1;\n  }\n})]",
         "[\"a\" as const]",
-        Expected::Decided,
+        Expected::Rejected,
     ),
     (
         "class B {\n  a: number = 1;\n}",
         "const [s, t = id(class extends B {\n  get [s](): number {\n    return 1;\n  }\n})]",
         "[\"a\" as const]",
-        Expected::Decided,
+        Expected::Rejected,
     ),
     // A `delete` of a property of `never`: decided (the lowering's own
     // refusal of a required property's `delete`).
@@ -1258,6 +1234,12 @@ fn the_forms_lower_in_programs_with_errors_with_the_checkers_diagnostic_alone() 
             "../../submilli-tsc-contract-parity/tests/lowering/796_circular_read_places.ts"
         ),
         include_str!("../../submilli-tsc-contract-parity/tests/lowering/797_utility_views.ts"),
+        include_str!(
+            "../../submilli-tsc-contract-parity/tests/lowering/1360_circular_reads_in_any_expression.ts"
+        ),
+        include_str!(
+            "../../submilli-tsc-contract-parity/tests/lowering/1361_circular_read_in_a_default_throws.ts"
+        ),
     ] {
         lowered(script);
         let source = format!("const unrelated: number = \"x\";\n{script}");
@@ -1530,10 +1512,10 @@ fn spreads_of_tuples_moving_the_later_arguments_are_decided_in_linear_time() {
 }
 
 #[test]
-fn a_rest_of_no_array_type_takes_its_bounded_arguments_and_refuses_more() {
-    // (Round 2) The spread among at most 256 arguments of a rest of a
-    // union of tuples is decided; past them it is not (I-496): refused,
-    // never rejected by the rule.
+fn a_rest_of_no_array_type_takes_the_arguments_of_many_spreads_in_linear_time() {
+    // (INT-104) A rest parameter of a union of tuples takes the arguments
+    // of all its spreads as one type, made once for the call: four times
+    // the spreads cost about four times the time, whatever their number.
     let source = |count: usize| {
         let mut spreads = String::new();
         for _ in 0..count {
@@ -1543,23 +1525,24 @@ fn a_rest_of_no_array_type_takes_its_bounded_arguments_and_refuses_more() {
             "{ID}function u(...r: [number] | number[]): number {{\n  return r.length;\n}}\nconst [s, t = id(u({spreads}))] = id([[1, 2] as [number, number]]);\nfunction main(): void {{}}\n"
         )
     };
-    // (The read's own spread makes two arguments, every other one, of the
-    // read `any` as the check recorded it, one: 255 spreads make 256.)
-    lowered(&source(255));
-    let (_, diagnostics) = typecheck_to_typed_ast(&source(256), FILE);
-    assert!(!diagnostics.is_empty());
-    // (Past the bound, a read's place is decided by what was asked before
-    // it: the read's own refusal of its `any`, which the spread's route
-    // asks before the read, I-496, or a read whose place it finds `any`,
-    // row `any-ban`'s error, PRF-015; never STC0039.)
+    let time = |count: usize| {
+        let source = source(count);
+        let started = Instant::now();
+        lowered(&source);
+        started.elapsed()
+    };
+    let small = time(1_000);
+    let large = time(4_000);
     assert!(
-        diagnostics.iter().all(|diagnostic| diagnostic
-            .message
-            .starts_with("this compiler cannot lower")
-            || diagnostic
-                .message
-                .contains("'any' is excluded from this language profile")),
-        "{diagnostics:#?}"
+        large < small.saturating_mul(10).max(Duration::from_millis(500)),
+        "{small:?} then {large:?}"
+    );
+    // The rest of the tuples alone does not take two arguments.
+    check(
+        "function u(...r: [number] | [number, number, number]): number {\n  return r.length;\n}",
+        "const [s, t = id(u(...s))]",
+        "[[1, 2] as [number, number]]",
+        Expected::Rejected,
     );
 }
 
@@ -1644,9 +1627,9 @@ fn spreads_of_tuples_of_many_lengths_beside_long_spreads_are_decided_in_bounded_
 
 #[test]
 fn a_class_of_many_circular_keys_over_many_overloads_is_decided_in_bounded_time() {
-    // (Round 12) Each circular key of a class is undecided past TS2464
-    // (D-584): no scan of an inherited name's declarations per key, no
-    // relation per key, whatever the overloads.
+    // (Round 12; INT-104) Many circular keys of one name in a class: each
+    // past the first is a duplicate, found by the name alone, and the first
+    // alone is related to the inherited member, whatever its overloads.
     let overloads = "  m(): number;\n".repeat(4000);
     let keys = "  [s]() {\n    return 1;\n  }\n".repeat(4000);
     let source = format!(
@@ -1659,12 +1642,11 @@ fn a_class_of_many_circular_keys_over_many_overloads_is_decided_in_bounded_time(
         "{:?}",
         started.elapsed()
     );
-    assert!(
-        diagnostics
-            .iter()
-            .all(|diagnostic| !diagnostic.message.contains(CIRCULAR)),
-        "{diagnostics:#?}"
-    );
+    let rejected = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.message.contains(CIRCULAR))
+        .count();
+    assert_eq!(rejected, 3_999);
 }
 
 #[test]
@@ -1741,13 +1723,11 @@ fn a_union_of_utilities_is_bounded_as_one() {
 }
 
 #[test]
-fn the_questions_of_moved_arguments_are_bounded_per_call() {
-    // (Round 4) A call's tuple spreads of as many lengths as spreads, each
-    // shift asking of every parameter before the rest (many optional
-    // ones), beside a spread of a long tuple: (k - 1) shifts of k + 1,024
-    // arguments' window. At 61 spreads they ask 65,100 questions and the
-    // program lowers; at 62, 66,246, past the bound of 65,536: the place
-    // is not decided (I-496), refused and never rejected by the rule.
+fn the_moved_arguments_of_many_tuples_are_asked_once_per_call() {
+    // (Round 4; INT-104) A call's tuple spreads of as many lengths as
+    // spreads, each moving those after it, before a spread of a long
+    // tuple: every argument is asked once, at the place they all move it
+    // to, whatever the number of spreads.
     let source = |spreads: usize| {
         let parameters = (0..3_200)
             .map(|index| format!("p{index}?: number"))
@@ -1782,21 +1762,7 @@ fn the_questions_of_moved_arguments_are_bounded_per_call() {
         source
     };
     lowered(&source(61));
-    let (_, diagnostics) = typecheck_to_typed_ast(&source(62), FILE);
-    assert!(!diagnostics.is_empty());
-    // (Past the bound, a read's place is decided by what was asked before
-    // it: the read's own refusal of its `any`, which the spread's route
-    // asks before the read, I-496, or a read whose place it finds `any`,
-    // row `any-ban`'s error, PRF-015; never STC0039.)
-    assert!(
-        diagnostics.iter().all(|diagnostic| diagnostic
-            .message
-            .starts_with("this compiler cannot lower")
-            || diagnostic
-                .message
-                .contains("'any' is excluded from this language profile")),
-        "{diagnostics:#?}"
-    );
+    lowered(&source(65));
 }
 
 /// `L0` to `L{levels}`: an alias applied twice in each level.

@@ -15,7 +15,7 @@ function pair(a?: number, b?: number): number {
   return (a ?? 0) * 10 + (b ?? 0);
 }
 const o: { [k: string]: number } = { a: 1, b: 2 };
-const tup: [number, string] = [7, "x"];
+const tup: (number | string)[] = [7, "x"];
 const maybe: { [k: string]: number } | undefined = o;
 const calls: Record<string, () => number> = { a: () => 4 };
 const w: { [k: string]: number } = {};
@@ -43,7 +43,7 @@ function lengthOf(...r: [number] | [number, number]): number {
   return r.length;
 }
 const [a4, s4 = id(lengthOf(...a4))] = id([[1, 2] as [number, number]]);
-const pair12: { a: 1 | 2; [k: string]: number } = { a: 1 };
+const pair12: { a: number; [k: string]: number } = { a: 1 };
 const [k8, p3 = id((pair12[k8] *= 2))] = id(["a" as const]);
 function main(): number {
   if (e1 !== 2) return 1;

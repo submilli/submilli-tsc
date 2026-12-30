@@ -73,7 +73,7 @@ use submilli_front_end::compiler_error::CompilerFailure;
 use crate::array_rules::iterated_type;
 use crate::ast::Ast;
 use crate::diagnostic::{Diagnostic, Stc};
-use crate::pattern_rules::{Places, circular_read_of, tuple_element_flags};
+use crate::pattern_rules::tuple_element_flags;
 use crate::prelude::{
     Checker, ElementFlags, Node, SignatureId, SyntaxKind, TupleElementInfo, TypeFlags, TypeId,
 };
@@ -107,7 +107,6 @@ pub(crate) fn check(
         checker,
         ast,
         widths: FxHashMap::default(),
-        places: Places::default(),
         runs: FxHashMap::default(),
         elements_related: 0,
     };
@@ -295,8 +294,6 @@ struct Rules<'r, 'c, 'a> {
     /// The width of a spread of a value of each type ([`Self::spread`]),
     /// each read once.
     widths: FxHashMap<TypeId, Width>,
-    /// The places of circular reads ([`Self::circular_type`]).
-    places: Places,
     /// The answer of [`Self::untaken_run`] for the values of a tuple type,
     /// the fewest there are and the rest parameter's type.
     runs: FxHashMap<(TypeId, usize, TypeId), Option<usize>>,
@@ -618,14 +615,10 @@ impl Rules<'_, '_, '_> {
         })
     }
 
-    /// The type of the value `value` that an argument spreads: one read while
-    /// its variable's was circular, by the variable's.
+    /// The type of the value `value` that an argument spreads, but an `any`,
+    /// which is row `any-ban`'s error.
     fn spread_type(&mut self, value: Node) -> Option<TypeId> {
-        let ty = recorded_type(self.checker, value)?;
-        if self.checker.ty(ty).flags.intersects(TypeFlags::ANY) {
-            return self.circular_type(value);
-        }
-        Some(ty)
+        recorded_type(self.checker, value).filter(|ty| !self.checker.is_type_any(*ty))
     }
 
     /// The error of the values `many`, of the spread `source`, where a
@@ -732,36 +725,11 @@ impl Rules<'_, '_, '_> {
         let Some(ty) = ty else {
             return UNKNOWN;
         };
-        if self.checker.ty(ty).flags.intersects(TypeFlags::ANY) {
-            // (An `any` of no circular read is row `any-ban`'s error.)
-            return self
-                .circular_type(spread)
-                .map_or(Width::ONE, |ty| self.spread(ty));
+        // (An `any` is row `any-ban`'s error.)
+        if self.checker.is_type_any(ty) {
+            return Width::ONE;
         }
         self.spread(ty)
-    }
-
-    /// The type the variable's resolved type gives `spread`, a read the
-    /// check made at `any` while that type was circular
-    /// ([`circular_read_of`]), through what keeps or reads a member of it.
-    fn circular_type(&mut self, spread: Node) -> Option<TypeId> {
-        let ast = self.ast;
-        let mut name = spread;
-        while matches!(
-            name.kind(ast),
-            SyntaxKind::ParenthesizedExpression
-                | SyntaxKind::NonNullExpression
-                | SyntaxKind::SatisfiesExpression
-                | SyntaxKind::PropertyAccessExpression
-        ) {
-            name = name.expression(ast);
-        }
-        let (_, retyped) = circular_read_of(self.checker, ast, name, &mut self.places)?;
-        self.checker.begin_query();
-        retyped
-            .iter()
-            .find(|retyped| retyped.node == spread)
-            .map(|retyped| retyped.ty)
     }
 
     /// The width of a spread of a value of `ty`: a tuple's by its elements;

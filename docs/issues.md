@@ -7371,6 +7371,10 @@ said:
   short circuit; the rest's tuple of every argument is not made again per
   spread past the bound), or "the type `any`" where a route asks the
   read's type first.
+- Closed by INT-104 (2026-12-30, D-1656, D-1660): TypeScript's own check of the
+  default at the names' types decides each of them, with no bound (parity
+  `1360_circular_reads_in_any_expression.ts`,
+  `lowering_circular_reads_checked_again.rs`).
 - Owner: INT-104 (D-572, D-573, D-600): the logical assignment's criterion (the
   right operand of the target's type at the resolved key, where it runs;
   an accessor pair by the getter's and setter's types as TypeScript
@@ -7440,6 +7444,9 @@ said:
   nor the lowering's criterion sees it; with `(x: number) => x`, a
   variable or a cast the read is seen and rejected (TS1117 at the resolved
   key, D-574).
+- Closed by INT-104 (2026-12-30, D-1656): the read is found by the syntax, and
+  the program is STC0039 (TS1117 at the name); one whose key is no other
+  member's lowers (parity `1360_circular_reads_in_any_expression.ts`).
 - Owner: INT-104 (D-574, D-600): find such a read by the
   literal's recorded type (its computed member made of the key `any`), and
   decide it as the place's criterion does.
@@ -7582,6 +7589,8 @@ said:
   `s = 2` is rejected by O-171's rule (STC0039, since INT-095's `=` arm,
   D-571); the identifier of a destructuring assignment's target is never
   met as a read of the circular variable, so no place of it is asked.
+- Closed by INT-104 (2026-12-30, D-1656): a target is checked at the variable's
+  type as TypeScript does, and the program is STC0039; one it fits lowers.
 - Owner: INT-104 (D-583, D-600): the targets of a destructuring assignment in a
   default (array and object patterns, rests, defaults) met as writes of
   the circular variable, each decided as `=` is, or refused. O-171's
@@ -21210,3 +21219,74 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: the error alone. The times end: at most 4,096 walks of the checker's are asked in a program, each of the flow
   before the read; the wide union's time is the checker's own at the base.
 - Owner: HRD-002 (price the walks by their steps, as `MAX_FLOW_STEPS` prices the guards' own graph).
+
+## I-1014 — A default whose parts TypeScript typed while the pattern's names were `any` is refused
+
+- (INT-157's entry of 2026-12-27, which a later landing dropped from this list.) Each program is a default `b` of `const { a, b =
+  … } = { a: 1 };`: `(() => a + a)()`, `n.map((q) => q + a)`, `[a].map((q) => q)`, `new Map([[a, a]])`, `new Set([a])`, `{ [a]: 1
+  }`, and `id([a])`, `id({ a })`, `id({ a }).a`, `[id({ k: a })]` of a `function id<T>(x: T): T`.
+- TypeScript accepts them and types `b` with the `any` it read; JavaScript runs each. Ours was STC0025 at the type.
+- Closed by INT-104 (2026-12-30, D-1656, D-1657): where TypeScript's type keeps the `any` the read has STC0065 with the repair,
+  and none of the lowering's; `new Map<number, number>([[a, a]])`, `new Set([a]).size` and what else keeps none lower at the
+  name's type.
+
+## I-1016 — A checked cast to an enum writes the enum's values out at each cast
+
+- (INT-157's entry of 2026-12-27, dropped from this list in the same way; not measured again.) Program: `enum E { A0 = 0, …
+  A799 = 799 }` and 800 casts `v as E` of a `v: unknown`: 336 MB and 0.72 s through this compiler, where INT-157's base took 174 MB
+  and 0.52 s. The back end refuses the program for a limit of its own at the casts.
+- Cause: a cast's `check` holds the union of the enum's values under its name (D-1059), a copy at each cast.
+- Owner: HRD-002 (D-204, D-984).
+
+## I-2786 — A default of a nested object pattern of a parameter, whose property the parameter's own default lacks, is refused
+
+- Program (INT-104's generated programs, 2026-12-30; its base gives the same), with no circular read: `function g({ s, q: { u, t =
+  0 } } = { s: 1, q: { u: 2 } }): number { return u + t; }`, and the arrow function of it.
+- TypeScript: accepts it, `t` is a `number`; JavaScript: `g()` is `2`. Ours: STC0025 "the read of `t` in a pattern, of a value of
+  the type `{ u: number; }`". A variable's pattern (`const { s, q: { u, t = 0 } } = …`) and a pattern one level deep lower.
+- Owner: INT-098, with the program as a test.
+
+## I-2787 — A default that reads an earlier one whose value a rule rejects is refused beside the error
+
+- Program (INT-104's generated programs, 2026-12-30; its base gives the same), with no circular read: `const a = [1, 2]; const [v
+  = { ...a, z: 1 }, t = v] = [];`, and the parameters `(v = { ...a, z: 1 }, t = v)`.
+- The rule's error at the spread is due (the copy has not the methods its type gives it). STC0025 at `v` in `t`'s default, "the type
+  `{ length: number; at(…)…`", is a second one for the same cause; `const v = { ...a, z: 1 }; const t = v;` has the first alone.
+- Owner: INT-386.
+
+## I-2788 — A circular read's `any` is an error where the two statements the help proposes would be accepted
+
+- Programs (INT-104, 2026-12-30), `const { a, b = … } = { a: 1 };` of the parts of D-1657: `[a].map((q) => q)`, `id([a])`, `(() =>
+  a + a)()`. STC0065, where `const { a } = { a: 1 }; const b = [a].map((q) => q);` lowers.
+- It is TypeScript's own `any`, so no difference from it but row `any-ban`'s, and the program ends in one repair. About
+  240 of 12,000 generated programs have it.
+- Kept as it is: to type the default again at the name's type would be another type than TypeScript's in every place that reads
+  `b`. To pick it up: an operator's decision on a `model` row.
+- Owner: INT-098 (to name it among what does not lower).
+
+## I-2789 — Spreads of an empty tuple in a call around another are an internal failure of the audit
+
+- Programs (INT-104's rust review, round 1, 2026-12-30; its base gives the same): `function f(...r: [] | [number]): number { return
+  r.length; } const { s, t = id(num(f(...s, ...s))) } = { s: [] as [] };` of an `id<T>(x: T): T` and a `num(x: number): number`;
+  ``class W { constructor([s, u = s, t = num(1, ...s).f`a`] = [1]) {} }``.
+- TypeScript: TS2345 and TS2339. Ours, in a build with `test-support` alone, whose records keep what the audit of D-230 compares:
+  "the record of the expression … is of another check than its operand's". The product reports TypeScript's error.
+- Owner: HRD-002, with the programs as a test.
+
+## I-2790 — A chain of `<` over booleans takes cubic time
+
+- Program (INT-104's rust review, round 1, 2026-12-30; its base gives the same): `const s = true as boolean; const t = s < s < … <
+  s;`: 0.2 s of 100 terms, 1.6 s of 200, 14 s of 400. TypeScript: TS2365 at each.
+- The rule of the operands of `<` reads the operand's type at each level. A chain in a default that reads the pattern's names is
+  one too since D-1659 (`id<boolean>(s < s < …)` of an `s: { k: 1 }`: 0.8 s to 8.9 s of 1,000 terms).
+- Owner: HRD-002.
+
+## I-2791 — A circular read's `any` in a contextual type inside a `satisfies` is refused by the lowering, not by its row
+
+- Program (INT-104's behavior review, fix check 1, 2026-12-30; its base gives the same): `const [s, t = id<unknown>({ g: (q) => 1 }
+  satisfies { g: (q: typeof s) => number })] = id([1]);` of an `id<T>(x: T): T`: STC0025, "cannot lower the type … any". With
+  `const [s] = id([1]);` before it, TypeScript and ours accept it.
+- TypeScript types `q` as `any` for good, by the type of `s` while it is circular, so an error is due (D-1657): STC0065 at the `s`
+  of `typeof s`, as `5 as typeof s` gives. The `satisfies` is checked again and holds; what its type gave a parameter in it is not
+  looked at (`satisfies_of`).
+- Owner: INT-386, with the program as a test.

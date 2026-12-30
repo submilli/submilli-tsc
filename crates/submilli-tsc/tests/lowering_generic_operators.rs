@@ -435,6 +435,11 @@ fn a_circular_read_whose_place_takes_its_resolved_type_is_the_read_of_its_slot()
         "{ID}const {{ a: s, b: t = id(s as string) }} = id({{ a: \"x\", b: undefined as string | undefined }});\nfunction main(): void {{}}\n"
     );
     lowered(&source);
+    // (A comparison TypeScript reports only as never true, TS2367: no value
+    // of another type reaches anything.)
+    let source =
+        format!("{ID}const [s, t = id(s === 1)] = id([\"x\"]);\nfunction main(): void {{}}\n");
+    lowered(&source);
 }
 
 #[test]
@@ -446,10 +451,9 @@ fn a_circular_read_whose_place_does_not_take_its_resolved_type_is_rejected() {
         ("[s", "id(s as number)", "[\"x\"]"),
         ("[s", "id(s satisfies number)", "[\"x\"]"),
         ("[s", "id(s.k)", "[\"x\"]"),
-        ("[s", "id(-s)", "[\"x\"]"),
+        ("[s", "id(-s)", "[undefined as string | undefined]"),
         ("[s", "id(+s)", "[1n]"),
         ("[s", "id(s < 1)", "[\"x\"]"),
-        ("[s", "id(s === 1)", "[\"x\"]"),
         ("[s", "id(s in {})", "[true]"),
         ("[s", "id(\"a\" in s)", "[\"x\"]"),
         ("[s", "id(s * 2)", "[1n]"),
@@ -477,77 +481,51 @@ fn a_circular_read_whose_place_does_not_take_its_resolved_type_is_rejected() {
 }
 
 #[test]
-fn a_circular_read_whose_place_no_criterion_decides_is_refused_with_its_owner() {
-    // A place TypeScript types `any` from the read: row `any-ban`'s
-    // STC0065 at the read, which covers its refusal (PRF-015); a place of another
-    // type no criterion decides yet (a logical assignment to an element of
-    // another type at the resolved key): I-496 (INT-095 decides I-461's,
-    // `instanceof` among them).
-    let construct = not_lowered(
-        "a read of `s` that TypeScript types `any`, its type circular where the read is checked",
-    );
+fn a_circular_read_in_any_expression_of_a_place_is_decided_by_typescripts_check() {
+    // (INT-104) What the read's value passes through before its place, as
+    // TypeScript's check at its type decides it: a logical operator and an
+    // arithmetic one TypeScript had typed `any` in a cast; a logical
+    // assignment to an element of another type at the resolved key; an
+    // element of a destructuring assignment's target, of an array and of
+    // an index signature; a computed key of one.
     let w = "const w: { a: 1 | 2; [k: string]: number } = { a: 1 };";
-    for default in ["id((s || \"d\") as string)", "id((s.length + 1) as number)"] {
-        let source = format!(
-            "{ID}{w}\nexport const [s, t = {default}] = id([\"x\"]);\nfunction main(): void {{}}\n"
-        );
-        let found = located(&source);
-        assert!(
-            found.contains(&("s".to_string(), circular("s"))),
-            "{source}\n{found:#?}"
-        );
-        assert!(
-            found.iter().all(
-                |(_, message)| !message.starts_with("this compiler cannot lower")
-                    && !message.contains("is read in a default of its own pattern")
-            ),
-            "{source}\n{found:#?}"
-        );
-    }
-    for (declarations, default, items, owner) in [
-        (
-            w,
-            "id((w[s] ??= 2))",
-            "[\"a\" as const]",
-            "I-496, owner INT-104",
-        ),
-        // (INT-095's round 9) An element of a destructuring assignment's
-        // target, of an array and of an index signature; a computed key
-        // of an object literal that is an assignment's target.
-        (
-            "let o = [1, 2, 3];",
-            "id([o[s]] = [4])",
-            "[0]",
-            "I-496, owner INT-104",
-        ),
-        (
-            "let o: { [k: string]: number } = {};",
-            "id([o[s]] = [4])",
-            "[\"a\"]",
-            "I-496, owner INT-104",
-        ),
-        (
-            "let q = 0;\nconst src: { [k: string]: number } = { a: 1 };",
-            "id(({ [s]: q } = src))",
-            "[\"a\"]",
-            "I-496, owner INT-104",
-        ),
-    ] {
-        let source = format!(
+    let source_of = |declarations: &str, default: &str, items: &str| {
+        format!(
             "{ID}{declarations}\nexport const [s, t = {default}] = id({items});\nfunction main(): void {{}}\n"
-        );
+        )
+    };
+    let index = "let o: { [k: string]: number } = {};";
+    let source = "let q = 0;\nconst src: { [k: string]: number } = { a: 1 };";
+    for (declarations, default, items) in [
+        (w, "id((s || \"d\") as string)", "[\"x\"]"),
+        (w, "id((s.length + 1) as number)", "[\"x\"]"),
+        (w, "id((w[s] ??= 2))", "[\"a\" as const]"),
+        ("let o = [1, 2, 3];", "id([o[s]] = [4])", "[0]"),
+        (index, "id([o[s]] = [4])", "[\"a\"]"),
+        (source, "id(({ [s]: q } = src))", "[\"a\"]"),
+    ] {
+        lowered(&source_of(declarations, default, items));
+    }
+    let texts = "let o: { a: string; [k: string]: number | string } = { a: \"x\" };";
+    for (declarations, default, items) in [
+        (w, "id((s || \"d\") as number)", "[\"x\"]"),
+        (w, "id((s * 1) as number)", "[\"x\"]"),
+        (w, "id((w[s] ??= 5))", "[\"a\" as const]"),
+        (texts, "id([o[s]] = [4])", "[\"a\" as const]"),
+        ("let q = 0;", "id<unknown>(([q] = s))", "[[\"x\"]]"),
+    ] {
+        let source = source_of(declarations, default, items);
         let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-        let read = diagnostics
-            .iter()
-            .find(|diagnostic| diagnostic.message == construct);
-        let Some(read) = read else {
-            panic!("{source}\n{diagnostics:#?}");
-        };
-        assert!(read.notes[0].1.contains(owner), "{diagnostics:#?}");
         assert!(
-            diagnostics.iter().all(|diagnostic| !diagnostic
+            diagnostics.iter().any(|diagnostic| diagnostic
                 .message
                 .contains("is read in a default of its own pattern")),
+            "{source}\n{diagnostics:#?}"
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| !diagnostic.message.starts_with("this compiler cannot lower")),
             "{source}\n{diagnostics:#?}"
         );
     }
@@ -702,14 +680,13 @@ fn a_circular_read_beside_an_any_or_in_a_property_read_on_an_operators_left_is_d
 }
 
 #[test]
-fn a_member_element_or_method_of_an_undecided_circular_read_is_the_reads_refusal() {
-    // (Round 2) A method, an element: TypeScript types the member or the
-    // element `any` from the read, row `any-ban`'s STC0065 at the read
-    // (PRF-015), which covers its refusal (`refuse_circular_receiver`).
+fn a_method_of_a_circular_read_is_a_place_of_any() {
+    // (Round 2) A method: TypeScript resolves the call of the `any` it
+    // reads untyped, row `any-ban`'s STC0065 at the read (PRF-015), which
+    // covers its refusal (`refuse_circular_receiver`).
     for (pattern, items, place) in [
         ("[s, t = s.push(\"s\")]", "[[1, 2]]", "s.push"),
         ("[s, t = (s).at(0)]", "[\"x\"]", "(s).at"),
-        ("[s, t = id(s[0])]", "[\"xy\"]", "s[0]"),
     ] {
         let source =
             format!("{ID}export const {pattern} = id({items});\nfunction main(): void {{}}\n");
@@ -720,17 +697,14 @@ fn a_member_element_or_method_of_an_undecided_circular_read_is_the_reads_refusal
             "{source} ({place})"
         );
     }
-    // An optional chain's step, which TypeScript types `any` from the read
-    // (`s?.length`): row `any-ban`'s error at the read, never an internal
-    // failure.
-    let source = format!(
-        "{ID}export const [s, t = id(s?.length)] = id([\"x\"]);\nfunction main(): void {{}}\n"
-    );
-    assert_eq!(
-        located(&source),
-        [("s".to_string(), circular("s"))],
-        "{source}"
-    );
+    // An element, and an optional chain's step, which goes on into the
+    // argument of a call of a type of its own (`id<number>`), of the
+    // read's type (INT-104); of a type inferred from it, a place of `any`.
+    for default in ["id<string>(s[0])", "id<number>(s?.length)"] {
+        lowered(&format!(
+            "{ID}export const [s, t = {default}] = id([\"xy\"]);\nfunction main(): void {{}}\n"
+        ));
+    }
 }
 
 #[test]
@@ -919,21 +893,31 @@ fn a_member_of_a_utility_the_first_view_did_not_reach_is_read() {
 }
 
 #[test]
-fn a_circular_reads_property_as_a_writes_target_is_refused() {
-    // (Round 5) A write's target is no place decided here: TypeScript
-    // types the property `any` from the read, row `any-ban`'s STC0065 at
-    // the read (PRF-015), which covers its refusal: never lowered nor an
-    // internal failure; its plain read is sound.
-    for default in ["id(o.a = 1)", "id(o.a += 1)"] {
-        let source = format!(
+fn a_circular_reads_property_as_a_writes_target_is_decided_at_its_type() {
+    // (Round 5; INT-104) A write's target is of the property's type, a
+    // read-only or another one's a place that does not take it.
+    for default in ["id(o.a)", "id(o.a = 1)", "id<number>(o.a += 1)"] {
+        lowered(&format!(
             "{ID}export const [o, t = {default}] = id([{{ a: 0 }}]);\nfunction main(): void {{}}\n"
-        );
-        let found = located(&source);
-        assert_eq!(found, [("o".to_string(), circular("o"))], "{source}");
+        ));
     }
-    lowered(&format!(
-        "{ID}const [o, t = id(o.a)] = id([{{ a: 0 }}]);\nfunction main(): void {{}}\n"
-    ));
+    for (default, items) in [
+        ("id(o.a = \"x\")", "[{ a: 0 }]"),
+        ("id(o.a = 1)", "[{ a: 0 } as { readonly a: number }]"),
+        ("id(o.b = 1)", "[{ a: 0 }]"),
+    ] {
+        let source = format!(
+            "{ID}export const [o, t = {default}] = id({items});\nfunction main(): void {{}}\n"
+        );
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
+        assert!(
+            diagnostics[0]
+                .message
+                .starts_with("`o` is read in a default of its own pattern"),
+            "{source}\n{diagnostics:#?}"
+        );
+    }
 }
 
 #[test]

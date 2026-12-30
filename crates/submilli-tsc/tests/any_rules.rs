@@ -564,9 +564,8 @@ fn a_circular_reads_place_with_an_error_is_the_errors() {
             "Element implicitly has an 'any' type because expression of type 'any' can't be used to index type '{ a: number; }'.".to_string()
         )]
     );
-    let source = format!(
-        "{id}const [s, t = id((s || \"d\") as string)] = id([\"x\"]);\nfunction main(): void {{}}\n"
-    );
+    let source =
+        format!("{id}const [s, t = id(s || \"d\")] = id([\"x\"]);\nfunction main(): void {{}}\n");
     assert_eq!(found(&source), [circular("s")]);
 }
 

@@ -254,6 +254,11 @@ pub(crate) struct Covering {
     /// The spans of the expressions the checker typed with its error
     /// type, sorted.
     recovered: Vec<(u32, u32, u32)>,
+    /// The spans of the calls of an `any` a circular read made
+    /// (`pattern_rules::CircularReads::makes_call`), sorted.
+    circular_calls: Vec<(u32, u32, u32)>,
+    /// Those within no other, sorted.
+    outer_circular_calls: Vec<(u32, u32, u32)>,
     /// The spans of the reads of a name whose declaration holds an error
     /// or such a read (see the module documentation), sorted.
     tainted: Vec<(u32, u32, u32)>,
@@ -394,6 +399,8 @@ impl Covering {
             not_nullish_calls,
             not_conversions,
             recovered: Vec::new(),
+            circular_calls: Vec::new(),
+            outer_circular_calls: Vec::new(),
             tainted: Vec::new(),
             tainted_declarations: Vec::new(),
             walked_signatures: Vec::new(),
@@ -428,6 +435,8 @@ impl Covering {
             not_nullish_calls,
             not_conversions,
             recovered: _,
+            circular_calls: _,
+            outer_circular_calls: _,
             tainted: _,
             tainted_declarations: _,
             walked_signatures: _,
@@ -657,6 +666,9 @@ impl Covering {
             // type, `({ ...v } = o)`, is silent: no error's, I-524). (A
             // suppression directive hides no error in `submilli` mode, row
             // `suppression-directives`.)
+            if self.made.circular_reads.makes_call(node) {
+                self.circular_calls.push(key);
+            }
             if typed.is_some_and(|ty| checker.is_error_type(ty)) {
                 match rest_read(ast, checker, (node, read, auto_typed), &mut spine_roots) {
                     Some(declaration) => auto_recovered.push((key, declaration)),
@@ -1389,20 +1401,11 @@ impl Covering {
         // (A type node inside an expression inside a type node, a
         // parameter's type inside a function type, is within the outer one:
         // only the outermost are kept, which do not overlap.)
-        self.type_nodes
-            .sort_unstable_by_key(|&(file, start, end)| (file, start, std::cmp::Reverse(end)));
-        let mut outermost: Vec<(u32, u32, u32)> = Vec::with_capacity(self.type_nodes.len());
-        for node in std::mem::take(&mut self.type_nodes) {
-            let within = outermost
-                .last()
-                .is_some_and(|last| last.0 == node.0 && node.2 <= last.2);
-            if !within {
-                outermost.push(node);
-            }
-        }
-        self.type_nodes = outermost;
+        self.type_nodes = outermost(std::mem::take(&mut self.type_nodes));
         self.recovered.sort_unstable();
         self.recovered.dedup();
+        self.outer_circular_calls = outermost(self.circular_calls.clone());
+        self.circular_calls.sort_unstable();
         self.overwritten.sort_unstable();
         self.overwritten.dedup();
         self.bodies
@@ -1549,6 +1552,18 @@ impl Covering {
         self.made = made;
     }
 
+    /// What the read `node` is, where TypeScript typed it `any` in a
+    /// default of its own pattern and it is not sound (`pattern_rules`).
+    pub(crate) fn circular_read(&self, node: Node) -> Option<crate::pattern_rules::CircularRead> {
+        self.made.circular_reads.of(node)
+    }
+
+    /// Whether `node` is a circular read that is not sound, or on its
+    /// value's way.
+    pub(crate) fn is_on_circular_way(&self, node: Node) -> bool {
+        self.made.circular_reads.is_on_way(node)
+    }
+
     /// Whether the class `symbol`'s constructor type is made by a read or
     /// a type query row `class-values`' rule reported (STC0058): a refusal
     /// of a type that holds it far from the read (a function's inferred
@@ -1610,6 +1625,19 @@ impl Covering {
                         node_file == file && node_start <= start && end <= node_end
                     })
             })
+    }
+
+    /// Whether a call of an `any` a circular read made lies within `span`,
+    /// or around it: what infers an `any` from it (`new
+    /// Set([s.toUpperCase()])`), and what the call gives one (the `q` of
+    /// `[s].map((q) => q)`), have it from that read's error. Logarithmic in
+    /// the calls.
+    pub(crate) fn is_of_circular_call(&self, span: Span) -> bool {
+        let calls = &self.outer_circular_calls;
+        let after = calls.partition_point(|call| (call.0, call.1) <= (span.file.0, span.start));
+        let around = after.checked_sub(1).and_then(|before| calls.get(before));
+        around.is_some_and(|call| call.0 == span.file.0 && span.end <= call.2)
+            || first_within(&self.circular_calls, span, None).is_some()
     }
 
     /// Whether an argument of a call that infers its type arguments into
@@ -8737,6 +8765,21 @@ fn any_within_outside_keys(
         .flatten()
         .take_while(|(key_file, start, _)| *key_file == file && *start <= span_end)
         .any(|key| key.2 <= span_end && outside(key))
+}
+
+/// Those of `spans` within no other, sorted.
+fn outermost(mut spans: Vec<(u32, u32, u32)>) -> Vec<(u32, u32, u32)> {
+    spans.sort_unstable_by_key(|&(file, start, end)| (file, start, std::cmp::Reverse(end)));
+    let mut outermost: Vec<(u32, u32, u32)> = Vec::with_capacity(spans.len());
+    for span in spans {
+        let within = outermost
+            .last()
+            .is_some_and(|last| last.0 == span.0 && span.2 <= last.2);
+        if !within {
+            outermost.push(span);
+        }
+    }
+    outermost
 }
 
 /// The first span of `sorted`, by start, that lies within `span` and not
