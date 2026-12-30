@@ -26,7 +26,8 @@ without a row of its own takes an unlisted one, then the last one of another.
 
 State, logs and the stop signals are in `<git dir>/lanes`. Where the file
 ~/.config/submilli-lanes/ssh exists (one line: the arguments of `ssh`, the
-host last), every command runs on that host instead.
+host last), every command runs on that host instead. The logs hold that host's
+time; `status` and `events` show the time of the machine they are typed on.
 """
 
 import argparse
@@ -43,6 +44,7 @@ import subprocess
 import sys
 import threading
 import time
+import zoneinfo
 from pathlib import Path
 
 REMOTE = os.environ.get("LANES_REMOTE", "github")
@@ -857,6 +859,32 @@ def table(head, rows):
     return "\n".join("  ".join(str(cell).ljust(width) for cell, width in zip(row, widths)).rstrip() for row in [head, *rows])
 
 
+def zone_here():
+    """The name of this machine's time zone, `America/Los_Angeles`, if it says one."""
+    name = os.environ.get("TZ") or os.path.realpath("/etc/localtime").partition("zoneinfo/")[2]
+    return name if re.fullmatch(r"[A-Za-z0-9_+/-]+", name) else None
+
+
+def viewer_time(at):
+    """A moment in the time zone of who asks: `LANES_TZ`, which the machine they
+    type on sends, or this machine's."""
+    with contextlib.suppress(ValueError, OSError, zoneinfo.ZoneInfoNotFoundError):
+        return at.astimezone(zoneinfo.ZoneInfo(os.environ["LANES_TZ"]) if os.environ.get("LANES_TZ") else None)
+    return at.astimezone()
+
+
+def logged_time(text):
+    """A line of a log with the time it begins with, this machine's, as the viewer's."""
+    stamp = re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d(:\d\d)?", text)
+    if not stamp:
+        return text
+    form = "%Y-%m-%d %H:%M" + (":%S" if stamp[1] else "")
+    try:
+        return viewer_time(datetime.datetime.strptime(stamp[0], form)).strftime(form) + text[stamp.end():]
+    except ValueError:
+        return text
+
+
 def spent_time(minutes):
     return f"{int(minutes) // 60}h {int(minutes) % 60:02}m"
 
@@ -909,11 +937,11 @@ def command_status(store, args):
     for row, parked in seen["parked"].items():
         print(f"parked: {row} (lane {parked['lane']}); `unpark {row}` once its blocker is gone")
     if seen["bedrock_until"]:
-        print(f"new rows start on Bedrock until {time.strftime('%Y-%m-%d %H:%M', time.localtime(seen['bedrock_until']))}")
+        print(f"new rows start on Bedrock until {viewer_time(datetime.datetime.fromtimestamp(seen['bedrock_until'])):%Y-%m-%d %H:%M}")
     if seen["landed"]:
         landed = [line.split("\t") for line in seen["landed"]]
-        print("\n" + table((f"LANDED ({time.strftime('%Z')})", "LANE", "ROW", "TOOK", "COST", "PROVIDER", "COMMIT"),
-                           [(at, lane, row, spent_time(float(minutes)), f"${float(cost):.2f}", on, commit) for at, lane, row, minutes, cost, on, commit in landed]))
+        print("\n" + table((f"LANDED ({viewer_time(datetime.datetime.now()):%Z})", "LANE", "ROW", "TOOK", "COST", "PROVIDER", "COMMIT"),
+                           [(logged_time(at), lane, row, spent_time(float(minutes)), f"${float(cost):.2f}", on, commit) for at, lane, row, minutes, cost, on, commit in landed]))
     print(f"\ndisk {seen['free_gb']} GB free, load {seen['load']}")
     return 0
 
@@ -921,7 +949,10 @@ def command_status(store, args):
 def command_events(store, args):
     path = store.dir / "events.log"
     path.touch()
-    os.execvp("tail", ["tail", "-n", str(args.n), *(["-F"] if args.f else []), str(path)])
+    tail = subprocess.Popen(["tail", "-n", str(args.n), *(["-F"] if args.f else []), str(path)], stdout=subprocess.PIPE, text=True)
+    for line in tail.stdout:
+        print(logged_time(line), end="", flush=True)
+    return tail.wait()
 
 
 def command_log(store, args):
@@ -985,7 +1016,7 @@ def main():
     if not args.local and SSH_FILE.exists():
         remote = " ".join(shlex.quote(a) for a in ["python3", "scripts/lanes.py", "--local", *sys.argv[1:]])
         host = shlex.split(SSH_FILE.read_text())
-        os.execvp("ssh", ["ssh", *host, f"cd ~/git/ts-rust && export PATH=$HOME/.local/bin:$HOME/.cargo/bin:$PATH XDG_RUNTIME_DIR=/run/user/$(id -u) && {remote}"])
+        os.execvp("ssh", ["ssh", *host, f"cd ~/git/ts-rust && export PATH=$HOME/.local/bin:$HOME/.cargo/bin:$PATH XDG_RUNTIME_DIR=/run/user/$(id -u) LANES_TZ={zone_here() or ''} && {remote}"])
     store = Store(repository())
     if args.command == "run":
         return Lane(store, args.lane).run()

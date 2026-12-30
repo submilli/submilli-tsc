@@ -451,6 +451,37 @@ def test_a_resumed_session_is_paid_once(w):
 test_a_resumed_session_is_paid_once.world = dict(rows=ready("PRF-001"), lanes=1)
 
 
+def test_times_are_the_viewers(w):
+    # The logs hold the time of the machine the lanes run on.
+    w.env["TZ"] = "UTC"
+    w.state.mkdir(parents=True, exist_ok=True)
+    (w.state / "summary.tsv").write_text("2026-12-30 02:59\tA\tPRF-001\t60\t1.5\tbedrock\tabc\n")
+    (w.state / "events.log").write_text("2026-12-30 02:59:14 A PRF-001: landing\n2026-07-01 02:00:00 A PRF-002: landing\nnot a time\n2026-99-99 00:00:00 x\n")
+    (w.state / "subscription.json").write_text(json.dumps({"until": 4102444800}))  # 2100-01-01 00:00 UTC
+    text = w.lane("status")
+    assert "LANDED (UTC)" in text and "2026-12-30 02:59 " in text and "until 2100-01-01 00:00\n" in text, text
+    w.env["LANES_TZ"] = "America/Los_Angeles"
+    text = w.lane("status")
+    assert re.search(r"LANDED \(P[SD]T\)", text) and "2026-12-29 18:59 " in text and "until 2099-12-31 16:00\n" in text, text
+    # Each time by its own date's offset; what is no time as it is.
+    assert w.lane("events") == ("2026-12-29 18:59:14 A PRF-001: landing\n2026-06-30 19:00:00 A PRF-002: landing\n"
+                                "not a time\n2026-99-99 00:00:00 x\n"), w.lane("events")
+    assert w.lane("events", "-n", "1") == "2026-99-99 00:00:00 x\n"
+    w.env["LANES_TZ"] = "No/Such"
+    assert "LANDED (UTC)" in w.lane("status")
+    # The machine typed on sends its own zone to the host.
+    (w.base / "home/.config/submilli-lanes").mkdir(parents=True)
+    (w.base / "home/.config/submilli-lanes/ssh").write_text("host\n")
+    (w.base / "ssh").write_text("#!/bin/sh\necho \"$@\"\n")
+    (w.base / "ssh").chmod(0o755)
+    env = {**w.env, "PATH": f"{w.base}:{w.env['PATH']}", "TZ": "America/Los_Angeles"}
+    sent = subprocess.run([sys.executable, "scripts/lanes.py", "status"], cwd=w.root, env=env, capture_output=True, text=True, timeout=30).stdout
+    assert " LANES_TZ=America/Los_Angeles && " in sent and sent.endswith("--local status\n"), sent
+
+
+test_times_are_the_viewers.world = dict(rows=ready("PRF-001"), lanes=1)
+
+
 def run(name, test):
     directory, world = tempfile.mkdtemp(prefix="lanes-selftest-"), None
     try:
