@@ -33,8 +33,10 @@
 )]
 
 use super::Rules;
+use super::members::past_casts;
+use super::writers::Thrower;
 use crate::ast::{
-    get_containing_function, get_function_flags, is_access_expression, is_block,
+    get_containing_function, get_function_flags, is_access_expression, is_block, is_function_like,
     is_node_descendant_of, is_optional_chain, skip_parentheses,
 };
 use crate::prelude::{Node, SymbolId, SyntaxKind, TypeFlags};
@@ -97,6 +99,12 @@ impl Rules<'_, '_, '_> {
                     self.throws_nothing(parent.try_block(ast), &mut vec![(function, true)])
                 });
                 self.writers.quiet_tries.insert(parent, is_quiet);
+                if known.is_none()
+                    && let Some(thrower) = self.writers.thrower.take()
+                    && !is_quiet
+                {
+                    self.writers.loud_tries.insert(parent, thrower);
+                }
                 if is_quiet {
                     return true;
                 }
@@ -104,6 +112,99 @@ impl Rules<'_, '_, '_> {
             at = parent;
         }
         false
+    }
+
+    /// What may throw in the `try` whose `catch` the `return` statement `statement` of
+    /// `function` is in, as far as [`Self::is_past_no_throw`] was asked of it.
+    pub(super) fn thrower_of(&self, statement: Node, function: Node) -> Option<Thrower> {
+        let ast = self.ast;
+        let mut at = statement;
+        while at.is_some() && at != function {
+            let parent = at.parent(ast);
+            if at.kind(ast) == SyntaxKind::CatchClause {
+                return self.writers.loud_tries.get(&parent).copied();
+            }
+            at = parent;
+        }
+        None
+    }
+
+    /// Records that `node`, in `run`, may throw: where what it calls was found to, that is
+    /// kept if it is written there too.
+    fn is_thrown_by(&mut self, node: Node, run: Node, within: &Within) {
+        let ast = self.ast;
+        let is_within = self
+            .writers
+            .thrower
+            .is_some_and(|inner| is_node_descendant_of(ast, inner.at, run));
+        if !is_within {
+            let row = self.row_missing(node, within);
+            let lacks = row.map_or((false, false), |row| self.lacks_of(row, within));
+            self.writers.thrower = Some(Thrower {
+                at: node,
+                row,
+                lacks,
+                is_made_there: row.is_some_and(|row| self.is_made_in_try(row)),
+            });
+        }
+    }
+
+    /// Whether `row` is a name that a `try` of its function declares.
+    fn is_made_in_try(&mut self, row: Node) -> bool {
+        let ast = self.ast;
+        if row.kind(ast) != SyntaxKind::Identifier {
+            return false;
+        }
+        let symbol = self.checker.get_resolved_symbol(row);
+        let mut at = self.checker.sym(symbol).value_declaration;
+        while at.is_some() && !is_function_like(ast, at) {
+            let around = at.parent(ast);
+            if around.is_some()
+                && around.kind(ast) == SyntaxKind::TryStatement
+                && around.try_block(ast) == at
+            {
+                return true;
+            }
+            at = around;
+        }
+        false
+    }
+
+    /// What `node`, which may throw, reads of that may be missing.
+    fn row_missing(&mut self, node: Node, within: &Within) -> Option<Node> {
+        let ast = self.ast;
+        let read = match node.kind(ast) {
+            SyntaxKind::NonNullExpression => {
+                return Some(skip_parentheses(ast, node.expression(ast)));
+            }
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
+                node.expression(ast)
+            }
+            SyntaxKind::ForOfStatement => node.expression(ast),
+            SyntaxKind::BinaryExpression
+                if node.operator_token(ast).kind(ast) == SyntaxKind::InKeyword =>
+            {
+                node.right(ast)
+            }
+            SyntaxKind::CallExpression => {
+                let callee = skip_parentheses(ast, node.expression(ast));
+                if callee.kind(ast) == SyntaxKind::PropertyAccessExpression {
+                    callee.expression(ast)
+                } else {
+                    let given: Vec<Node> = node.arguments(ast).iter().collect();
+                    return given
+                        .into_iter()
+                        .find(|&argument| self.may_be_missing(argument, within));
+                }
+            }
+            _ => return None,
+        };
+        let read = skip_parentheses(ast, read);
+        if !self.is_surely_there(read) || self.may_be_missing(read, within) {
+            // (The value, as it is before a mark or a cast.)
+            return Some(past_casts(ast, read));
+        }
+        (node.kind(ast) == SyntaxKind::ElementAccessExpression).then_some(node)
     }
 
     /// Whether nothing in `run`, a block or the body of an arrow function,
@@ -122,6 +223,7 @@ impl Rules<'_, '_, '_> {
                     || self.is_quiet_expression(node, &mut left, within)
             };
             if !is_quiet {
+                self.is_thrown_by(node, run, within);
                 return false;
             }
         }
@@ -262,9 +364,11 @@ impl Rules<'_, '_, '_> {
                             && self.is_object_value(other)
                             && !self.may_be_missing(other, within)
                     }
-                    SyntaxKind::PlusToken => [one, other]
-                        .into_iter()
-                        .all(|side| self.is_number_value(side) || self.is_string_value(side)),
+                    SyntaxKind::PlusToken => self.are_texts_or_numbers([one, other]),
+                    SyntaxKind::PlusEqualsToken => {
+                        skip_parentheses(ast, one).kind(ast) == SyntaxKind::Identifier
+                            && self.are_texts_or_numbers([one, other])
+                    }
                     // (Of numbers alone: another value is made one.)
                     SyntaxKind::LessThanToken
                     | SyntaxKind::LessThanEqualsToken
@@ -298,10 +402,7 @@ impl Rules<'_, '_, '_> {
                 // (What an index reads may be missing, wherever it goes then, but
                 // an element that is there.)
                 (self.is_element_there(node, within)
-                    || self.is_of_declared_member(node)
-                        && !self.may_run_getter(node)
-                        && !(self.is_member_past_a_write(of)
-                            && self.may_lack_in_place(node, within)))
+                    || self.is_of_declared_member(node) && !self.may_run_getter(node))
                     && (node.question_dot_token(ast).is_some()
                         || !is_optional_chain(ast, node)
                             && self.is_surely_there(of)
@@ -310,17 +411,6 @@ impl Rules<'_, '_, '_> {
             SyntaxKind::CallExpression => self.is_quiet_call(node, left, within),
             _ => false,
         }
-    }
-
-    /// Whether `of`, whose member is read, is a member or an element itself, in a function
-    /// that writes.
-    fn is_member_past_a_write(&mut self, of: Node) -> bool {
-        let ast = self.ast;
-        if !is_access_expression(ast, skip_parentheses(ast, of)) {
-            return false;
-        }
-        let function = get_containing_function(ast, of);
-        function.is_nil() || !self.acts_of(function).is_empty()
     }
 
     /// Whether the value of `node` is neither `null` nor `undefined` where it is
@@ -381,12 +471,17 @@ impl Rules<'_, '_, '_> {
         match declaration.kind(ast) {
             SyntaxKind::Parameter => !is_node_descendant_of(ast, node, declaration),
             SyntaxKind::VariableDeclaration => self.is_past_declaration(node, declaration),
-            // (`const { rows } = o`, one level deep.)
-            SyntaxKind::BindingElement
-                if declaration.parent(ast).parent(ast).kind(ast)
-                    == SyntaxKind::VariableDeclaration =>
-            {
-                self.is_past_declaration(node, declaration.parent(ast).parent(ast))
+            // (`const { w: { rows } } = o`, and a parameter's.)
+            SyntaxKind::BindingElement => {
+                let mut whole = declaration;
+                while whole.kind(ast) == SyntaxKind::BindingElement {
+                    whole = whole.parent(ast).parent(ast);
+                }
+                if whole.kind(ast) == SyntaxKind::Parameter {
+                    return !is_node_descendant_of(ast, node, whole);
+                }
+                whole.kind(ast) == SyntaxKind::VariableDeclaration
+                    && self.is_past_declaration(node, whole)
             }
             _ => false,
         }
@@ -556,6 +651,12 @@ impl Rules<'_, '_, '_> {
         self.parts_of(ty, TypeFlags::UNION)
             .into_iter()
             .all(|part| is_one(self, part))
+    }
+
+    fn are_texts_or_numbers(&mut self, nodes: [Node; 2]) -> bool {
+        nodes
+            .into_iter()
+            .all(|node| self.is_number_value(node) || self.is_string_value(node))
     }
 
     /// Whether each of `arguments` is a primitive, none of them a spread.

@@ -1843,7 +1843,7 @@ fn the_rows_of_large_guards_are_followed_in_bounded_time() {
             )),
         ),
         (
-            "STC0083: a row given in each of many branches",
+            "ok: a row given in each of many branches",
             guard(format!(
                 "  let row: string[] = [];\n{}  try {{ if (row.length > 9) n = 1; }} catch {{ return false; }}\n",
                 lines(500, &|at| format!("  if (n > {at}) row = xs[{at}] ?? row;"))

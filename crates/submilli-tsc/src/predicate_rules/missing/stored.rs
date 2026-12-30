@@ -1,17 +1,17 @@
-//! Where a guard stores a value that may be missing (I-2488, PRF-245, D-1566): in a
-//! member or an element of an object that it writes (`{ r: xs[5] }`, `[xs[5]]`,
-//! `o.r = xs[5]`, `ys.push(xs[5])`), by its own code or that of a function that it
-//! calls. What is read there may be missing then, though it is a member that a type
-//! names or an element within its array.
+//! What may be missing where a guard reads it, though it is a member that a type names or an
+//! element within its array (I-2488, PRF-245, D-1566; PRF-249, D-1636): what the guard, or what
+//! it runs, stored there. That is a value that is missing itself (`{ r: xs[5] }`, `o.r = xs[5]`,
+//! `ys.push(xs[5])`), or one that the type of the place it is stored at lets be missing, where
+//! the read's does not (`p.r = undefined` of a `p: { r?: string[] }`, `wider`).
 //!
-//! A store counts for each read of a member of that name, or of an element, of a type
-//! that the value may have, whichever object it is of and whenever it is run. But one into
-//! an object that is made there counts for none that the guard's caller made, and one
-//! into an object that a name alone holds, for the reads by that name.
+//! One question for each read, by a name, by a pattern or in place: a store counts for each
+//! read of a member of that name, or of an element, of a type that the value may have; but
+//! not where it is surely into another object, or of the same run past the read (`origins`). What a
+//! module declares, or a `this`, holds what any function of the program stored.
 //!
-//! What it does not own: whether a member or an element is there (`bounds`), and what a
-//! name was given (`missing`). A list that another call copies (`Object.values(o)`) is
-//! read as any other list.
+//! What it does not own: where the stores are (`search`), whether a member or an element is
+//! there (`bounds`), and what a name was given (`missing`). A list that another call copies
+//! (`xs.slice()`) is read as any other list.
 
 #![deny(
     clippy::unwrap_used,
@@ -33,51 +33,52 @@
 
 use std::rc::Rc;
 
-use rustc_hash::FxHashSet;
-
 use super::bounds::{Part, is_place, outermost_of, root_of};
-use super::unseen::{Found, Unseen};
-use super::{Passed, What, function_around};
+use super::origins::Origin;
+use super::search::Search;
+use super::wider::Put;
+use super::{Lack, Passed, What, function_around};
 use crate::ast::{
-    Ast, for_each_return_statement, get_class_extends_heritage_element, get_containing_function,
-    get_source_file_of_node, is_access_expression, is_assignment_expression, is_block,
-    is_class_like, is_parameter_property_declaration, skip_parentheses,
+    Ast, get_containing_function, get_source_file_of_node, is_access_expression, skip_parentheses,
 };
 use crate::predicate_rules::Rules;
 use crate::predicate_rules::members::{as_it_is_used, past_casts, uses_of};
 use crate::predicate_rules::throws::Within;
-use crate::predicate_rules::writers::members_assigned;
 use crate::prelude::{Name, Node, SymbolId, SyntaxKind, TypeFlags, TypeId};
 
 /// The times that the stores of a guard are asked again, each once more is known to
 /// store what may be missing: past them, each may.
 const ROUNDS: usize = 8;
-/// The classes, each the base of the one before it, that a constructor is looked for in.
-const NESTED: usize = 16;
 
-/// The stores of a guard, and of what it runs.
+/// The stores of a guard, and of what it runs, or of the whole program.
 #[derive(Clone, Default)]
 pub(in crate::predicate_rules) struct Stores {
     /// Those that may store what is missing.
-    missing: Rc<[Store]>,
+    pub(super) missing: Rc<[Store]>,
+    /// Those that may store what the type of their place lets be missing.
+    pub(super) lacking: Rc<[Store]>,
+    /// Those that may leave a list with a hole.
+    pub(super) holes: Rc<[Store]>,
+    /// The types of the values that are stored, each with what its place may hold.
+    pub(super) held_as: Rc<[Put]>,
     /// What is stored into an object that is not made there.
-    assigned: Rc<[Stored]>,
-    /// What is not followed of them.
-    pub(super) unseen: Rc<Unseen>,
-}
-
-/// The places that store of the functions that are read, and those left to read.
-#[derive(Default)]
-struct Search {
-    /// What is found that is not followed.
-    unseen: Found,
-    stores: Vec<Store>,
-    functions: Vec<Node>,
-    /// Whether a call copies the members of one object into another
-    /// (`Object.assign`), so that what a new one holds may be any other's.
-    copies: bool,
-    /// Whether a call makes one of pairs, whose elements are its members then.
-    of_entries: bool,
+    assigned: Rc<[Store]>,
+    /// Each function that is called, and what it is given.
+    pub(super) calls: Rc<[(Node, Rc<[Node]>)]>,
+    /// The function that the guard is in, whose text the stores are placed in; none of the whole
+    /// program.
+    pub(super) around: Option<Node>,
+    /// Whether what it reads or runs is told by the whole program alone.
+    is_open: bool,
+    /// Whether the guard is called again with other objects than its caller's.
+    is_again: bool,
+    /// Whether a function is run that nothing tells.
+    is_untold: bool,
+    /// The first place in the text of `around` where a function of the guard's caller may be
+    /// run.
+    called_at: Option<i32>,
+    /// The guard, or `NIL` of the whole program.
+    pub(super) key: Node,
 }
 
 /// Where a value is stored.
@@ -87,10 +88,12 @@ pub(super) enum Place {
     Member(Name),
     /// An element, whichever.
     Element,
+    /// A key or a value of a `Map` or a `Set`: no member of it.
+    Kept,
     /// A member or an element.
     Any,
-    /// A parameter of this function.
-    Parameter(Node),
+    /// A parameter of this function (`NIL`: of any), the one at this place, if it is told.
+    Parameter(Node, Option<usize>),
 }
 
 /// The value that is stored.
@@ -101,8 +104,14 @@ pub(super) enum Stored {
     ElementOf(Node),
     /// This member of an object.
     Member(Node, Name),
+    /// Each member of an object.
+    EachOf(Node),
     /// It is not told, but by the type of this target.
     Typed(Node),
+    /// None: the member is deleted.
+    Nothing,
+    /// None, where this list has none: a method that makes another of it leaves its holes.
+    HoleOf(Node),
 }
 
 /// A place where a value is stored.
@@ -110,14 +119,23 @@ pub(super) enum Stored {
 pub(super) struct Store {
     pub(super) place: Place,
     pub(super) stored: Stored,
-    /// Whether it is into an object that is made there.
-    is_new: bool,
-    /// The name that alone holds the object it is into.
+    /// The object that it is into.
+    pub(super) origin: Origin,
+    /// The name that alone holds that object.
     pub(super) held: Option<SymbolId>,
-    /// That object.
+    /// The expression of it.
     pub(super) into: Option<Node>,
     /// The access that writes it, if one does.
     pub(super) target: Option<Node>,
+    /// The place of the element in the array that is written with it.
+    pub(super) index: Option<usize>,
+    /// The function whose text it is in.
+    pub(super) owner: Node,
+    /// The first place in the text of the guard's outermost function where one run of it may
+    /// run this.
+    pub(super) first: i32,
+    /// What runs it, where that function itself does and runs once.
+    pub(super) at: Option<Node>,
 }
 
 /// What is read: where, its type, and of what.
@@ -125,20 +143,25 @@ pub(super) struct Store {
 pub(super) struct Reading {
     pub(super) place: Place,
     pub(super) ty: Option<TypeId>,
-    /// Whether what it is read of is an object that the guard's caller made: surely, or
-    /// where the guard stores into none but new ones.
-    pub(super) is_callers: bool,
+    /// The object that it is read of.
+    pub(super) origin: Origin,
+    /// Whether that is one of the caller's where the guard put no other there.
     pub(super) is_callers_unless_stored: bool,
     /// The type of that object.
     pub(super) of: Option<TypeId>,
     /// The name that alone holds it.
     pub(super) held: Option<SymbolId>,
+    /// The place of the element, where nothing moves it.
+    pub(super) index: Option<usize>,
+    /// The place in the text past which what is stored is not what is read.
+    pub(super) bound: Option<i32>,
 }
 
 impl Place {
     pub(super) fn may_be(self, other: Self) -> bool {
         match (self, other) {
-            (Self::Parameter(_), _) | (_, Self::Parameter(_)) => false,
+            (Self::Parameter(..), _) | (_, Self::Parameter(..)) => false,
+            (Self::Kept, _) | (_, Self::Kept) => self == other,
             (Self::Any, _) | (_, Self::Any) => true,
             _ => self == other,
         }
@@ -151,16 +174,10 @@ impl Place {
             Self::Member(name)
         }
     }
-}
 
-/// Where the member `member` of an object literal stores its value.
-fn place_of_member(ast: &Ast, member: Node) -> Place {
-    let name = member.name(ast);
-    match name.kind(ast) {
-        SyntaxKind::Identifier | SyntaxKind::StringLiteral | SyntaxKind::NumericLiteral => {
-            Place::named(ast, name.text_name(ast))
-        }
-        _ => Place::Any,
+    /// Whether it is the parameter at `index` of `function`.
+    pub(super) fn is_parameter(self, function: Node, index: usize) -> bool {
+        matches!(self, Self::Parameter(of, at) if of == function && at.is_none_or(|at| at == index))
     }
 }
 
@@ -171,6 +188,21 @@ const KEEPS: &[&str] = &[
     "some", "sort", "unshift",
 ];
 
+/// Those that move none.
+const STAYS: &[&str] = &[
+    "every", "forEach", "includes", "indexOf", "join", "push", "some",
+];
+
+/// The method that the use `used` of a name calls of it, if it does.
+fn method_used(ast: &Ast, used: Node) -> Option<&str> {
+    let read = used.parent(ast);
+    let call = read.parent(ast);
+    (read.kind(ast) == SyntaxKind::PropertyAccessExpression
+        && call.kind(ast) == SyntaxKind::CallExpression
+        && call.expression(ast) == read)
+        .then(|| read.name(ast).text(ast))
+}
+
 /// Whether the use `used` of an object's name copies none of its members into another.
 fn leaves_there(ast: &Ast, used: Node) -> bool {
     let read = used.parent(ast);
@@ -180,49 +212,40 @@ fn leaves_there(ast: &Ast, used: Node) -> bool {
     let call = read.parent(ast);
     call.kind(ast) != SyntaxKind::CallExpression
         || call.expression(ast) != read
-        || read.kind(ast) == SyntaxKind::PropertyAccessExpression
-            && KEEPS.contains(&read.name(ast).text(ast))
+        || method_used(ast, used).is_some_and(|method| KEEPS.contains(&method))
 }
 
-/// What the argument `argument` stores: itself, or each element of what is spread.
-fn stored_as(ast: &Ast, argument: Node) -> Stored {
-    if argument.kind(ast) == SyntaxKind::SpreadElement {
-        Stored::ElementOf(argument.expression(ast))
-    } else {
-        Stored::Value(argument)
+/// The statement or the body that `node` is evaluated in.
+fn whole_of(ast: &Ast, node: Node) -> Node {
+    let mut at = node;
+    loop {
+        let around = at.parent(ast);
+        if around.is_nil()
+            || crate::ast::is_statement(ast, at)
+            || crate::ast::is_function_like(ast, around)
+        {
+            return at;
+        }
+        at = around;
     }
-}
-
-/// The values that `function` gives back.
-fn given_back(ast: &Ast, function: Node) -> Vec<Node> {
-    let body = function.body(ast);
-    if body.is_nil() {
-        return Vec::new();
-    }
-    if !is_block(ast, body) {
-        return vec![body];
-    }
-    let mut values = Vec::new();
-    for_each_return_statement(ast, body, |statement| {
-        values.push(statement.expression(ast));
-        false
-    });
-    values.retain(|value| value.is_some());
-    values
 }
 
 impl Rules<'_, '_, '_> {
     /// Whether the member or the element that `node` reads, which is there, may have been
     /// given what is missing.
     pub(super) fn may_hold_missing(&mut self, node: Node, within: &Within) -> bool {
-        let stores = self.stores_of(within);
-        if stores.missing.is_empty() {
-            return false;
-        }
+        let of = node.expression(self.ast);
+        let stores = self.stores_for(of, within);
         let place = self.place_read(node);
-        let of = past_casts(self.ast, node.expression(self.ast));
-        let reading = self.reading(place, self.type_of(node), of, within);
+        let ty = self.type_of(node);
+        let mut reading = self.reading((place, ty), of, node, (&stores, within));
+        reading.index = match self.part_read(node) {
+            Some(Part::Place(index)) => Some(index),
+            _ => None,
+        };
         self.may_be_stored(&stores, reading)
+            || self.may_be_lacking(&stores, reading, Some(of))
+            || self.may_getter_give_missing(node, super::NAMES, within)
     }
 
     /// Whether an element of the array `of` may be missing.
@@ -231,22 +254,156 @@ impl Rules<'_, '_, '_> {
         of: Node,
         within: &Within,
     ) -> bool {
-        let stores = self.stores_of(within);
-        if stores.missing.is_empty() {
+        if self.is_filtered(of, within) {
             return false;
         }
-        let of = past_casts(self.ast, of);
+        let past = past_casts(self.ast, of);
+        let kept = self.collection_of(past);
+        let of = kept.unwrap_or(of);
+        let stores = self.stores_for(of, within);
         let ty = self
-            .type_of(of)
+            .type_of(past)
             .and_then(|array| self.elements_of(array))
             .map(|(_, of_all)| of_all);
-        let reading = self.reading(Place::Element, ty, of, within);
-        self.may_be_stored(&stores, reading)
+        let place = if kept.is_some() {
+            Place::Kept
+        } else {
+            Place::Element
+        };
+        let at = whole_of(self.ast, of);
+        let reading = self.reading((place, ty), of, at, (&stores, within));
+        self.may_be_stored(&stores, reading) || self.may_be_lacking(&stores, reading, Some(of))
+    }
+
+    /// The `Map` or the `Set` whose keys or values `list` goes over, itself or by one of its
+    /// methods.
+    pub(super) fn collection_of(&mut self, list: Node) -> Option<Node> {
+        let ast = self.ast;
+        let mut of = list;
+        if list.kind(ast) == SyntaxKind::CallExpression {
+            let callee = skip_parentheses(ast, list.expression(ast));
+            let is_one = callee.kind(ast) == SyntaxKind::PropertyAccessExpression
+                && matches!(callee.name(ast).text(ast), "entries" | "keys" | "values")
+                && self.is_builtin_member(callee);
+            is_one.then_some(())?;
+            of = past_casts(ast, callee.expression(ast));
+        }
+        self.is_collection(of).then_some(of)
+    }
+
+    /// Whether `node` is a `Map` or a `Set`.
+    pub(super) fn is_collection(&mut self, node: Node) -> bool {
+        self.type_of(node).is_some_and(|ty| {
+            self.is_prelude_type(ty, &["Map", "ReadonlyMap", "ReadonlySet", "Set"])
+        })
+    }
+
+    /// Whether `of` is what `filter` leaves of a list by a test that each is there
+    /// (`ys.filter((y) => y !== undefined)`), itself or by a `const` that alone holds it.
+    fn is_filtered(&mut self, of: Node, within: &Within) -> bool {
+        let ast = self.ast;
+        let mut list = past_casts(ast, of);
+        if let Some(symbol) = self.symbol_named(list) {
+            let declaration = self.checker.sym(symbol).value_declaration;
+            let Some(value) = self.value_of_const(symbol) else {
+                return false;
+            };
+            // (Another may be put there since.)
+            if !self.is_only_gone_over(symbol, declaration) {
+                return false;
+            }
+            list = past_casts(ast, value);
+        }
+        if list.kind(ast) != SyntaxKind::CallExpression {
+            return false;
+        }
+        let callee = skip_parentheses(ast, list.expression(ast));
+        let is_filter = callee.kind(ast) == SyntaxKind::PropertyAccessExpression
+            && callee.name(ast).text(ast) == "filter"
+            && self.is_builtin_member(callee)
+            && self.is_array_value(callee.expression(ast));
+        let test = list
+            .arguments(ast)
+            .first()
+            .map(|test| skip_parentheses(ast, test))
+            .filter(|_| is_filter);
+        let Some(test) = test.filter(|test| test.kind(ast) == SyntaxKind::ArrowFunction) else {
+            return false;
+        };
+        let (body, parameter) = (test.body(ast), test.parameters(ast).iter().next());
+        let Some(parameter) = parameter.filter(|parameter| {
+            !crate::ast::is_block(ast, body)
+                && parameter.name(ast).kind(ast) == SyntaxKind::Identifier
+                && parameter.initializer(ast).is_nil()
+        }) else {
+            return false;
+        };
+        let symbol = parameter.symbol(ast);
+        !self.checker.is_symbol_assigned(symbol)
+            && self.is_true_of_what_is(body, symbol, Lack::Undefined)
+            && (self.is_true_of_what_is(body, symbol, Lack::Null) || {
+                let of = callee.expression(ast);
+                let stores = self.stores_for(of, within);
+                let reading = self.reading((Place::Element, None), of, of, (&stores, within));
+                !self.may_reach_null(&stores, reading)
+            })
+    }
+
+    /// Whether what `reading` reads may be `null`, where it is missing, by what is stored there.
+    pub(super) fn may_reach_null(&mut self, stores: &Stores, reading: Reading) -> bool {
+        let reading = self.as_callers(stores, reading);
+        stores
+            .missing
+            .iter()
+            .chain(stores.lacking.iter())
+            .any(|store| self.may_reach(store, &reading) && self.may_store_null(store.stored))
+    }
+
+    /// Whether `test`, or a part of it that is true with it, tells that the name `symbol` is
+    /// not what `lack` is.
+    fn is_true_of_what_is(&mut self, test: Node, symbol: SymbolId, lack: Lack) -> bool {
+        let ast = self.ast;
+        let mut stack = vec![test];
+        while let Some(test) = stack.pop() {
+            let test = skip_parentheses(ast, test);
+            if test.kind(ast) == SyntaxKind::BinaryExpression
+                && test.operator_token(ast).kind(ast) == SyntaxKind::AmpersandAmpersandToken
+            {
+                stack.extend([test.left(ast), test.right(ast)]);
+            } else if self.tells_there(test, true, (What::Name(symbol), lack)) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether each use of the `const` `symbol` reads it, by an index, its length or a loop.
+    fn is_only_gone_over(&mut self, symbol: SymbolId, declaration: Node) -> bool {
+        let ast = self.ast;
+        let scope = outermost_of(ast, declaration)
+            .unwrap_or_else(|| get_source_file_of_node(ast, declaration));
+        self.pay_walk(scope)
+            && uses_of(ast, scope, declaration.name(ast).text(ast))
+                .into_iter()
+                .filter(|&used| used.parent(ast) != declaration)
+                .all(|used| {
+                    let read = used.parent(ast);
+                    let is_read = is_access_expression(ast, read)
+                        && !crate::ast::is_assignment_target(ast, read)
+                        && method_used(ast, used).is_none_or(|method| {
+                            KEEPS.contains(&method)
+                                && !matches!(method, "fill" | "push" | "unshift")
+                                && self.is_only_read_of(used)
+                        });
+                    !self.is_name_of(used, symbol)
+                        || is_read
+                        || read.kind(ast) == SyntaxKind::ForOfStatement
+                })
     }
 
     /// Whether a test, or what is given there, on each way to the read `node` tells that
-    /// what it reads is there: of a member or an element of what a name holds, where
-    /// nothing but a new object is given what may be missing.
+    /// what it reads is there: of a member or an element of what a name holds, where nothing
+    /// that is run past the test may put what is missing there.
     ///
     /// Asked once, through at most `names` values given: while it is, what asks it again
     /// (`m.a = m.a`) is not told by it.
@@ -268,15 +425,6 @@ impl Rules<'_, '_, '_> {
         if is_access_expression(ast, of) || function.is_nil() {
             return false;
         }
-        let (place, held) = (self.place_read(node), self.held_alone_by(of));
-        if self
-            .stores_of(within)
-            .missing
-            .iter()
-            .any(|store| !store.is_new && store.held == held && store.place.may_be(place))
-        {
-            return false;
-        }
         let Some(part) = self.part_read(node) else {
             return false;
         };
@@ -285,22 +433,25 @@ impl Rules<'_, '_, '_> {
         {
             return false;
         }
+        let Some((between, may_be_null)) = self.stores_that_undo(node, of, within) else {
+            return false;
+        };
         // (What takes an element from an array puts another in its place.)
         let is_named = matches!(part, Part::Member(_));
         let row = if is_named {
             self.row_unasked(node, of, function)
         } else {
             self.row_of(node, of, function)
-                .filter(|row| row.shorteners.is_empty())
+                .filter(|row| row.shorteners.is_empty() && row.hidden.is_empty())
         };
         let Some(row) = row else {
             return false;
         };
         let is_kept = is_named || self.is_kept_around(&row);
-        self.is_told_before(node, is_kept, &mut |rules, passed| match passed {
+        let mut is_told = |rules: &mut Self, lack: Lack, passed: Passed| match passed {
             Passed::Test(test, outcome) => rules
-                .tells_there(test, outcome, What::Read(&row, part))
-                .then_some(true),
+                .tells_there(test, outcome, (What::Read(&row, part), lack))
+                .then(|| rules.is_none_run_between(&between, test, node)),
             Passed::Given(target) if rules.is_what(target, What::Read(&row, part)) => {
                 let write = target.parent(ast);
                 let is_plain = write.kind(ast) == SyntaxKind::BinaryExpression
@@ -309,15 +460,60 @@ impl Rules<'_, '_, '_> {
                 let is_there = is_plain
                     && names.checked_sub(1).is_some_and(|names| {
                         !rules.may_be_missing_by(write.right(ast), names, within)
-                    });
+                    })
+                    // (The write itself is no other's.)
+                    && {
+                        let others: Vec<(Node, bool)> = between
+                            .iter()
+                            .copied()
+                            .filter(|&(one, _)| one != write)
+                            .collect();
+                        rules.is_none_run_between(&others, write, node)
+                    };
                 Some(is_there)
             }
             Passed::Given(target) => row
                 .root
                 .is_some_and(|root| rules.is_given_to(target, root))
                 .then_some(false),
-            Passed::Called(_) | Passed::Grown(_) => None,
-        })
+            Passed::Called(_) | Passed::Grown(_) | Passed::Case(_) => None,
+        };
+        let mut is_there = |rules: &mut Self, lack: Lack| {
+            rules.is_told_before(node, is_kept, &mut |rules, passed| {
+                is_told(rules, lack, passed)
+            })
+        };
+        is_there(self, Lack::Undefined) && (!may_be_null || is_there(self, Lack::Null))
+    }
+
+    /// What may put a missing value where `node` reads, of `of`, but into a new object: each
+    /// where it is run; and whether what is there may be `null`. None where that of one is not
+    /// told.
+    fn stores_that_undo(
+        &mut self,
+        node: Node,
+        of: Node,
+        within: &Within,
+    ) -> Option<(Vec<(Node, bool)>, bool)> {
+        let stores = self.stores_for(of, within);
+        let place = self.place_read(node);
+        let ty = self.type_of(node);
+        let reading = self.reading((place, ty), of, node, (&stores, within));
+        let mut found = Vec::new();
+        let all = stores
+            .missing
+            .iter()
+            .chain(stores.lacking.iter())
+            .chain(stores.holes.iter());
+        for store in all {
+            let is_new = matches!(store.origin, Origin::Made(made) if store.into == Some(made));
+            if is_new || !self.may_reach(store, &reading) {
+                continue;
+            }
+            found.push((store.at?, false));
+        }
+        let may_be_null = self.may_reach_null(&stores, reading);
+        Some((found, may_be_null))
     }
 
     /// Where the access `node` reads.
@@ -337,42 +533,124 @@ impl Rules<'_, '_, '_> {
         if is_index { Place::Element } else { Place::Any }
     }
 
-    /// The read at `place` of `of`, of a value of the type `ty`.
+    /// The read by `node` of what is at `place` of `of`, of a value of the type `ty`.
     pub(super) fn reading(
         &mut self,
-        place: Place,
-        ty: Option<TypeId>,
+        (place, ty): (Place, Option<TypeId>),
         of: Node,
-        within: &Within,
+        node: Node,
+        (stores, within): (&Stores, &Within),
     ) -> Reading {
-        let root = root_of(self.ast, of);
-        let is_of_caller = self.is_given_by_caller(root, within) && {
-            let symbol = self.checker.get_resolved_symbol(root);
-            !self.checker.is_symbol_assigned(symbol)
+        let guard = within.first().map(|&(guard, _)| guard);
+        let past = past_casts(self.ast, of);
+        let origin = self.origin_of(past, guard);
+        let origin = match origin {
+            Origin::Callers if stores.is_again || self.writers.is_whole => Origin::Unknown,
+            origin => origin,
         };
         Reading {
             place,
             ty,
-            is_callers: is_of_caller && root == of,
-            is_callers_unless_stored: is_of_caller,
-            of: self.type_of(of),
-            held: self.held_alone_by(of),
+            origin,
+            is_callers_unless_stored: origin == Origin::Unknown
+                && !stores.is_again
+                && stores.around.is_some()
+                && self.is_read_of_callers(past, guard),
+            of: self.type_of(past),
+            held: self.held_alone_by(past),
+            index: None,
+            bound: self.bound_of_read(node, origin, stores.around),
         }
     }
 
-    /// Whether one of `stores` may be what `reading` reads.
+    /// Whether what `store` stores may be what `reading` reads, by where it is, and when it is
+    /// run.
+    pub(super) fn may_reach(&mut self, store: &Store, reading: &Reading) -> bool {
+        let into = store
+            .into
+            .and_then(|into| self.type_of(past_casts(self.ast, into)));
+        let is_other_element = store.index.is_some()
+            && reading.index.is_some()
+            && store.index != reading.index
+            && store.held.is_some_and(|symbol| self.moves_nothing(symbol));
+        // (One that the guard makes is of the run that made it; what a run stores into another
+        // is there at the next, whatever its order.)
+        let is_of_run = store.origin == reading.origin
+            && matches!(store.origin, Origin::Made(made)
+                if get_containing_function(self.ast, made).is_some());
+        // (A pair that a `Map` gives holds what the `Map` does.)
+        let is_of_pair = store.place == Place::Kept
+            && matches!(reading.place, Place::Element | Place::Any)
+            && reading.of.is_some_and(|of| self.checker.is_tuple_type(of));
+        (is_of_pair || store.place.may_be(reading.place) && store.held == reading.held)
+            && !store.origin.is_another(reading.origin)
+            && !is_other_element
+            && reading
+                .bound
+                .is_none_or(|bound| !is_of_run || store.first < bound)
+            && (is_of_pair
+                || !into
+                    .zip(reading.of)
+                    .is_some_and(|(into, of)| self.is_another_kind(into, of)))
+    }
+
+    /// Whether no array is of both `one` and `other`, of which one is an array's type.
+    fn is_another_kind(&mut self, one: TypeId, other: TypeId) -> bool {
+        let is_list = |rules: &mut Self, ty| {
+            rules
+                .parts_of(ty, TypeFlags::UNION)
+                .into_iter()
+                .all(|part| rules.checker.is_array_or_tuple_type(part))
+        };
+        match (is_list(self, one), is_list(self, other)) {
+            (true, false) => !self.is_of(one, other),
+            (false, true) => !self.is_of(other, one),
+            _ => false,
+        }
+    }
+
+    /// Whether each element of the array that the `const` `symbol` alone holds stays where it
+    /// is.
+    fn moves_nothing(&mut self, symbol: SymbolId) -> bool {
+        let ast = self.ast;
+        let declaration = self.checker.sym(symbol).value_declaration;
+        let scope = outermost_of(ast, declaration)
+            .unwrap_or_else(|| get_source_file_of_node(ast, declaration));
+        self.pay_walk(scope)
+            && uses_of(ast, scope, declaration.name(ast).text(ast))
+                .into_iter()
+                .all(|used| {
+                    !self.is_name_of(used, symbol)
+                        || method_used(ast, used).is_none_or(|method| STAYS.contains(&method))
+                })
+    }
+
+    /// `reading`, of an object of the guard's caller where it is one as nothing that is stored
+    /// may be it.
+    pub(super) fn as_callers(&mut self, stores: &Stores, reading: Reading) -> Reading {
+        let is_callers = reading.is_callers_unless_stored
+            && !stores
+                .assigned
+                .iter()
+                .any(|store| self.may_put(store.stored, reading.of));
+        Reading {
+            origin: if is_callers {
+                Origin::Callers
+            } else {
+                reading.origin
+            },
+            ..reading
+        }
+    }
+
+    /// Whether what one of `stores` stores, which may be missing, may be what `reading` reads.
     pub(super) fn may_be_stored(&mut self, stores: &Stores, reading: Reading) -> bool {
-        let is_callers = reading.is_callers
-            || reading.is_callers_unless_stored
-                && !stores
-                    .assigned
-                    .iter()
-                    .any(|&stored| self.may_put(stored, reading.of));
+        if stores.missing.is_empty() {
+            return false;
+        }
+        let reading = self.as_callers(stores, reading);
         stores.missing.iter().any(|store| {
-            store.place.may_be(reading.place)
-                && store.held == reading.held
-                && !(store.is_new && is_callers)
-                && self.may_have_type(store.stored, reading.ty)
+            self.may_reach(store, &reading) && self.may_have_type(store.stored, reading.ty)
         })
     }
 
@@ -389,13 +667,13 @@ impl Rules<'_, '_, '_> {
                     .all(|part| self.checker.ty(part).flags.intersects(TypeFlags::PRIMITIVE))
             })
         });
-        !holds_none || self.may_have_type(stored, ty)
+        !matches!(stored, Stored::Nothing) && (!holds_none || self.may_have_type(stored, ty))
     }
 
     /// The `const` that `node` names, where nothing else holds the object that it is
     /// given: a literal that copies no other's members, and of which only a member or an
     /// element is read or written, or what [`KEEPS`] is called.
-    fn held_alone_by(&mut self, node: Node) -> Option<SymbolId> {
+    pub(super) fn held_alone_by(&mut self, node: Node) -> Option<SymbolId> {
         let ast = self.ast;
         if node.kind(ast) != SyntaxKind::Identifier {
             return None;
@@ -405,7 +683,7 @@ impl Rules<'_, '_, '_> {
     }
 
     /// [`Self::held_alone_by`], of the object literal `literal`.
-    fn held_alone_as(&mut self, literal: Node) -> Option<SymbolId> {
+    pub(super) fn held_alone_as(&mut self, literal: Node) -> Option<SymbolId> {
         let ast = self.ast;
         let whole = as_it_is_used(ast, literal)?;
         let declaration = whole.parent(ast);
@@ -467,6 +745,17 @@ impl Rules<'_, '_, '_> {
                 .all(|used| !self.is_name_of(used, symbol) || leaves_there(ast, used))
     }
 
+    /// Whether a function that nothing tells, or one of the guard's caller, may be run before
+    /// `read`.
+    pub(super) fn is_past_call(&mut self, read: Node, within: &Within) -> bool {
+        let stores = self.stores_of(within);
+        let Some(at) = stores.called_at else {
+            return false;
+        };
+        self.bound_of_read(read, Origin::Unknown, stores.around)
+            .is_none_or(|bound| at < bound)
+    }
+
     /// The type of the value that is stored.
     pub(super) fn type_stored(&mut self, stored: Stored) -> Option<TypeId> {
         match stored {
@@ -476,6 +765,8 @@ impl Rules<'_, '_, '_> {
                 self.elements_of(of).map(|(_, of_all)| of_all)
             }
             Stored::Member(of, name) => self.type_of(of).and_then(|ty| self.member_type(ty, name)),
+            Stored::EachOf(of) => self.type_of(of).and_then(|ty| self.type_of_each(ty)),
+            Stored::Nothing | Stored::HoleOf(_) => None,
         }
     }
 
@@ -487,54 +778,133 @@ impl Rules<'_, '_, '_> {
         stores
             .assigned
             .iter()
-            .any(|&stored| self.may_put(stored, ty))
+            .any(|store| self.may_put(store.stored, ty))
     }
 
     /// Whether `stored` may be a value that is read at the type `ty`.
-    fn may_have_type(&mut self, stored: Stored, ty: Option<TypeId>) -> bool {
+    pub(super) fn may_have_type(&mut self, stored: Stored, ty: Option<TypeId>) -> bool {
         self.type_stored(stored)
             .zip(ty)
             .is_none_or(|(value, ty)| self.is_of(value, ty) || self.is_of(ty, value))
+    }
+
+    /// The stores that what is read of `of` may be of: those of the guard and what it runs, but
+    /// where `of` may be what any other function has; then those of the whole program.
+    pub(super) fn stores_for(&mut self, of: Node, within: &Within) -> Stores {
+        let stores = self.stores_of(within);
+        if stores.around.is_none() || !stores.is_open {
+            return stores;
+        }
+        let guard = within.first().map(|&(guard, _)| guard);
+        let past = past_casts(self.ast, of);
+        // (One that the guard makes is given what it reads elsewhere by its own stores.)
+        let is_known = match self.origin_of(past, guard) {
+            // (Not one of a module, which each function that is called has.)
+            Origin::Made(made) => get_containing_function(self.ast, made).is_some(),
+            Origin::Callers => !stores.is_again,
+            // (One of the caller's where the guard put no other there.)
+            Origin::Unknown => {
+                let reading = self.reading((Place::Any, None), past, past, (&stores, within));
+                self.as_callers(&stores, reading).origin == Origin::Callers
+            }
+        };
+        if !stores.is_untold() && is_known {
+            return stores;
+        }
+        self.stores_of_program()
     }
 
     /// The stores of the guard that `within` starts from, and of what it runs, of what may
     /// be missing: asked again while one more is found, as one may store what another
     /// did.
     pub(super) fn stores_of(&mut self, within: &Within) -> Stores {
-        let ast = self.ast;
         let Some(&(guard, _)) = within.first() else {
             return Stores::default();
         };
-        let around = outermost_of(ast, guard).unwrap_or(guard);
-        if let Some(known) = self.writers.stores.get(&around) {
+        if self.writers.is_whole {
+            return self.stores_of_program();
+        }
+        // (Not by the function around it: what is the caller's is so of one guard.)
+        if let Some(known) = self.writers.stores.get(&guard) {
             return known.clone();
         }
+        let around = outermost_of(self.ast, guard).unwrap_or(guard);
+        self.stores_asked(guard, Some(guard), Some(around))
+    }
+
+    /// The stores of every function of the program, and of its modules.
+    fn stores_of_program(&mut self) -> Stores {
+        if let Some(known) = self.writers.stores.get(&Node::NIL) {
+            return known.clone();
+        }
+        let was_whole = std::mem::replace(&mut self.writers.is_whole, true);
+        // (What was told of a guard is not told of the program, nor the other way.)
+        let missing = std::mem::take(&mut self.writers.missing);
+        let told = std::mem::take(&mut self.writers.told);
+        let marked = std::mem::take(&mut self.writers.marked);
+        let stores = self.stores_asked(Node::NIL, None, None);
+        self.writers.missing = missing;
+        self.writers.told = told;
+        self.writers.marked = marked;
+        self.writers.is_whole = was_whole;
+        stores
+    }
+
+    fn stores_asked(&mut self, key: Node, guard: Option<Node>, around: Option<Node>) -> Stores {
         // (Nothing is taken as so for a function that is being asked of around this.)
         let asked = std::mem::take(&mut self.writers.asked_returns);
         let is_assumed = std::mem::take(&mut self.writers.is_assumed);
         if !asked.is_empty() {
             self.forget_what_is_there();
         }
-        let stores = self.stores_now(guard, around);
+        let stores = self.stores_now(key, guard, around);
         self.writers.asked_returns = asked;
         self.writers.is_assumed = is_assumed;
         stores
     }
 
-    fn stores_now(&mut self, guard: Node, around: Node) -> Stores {
-        let (mut left, found) = self.all_stores_of(around);
-        let unseen = Rc::new(self.unseen_of(found, &left));
+    fn stores_now(&mut self, key: Node, guard: Option<Node>, around: Option<Node>) -> Stores {
+        let search = self.all_stores_of(around, guard);
+        // (What a caller gives is, in the whole program, what any of its functions made.)
+        let is_again =
+            search.is_untold || guard.is_none_or(|guard| self.is_called_again(guard, &search));
+        let Search {
+            stores: mut left,
+            calls,
+            is_untold,
+            reads_outside,
+            called_at,
+            ..
+        } = search;
         // (While it is asked, none that is not found yet stores any.)
         let mut found = Stores {
             missing: Rc::from([]),
+            lacking: Rc::from([]),
+            holes: Rc::from([]),
+            held_as: Rc::from([]),
             assigned: left
                 .iter()
-                .filter(|store| !store.is_new && store.held.is_none())
-                .map(|store| store.stored)
+                .filter(|store| {
+                    store.held.is_none()
+                        && !matches!(store.place, Place::Parameter(..))
+                        && !matches!(store.origin, Origin::Made(_))
+                        && (store.into.is_some() || store.place == Place::Any)
+                })
+                .copied()
                 .collect(),
-            unseen,
+            calls: calls.into(),
+            around,
+            is_open: is_untold || reads_outside,
+            is_again,
+            is_untold,
+            called_at,
+            key,
         };
-        self.writers.stores.insert(around, found.clone());
+        self.writers.stores.insert(key, found.clone());
+        found.held_as = self.held_as_of(&left);
+        found.lacking = self.lacking_of(&left);
+        found.holes = self.holes_of(&left);
+        self.writers.stores.insert(key, found.clone());
         for round in 0..=ROUNDS {
             let mut more = Vec::new();
             left.retain(|store| {
@@ -549,409 +919,119 @@ impl Rules<'_, '_, '_> {
                 break;
             }
             found.missing = found.missing.iter().copied().chain(more).collect();
-            self.writers.stores.insert(around, found.clone());
+            self.writers.stores.insert(key, found.clone());
             // (What was told of a value was told by what was known of the others.)
             self.forget_what_is_there();
         }
         found
     }
 
+    /// Whether `guard` is called by itself, or by what it runs, with an object that is not the
+    /// one that it was given there.
+    fn is_called_again(&mut self, guard: Node, search: &Search) -> bool {
+        let ast = self.ast;
+        search.calls.iter().any(|(called, arguments)| {
+            *called == guard
+                && (arguments.is_empty()
+                    || arguments.iter().enumerate().any(|(at, &argument)| {
+                        let own = guard.parameters(ast).iter().nth(at);
+                        !self.is_primitive_value(argument)
+                            && !own.is_some_and(|own| self.is_name_of(argument, own.symbol(ast)))
+                    }))
+        })
+    }
+
     /// Whether `store` may store what is missing, where `found` do.
-    fn may_store_missing(&mut self, store: &Store, guard: Node, found: &[Store]) -> bool {
+    fn may_store_missing(&mut self, store: &Store, guard: Option<Node>, found: &[Store]) -> bool {
         let ast = self.ast;
         let value = match store.stored {
             Stored::Typed(_) => return true,
-            Stored::Value(value) | Stored::ElementOf(value) | Stored::Member(value, _) => value,
+            // (`wider` asks of it.)
+            Stored::Nothing => return false,
+            Stored::Value(value)
+            | Stored::ElementOf(value)
+            | Stored::EachOf(value)
+            | Stored::HoleOf(value)
+            | Stored::Member(value, _) => value,
         };
-        let mut within = vec![(guard, true)];
+        let mut within = match guard {
+            Some(guard) => vec![(guard, true)],
+            None => Vec::new(),
+        };
         let mut function = get_containing_function(ast, value);
         while function.is_some() {
-            if function != guard {
-                let is_given = !found
-                    .iter()
-                    .any(|one| one.place == Place::Parameter(function));
+            if Some(function) != guard {
+                let is_given = !self.is_given_missing(function, found);
                 within.push((function, is_given));
             }
             function = get_containing_function(ast, function);
         }
+        if within.is_empty() {
+            within.push((Node::NIL, true));
+        }
         match store.stored {
             Stored::ElementOf(of) => self.may_an_element_be_missing(of, &within),
+            Stored::EachOf(of) => self.may_each_be_missing(of, &within),
+            Stored::HoleOf(of) => self.may_have_a_hole(of, &within),
             Stored::Member(of, name) => self.may_a_member_be_missing(of, name, &within),
             _ => self.may_be_missing(value, &within),
         }
     }
 
-    /// Each place where `function`, or what it runs, stores a value.
-    fn all_stores_of(&mut self, function: Node) -> (Vec<Store>, Found) {
+    /// Whether one of `found` gives a parameter of `function` what may be missing.
+    fn is_given_missing(&mut self, function: Node, found: &[Store]) -> bool {
         let ast = self.ast;
-        let mut search = Search {
-            functions: vec![function],
-            ..Search::default()
-        };
-        let mut met: FxHashSet<Node> = FxHashSet::default();
-        while let Some(function) = search.functions.pop() {
-            if !met.insert(function) || !self.pay_walk(function) {
-                continue;
+        found.iter().any(|store| match store.place {
+            Place::Parameter(of, _) if of == function => true,
+            // (Any function whose parameter may be such a value.)
+            Place::Parameter(of, _) if of == Node::NIL => {
+                let parameters: Vec<Node> = function.parameters(ast).iter().collect();
+                parameters.into_iter().any(|parameter| {
+                    let symbol = parameter.symbol(ast);
+                    symbol == SymbolId::NIL || {
+                        let ty = self.checker.get_type_of_symbol(symbol);
+                        self.may_have_type(store.stored, Some(ty))
+                    }
+                })
             }
-            let mut stack = vec![function];
-            while let Some(node) = stack.pop() {
-                self.stores_at(node, &mut search);
-                node.for_each_child(ast, |child| {
-                    stack.push(child);
-                    false
-                });
-            }
-        }
-        search.unseen.copies = search.copies;
-        if search.copies {
-            for store in &mut search.stores {
-                store.is_new = false;
-            }
-        }
-        // (`Object.fromEntries([["a", e]])`.)
-        if search.of_entries {
-            for store in &mut search.stores {
-                if store.place == Place::Element {
-                    store.place = Place::Any;
-                }
-            }
-        }
-        (search.stores, search.unseen)
+            _ => false,
+        })
     }
 
-    /// Adds to `search` what `node` itself stores, and what it runs.
-    fn stores_at(&mut self, node: Node, search: &mut Search) {
-        let ast = self.ast;
-        let made = |place, value, held| Store {
-            place,
-            stored: Stored::Value(value),
-            is_new: true,
-            held,
-            into: Some(node.parent(ast))
-                .filter(|_| node.kind(ast) != SyntaxKind::PropertyDeclaration),
-            target: None,
-        };
-        search.unseen.is_hidden |= !search.unseen.is_hidden && self.is_run_unseen(node);
-        self.find_read(node, &mut search.unseen);
-        match node.kind(ast) {
-            SyntaxKind::DeleteExpression => {
-                let target = skip_parentheses(ast, node.expression(ast));
-                if is_access_expression(ast, target) {
-                    search.unseen.deleted.push(target);
-                }
-            }
-            SyntaxKind::SpreadAssignment => search.unseen.spread.push(node.expression(ast)),
-            SyntaxKind::PropertyAssignment | SyntaxKind::ShorthandPropertyAssignment => {
-                let value = if node.kind(ast) == SyntaxKind::PropertyAssignment {
-                    node.initializer(ast)
-                } else {
-                    node.name(ast)
-                };
-                let held = self.held_alone_as(node.parent(ast));
-                search
-                    .stores
-                    .push(made(place_of_member(ast, node), value, held));
-            }
-            SyntaxKind::PropertyDeclaration if node.initializer(ast).is_some() => {
-                let place = place_of_member(ast, node);
-                search.stores.push(made(place, node.initializer(ast), None));
-            }
-            SyntaxKind::ArrayLiteralExpression => {
-                let held = self.held_alone_as(node);
-                let elements = node.elements(ast).iter();
-                search.stores.extend(
-                    elements
-                        .filter(|one| {
-                            !matches!(
-                                one.kind(ast),
-                                SyntaxKind::SpreadElement | SyntaxKind::OmittedExpression
-                            )
-                        })
-                        .map(|one| Store {
-                            into: Some(node),
-                            ..made(Place::Element, one, held)
-                        }),
-                );
-            }
-            SyntaxKind::BinaryExpression if is_assignment_expression(ast, node, false) => {
-                self.stores_assigned(node, search);
-            }
-            SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
-                self.stores_called(node, search);
-            }
-            SyntaxKind::ForOfStatement => {
-                for (target, in_pattern) in members_assigned(ast, node.initializer(ast)) {
-                    let stored = if in_pattern {
-                        Stored::Typed(target)
-                    } else {
-                        Stored::ElementOf(node.expression(ast))
-                    };
-                    self.store_in(target, stored, search);
-                }
-            }
-            _ => {}
-        }
+    /// Whether the list `of` may have a hole.
+    fn may_have_a_hole(&mut self, of: Node, within: &Within) -> bool {
+        let stores = self.stores_for(of, within);
+        let at = whole_of(self.ast, of);
+        let reading = self.reading((Place::Element, None), of, at, (&stores, within));
+        let copied = stores
+            .missing
+            .iter()
+            .filter(|store| matches!(store.stored, Stored::HoleOf(_)));
+        stores
+            .holes
+            .iter()
+            .chain(copied)
+            .any(|store| self.may_reach(store, &reading))
     }
 
-    /// Adds to `search` the members that the assignment `write` writes.
-    fn stores_assigned(&mut self, write: Node, search: &mut Search) {
-        let ast = self.ast;
-        for (target, in_pattern) in members_assigned(ast, write.left(ast)) {
-            let stored = if in_pattern {
-                self.stored_by_pattern(write, target)
-            } else {
-                Stored::Value(write.right(ast))
-            };
-            self.store_in(target, stored, search);
-        }
+    /// Whether a member of the object `of`, whichever, may be missing.
+    fn may_each_be_missing(&mut self, of: Node, within: &Within) -> bool {
+        let stores = self.stores_for(of, within);
+        let ty = self.type_of(of).and_then(|ty| self.type_of_each(ty));
+        let at = whole_of(self.ast, of);
+        let reading = self.reading((Place::Any, ty), of, at, (&stores, within));
+        self.may_be_stored(&stores, reading) || self.may_be_lacking(&stores, reading, Some(of))
+    }
+}
+
+impl Stores {
+    /// Whether the guard is called again with other objects than its caller's.
+    pub(super) const fn is_again(&self) -> bool {
+        self.is_again
     }
 
-    /// Adds to `search` that `stored` is given to `target`, where that is a member or an
-    /// element, and to each setter of a class of the program that is named so.
-    fn store_in(&mut self, target: Node, stored: Stored, search: &mut Search) {
-        let ast = self.ast;
-        if !is_access_expression(ast, target) {
-            return;
-        }
-        let into = past_casts(ast, target.expression(ast));
-        let place = self.place_read(target);
-        search.stores.push(Store {
-            place,
-            stored,
-            is_new: false,
-            held: self.held_alone_by(into),
-            into: Some(into),
-            target: Some(target),
-        });
-        let Place::Member(name) = place else {
-            return;
-        };
-        for setter in self.members_named(name, SyntaxKind::SetAccessor) {
-            search.functions.push(setter);
-            search.stores.push(Store {
-                place: Place::Parameter(setter),
-                stored,
-                is_new: true,
-                held: None,
-                into: None,
-                target: None,
-            });
-        }
-    }
-
-    /// Adds to `search` what the call `call` gives an array or a function, and those of
-    /// the program that it runs.
-    fn stores_called(&mut self, call: Node, search: &mut Search) {
-        let ast = self.ast;
-        let callee = skip_parentheses(ast, call.expression(ast));
-        let arguments: Vec<Node> =
-            if call.kind(ast) == SyntaxKind::NewExpression && call.argument_list(ast).is_nil() {
-                Vec::new()
-            } else {
-                call.arguments(ast).iter().collect()
-            };
-        if call.kind(ast) == SyntaxKind::CallExpression && self.is_builtin_member(callee) {
-            self.stores_of_method(callee, &arguments, search);
-            return;
-        }
-        let run = if call.kind(ast) == SyntaxKind::NewExpression {
-            self.class_named(callee).flatten().map(|class| vec![class])
-        } else if callee.kind(ast) == SyntaxKind::SuperKeyword {
-            self.base_of(call).map(|class| vec![class])
-        } else if matches!(
-            callee.kind(ast),
-            SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
-        ) {
-            Some(vec![callee])
-        } else {
-            self.functions_called(callee)
-        };
-        // (What it runs is not told: a function of an object, of an array, or of the caller.)
-        if run.is_none() && !self.is_global(callee) {
-            let of = self.declares_parameter(callee);
-            search.unseen.untold.insert(of);
-        }
-        // (A method of an interface is one of any class.)
-        let run = run.unwrap_or_else(|| {
-            if callee.kind(ast) == SyntaxKind::PropertyAccessExpression {
-                self.members_named(
-                    callee.name(ast).text_name(ast),
-                    SyntaxKind::MethodDeclaration,
-                )
-            } else {
-                Vec::new()
-            }
-        });
-        for function in run {
-            search.functions.push(function);
-            search.unseen.calls.push((function, arguments.clone()));
-            // (A class gives them to its constructor, or to that of its base.)
-            let given = if is_class_like(ast, function) {
-                self.constructor_of(function, search)
-            } else {
-                Some(function)
-            };
-            if let Some(given) = given {
-                self.stores_given(given, &arguments, search);
-            }
-        }
-    }
-
-    /// Adds to `search` what the call of `function` with `arguments` gives its
-    /// parameters.
-    fn stores_given(&self, function: Node, arguments: &[Node], search: &mut Search) {
-        let ast = self.ast;
-        let parameters: Vec<Node> = function.parameters(ast).iter().collect();
-        for &parameter in &parameters {
-            let value = parameter.initializer(ast);
-            if value.is_some()
-                && is_parameter_property_declaration(ast, parameter, function)
-                && parameter.name(ast).kind(ast) == SyntaxKind::Identifier
-            {
-                search.stores.push(Store {
-                    place: Place::Member(parameter.name(ast).text_name(ast)),
-                    stored: Stored::Value(value),
-                    is_new: true,
-                    held: None,
-                    into: None,
-                    target: None,
-                });
-            }
-        }
-        let mut is_spread = false;
-        for (index, &argument) in arguments.iter().enumerate() {
-            is_spread |= argument.kind(ast) == SyntaxKind::SpreadElement;
-            let stored = stored_as(ast, argument);
-            let given = |place| Store {
-                place,
-                stored,
-                is_new: true,
-                held: None,
-                into: None,
-                target: None,
-            };
-            search.stores.push(given(Place::Parameter(function)));
-            for (at, &parameter) in parameters.iter().enumerate() {
-                let is_rest = parameter.dot_dot_dot_token(ast).is_some();
-                if is_rest && index >= at {
-                    search.stores.push(given(Place::Element));
-                }
-                // (`constructor(public r: string[])`. Past a spread, which is not told.)
-                if (at == index || is_spread && !is_rest)
-                    && is_parameter_property_declaration(ast, parameter, function)
-                    && parameter.name(ast).kind(ast) == SyntaxKind::Identifier
-                {
-                    let name = parameter.name(ast).text_name(ast);
-                    search.stores.push(given(Place::Member(name)));
-                }
-            }
-        }
-    }
-
-    /// The constructor that a `new` of `class` runs, its own or that of a base; each
-    /// class before it is run too.
-    fn constructor_of(&mut self, class: Node, search: &mut Search) -> Option<Node> {
-        let ast = self.ast;
-        let mut class = class;
-        for _ in 0..NESTED {
-            let own = class.members(ast).iter().find(|member| {
-                member.kind(ast) == SyntaxKind::Constructor && member.body(ast).is_some()
-            });
-            if own.is_some() {
-                return own;
-            }
-            class = self.base_of(class)?;
-            search.functions.push(class);
-        }
-        None
-    }
-
-    /// The class that the one around `node`, or that it is, extends.
-    fn base_of(&mut self, node: Node) -> Option<Node> {
-        let ast = self.ast;
-        let mut class = node;
-        while class.is_some() && !is_class_like(ast, class) {
-            class = class.parent(ast);
-        }
-        if class.is_nil() {
-            return None;
-        }
-        let base = get_class_extends_heritage_element(ast, class);
-        if base.is_nil() {
-            return None;
-        }
-        self.class_named(base.expression(ast)).flatten()
-    }
-
-    /// [`Self::stores_called`] of a method of the prelude's.
-    fn stores_of_method(&mut self, callee: Node, arguments: &[Node], search: &mut Search) {
-        let ast = self.ast;
-        if callee.kind(ast) != SyntaxKind::PropertyAccessExpression {
-            return;
-        }
-        let of = callee.expression(ast);
-        let method = callee.name(ast).text(ast);
-        let held = self.held_alone_by(past_casts(ast, of));
-        // The arguments that are elements then, and whether of a new array.
-        let (first, last, is_new) = match method {
-            "push" | "unshift" => (0, usize::MAX, false),
-            "splice" => (2, usize::MAX, false),
-            "fill" => (0, 1, false),
-            "with" => (1, 2, true),
-            "concat" | "of" => (0, usize::MAX, true),
-            "toSpliced" => (2, usize::MAX, true),
-            // (Of a `Set` or a `Map`.)
-            "add" => (0, 1, false),
-            "set" => (0, 2, false),
-            _ => (0, 0, true),
-        };
-        for &argument in arguments.iter().take(last).skip(first) {
-            search.stores.push(Store {
-                place: Place::Element,
-                stored: stored_as(ast, argument),
-                is_new,
-                held: held.filter(|_| !is_new),
-                into: Some(of).filter(|_| !is_new),
-                target: None,
-            });
-        }
-        search.copies |= matches!(method, "assign" | "defineProperty");
-        search.of_entries |= method == "fromEntries";
-        for &argument in arguments {
-            let argument = skip_parentheses(ast, argument);
-            let run = match argument.kind(ast) {
-                SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression => Some(vec![argument]),
-                SyntaxKind::Identifier => self.functions_called(argument),
-                _ => None,
-            };
-            if run.is_none() && self.may_be_called(argument) {
-                let of = self.declares_parameter(argument);
-                search.unseen.untold.insert(of);
-            }
-            for function in run.unwrap_or_default() {
-                search.functions.push(function);
-                search.unseen.calls.push((function, Vec::new()));
-                search.stores.push(Store {
-                    place: Place::Parameter(function),
-                    stored: Stored::ElementOf(of),
-                    is_new: true,
-                    held: None,
-                    into: None,
-                    target: None,
-                });
-                if matches!(method, "map" | "flatMap" | "from") {
-                    search
-                        .stores
-                        .extend(given_back(ast, function).into_iter().map(|value| Store {
-                            place: Place::Element,
-                            stored: Stored::Value(value),
-                            is_new: true,
-                            held: None,
-                            into: None,
-                            target: None,
-                        }));
-                }
-            }
-        }
+    /// Whether a function is run that nothing tells.
+    pub(super) const fn is_untold(&self) -> bool {
+        self.is_untold
     }
 }

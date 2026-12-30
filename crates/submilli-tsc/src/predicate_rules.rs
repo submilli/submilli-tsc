@@ -73,7 +73,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
 
 use members::{Flag, Members, Tests, Told, Unshown};
-use writers::{PRIMITIVE, Writers, is_host_module};
+use writers::{PRIMITIVE, Thrower, Writers, is_host_module};
 use writes::{Around, Guards, Ways, Writes};
 
 use crate::ast::{
@@ -240,6 +240,8 @@ struct Exit {
     /// The flow node before it.
     flow: FlowNodeId,
     at: Range,
+    /// What may throw, so that the `catch` that it is in is run.
+    thrower: Option<Thrower>,
 }
 
 /// Where a guard returns what its body does not test, each place with what
@@ -250,6 +252,8 @@ struct Returns {
     wide: Vec<(Range, String)>,
     /// `false`, for some values of its type.
     missed: Vec<(Range, String)>,
+    /// What may throw, where one of `missed` is in a `catch`.
+    throwers: Vec<Thrower>,
     /// What the first of `wide` leaves open.
     unshown: Option<Unshown>,
 }
@@ -713,12 +717,14 @@ impl Rules<'_, '_, '_> {
                 value: None,
                 flow: function.end_flow_node(ast),
                 at: self.range(body),
+                thrower: None,
             });
         } else if !is_block(ast, body) {
             exits.push(Exit {
                 value: Some(body),
                 flow: get_flow_node_of_node(ast, body),
                 at: self.range(body),
+                thrower: None,
             });
         } else {
             let mut returns = Vec::new();
@@ -744,6 +750,7 @@ impl Rules<'_, '_, '_> {
                         own
                     },
                     at: self.range(if value.is_some() { value } else { statement }),
+                    thrower: self.thrower_of(statement, function),
                 });
             }
             let end = function.end_flow_node(ast);
@@ -752,6 +759,7 @@ impl Rules<'_, '_, '_> {
                     value: None,
                     flow: end,
                     at: (body.end(ast).saturating_sub(1), body.end(ast)),
+                    thrower: None,
                 });
             }
         }
@@ -1105,7 +1113,7 @@ impl Rules<'_, '_, '_> {
         if !returns.wide.is_empty() {
             self.wide_guard(node, subject, ty, text, returns);
         } else if !returns.missed.is_empty() {
-            self.partial_guard(node, function, subject, ty, text, returns.missed);
+            self.partial_guard(node, function, subject, (ty, text), returns);
         }
     }
 
@@ -1222,6 +1230,7 @@ impl Rules<'_, '_, '_> {
                             subject.name
                         ),
                     ));
+                    returns.throwers.extend(exit.thrower);
                 }
             }
         }
@@ -1409,26 +1418,75 @@ impl Rules<'_, '_, '_> {
         node: Node,
         function: Node,
         subject: &Subject,
-        ty: TypeId,
-        text: &str,
-        missed: Vec<(Range, String)>,
+        (ty, text): (TypeId, &str),
+        returns: Returns,
     ) {
         let name = &subject.name;
         let target = self.checker.type_to_string(ty);
-        let tests = tested(&missed, self.ast, self.root);
+        let mut paths = returns.missed;
+        let tests = tested(&paths, self.ast, self.root);
         let inferred = self.inferred(function);
+        let mut thrown = String::new();
+        let mut repair = String::new();
+        let mut met = FxHashSet::default();
+        for thrower in returns.throwers {
+            if !met.insert(thrower.at) {
+                continue;
+            }
+            let (why, help) = self.thrower_text(thrower);
+            if thrown.is_empty() {
+                let at = crate::quoting::quoted_source(self.ast, self.root, thrower.at);
+                thrown = format!("; the `catch` runs where `{at}` throws{why}");
+                repair = help;
+            }
+            paths.push((self.range(thrower.at), format!("this may throw{why}")));
+        }
         let at = self.range(node);
         self.found.push(Finding {
             code: Stc::GuardFalseBranch,
             at,
             message: format!(
-                "the guard says `{text}`, so a caller takes `{target}` out of the type of `{name}` where it returns `false`, but its body does not show that it returns `true` for every `{target}`: {tests}"
+                "the guard says `{text}`, so a caller takes `{target}` out of the type of `{name}` where it returns `false`, but its body does not show that it returns `true` for every `{target}`: {tests}{thrown}"
             ),
             repair: format!(
-                "write the body as the one test that is true for every `{target}` and test the rest at the call, or remove the predicate{inferred}"
+                "{repair}write the body as the one test that is true for every `{target}` and test the rest at the call, or remove the predicate{inferred}"
             ),
-            paths: missed,
+            paths,
         });
+    }
+
+    /// Why `thrower` may throw, and what keeps it from it, up to the other repairs.
+    fn thrower_text(&self, thrower: Thrower) -> (String, String) {
+        let ast = self.ast;
+        let Some(row) = thrower.row else {
+            return (
+                String::new(),
+                "take what may throw out of the `try`; otherwise ".to_string(),
+            );
+        };
+        let quoted = crate::quoting::quoted_source(ast, self.root, row);
+        let is_name = row.kind(ast) == SyntaxKind::Identifier;
+        let named = if is_name { quoted.as_ref() } else { "row" };
+        let (lack, test) = match thrower.lacks {
+            (true, true) => (
+                "`undefined` or `null`",
+                format!("{named} !== undefined && {named} !== null"),
+            ),
+            (false, true) => ("`null`", format!("{named} !== null")),
+            _ => ("`undefined`", format!("{named} !== undefined")),
+        };
+        let help = if thrower.is_made_there {
+            format!(
+                "declare `{quoted}` before the `try` and test it (`if ({test}) {{ … }}`); otherwise "
+            )
+        } else if is_name {
+            format!("test `{quoted}` before it is read there (`if ({test}) {{ … }}`); otherwise ")
+        } else {
+            format!(
+                "give `{quoted}` to a `const` before the `try` and test that (`if ({test}) {{ … }}`); otherwise "
+            )
+        };
+        (format!(": `{quoted}` may be {lack} there"), help)
     }
 
     /// Whether a value of the type `ty` is called.

@@ -43,7 +43,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::Rules;
 use super::members::past_marks;
-use super::missing::{Answers, Held, Shorteners, Stores};
+use super::missing::{Answers, Held, Hidden, Implicit, OwnShorteners, Shorteners, Stores, Unshown};
 use super::throws::Within;
 use crate::ast::{
     Ast, get_class_extends_heritage_element, get_combined_modifier_flags, get_containing_function,
@@ -253,14 +253,20 @@ pub(super) struct Writers {
     /// The calls of each function asked about that may shorten an array that is held so,
     /// or give another in its place (`missing`).
     pub(super) shorteners: FxHashMap<(Node, Held), Option<Shorteners>>,
-    /// Those of each function that shorten what one name alone holds, and whether
-    /// an element of it is read.
-    pub(super) own_shorteners: FxHashMap<(SymbolId, Node, bool), Option<Shorteners>>,
+    /// Those that shorten what one name alone holds, by how what is read of it is held.
+    pub(super) own_shorteners: FxHashMap<(SymbolId, Held), Option<OwnShorteners>>,
+    /// Where each function runs what may shorten an array with no call, what each runs so,
+    /// and whether what it calls does.
+    pub(super) hidden: FxHashMap<(Node, Held), Option<Hidden>>,
+    pub(super) unshown: FxHashMap<Node, Rc<[Unshown]>>,
+    pub(super) runs_hidden: FxHashMap<(Node, Held), bool>,
+    /// The functions of the program that are run with no call.
+    pub(super) implicit: Option<Rc<Implicit>>,
+    /// Whether each function asked about, called where it is written, calls itself.
+    pub(super) runs_itself: FxHashMap<Node, bool>,
     /// The calls of each function past which an array may be longer.
     pub(super) growers:
         FxHashMap<(Node, Held, Option<SymbolId>, Option<TypeId>), Option<Shorteners>>,
-    /// Whether the program has a setter, or what makes an object a primitive.
-    pub(super) has_conversions: Option<bool>,
     /// Whether each function asked about is run by the one around it alone.
     pub(super) run_within: FxHashMap<Node, bool>,
     /// Whether each variable asked about holds whole numbers alone, and what is told of
@@ -271,6 +277,15 @@ pub(super) struct Writers {
     /// missing, of those asked about: through so many names more, in the functions
     /// that are being run (`missing`).
     pub(super) missing: FxHashMap<(Node, usize, Within), bool>,
+    /// As `missing`, of each value that a mark or a cast is written on.
+    pub(super) marked: FxHashMap<(Node, usize, Within), bool>,
+    /// Whether a mark or a cast of the program may hide a `null`.
+    pub(super) hides_null: Option<bool>,
+    /// Whether the functions of the literal that each `const` asked about is given are those
+    /// that it is written with.
+    pub(super) keeps_functions: FxHashMap<SymbolId, bool>,
+    /// Whether an object that the guard, or what it runs, stores may be read at the type.
+    pub(super) another: FxHashMap<(Node, TypeId), bool>,
     /// The functions whose values are being asked about, each with whether it is given what
     /// is there, and how many around it are not; and whether one was taken to give
     /// what is there as it was asked again.
@@ -278,10 +293,28 @@ pub(super) struct Writers {
     pub(super) is_assumed: bool,
     /// Whether the ways to each read asked about tell that what it reads is there.
     pub(super) told: FxHashMap<(Node, usize, Within), bool>,
-    /// Where each guard asked about stores what may be missing (`missing`).
+    /// Where each guard asked about stores what may be missing (`missing`), and where the whole
+    /// program does (`NIL`); and whether that is what is being asked.
     pub(super) stores: FxHashMap<Node, Stores>,
+    pub(super) is_whole: bool,
     /// Whether the block of each `try` asked about throws nothing.
     pub(super) quiet_tries: FxHashMap<Node, bool>,
+    /// What may throw in the block of each `try` that is none of them, and what it reads that
+    /// may be missing.
+    pub(super) loud_tries: FxHashMap<Node, Thrower>,
+    /// The last of it that was found.
+    pub(super) thrower: Option<Thrower>,
+}
+
+/// What may throw, and the row that it reads of where that may be missing.
+#[derive(Clone, Copy)]
+pub(in crate::predicate_rules) struct Thrower {
+    pub(in crate::predicate_rules) at: Node,
+    pub(in crate::predicate_rules) row: Option<Node>,
+    /// Whether that may be `undefined` there, and whether it may be `null`.
+    pub(in crate::predicate_rules) lacks: (bool, bool),
+    /// Whether it is a name that a `try` declares.
+    pub(in crate::predicate_rules) is_made_there: bool,
 }
 
 /// The targets that an assignment to `written` writes: itself, or those of the

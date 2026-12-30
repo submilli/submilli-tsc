@@ -61,8 +61,8 @@ use super::writers::{Act, Doing, Effect, Key, PRIMITIVE, Value};
 use super::{Rules, Subject};
 use crate::ast::{Ast, is_access_expression, is_class_like, is_function_like, skip_parentheses};
 use crate::prelude::{
-    FlowFlags, FlowNodeId, LeftOutTests, Name, Node, SymbolFlags, SymbolId, SyntaxKind, TypeFlags,
-    TypeId, call_node_antecedent, get_flow_node_of_node,
+    CaseWritesCovered, FlowFlags, FlowNodeId, LeftOutTests, Name, Node, SymbolFlags, SymbolId,
+    SyntaxKind, TypeFlags, TypeId, call_node_antecedent, get_flow_node_of_node,
 };
 
 /// The parts of a predicate's type that writes are compared with: past them
@@ -1551,6 +1551,10 @@ impl Rules<'_, '_, '_> {
             .intersects(FlowFlags::SWITCH_CLAUSE | FlowFlags::REDUCE_LABEL)
         {
             Vec::new()
+        } else if let Some((holder, _)) = CaseWritesCovered::of_reset(data) {
+            // (Past the tests of a `switch`: by none of their writes, or by those that the
+            // holder has. The other word says how many.)
+            vec![holder]
         } else {
             data.antecedents.to_vec()
         };

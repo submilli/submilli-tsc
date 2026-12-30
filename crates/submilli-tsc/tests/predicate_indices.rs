@@ -997,14 +997,14 @@ export function f(v: string | number, o: { r: string[] }, xs: string[][]): v is 
 fn what_is_read_from_outside_of_the_guard_leaves_a_pattern_untold() {
     check(
         r#"
-//// STC0083: one that a module holds, stored and read by a pattern
+//// ok: one that a module holds, stored and read by a pattern
 const m: { r: string[] } = { r: [] };
 export function put(x: string[]): void { m.r = x; }
 export function f(v: string | number, n: number): v is string {
   const o = { r: m.r }; const { r } = o; try { if (r.length === 0) { } } catch { return false;
     } return typeof v === "string"; }
 
-//// STC0083: one that a module holds, given by a function and read by a pattern
+//// ok: one that a module holds, given by a function and read by a pattern
 const m: { r: string[] } = { r: [] };
 export function put(x: string[]): void { m.r = x; }
 function get(): string[] { return m.r; }
@@ -1012,7 +1012,7 @@ export function f(v: string | number, n: number): v is string {
   const o = { r: get() }; const { r } = o; try { if (r.length === 0) { } } catch {
     return false; } return typeof v === "string"; }
 
-//// STC0083: one that a class holds, stored and read by a pattern
+//// ok: one that a class holds, stored and read by a pattern
 class K { static r: string[] = []; static put(x: string[]): void { K.r = x; } }
 export function f(v: string | number, n: number): v is string {
   const o = { r: K.r }; const { r } = o; try { if (r.length === 0) { } } catch { return false;
@@ -1030,7 +1030,7 @@ export function f(v: string | number, xs: string[][]): v is string {
   const o = new B(["a"]); const { r } = o; try { if (r.length === 0) { } } catch {
     return false; } return typeof v === "string"; }
 
-//// STC0083: one of `this`, stored and read by a pattern
+//// ok: one of `this`, stored and read by a pattern
 class K {
   r: string[] = [];
   put(x: string[]): void { this.r = x; }
@@ -1044,12 +1044,12 @@ const T = { f(v: string | number, o: { r: string[] }, xs: string[][], n: number)
   const { r } = o; try { if (r.length === 0) { } } catch { return false; } return typeof v ===
     "string"; } };
 
-//// STC0083: one that the function around a guard is given, by a pattern
+//// ok: one that the function around a guard is given, by a pattern
 export function mk(o: { r: string[] }): (v: string | number) => v is string {
   return (v): v is string => { const { r } = o; try { if (r.length === 0) { } } catch {
     return false; } return typeof v === "string"; }; }
 
-//// STC0083: one that the function around a guard takes apart, stored
+//// ok: one that the function around a guard takes apart, stored
 export function mk({ r: q }: { r: string[] }): (v: string | number) => v is string {
   return (v): v is string => { const o = { r: q }; const { r } = o; try { if (r.length === 0) {
     } } catch { return false; } return typeof v === "string"; }; }
@@ -2549,7 +2549,7 @@ fn the_indices_and_stores_of_large_guards_are_followed_in_bounded_time() {
             )),
         ),
         (
-            "STC0083: stores that store one another, the last first",
+            "ok: stores that store one another, the last first",
             guard(&format!(
                 "  const o = {{ {members} }};\n{}  const r = o.m300; {}\n",
                 lines(300, &|at| format!("o.m{} = o.m{};", 300 - at, 299 - at)),
@@ -2590,7 +2590,7 @@ fn the_indices_and_stores_of_large_guards_are_followed_in_bounded_time() {
 fn values_given_in_turn_in_large_guards_are_followed_in_bounded_time() {
     let programs = [
         (
-            "STC0083: a record whose members are given one another",
+            "ok: a record whose members are given one another",
             guard(&format!(
                 "  if (m.a0 === undefined) return typeof v === \"string\";\n{}  const r = m.a300; {}\n",
                 lines(300, &|at| format!("m.a{} = m.a{at};", at + 1)),

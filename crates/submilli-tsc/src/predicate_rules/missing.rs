@@ -6,8 +6,11 @@
 //! `Array.isArray(row)`, `row.length`).
 //!
 //! Whether an index is within what it reads is asked in `bounds`, of the indices and
-//! lengths that `least` follows; whether what is there was given a missing value, in
-//! `stored`.
+//! lengths that `least` follows, past what runs with no call (`hidden`); whether what is
+//! there was given a missing value, in `stored`, of the stores that `search` finds and the
+//! objects that `origins` tells apart, and by a wider type, in `wider`; what a pattern takes
+//! apart, in `parts`; what a mark or a cast says of a value that its type lets be missing,
+//! and whether it may be `null`, in `marks`.
 //!
 //! What it does not own: what else throws (`throws`), and what a missing value is
 //! at run time (row `missing-value`).
@@ -31,13 +34,19 @@
 )]
 
 mod bounds;
+mod hidden;
 mod least;
+mod marks;
+mod origins;
 mod parts;
+mod search;
 mod stored;
-mod unseen;
+mod wider;
 
-pub(super) use bounds::{Held, Shorteners};
+pub(super) use bounds::{Held, OwnShorteners, Shorteners};
+pub(super) use hidden::{Hidden, Unshown};
 pub(super) use least::Answers;
+pub(super) use search::Implicit;
 pub(super) use stored::Stores;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -50,7 +59,7 @@ use super::throws::Within;
 use crate::ast::{
     Ast, for_each_return_statement, get_containing_function, get_function_flags,
     get_immediately_invoked_function_expression, is_access_expression, is_assignment_target,
-    is_block, is_optional_chain, skip_parentheses,
+    is_block, is_node_descendant_of, is_optional_chain, skip_parentheses,
 };
 use crate::prelude::{
     FlowFlags, FlowNodeId, FunctionFlags, Name, Node, SymbolFlags, SymbolId, SyntaxKind, TypeFlags,
@@ -60,7 +69,24 @@ use least::loop_of;
 
 /// The names, each given what the one before it is, of which it is asked whether
 /// the value may be missing.
-const NAMES: usize = 4;
+const NAMES: usize = 8;
+
+/// The functions, each asked of what the one before it gives back, that are followed: past
+/// them, what one gives may be missing.
+const RUNS: usize = 32;
+
+/// `within` where `function` is run in it: the guard, and those whose parameters are read
+/// there, which are around it.
+fn within_run(ast: &Ast, function: Node, is_given: bool, within: &Within) -> Within {
+    let guard = within.iter().take(1);
+    let around = within
+        .iter()
+        .skip(1)
+        .filter(|&&(one, _)| one != function && is_node_descendant_of(ast, function, one));
+    let mut run: Within = guard.chain(around).copied().collect();
+    run.push((function, is_given));
+    run
+}
 
 /// What a walk back meets that may tell of a name.
 #[derive(Clone, Copy)]
@@ -73,6 +99,29 @@ enum Passed {
     Called(Node),
     /// A call of `push` or `unshift`, or an assignment to an element.
     Grown(Node),
+    /// The clauses of a `switch` that it goes to.
+    Case(Case),
+}
+
+/// The clauses of the `switch` `statement` from `start` up to `end`; past them all, where
+/// there are none.
+#[derive(Clone, Copy)]
+struct Case {
+    statement: Node,
+    start: i32,
+    end: i32,
+}
+
+impl Passed {
+    /// Where it is run.
+    const fn node(self) -> Node {
+        match self {
+            Self::Test(node, _) | Self::Given(node) | Self::Called(node) | Self::Grown(node) => {
+                node
+            }
+            Self::Case(case) => case.statement,
+        }
+    }
 }
 
 /// What is asked to be there: the value of a name, or a member or an element that is
@@ -81,6 +130,23 @@ enum Passed {
 enum What<'r> {
     Name(SymbolId),
     Read(&'r Row, Part),
+}
+
+/// What a value that is missing is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lack {
+    Undefined,
+    Null,
+}
+
+impl Lack {
+    /// Its `typeof`.
+    const fn kind(self) -> &'static str {
+        match self {
+            Self::Undefined => "undefined",
+            Self::Null => "object",
+        }
+    }
 }
 
 /// The flow around `function`, where it is written as a value.
@@ -162,6 +228,12 @@ impl Rules<'_, '_, '_> {
         let ast = self.ast;
         let mut stack = vec![node];
         while let Some(node) = stack.pop() {
+            if let Some(marked) = self.marked_within(node) {
+                if self.may_mark_missing(marked, names, within) {
+                    return true;
+                }
+                continue;
+            }
             let node = past_casts(ast, node);
             match node.kind(ast) {
                 SyntaxKind::ConditionalExpression => {
@@ -176,11 +248,20 @@ impl Rules<'_, '_, '_> {
                             | SyntaxKind::CommaToken
                             | SyntaxKind::EqualsToken
                     );
-                    stack.push(node.right(ast));
-                    stack.extend(Some(node.left(ast)).filter(|_| !is_right));
+                    // (What is there is the value of a `??`.)
+                    let left = node.left(ast);
+                    let is_left = node.operator_token(ast).kind(ast)
+                        == SyntaxKind::QuestionQuestionToken
+                        && !self.is_nullable(left)
+                        && !self.may_be_missing_by(left, names, within);
+                    stack.extend(Some(node.right(ast)).filter(|_| !is_left));
+                    stack.extend(Some(left).filter(|_| !is_right));
                 }
                 SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
-                    let is_there = self.is_of_declared_member(node) || self.is_within_bounds(node);
+                    let is_there = self.is_of_declared_member(node)
+                        && (self.is_builtin_member(node)
+                            || !self.is_stranger(node.expression(ast)))
+                        || self.is_within_bounds(node);
                     if (!is_there || self.may_hold_missing(node, within))
                         && !self.is_read_told(node, names, within)
                     {
@@ -229,14 +310,28 @@ impl Rules<'_, '_, '_> {
             .arguments(ast)
             .iter()
             .all(|argument| !self.may_be_missing_by(argument, names, within));
-        let mut within = within.clone();
-        within.push((function, is_given));
+        self.may_function_give_missing(function, is_given, names, within)
+    }
+
+    /// Whether `function`, which is given what is there (`is_given`) or not, may give what is
+    /// missing.
+    fn may_function_give_missing(
+        &mut self,
+        function: Node,
+        is_given: bool,
+        names: usize,
+        within: &Within,
+    ) -> bool {
+        let within = within_run(self.ast, function, is_given, within);
         let lacking = within.iter().filter(|&&(_, is_given)| !is_given).count();
         let run = (function, is_given, lacking);
         // (What a call of itself gives is missing only where another `return` is.)
         if self.writers.asked_returns.contains(&run) {
             self.writers.is_assumed = true;
             return false;
+        }
+        if self.writers.asked_returns.len() >= RUNS {
+            return true;
         }
         let asked = (function, names, within);
         if let Some(&known) = self.writers.missing.get(&asked) {
@@ -256,12 +351,13 @@ impl Rules<'_, '_, '_> {
     /// Forgets each value that is told to be there: by what is so no more.
     fn forget_what_is_there(&mut self) {
         self.writers.missing.retain(|_, &mut may| may);
+        self.writers.marked.retain(|_, &mut may| may);
         self.writers.told.retain(|_, &mut is_told| !is_told);
     }
 
     /// Whether the call `call` of `callee`, a method of the prelude's, may give back what it
-    /// was given to start from (`reduce`), and that may be missing. (Not what its callback
-    /// gives: I-2526.)
+    /// was given to start from, or what its callback gives (`reduce`), and that may be missing;
+    /// the first element of a list, where it is given none.
     fn may_reduce_to_missing(
         &mut self,
         call: Node,
@@ -272,12 +368,37 @@ impl Rules<'_, '_, '_> {
         let ast = self.ast;
         let is_one = callee.kind(ast) == SyntaxKind::PropertyAccessExpression
             && matches!(callee.name(ast).text(ast), "reduce" | "reduceRight");
-        let first = call.arguments(ast).iter().nth(1).filter(|_| is_one);
-        first.is_some_and(|first| {
-            names
-                .checked_sub(1)
-                .is_none_or(|names| self.may_be_missing_by(first, names, within))
-        })
+        if !is_one {
+            return false;
+        }
+        let Some(names) = names.checked_sub(1) else {
+            return true;
+        };
+        let of = callee.expression(ast);
+        let mut arguments = call.arguments(ast).iter();
+        let (function, first) = (arguments.next(), arguments.next());
+        // (With none to start from, an empty list throws, and another gives its first.)
+        let may_start = match first {
+            Some(first) => self.may_be_missing_by(first, names, within),
+            None => self.may_an_element_be_missing(of, within),
+        };
+        if may_start {
+            return true;
+        }
+        let Some(function) = function.map(|one| skip_parentheses(ast, one)) else {
+            return false;
+        };
+        let run = match function.kind(ast) {
+            SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression => Some(vec![function]),
+            _ => self.functions_called(function),
+        };
+        // (One that the caller gives gives what its type says.)
+        let Some(run) = run else {
+            return !self.is_function_of_caller(function, within);
+        };
+        let is_given = !self.may_an_element_be_missing(of, within);
+        run.into_iter()
+            .any(|function| self.may_function_give_missing(function, is_given, names, within))
     }
 
     /// Whether `callee` is a function that the caller of the guard gave, itself or as a
@@ -293,8 +414,7 @@ impl Rules<'_, '_, '_> {
             return false;
         }
         let symbol = self.checker.get_resolved_symbol(at);
-        if self.checker.is_symbol_assigned(symbol) || self.is_parameter_given_by_itself(at, within)
-        {
+        if self.checker.is_symbol_assigned(symbol) || self.is_given_by_itself(symbol, within) {
             return false;
         }
         at == callee
@@ -355,9 +475,9 @@ impl Rules<'_, '_, '_> {
         if is_assigned && self.may_a_function_give_missing(name, symbol, names, within) {
             return true;
         }
-        let mut is_told = |rules: &mut Self, passed: Passed| match passed {
+        let mut is_told = |rules: &mut Self, asked: Lack, passed: Passed| match passed {
             Passed::Test(test, outcome) => {
-                let is_told = rules.tells_there(test, outcome, What::Name(symbol));
+                let is_told = rules.tells_there(test, outcome, (What::Name(symbol), asked));
                 is_told.then_some(true)
             }
             Passed::Given(target) if target == declaration => {
@@ -366,9 +486,24 @@ impl Rules<'_, '_, '_> {
             Passed::Given(target) if rules.is_name_of(target, symbol) => {
                 Some(!rules.may_give_missing(target, names, within))
             }
-            Passed::Given(_) | Passed::Called(_) | Passed::Grown(_) => None,
+            Passed::Given(_) | Passed::Called(_) | Passed::Grown(_) | Passed::Case(_) => None,
         };
-        !self.is_told_before(name, !is_assigned, &mut is_told)
+        let mut is_there = |rules: &mut Self, asked: Lack| {
+            rules.is_told_before(name, !is_assigned, &mut |rules, passed| {
+                is_told(rules, asked, passed)
+            })
+        };
+        // (A default is there in the place of `undefined`.)
+        if !is_assigned && self.is_default_there(declaration, within) {
+            return !is_there(self, Lack::Null);
+        }
+        let value = self.value_of_const(symbol);
+        // (Of a value that is `null` where it is missing, that is all to test.)
+        let is_null = value.is_some_and(|value| self.is_null_alone(value, within));
+        if !is_null && !is_there(self, Lack::Undefined) {
+            return true;
+        }
+        self.may_be_null(value.unwrap_or(name), within) && !is_there(self, Lack::Null)
     }
 
     /// Whether what is assigned to `target`, a name, may be missing: not an element
@@ -427,6 +562,7 @@ impl Rules<'_, '_, '_> {
             SyntaxKind::Parameter if is_named => {
                 let value = declaration.initializer(ast);
                 within.contains(&(declaration.parent(ast), false))
+                    || self.is_given_missing_by_itself(declaration, within)
                     || value.is_some()
                         && names
                             .checked_sub(1)
@@ -488,6 +624,13 @@ impl Rules<'_, '_, '_> {
             }
             let passed = self.passed_at(at);
             match passed.and_then(|passed| tells(self, passed)) {
+                // (What is told before a function that is run again is of its first run.)
+                Some(true)
+                    if !is_kept
+                        && passed.is_some_and(|passed| self.is_out_of_run(passed.node(), read)) =>
+                {
+                    return false;
+                }
                 Some(true) => {}
                 Some(false) => return false,
                 None => {
@@ -521,6 +664,13 @@ impl Rules<'_, '_, '_> {
         } else if call_node_antecedent(data).is_some() {
             // (The pin's own node of a call that stands alone is beside this one.)
             Some(Passed::Called(data.node))
+        } else if flags.intersects(FlowFlags::SWITCH_CLAUSE) {
+            let switch = data.as_flow_switch_clause_data(ast);
+            Some(Passed::Case(Case {
+                statement: switch.switch_statement,
+                start: switch.clause_start,
+                end: switch.clause_end,
+            }))
         } else {
             None
         }
@@ -541,8 +691,8 @@ impl Rules<'_, '_, '_> {
         }
     }
 
-    /// Whether what `what` says is there where `test` has the outcome `outcome`.
-    fn tells_there(&mut self, test: Node, outcome: bool, what: What<'_>) -> bool {
+    /// Whether what `what` says is not what `lack` is where `test` has the outcome `outcome`.
+    fn tells_there(&mut self, test: Node, outcome: bool, (what, lack): (What<'_>, Lack)) -> bool {
         let ast = self.ast;
         let (test, outcome) = past_negations(ast, test, Some(outcome));
         let Some(outcome) = outcome else {
@@ -566,32 +716,47 @@ impl Rules<'_, '_, '_> {
                     && sides(ast, test).into_iter().any(|(one, operator, other)| {
                         self.reads_member_of(one, what)
                             || equality(operator, outcome).is_some_and(|(is_equal, is_strict)| {
-                                self.is_there_beside(one, what, (other, is_equal, is_strict))
+                                self.is_there_beside(
+                                    one,
+                                    (what, lack),
+                                    (other, is_equal, is_strict),
+                                )
                             })
                     })
             }
             SyntaxKind::CallExpression => {
-                let callee = skip_parentheses(ast, test.expression(ast));
-                let is_array_test = outcome
-                    && callee.kind(ast) == SyntaxKind::PropertyAccessExpression
-                    && callee.name(ast).text(ast) == "isArray"
-                    && self.is_global(skip_parentheses(ast, callee.expression(ast)))
-                    && test
-                        .arguments(ast)
-                        .first()
-                        .is_some_and(|argument| self.is_what(argument, what));
-                is_array_test || self.reads_member_of(test, what)
+                self.is_array_test(test, outcome, what) || self.reads_member_of(test, what)
             }
             _ => self.reads_member_of(test, what),
         }
     }
 
-    /// Whether what `what` says is there where `one`, that or its `typeof`, is equal to
-    /// `other`, or (not `is_equal`) is not.
+    /// Whether `test`, of the outcome `outcome`, tells by `Array.isArray` that what `what` says
+    /// is an array.
+    fn is_array_test(&mut self, test: Node, outcome: bool, what: What<'_>) -> bool {
+        let ast = self.ast;
+        let (test, Some(true)) = past_negations(ast, test, Some(outcome)) else {
+            return false;
+        };
+        if test.kind(ast) != SyntaxKind::CallExpression {
+            return false;
+        }
+        let callee = skip_parentheses(ast, test.expression(ast));
+        callee.kind(ast) == SyntaxKind::PropertyAccessExpression
+            && callee.name(ast).text(ast) == "isArray"
+            && self.is_global(skip_parentheses(ast, callee.expression(ast)))
+            && test
+                .arguments(ast)
+                .first()
+                .is_some_and(|argument| self.is_what(argument, what))
+    }
+
+    /// Whether what `what` says is not what `lack` is where `one`, that or its `typeof`, is
+    /// equal to `other`, or (not `is_equal`) is not.
     fn is_there_beside(
         &mut self,
         one: Node,
-        what: What<'_>,
+        (what, lack): (What<'_>, Lack),
         (other, is_equal, is_strict): (Node, bool, bool),
     ) -> bool {
         let ast = self.ast;
@@ -599,10 +764,11 @@ impl Rules<'_, '_, '_> {
         if one.kind(ast) == SyntaxKind::TypeOfExpression {
             let kind = skip_parentheses(ast, other);
             return kind.kind(ast) == SyntaxKind::StringLiteral
-                && (kind.text(ast) == "undefined") != is_equal
+                && (kind.text(ast) == lack.kind()) != is_equal
                 && self.is_what(one.expression(ast), what);
         }
-        nullish(ast, other).is_some_and(|is_null| !is_equal && !(is_null && is_strict))
+        nullish(ast, other)
+            .is_some_and(|is_null| !is_equal && (!is_strict || is_null == (lack == Lack::Null)))
             && self.is_what(one, what)
     }
 

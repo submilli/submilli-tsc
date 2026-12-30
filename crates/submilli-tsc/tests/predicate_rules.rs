@@ -705,6 +705,90 @@ fn a_false_branchs_error_names_what_the_body_tests_and_its_repairs_compile() {
     );
 }
 
+/// Where a `catch` returns `false`, the error names what may throw, the row that it reads,
+/// and what keeps it there (PRF-249, D-1643).
+#[test]
+fn the_error_of_a_catch_names_the_row_that_may_be_missing_and_its_repair() {
+    let guard = |body: &str| {
+        format!(
+            "export function f(v: string | number, xs: string[][], m: Map<string, string[]>, o: {{ r: string[] | null }}): v is string {{\n  {body}\n  return typeof v === \"string\";\n}}\n"
+        )
+    };
+    let rest = "otherwise write the body as the one test that is true for every `string` and test the rest at the call, or remove the predicate (the function then returns a `boolean`)";
+    let cases = [
+        (
+            "const r = m.get(\"k\")!; try { if (r.length > 0) { } } catch { return false; }",
+            "; the `catch` runs where `r.length` throws: `r` may be `undefined` there",
+            "this may throw: `r` may be `undefined` there",
+            "test `r` before it is read there (`if (r !== undefined) { … }`)",
+            "const r = m.get(\"k\"); if (r !== undefined) { try { if (r.length > 0) { } } catch { return false; } }",
+        ),
+        (
+            "try { if (xs[5].length > 0) { } } catch { return false; }",
+            "; the `catch` runs where `xs[5].length` throws: `xs[5]` may be `undefined` there",
+            "this may throw: `xs[5]` may be `undefined` there",
+            "give `xs[5]` to a `const` before the `try` and test that (`if (row !== undefined) { … }`)",
+            "const row = xs[5]; if (row !== undefined) { try { if (row.length > 0) { } } catch { return false; } }",
+        ),
+        (
+            "try { const r = xs[5]; if (r.length > 0) { } } catch { return false; }",
+            "; the `catch` runs where `r.length` throws: `r` may be `undefined` there",
+            "this may throw: `r` may be `undefined` there",
+            "declare `r` before the `try` and test it (`if (r !== undefined) { … }`)",
+            "const r = xs[5]; if (r !== undefined) { try { if (r.length > 0) { } } catch { return false; } }",
+        ),
+        (
+            "const r = o.r!; try { if (r.length > 0) { } } catch { return false; }",
+            "; the `catch` runs where `r.length` throws: `r` may be `null` there",
+            "this may throw: `r` may be `null` there",
+            "test `r` before it is read there (`if (r !== null) { … }`)",
+            "const r = o.r!; if (r !== null) { try { if (r.length > 0) { } } catch { return false; } }",
+        ),
+        (
+            "try { if (o.r!.length > 0) { } } catch { return false; }",
+            "; the `catch` runs where `o.r!.length` throws: `o.r` may be `null` there",
+            "this may throw: `o.r` may be `null` there",
+            "give `o.r` to a `const` before the `try` and test that (`if (row !== null) { … }`)",
+            "const row = o.r; if (row !== null) { try { if (row.length > 0) { } } catch { return false; } }",
+        ),
+        (
+            "const q = { r: [\"a\"] }; q.r = o.r!; const r = q.r; try { if (r.length > 0) { } } catch { return false; }",
+            "; the `catch` runs where `r.length` throws: `r` may be `undefined` or `null` there",
+            "this may throw: `r` may be `undefined` or `null` there",
+            "test `r` before it is read there (`if (r !== undefined && r !== null) { … }`)",
+            "const q = { r: [\"a\"] }; q.r = o.r!; const r = q.r; if (r !== undefined && r !== null) { try { if (r.length > 0) { } } catch { return false; } }",
+        ),
+        (
+            "try { JSON.parse(\"1\"); } catch { return false; }",
+            "; the `catch` runs where `JSON.parse(\"1\")` throws",
+            "this may throw",
+            "take what may throw out of the `try`",
+            "JSON.parse(\"1\");",
+        ),
+    ];
+    for (body, why, related, help, repaired) in cases {
+        let found = rejected(&guard(body), &[error("v is string", FALSE_BRANCH)]);
+        assert!(found[0].message.ends_with(why), "{}", found[0].message);
+        assert_eq!(notes(&found[0]), [format!("{help}; {rest}")]);
+        assert_eq!(found[0].related.len(), 2);
+        assert_eq!(found[0].related[1].message, related);
+        compiles(&guard(repaired));
+    }
+    // One place for each `try`, the first in the message; what a callback reads is named there.
+    let found = rejected(
+        &guard(
+            "const r = xs[8]; const s = xs[9]; try { r.length; } catch { return false; }\n  try { [1].every(() => s.length > 0); } catch { return false; }",
+        ),
+        &[error("v is string", FALSE_BRANCH)],
+    );
+    assert!(found[0].message.contains("where `r.length` throws"));
+    assert_eq!(found[0].related.len(), 4);
+    assert_eq!(
+        found[0].related[3].message,
+        "this may throw: `s` may be `undefined` there"
+    );
+}
+
 #[test]
 fn a_call_of_one_of_two_guards_is_rejected() {
     let guards = "function isS(x: string | number | null): x is string {\n  return typeof x === \"string\";\n}\nfunction isN(x: string | number | null): x is number {\n  return typeof x === \"number\";\n}\n";
