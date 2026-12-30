@@ -1,9 +1,10 @@
-//! What a guard stores by a type that asks for less than the one that reads it (PRF-249,
-//! D-1636): a value that may be missing by its own type (`p.r = undefined` of a
+//! What a guard stores by a type that asks for less than the one that reads it, or for something
+//! else (PRF-249, D-1636; PRF-278, D-1697): a value that may be missing by its own type (`p.r = undefined` of a
 //! `p: { r?: string[] }`), nothing where one was (`delete p.r`), an array with a hole
 //! (`xs[9] = e`), or an object without a member in the place of one that has it (`p.w = {}`
 //! of a `p: { w: { r?: string[] } }`). The type that reads it says that it is there: no
-//! more is known of which object each is than that one may have both types.
+//! more is known of which object each is than that one may have both types (`both`). A list is
+//! one of any type that has a `length`, or a number for a key.
 //!
 //! And what a getter of the program gives, whose own type may say too much.
 //!
@@ -33,7 +34,9 @@ use std::rc::Rc;
 use rustc_hash::FxHashSet;
 
 use super::bounds::is_place;
+use super::lacks::{Given, Lacks};
 use super::least::stepped;
+use super::origins::Origin;
 use super::stored::{Place, Reading, Store, Stored, Stores};
 use super::whole;
 use crate::ast::{Ast, is_access_expression, skip_parentheses};
@@ -78,15 +81,40 @@ impl Rules<'_, '_, '_> {
             if matches!(store.place, Place::Parameter(..)) {
                 continue;
             }
-            let may_lack = matches!(store.stored, Stored::Nothing)
-                || self
-                    .type_stored(store.stored)
-                    .is_some_and(|ty| self.may_lack(ty));
-            if may_lack {
-                lacking.push(*store);
+            let lacks = match store.stored {
+                Stored::Nothing => Lacks::UNDEFINED,
+                stored => self.type_stored(stored).map_or(Lacks::NONE, |ty| {
+                    self.lacks_typed(ty) | Lacks::EITHER.when(self.is_untold_type(ty))
+                }),
+            };
+            if lacks.any() {
+                lacking.push(Store { lacks, ..*store });
             }
         }
         lacking.into()
+    }
+
+    /// Those of `stores` that put an object at a place where another may be read.
+    pub(super) fn puts_of(&mut self, stores: &[Store]) -> Rc<[Store]> {
+        let mut puts = Vec::new();
+        for store in stores {
+            let is_one = store.into.is_some()
+                && !matches!(store.place, Place::Parameter(..))
+                && self
+                    .type_stored(store.stored)
+                    .is_some_and(|ty| self.may_be_object(ty));
+            if is_one {
+                puts.push(*store);
+            }
+        }
+        puts.into()
+    }
+
+    /// Whether a value of the type `ty` may be an object.
+    fn may_be_object(&self, ty: TypeId) -> bool {
+        self.parts_of(ty, TypeFlags::UNION)
+            .into_iter()
+            .any(|part| !self.checker.ty(part).flags.intersects(TypeFlags::PRIMITIVE))
     }
 
     /// Those of `stores` that may leave an array with a hole.
@@ -97,6 +125,7 @@ impl Rules<'_, '_, '_> {
                 holes.push(Store {
                     place: Place::Element,
                     index: None,
+                    lacks: Lacks::UNDEFINED,
                     ..*store
                 });
             }
@@ -104,29 +133,25 @@ impl Rules<'_, '_, '_> {
         holes.into()
     }
 
-    /// Whether a value of the type `ty` may be `undefined` or `null`.
-    pub(super) fn may_lack(&mut self, ty: TypeId) -> bool {
-        let lacking = TypeFlags::NULLABLE
-            .union(TypeFlags::VOID)
-            .union(TypeFlags::ANY_OR_UNKNOWN)
-            .union(TypeFlags::INSTANTIABLE);
-        self.parts_of(ty, TypeFlags::UNION)
-            .into_iter()
-            .any(|part| self.checker.ty(part).flags.intersects(lacking))
-    }
-
     /// Whether `store` may leave an array with a hole: by an index that is not told to be no
     /// more than its length, or by its length.
     fn may_leave_a_hole(&mut self, store: &Store) -> bool {
         let ast = self.ast;
         let Some(target) = store.target else {
-            return false;
+            return self.may_copy_a_length(store);
         };
         let of = target.expression(ast);
-        if matches!(store.stored, Stored::Nothing) || !self.is_array_value(of) {
+        if matches!(store.stored, Stored::Nothing) {
             return false;
         }
-        if target.kind(ast) == SyntaxKind::PropertyAccessExpression {
+        // (By a type of its own, an array is any object with a length, or with a number for a key.)
+        let is_array = self.is_array_value(of);
+        if !is_array && self.type_of(of).is_none_or(|ty| self.is_untold_type(ty)) {
+            return false;
+        }
+        let (name, is_known) = self.checker.get_accessed_property_name(target);
+        let is_length = is_known && ast.names.text(&name) == "length";
+        if is_length || target.kind(ast) == SyntaxKind::PropertyAccessExpression {
             // (`v.length -= 1`.)
             let write = write_of(ast, target);
             let written = write
@@ -145,49 +170,87 @@ impl Rules<'_, '_, '_> {
                     self.is_no_less_than_none(target, less)
                 }
                 (Some((SyntaxKind::EqualsToken, _)) | None, &Stored::Value(value)) => {
-                    self.is_no_longer(target, value)
+                    whole(ast, value) == Some(0) || self.is_no_longer(target, value)
                 }
                 _ => false,
             };
-            return target.name(ast).text(ast) == "length" && !is_kept;
+            return is_length && !is_kept;
         }
-        !self.is_next_to_an_element(target)
+        let is_index = is_array
+            || self
+                .type_of(target.argument_expression(ast))
+                .is_some_and(|key| {
+                    let flags = self.checker.ty(key).flags;
+                    flags.intersects(TypeFlags::NUMBER_LIKE)
+                });
+        is_index && !self.is_next_to_an_element(target)
     }
 
-    /// Whether what one of `stores` leaves missing by a wider type may be what `reading` reads
-    /// of `of`.
-    pub(super) fn may_be_lacking(
+    /// Whether `store`, which no access writes, may give an array a length: `Object.assign(q, {
+    /// length: 5 })`.
+    fn may_copy_a_length(&mut self, store: &Store) -> bool {
+        let ast = self.ast;
+        let Place::Member(name) = store.place else {
+            return false;
+        };
+        let Some(into) = store.into.filter(|_| ast.names.text(&name) == "length") else {
+            return false;
+        };
+        !matches!(store.origin, Origin::Made(made) if store.into == Some(made))
+            && self
+                .type_of(past_casts(ast, into))
+                .is_some_and(|ty| !self.is_untold_type(ty))
+    }
+
+    /// What `stores` leave missing by a wider type where `reading` reads of `of`.
+    pub(super) fn lacks_by_wider(
         &mut self,
         stores: &Stores,
         reading: Reading,
         of: Option<Node>,
-    ) -> bool {
-        // (One that its own type says may be missing is tested as such.)
-        if reading.ty.is_some_and(|ty| self.may_lack(ty)) {
-            return false;
+    ) -> Lacks {
+        let said = reading.ty.map_or(Lacks::NONE, |ty| self.lacks_typed(ty));
+        if said == Lacks::EITHER || reading.ty.is_some_and(|ty| self.is_untold_type(ty)) {
+            return Lacks::NONE;
         }
         let reading = self.as_callers(stores, reading);
-        stores
-            .lacking
-            .iter()
-            .chain(stores.holes.iter())
-            .any(|store| {
-                self.may_reach(store, &reading) && {
-                    let into = store
-                        .into
-                        .and_then(|into| self.type_of(past_casts(self.ast, into)));
-                    into.zip(reading.of)
-                        .is_none_or(|(into, of)| self.is_of(of, into) || self.is_of(into, of))
-                }
-            })
-            || self.may_be_another(stores, &reading, of)
+        let mut lacks = Lacks::NONE;
+        for store in stores.lacking.iter().chain(stores.holes.iter()) {
+            if store.lacks.without(said).without(lacks).any()
+                && self.may_reach(store, &reading)
+                && self.is_into_what(store, &reading)
+            {
+                lacks = lacks | store.lacks;
+            }
+        }
+        lacks | self.lacks_of_another(stores, &reading, of)
     }
 
-    /// Whether an object on the way from `of` to what `reading` reads may be one that is
-    /// stored there by a type that asks for less.
-    fn may_be_another(&mut self, stores: &Stores, reading: &Reading, of: Option<Node>) -> bool {
+    /// Whether what `store` stores into may be what `reading` reads of, by the types of both.
+    fn is_into_what(&mut self, store: &Store, reading: &Reading) -> bool {
+        let into = store
+            .into
+            .and_then(|into| self.type_of(past_casts(self.ast, into)));
+        let Some((into, of)) = into.zip(reading.of) else {
+            return true;
+        };
+        if self.is_of(of, into) || self.is_of(into, of) {
+            return true;
+        }
+        // (What is made there is of its own type; and what a parameter's type is of, no more is
+        // told.)
+        let is_made = matches!(store.origin, Origin::Made(made) if store.into == Some(made));
+        let is_untold = self
+            .type_stored(store.stored)
+            .is_some_and(|ty| self.is_untold_type(ty));
+        !is_made && !is_untold && self.may_be_one(into, of)
+    }
+
+    /// What the value that `reading` reads may be, where an object on the way there from `of` is one
+    /// that is stored there by a type that asks for less.
+    fn lacks_of_another(&mut self, stores: &Stores, reading: &Reading, of: Option<Node>) -> Lacks {
         if stores.held_as.is_empty() {
-            return false;
+            return Lacks::NONE;
         }
         let ast = self.ast;
         let mut read = vec![reading.of];
@@ -201,22 +264,33 @@ impl Rules<'_, '_, '_> {
         read.dedup();
         read.into_iter()
             .flatten()
-            .any(|read| self.is_put_at(stores, read))
+            .map(|read| self.lacks_put_at(stores, read))
+            .collect()
     }
 
-    /// Whether what `stores` store may be where a value of the type `read` is read, and is none:
-    /// asked once of each type.
-    fn is_put_at(&mut self, stores: &Stores, read: TypeId) -> bool {
+    /// What a member of what `stores` store where a value of the type `read` is read may be, which is
+    /// none: asked once of each type.
+    fn lacks_put_at(&mut self, stores: &Stores, read: TypeId) -> Lacks {
         let asked = (stores.key, read);
         if let Some(&known) = self.writers.another.get(&asked) {
             return known;
         }
-        let is_put = stores.held_as.iter().any(|&(stored, held)| {
-            held.is_none_or(|held| self.is_of(read, held))
-                && stored.is_none_or(|stored| !self.is_of(stored, read))
-        });
-        self.writers.another.insert(asked, is_put);
-        is_put
+        let mut lacks = Lacks::NONE;
+        for &(stored, held) in stores.held_as.iter() {
+            let is_put = held.is_none_or(|held| self.is_of(read, held))
+                && stored.is_none_or(|stored| !self.is_of(stored, read));
+            if is_put {
+                let of_each = stored
+                    .and_then(|stored| self.type_of_each(stored))
+                    .map_or(Lacks::NONE, |each| self.lacks_typed(each));
+                lacks = lacks | Lacks::UNDEFINED | of_each;
+            }
+            if lacks == Lacks::EITHER {
+                break;
+            }
+        }
+        self.writers.another.insert(asked, lacks);
+        lacks
     }
 
     /// The types of what `stores` store, each with what may be at its place, where that is
@@ -292,9 +366,10 @@ impl Rules<'_, '_, '_> {
             let (Some(stored), Some(held)) = (stored, held) else {
                 continue;
             };
-            if stored == held {
+            // (One that is missing itself is asked of as such.)
+            let Some(stored) = self.type_there(stored).filter(|_| stored != held) else {
                 continue;
-            }
+            };
             if !puts.insert((Some(stored), Some(held))) {
                 continue;
             }
@@ -326,21 +401,16 @@ impl Rules<'_, '_, '_> {
         }
     }
 
-    /// Whether a getter of the program that the read `node` may run may give what is missing,
-    /// through at most `names` names: one whose type may be what is read.
-    pub(super) fn may_getter_give_missing(
-        &mut self,
-        node: Node,
-        names: usize,
-        within: &Within,
-    ) -> bool {
+    /// What a getter of the program that the read `node` may run may give that is missing, through
+    /// at most `names` names: one whose type may be what is read.
+    pub(super) fn lacks_got(&mut self, node: Node, names: usize, within: &Within) -> Lacks {
         let implicit = self.implicit();
         if implicit.getters.is_empty() {
-            return false;
+            return Lacks::NONE;
         }
         let ty = self.type_of(node);
         let getters = self.getters_run_by(node, &implicit);
-        self.may_one_give_missing(getters, ty, names, within)
+        self.lacks_of_getters(getters, ty, names, within)
     }
 
     /// Whether the guard is called, by what it runs, with another value for the parameter
@@ -368,55 +438,65 @@ impl Rules<'_, '_, '_> {
             })
     }
 
-    /// Whether the guard is called again, by what it runs, with what may be missing for
-    /// `declaration`, a parameter of it: one whose type says that it is there.
-    pub(super) fn is_given_missing_by_itself(
-        &mut self,
-        declaration: Node,
-        within: &Within,
-    ) -> bool {
+    /// What the guard is given, where what it runs calls it again, for `declaration`, a parameter of
+    /// it, that is missing: one whose type says that it is there.
+    pub(super) fn lacks_given_by_itself(&mut self, declaration: Node, within: &Within) -> Lacks {
         let function = declaration.parent(self.ast);
         let Some(place) = place_in_guard(self.ast, declaration, within) else {
-            return false;
+            return Lacks::NONE;
         };
         let ty = self
             .checker
             .get_type_of_symbol(declaration.symbol(self.ast));
-        !self.may_lack(ty)
-            && self.stores_of(within).missing.iter().any(|store| {
-                store.place.is_parameter(function, place)
-                    || store.place.is_parameter(Node::NIL, place)
-                        && self.may_have_type(store.stored, Some(ty))
-            })
+        if self.is_untold_type(ty) {
+            return Lacks::NONE;
+        }
+        let mut lacks = Lacks::NONE;
+        for store in self.stores_of(within).missing.iter() {
+            if store.place.is_parameter(function, place)
+                || store.place.is_parameter(Node::NIL, place)
+                    && self.may_have_type(store.stored, Some(ty))
+            {
+                lacks = lacks | store.lacks;
+            }
+        }
+        lacks.without(self.lacks_typed(ty))
     }
 
-    /// Whether a getter named `name` may give what is missing, of the type `ty`.
-    pub(super) fn may_getter_named_give_missing(
+    /// What a getter named `name` may give that is missing, of the type `ty`.
+    pub(super) fn lacks_got_by_name(
         &mut self,
         name: Name,
         ty: Option<TypeId>,
         within: &Within,
-    ) -> bool {
+    ) -> Lacks {
         let implicit = self.implicit();
+        if is_place(self.ast, name) {
+            return Lacks::NONE;
+        }
         let getters = implicit.getters_of(Some(name));
-        !is_place(self.ast, name) && self.may_one_give_missing(getters, ty, super::NAMES, within)
+        self.lacks_of_getters(getters, ty, super::NAMES, within)
     }
 
-    fn may_one_give_missing(
+    fn lacks_of_getters(
         &mut self,
         getters: Vec<Node>,
         ty: Option<TypeId>,
         names: usize,
         within: &Within,
-    ) -> bool {
-        getters.into_iter().any(|getter| {
+    ) -> Lacks {
+        let mut lacks = Lacks::NONE;
+        for getter in getters {
             let given = self.checker.get_type_of_symbol(getter.symbol(self.ast));
-            ty.is_none_or(|ty| self.is_of(given, ty) || self.is_of(ty, given))
-                && !self.may_lack(given)
-                && names
-                    .checked_sub(1)
-                    .is_none_or(|names| self.may_function_give_missing(getter, true, names, within))
-        })
+            if ty.is_none_or(|ty| self.is_of(given, ty) || self.is_of(ty, given)) {
+                lacks = lacks
+                    | match names.checked_sub(1) {
+                        Some(names) => self.lacks_of_function(getter, Given::THERE, names, within),
+                        None => self.lacks_unknown(),
+                    };
+            }
+        }
+        lacks
     }
 
     /// Whether the value of `of` may be what every object has of its prototype, not what its

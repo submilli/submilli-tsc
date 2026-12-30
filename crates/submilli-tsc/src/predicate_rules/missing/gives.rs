@@ -377,13 +377,13 @@ impl Rules<'_, '_, '_> {
     }
 
     /// Whether `list`, or what a `const` it names is given, is a list by a cast from one whose
-    /// elements may be missing.
+    /// type does not say what its elements are.
     pub(super) fn hides_an_element(&mut self, list: Node) -> bool {
         let ast = self.ast;
         let mut at = list;
         for _ in 0..LISTS {
             let of = past_casts(ast, at);
-            if of != at && self.may_lack_an_element(of) && !self.may_lack_an_element(at) {
+            if of != at && self.has_untold_elements(of) && !self.has_untold_elements(at) {
                 return true;
             }
             let value = self
@@ -397,39 +397,15 @@ impl Rules<'_, '_, '_> {
         true
     }
 
-    /// Whether the type of `list` lets an element of it be missing: it says so, or does not say
-    /// what they are.
-    pub(super) fn may_lack_an_element(&mut self, list: Node) -> bool {
-        let untold = TypeFlags::ANY_OR_UNKNOWN | TypeFlags::INSTANTIABLE;
-        let is_untold = self
-            .type_of(list)
-            .is_none_or(|ty| self.checker.ty(ty).flags.intersects(untold));
-        let lacking = TypeFlags::NULLABLE | TypeFlags::VOID | untold;
-        is_untold || self.has_elements_of(list, lacking)
-    }
-
-    /// Whether an element of `list` may be `undefined`, and whether it may be `null`, by its type,
-    /// where it is cast to one that says it is not.
-    pub(super) fn lacks_hidden(&mut self, list: Node) -> (bool, bool) {
-        let of = past_casts(self.ast, list);
-        let undefined = TypeFlags::UNDEFINED.union(TypeFlags::VOID);
-        let mut hides = |lacking| {
-            of != list && self.has_elements_of(of, lacking) && !self.has_elements_of(list, lacking)
+    /// Whether the type of `list` does not say what its elements are.
+    pub(super) fn has_untold_elements(&mut self, list: Node) -> bool {
+        let Some(ty) = self.type_of(list) else {
+            return true;
         };
-        (hides(undefined), hides(TypeFlags::NULL))
-    }
-
-    /// Whether the type of `list` says that an element of it may be one of `lacking`.
-    pub(super) fn has_elements_of(&mut self, list: Node, lacking: TypeFlags) -> bool {
-        let of_all = self
-            .type_of(list)
-            .and_then(|list| self.elements_of(list))
-            .map(|(_, of_all)| of_all);
-        of_all.is_some_and(|of_all| {
-            self.parts_of(of_all, TypeFlags::UNION)
-                .into_iter()
-                .any(|part| self.checker.ty(part).flags.intersects(lacking))
-        })
+        self.is_untold_type(ty)
+            || self
+                .elements_of(ty)
+                .is_some_and(|(_, of_all)| self.is_untold_type(of_all))
     }
 
     /// Whether `test` is an arrow function that gives an expression in which nothing is run, of

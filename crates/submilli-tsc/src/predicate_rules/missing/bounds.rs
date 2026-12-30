@@ -275,6 +275,9 @@ const INHERITED: &[&str] = &[
     "valueOf",
 ];
 
+/// The methods of an array that give an element of it.
+pub(super) const GIVES_ONE: &[&str] = &["at", "find", "findLast", "pop", "shift"];
+
 /// The methods of the prelude that run the function they are given before they return,
 /// and keep it nowhere.
 const RUNS: &[&str] = &[
@@ -322,7 +325,7 @@ impl Rules<'_, '_, '_> {
         }
         let of = node.expression(self.ast);
         self.is_within_bounds(node)
-            && !self.may_hold_missing(node, within)
+            && !self.lacks_of(node, within).any()
             // (No getter gives an element of an array.)
             && (self.is_array_value(of) || self.is_string_value(of) || !self.may_run_getter(node))
     }

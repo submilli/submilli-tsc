@@ -1483,9 +1483,20 @@ export const xs: string[][] = [["a"]];
 export function f(v: string | number): v is string { if (xs.length > 0) { const r = xs[0]; try
     { r.length; } catch { return false; } } return typeof v === "string"; }
 
-//// ok: given on
+//// STC0083: given on, to one that may store what is missing there
 export function f(v: string | number, xs: string[][], h: (xs: string[][]) => void): v is string
     { h(xs); if (xs.length > 0) { const r = xs[0]; try { r.length; } catch { return false; } }
+    return typeof v === "string"; }
+
+//// ok: given on, tested
+export function f(v: string | number, xs: string[][], h: (xs: string[][]) => void): v is string
+    { h(xs); if (xs.length > 0) { const r = xs[0]; if (r === undefined || r === null) return typeof
+    v === "string"; try { r.length; } catch { return false; } } return typeof v ===
+    "string"; }
+
+//// ok: given on after it is read
+export function f(v: string | number, xs: string[][], h: (xs: string[][]) => void): v is string
+    { if (xs.length > 0) { const r = xs[0]; h(xs); try { r.length; } catch { return false; } }
     return typeof v === "string"; }
 
 //// ok: another index

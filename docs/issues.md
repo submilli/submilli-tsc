@@ -20624,7 +20624,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   - `function f(v: string | number, xs: string[][], o: Box, p: Box): v is string { p.r = xs[5]; const r = o.r; try { r.length; } catch {
     return false; } … }`, called with two objects (refused at the review base too), and with `p.r = undefined` of a `p: { r?:
     string[] }`;
-  - what is given through more than eight names (`const b = a; const c = b; …`: `NAMES`).
+  - since PRF-278, `p.r = undefined` of a `p: { r?: string[]; a: number }` beside a read of an `o: { r: string[]; b: number }` (D-1697); and `l.length = 5` of an `l:
+    { length: number }` beside a loop over an `xs: string[][]` (D-1702);
+  - what is given through more than eight names (`const b = a; const c = b; …`: `NAMES`), and since PRF-278 through more than eight defaults, each of which is the name before it
+    (`const { r: a1 = a0 } = o; const { r: a2 = a1 } = o; …`).
   - two objects that one function makes: `const a = make(["a"]); const b = make(["b"]); b.r = xs[5]; const r = a.r;` (refused at the review
     base too): each is of the one literal in `make`;
   - an element of another list, or of another element's type: `ys[i] = ["a"];` beside a loop over an `xs: string[][]`; a getter that pops
@@ -20635,37 +20638,19 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   test the row before it is stored (`xs[5] ?? []`), or where it is read.
 - Owner: PRF-214.
 
-## I-2727 — A guard whose row a sibling type, a cast of the whole, an optional chain or a callback leaves missing is accepted
+## I-2727 — A guard whose list is another type's too while it is empty is accepted
 
-- Programs, each accepted at PRF-249's review base too and `false` in JavaScript for a string, of `const r = …; try { r.length; } catch {
-  return false; } return typeof v === "string";` (PRF-249's behavior review):
-  - a store by a type that is neither wider nor narrower, where one object is of both: `p.r = undefined`, or `delete p.r`, of a `p: { r?:
-    string[]; a: number }` beside a read of an `o: { r: string[]; b: number }`, called with one `{ r, a, b }`; by two interfaces that a class
-    implements; by `p.w = { a: 1 }`; `p.r = ns[5]` of a `p: { r: number[] }`;
-  - `xs[5]?.r`, `xs[5]?.slice()`, and `const x = xs[5]; x?.r`, whose type TypeScript gives as `string[]`;
-  - a cast of the whole, read by a name: `(o as { r: string[] }).r` of an `o: { r?: string[] }`, `o as Required<typeof o>`, `xs as string[][]`
-    of a `(string[] | undefined)[]`, with a `filter` by `typeof y === "object"` of one of `null` (by a pattern the guard is refused, D-1639);
-    and by a pattern where the cast is reached another way: what a function gives (`cast(o)`), a `let` that is assigned it, a tuple (`const t = xs as
-    [string[], string[]]; const [r] = t;`), a rest (`const { a, ...z } = o as …; z.r`);
-  - a store through `satisfies`: `(o.r satisfies string[]) = xs[5]`, where `o.r = xs[5]` is refused;
-  - what a generic function hides: `nn(o.r)` of a `nn<T>(x: T): NonNullable<T> { return x!; }`; `put(o, "r", xs[5])` of an `o[k] = x`;
-  - what a function of the caller's does, by a name: `h(); const r = o.r;`, and `if (o.r === undefined) return …; h(); const r = o.r;`,
-    whose `h` takes `r` away by a wider name of `o` (by a pattern the guard is refused, D-1636);
-  - `null` stored by a wider name, past a test for `undefined`: `ys.push(null)` beside a loop over `xs`; `p.w = null` beside a read of `o.w.r`;
-  - `null` that a mark hides, past a test for `undefined` alone, where it comes through what a function gives (`g(o)` that gives `o.r!`) or is
-    given (`g(o.r!)`), a `b ? o.r! : []`, an assignment to a `let` (`r = o.r!`), a mark of a value of any type (`x!` of a `T`), or a getter whose
-    type allows `undefined`;
-  - a field `r: string[] = null!;` of a class;
-  - a list made longer by a type that is not one's own: `function grow(q: { length: number }): void { q.length++; }`, or `q.length = 5`, and
-    `grow(xs)` before a loop over `xs` (PRF-277's behavior review; accepted at its base too);
-  - a list put in another order past a test of an element: `if (xs[0] !== undefined) { xs.reverse(); const r = (xs as string[][])[0]; … }` of a
-    `(string[] | undefined)[]`, called with `[["a"], undefined]`; `xs[0]!`, a `sort` and a `let` index the same (PRF-277's reviews);
-  - a copy of a cast that hides a `null`, past a test for `undefined` alone: `const r = (xs as string[][]).slice(-1).pop()!; if (r === undefined)
-    return …;` of a `(string[] | null)[]` (PRF-277's search);
-  - `(m as Record<string, string[]>)["a"]` past `"a" in m`, called with `{ a: undefined }`.
-- TypeScript: accepted, as it takes a mark, a cast and a written type for what they say.
+- What is left of the programs that this issue listed, since PRF-278 (D-1696 to D-1702): each other one is refused, by a sibling type, a cast of the
+  whole, a chain, a generic function, a function of the caller's, `satisfies`, a `null`, a field, a length and an order (`predicate_kinds.rs`). What
+  goes by those ways and is still accepted is in I-2906.
+- Program: `function f(v: string | number, xs: string[][], ys: (number | undefined)[]): v is string { ys.push(undefined); for (const r of xs) { try {
+  r.length; } catch { return false; } } return typeof v === "string"; }`, called with one empty list, which a cast gives both types: `const x:
+  (string[] | number | undefined)[] = []; f("a", x as string[][], x as (number | undefined)[])`.
+- TypeScript: accepted. JavaScript: `false` of a string.
+- Why it stays: nothing but an empty list is of both, and only a cast makes it so. To take each two lists for one would refuse every right guard that
+  stores into a list of numbers beside a loop over one of rows.
 - Repair in the program: test the row for `undefined` and `null`.
-- Owner: PRF-278.
+- Owner: PRF-214.
 
 ## I-2728 — A right guard is refused beside a value that is there by what the proof does not ask
 
@@ -20690,10 +20675,87 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
     the list lets it be;
   - `if (i < 0 || i >= xs.length) return …;` of an `i` that is a difference, or a sum of what grows and what falls, of names that are each doubled
     in a loop (`a = a + a`), where it is no `NaN` for how few turns there are, or by an order that is met past it where `i` is given again (D-1677). Repair: `if (i >= 0
-    && i < xs.length)`.
+    && i < xs.length)`;
+  - since PRF-278 (each accepted at its base too, which asked nothing of the cast, the length or the order):
+    - `(o as T).r === undefined` before a function is given `o.r` (`nn(o.r)`), as a test before a pattern of a cast is at the base (`if (o.r ===
+      undefined) return …; const { r } = o as T;`), and one of `p.r` before the rest of a copy that is cast (`const { b, ...z } = { ...p, b: 1 } as T; z.r`). *Why:* a
+      test is met with the cast of a name alone (D-1698);
+    - `for (const r of ys.filter((y) => y !== null))` beside `l.length++`. *Why:* that `filter` leaves no hole is not asked;
+    - `if (xs[0] !== undefined) { xs.sort(c); (xs as T)[0]; }`. *Why:* that `sort` puts each `undefined` last is not asked (D-1702);
+    - an object, or a copy of a list, of one's own that another name holds too (`const b = a;`, `e = k as typeof o`), that `entries()` goes over, or that is a
+      `Map`, past a function of the caller's, though it is not given it (D-1699): what no name
+      but one `const` holds is told of, and what is within it, or was made elsewhere, is not (I-2907);
+    - a row that is tested for `undefined` alone where the proof gives up (a pattern that assigns, `[r] = xs`; a function of an object, `G.g(o)`; `const g = b ? g1 : g2; g(o)`), or beside a `null` that
+      is put into a `Map` of its type, in a program where a mark or a cast anywhere may hide a `null` (D-1696);
+    - a walk by eight or more members of one type (`if (i > 0) n = n.a0; …`), or by three of each of two types that lead to one another: its ways are more than the 1,024 places that are followed (D-1698);
+    - a field that is given what a module's object holds or gives (`r: string[] = M[0]`, `M.mk()`): its stores are asked of the whole program (D-1701);
+    - a field that is given what more than 32 others give one another, or what it holds itself (`class A { r = new B().r } class B { r = new A().r }`, D-1701).
 - TypeScript: accepted.
 - `"r" in o` beside `o.r as string[]` is refused rightly: `{ r: undefined }`.
 - Owner: PRF-293.
+
+## I-2906 — A guard is accepted whose row is missing by a way that the proof follows in part
+
+- Each accepted by PRF-278 and at its review base (found by its review, round 1, and by random guards), and `false` of a string in Node. `r.length` stands for the `try` whose `catch`
+  returns `false`:
+  - **a function of the caller's that no call names**, past which a name is read (D-1699): a getter (`x.n`), a setter (`x.n = 1`), an iterable (`for (const y of x) { }`,
+    `[...x]`), `x.next()` of an `Iterator`, `` `${x}` `` and `JSON.stringify(x)` of an `x` with its own `toString` or `toJSON`, each before `const r = o.r; r.length`. D-1638 asks
+    of them only whether a list is shortened. And a method of an exported class that a caller's subclass may override: `x.m()` of an `x: A`, `this.g()`;
+  - **what a module declares and gives out**: `const M = { r: ["a"] };` that `h(M)` is given, or `export function leak() { return M; }`, before `const r = M.r;` (D-1699 takes a
+    module's object for one whose stores are all told);
+  - **a member that one of the two types lets be missing** at a type of its own: `p.r = undefined` or `delete p.r` of a `p: { r?: number; a: number }` beside an `o: { r: string[]; b:
+    number }` (D-1697). Only a cast makes one object of both, where the `r` is left out;
+  - **a mark within what a generic function makes or stores** (D-1700): `function wrap<T>(v: T): { v: NonNullable<T> } { return { v: v! }; }` and `[v!]`; `v.map((x) => x!)` of a `v:
+    T[]`; `function put<T>(q: { r: NonNullable<T> }, x: T): void { q.r = x!; }` and `q.push(x!)`; `get<T>(q: { r?: T }, d: T): T`, given an object whose `r` is `null`, then `!`;
+    `class Box<T> { constructor(private v: T) { } get(): NonNullable<T> { return this.v!; } }`;
+  - **a field that the constructor gives a mark**: `class C { r: string[]; constructor(r: string[] | null) { this.r = r!; } }` (D-1701);
+  - **a length by a key that is not told, or a number for a key by a text**: `put(q, "length", 5)` of a generic `q[k] = x` and `q["7"] = []` of a `q: Record<string, string[]>`,
+    each beside a loop over a list that `q` may be (D-1702);
+  - **a marked read of an argument that a generic function gives back**: `nn<T>(q: { r: T }): NonNullable<T> { return q.r!; }`, `nn<T>({ x }: { x: T })`, `nn<T>(xs: T[], d:
+    NonNullable<T>)` with `return xs[0]!`; and more than two generic functions within one another, each of which gives what it is given (`id(id(id(id(o as T).w).w).w).r`), or a
+    cast that is read more than two levels down through one recursive type (`(o as M).n!.n!.n!.r` of an `interface M { n: M | null; r: string[] }`): the way ends at its third turn (`TURNS`);
+  - **a list that `map` gives the caller's function**: `xs.slice().map(p)` of a `p: (x: string, i: number, all: string[]) => string[]` that does `all.pop()`, which leaves the new list a hole;
+  - **a field by a computed name**, `class C { ["r"]: string[] = null!; }`; a default of a shorthand in an assigned pattern, `({ q = o as { r: string[] } } = z); q.r`; and an object of a
+    class whose field is `null!` that is given to a `let` that started as a literal (`let q = { r: ["a"] }; q = c;`), as a literal's type is taken to be of no class;
+  - **a field that a subclass inherits**, read at a type that names a member of the subclass: `class C { r: string[] = null!; } class D extends C { z = 1; }`, `o: { r: string[]; z: number }`, given a
+    `new D()`: only the class that declares the field is asked whether it has each member of the type;
+  - **a cast whose own type does not name what holds the row**: `(o as { w: { r: string[] } }).w.r` of an `o: { a: number } | { w: { r?: string[] } }` given `{ w: {} }`, of an `o: object`, and
+    `(o as B).w.r` of an `o: A` where `B extends A`: the way is followed through the type that is cast, and ends where that names no `w`;
+  - **a list of one's own that a closure given to the caller shortens while `map` goes over it**: `const c = xs.slice(); g(() => { c.pop(); }); for (const r of c.map(p)) { … }`, where `p` calls the
+    closure, and with `shift`;
+  - **a copy of what is not there**, which is `{}`: `{ ...o.w! }.r`, `{ ...xs[5]! }.r`, `{ ...(o as T).w }.r` and `Object.assign({ k: 1 }, (o as T).w).r`.
+- TypeScript: accepts each. Repair in the program: test the row for `undefined` and `null` where it is read.
+- Owner: PRF-301.
+
+## I-2907 — A right guard is refused where an object of its own is read past a function of the caller's
+
+- Each STC0083 since PRF-278 (D-1699), accepted at its review base, which asked nothing of the call; Node never runs the `catch`. `h()` is a function that the caller gave:
+  - a member that only the class writes: `class C { #rows: string[][] = []; f(v: string | number, h: () => void): v is string { h(); for (const r of this.#rows) { … } } }`, a
+    `private` one, one of a constructor's parameter, and a static, exported or `#`;
+  - what an object of the guard's own holds: `const o = { w: { r: ["a"] } }; h(); o.w.r`, by a name too, and the elements of `const cs = [{ r: ["a"] }]`, or of `s.split(",").map((x) => ({ k: x,
+    r: x.split("=") }))`;
+  - an object that a function of the program or a class made (`const o = make();`, `new P()`), or that a `let` holds; a list that a function of the program is given before the call;
+  - `cs.map((y) => y)` of a list of one's own, though a loop over `cs` is accepted; a `Map` or a `Set` of one's own;
+  - a callback that is written in the guard, or a function that is told, which a function of the program calls: `function each(xs: number[], g: (x: number) => void): void { for (const x of xs)
+    g(x); }`, then `each([1], (x) => { n += x; }); const r = o.r;`, and `tap(o.r, (x) => { })`: which functions `g` holds is asked nowhere. By a pattern (`const { r } = o;`) the base refuses it
+    too;
+  - `ids.map(h)` of a list of one's own that `push` filled; and a field given `null!` of a class that no one makes, beside a read of an object of its shape;
+  - a list or an argument that is copied before the call in one expression: `[...xs, h()]` that a loop goes over, and `g({ ...o }, h())`;
+  - what the caller's function makes of a copy: `for (const r of [...c].map(p))` within a loop, and `for (const r of Array.from(xs, p))`;
+  - `xs.sort(c)` with the caller's comparator, and a loop over `xs.map(p)` that tests the row for `undefined` alone, where the caller's `p` leaves no `null`.
+- TypeScript: accepted. *Why:* only an object that one `const` holds is told to be out of the caller's reach (`is_out_of_reach`); that no function which the caller has gives out a member, or what is
+  within an object, is asked nowhere.
+- Repair, which the message names: test the row where it is read, or read it before the call.
+- Owner: PRF-301.
+
+## I-2908 — Many fields that each read the next one's, or many objects put on one way, take time that grows with their square or more
+
+- Program (PRF-278's review): n classes `export class C0 { r: string[] = new C1().r; }` …, and a guard that reads `o.r` of an `o: C0`: 1.7 s for 1,000 (the review base 0.08 s,
+  which asked nothing of a field); the program's allowance ends it (STC0082) at 2,000, after 2 to 7 s.
+- And n times `const q = { x: y }; q.x = y; o.w = q; const r = o.w.x.r; try { r.length; } …` in one guard: 0.6 s for 100, 2.2 s for 200, and STC0082 at 300, where the base accepts it: each object that is
+  put on the way is asked of all of them again (`lacks_by_put`).
+- TypeScript: accepted, in time that grows with the source. *Why:* each question of a member compares each field of its name with the type that it is read by (`lacks_of_field_typed`).
+- Owner: HRD-002 (an index of the fields by the classes that they are read by).
 
 ## I-2729 — Each guard of one function asks of the stores of all of it
 

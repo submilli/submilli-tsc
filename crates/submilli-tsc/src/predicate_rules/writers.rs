@@ -42,10 +42,10 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::Rules;
-use super::members::past_marks;
+use super::members::{past_marks, past_written};
 use super::missing::{
-    Added, Answers, Held, Hidden, Implicit, Lengths, OwnShortened, Shortened, Shorteners, Steps,
-    Stores, Unshown,
+    Added, Answers, Given, Held, Hidden, Implicit, Lacks, Lengths, OwnShortened, Shortened,
+    Shorteners, Steps, Stores, Unshown,
 };
 use super::throws::Within;
 use crate::ast::{
@@ -260,8 +260,8 @@ pub(super) struct Writers {
     /// [`Rules::held_alone_by`], by the name.
     pub(super) kept: FxHashMap<SymbolId, bool>,
     /// The functions that throw nothing, of those asked about (`throws`), each
-    /// with whether that is of what is given surely.
-    pub(super) quiet: FxHashSet<(Node, bool)>,
+    /// with what it is given that may be missing.
+    pub(super) quiet: FxHashSet<(Node, Given)>,
     /// The calls of each function asked about that may shorten an array that is held so,
     /// or give another in its place (`missing`).
     pub(super) shorteners: FxHashMap<(Node, Held), Option<Shortened>>,
@@ -305,26 +305,35 @@ pub(super) struct Writers {
     /// The values that each such variable is given.
     pub(super) given: FxHashMap<SymbolId, Option<Rc<[Added]>>>,
     pub(super) least: Answers,
-    /// Whether the value of each name, or what each function gives back, may be
+    /// What the value of each name, or what each function gives back, may be that is
     /// missing, of those asked about: through so many names more, in the functions
     /// that are being run (`missing`).
-    pub(super) missing: FxHashMap<(Node, usize, Within), bool>,
+    pub(super) missing: FxHashMap<(Node, usize, Within), Lacks>,
     /// As `missing`, of each value that a mark or a cast is written on.
-    pub(super) marked: FxHashMap<(Node, usize, Within), bool>,
+    pub(super) marked: FxHashMap<(Node, usize, Within), Lacks>,
     /// Whether a mark or a cast of the program may hide a `null`.
     pub(super) hides_null: Option<bool>,
+    /// Whether an object may be of each two types asked about, by how deep they are compared.
+    pub(super) both: FxHashMap<(TypeId, TypeId, usize), bool>,
+    /// What each field of a class asked about is given where it is declared that is missing.
+    pub(super) fields: FxHashMap<Node, Lacks>,
+    /// How many of them, each given by the one before it, are being asked of.
+    pub(super) fields_open: usize,
+    /// The fields of the program's classes that are given no literal, by their names (`missing`).
+    pub(super) fields_marked: Option<Rc<FxHashMap<Name, Vec<Node>>>>,
     /// Whether the functions of the literal that each `const` asked about is given are those
     /// that it is written with.
     pub(super) keeps_functions: FxHashMap<SymbolId, bool>,
-    /// Whether an object that the guard, or what it runs, stores may be read at the type.
-    pub(super) another: FxHashMap<(Node, TypeId), bool>,
-    /// The functions whose values are being asked about, each with whether it is given what
-    /// is there, and how many around it are not; and whether one was taken to give
+    /// What a member of an object that the guard, or what it runs, stores where one of the type is
+    /// read may be that is missing.
+    pub(super) another: FxHashMap<(Node, TypeId), Lacks>,
+    /// The functions whose values are being asked about, each with what it is given that may be
+    /// missing, and how many around it are not; and whether one was taken to give
     /// what is there as it was asked again.
-    pub(super) asked_returns: Vec<(Node, bool, usize)>,
+    pub(super) asked_returns: Vec<(Node, Given, usize)>,
     pub(super) is_assumed: bool,
-    /// Whether the ways to each read asked about tell that what it reads is there.
-    pub(super) told: FxHashMap<(Node, usize, (bool, bool), Within), bool>,
+    /// Which of what each read asked about may be that is missing the ways to it leave untold.
+    pub(super) told: FxHashMap<(Node, usize, Lacks, Within), Lacks>,
     /// Where each guard asked about stores what may be missing (`missing`), and where the whole
     /// program does (`NIL`); and whether that is what is being asked.
     pub(super) stores: FxHashMap<Node, Stores>,
@@ -343,8 +352,8 @@ pub(super) struct Writers {
 pub(in crate::predicate_rules) struct Thrower {
     pub(in crate::predicate_rules) at: Node,
     pub(in crate::predicate_rules) row: Option<Node>,
-    /// Whether that may be `undefined` there, and whether it may be `null`.
-    pub(in crate::predicate_rules) lacks: (bool, bool),
+    /// What that may be there.
+    pub(in crate::predicate_rules) lacks: Lacks,
     /// Whether it is a name that a `try` declares.
     pub(in crate::predicate_rules) is_made_there: bool,
 }
@@ -358,7 +367,10 @@ pub(super) fn members_assigned(ast: &Ast, written: Node) -> Vec<(Node, bool)> {
         if node.is_nil() {
             continue;
         }
-        let node = past_marks(ast, node);
+        // (`(o.r satisfies T) = e`; of a name, what writes it so is not told.)
+        let node = Some(past_written(ast, node))
+            .filter(|&node| is_access_expression(ast, node))
+            .unwrap_or_else(|| past_marks(ast, node));
         let first = stack.len();
         match node.kind(ast) {
             SyntaxKind::ArrayLiteralExpression => {
@@ -1885,6 +1897,11 @@ impl Rules<'_, '_, '_> {
         if self.is_prelude_symbol(symbol) {
             return Some(None);
         }
+        // The name of an exported class is, in its own module, a symbol
+        // without the declaration.
+        let symbol = self
+            .checker
+            .get_export_symbol_of_value_symbol_if_exported(symbol);
         let declaration = self.checker.sym(symbol).value_declaration;
         (declaration.is_some()
             && declaration.kind(ast) == SyntaxKind::ClassDeclaration

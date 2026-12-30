@@ -246,6 +246,15 @@ pub(in crate::predicate_rules) fn past_marks(ast: &Ast, node: Node) -> Node {
     skip_outer_expressions(ast, node, kinds)
 }
 
+/// [`past_marks`], and past each `satisfies` too: what is written by
+/// `(o.r satisfies T) = e`.
+pub(in crate::predicate_rules) fn past_written(ast: &Ast, node: Node) -> Node {
+    let kinds = OuterExpressionKinds::OEK_PARENTHESES
+        | OuterExpressionKinds::OEK_NON_NULL_ASSERTIONS
+        | OuterExpressionKinds::OEK_SATISFIES;
+    skip_outer_expressions(ast, node, kinds)
+}
+
 /// The expression that assigns `target` whole, past its parentheses and `!`s;
 /// none of a pattern or a loop.
 pub(in crate::predicate_rules) fn write_of(ast: &Ast, target: Node) -> Option<Node> {

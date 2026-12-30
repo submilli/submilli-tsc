@@ -225,7 +225,13 @@ impl Rules<'_, '_, '_> {
                 let call = self.call_in_place(at)?;
                 bound = bound.max(call.end(ast));
             }
-            let is_run_again = is_iteration_statement(ast, at, false) || self.runs_itself(at);
+            // (What a `for … of` goes over is evaluated once.)
+            let is_gone_over = matches!(
+                at.kind(ast),
+                SyntaxKind::ForInStatement | SyntaxKind::ForOfStatement
+            ) && is_node_descendant_of(ast, node, at.expression(ast));
+            let is_run_again =
+                is_iteration_statement(ast, at, false) && !is_gone_over || self.runs_itself(at);
             // (What a loop goes over is evaluated before what it declares.)
             if matches!(
                 at.kind(ast),

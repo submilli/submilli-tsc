@@ -1467,7 +1467,7 @@ impl Rules<'_, '_, '_> {
         let quoted = crate::quoting::quoted_source(ast, self.root, row);
         let is_name = row.kind(ast) == SyntaxKind::Identifier;
         let named = if is_name { quoted.as_ref() } else { "row" };
-        let (lack, test) = match thrower.lacks {
+        let (lack, test) = match (thrower.lacks.undefined, thrower.lacks.null) {
             (true, true) => (
                 "`undefined` or `null`",
                 format!("{named} !== undefined && {named} !== null"),

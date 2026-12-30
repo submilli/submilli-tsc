@@ -344,7 +344,7 @@ impl Rules<'_, '_, '_> {
 }
 
 /// The place of `parameter` among those of `function`.
-fn place_of(ast: &Ast, function: Node, parameter: Node) -> Option<usize> {
+pub(super) fn place_of(ast: &Ast, function: Node, parameter: Node) -> Option<usize> {
     let mut parameters = function.parameters(ast).iter();
     parameters.position(|one| one == parameter)
 }

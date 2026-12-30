@@ -58,7 +58,7 @@ mod supposed;
 
 pub(super) use assigned::Flag;
 use assigned::{Assigned, Tally};
-pub(super) use assigned::{past_marks, turned_over, write_of};
+pub(super) use assigned::{past_marks, past_written, turned_over, write_of};
 use elements::Loop;
 pub(super) use elements::Told;
 pub(super) use every::Tests;

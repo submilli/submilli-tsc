@@ -34,6 +34,7 @@
 
 use super::Rules;
 use super::members::past_casts;
+use super::missing::{Given, Lacks};
 use super::writers::Thrower;
 use crate::ast::{
     get_containing_function, get_function_flags, get_source_file_of_node, is_access_expression,
@@ -88,11 +89,19 @@ const QUIET_OF_STRING: [&str; 20] = [
     "trimStart",
 ];
 
+/// How a function is run.
+enum Run<'r> {
+    /// By a call with these arguments.
+    With(&'r [Node]),
+    /// By a method, for each element of this list.
+    Over(Node),
+}
+
 /// The nodes of a `try` that are left to ask about.
 type Left = Vec<Node>;
-/// The functions that are being run, each with whether what it is given is there
-/// surely, as its parameters' types say.
-pub(super) type Within = Vec<(Node, bool)>;
+/// The functions that are being run, each with what it is given that may be missing, though
+/// its parameters' types say not.
+pub(super) type Within = Vec<(Node, Given)>;
 
 impl Rules<'_, '_, '_> {
     /// Whether `statement` is in the `catch` of a `try` whose block throws
@@ -105,7 +114,7 @@ impl Rules<'_, '_, '_> {
             if at.kind(ast) == SyntaxKind::CatchClause {
                 let known = self.writers.quiet_tries.get(&parent).copied();
                 let is_quiet = known.unwrap_or_else(|| {
-                    self.throws_nothing(parent.try_block(ast), &mut vec![(function, true)])
+                    self.throws_nothing(parent.try_block(ast), &mut vec![(function, Given::THERE)])
                 });
                 self.writers.quiet_tries.insert(parent, is_quiet);
                 if known.is_none()
@@ -148,7 +157,7 @@ impl Rules<'_, '_, '_> {
             .is_some_and(|inner| is_node_descendant_of(ast, inner.at, run));
         if !is_within {
             let row = self.row_missing(node, within);
-            let lacks = row.map_or((false, false), |row| self.lacks_of(row, within));
+            let lacks = row.map_or(Lacks::default(), |row| self.lacks_of_row(row, within));
             self.writers.thrower = Some(Thrower {
                 at: node,
                 row,
@@ -687,10 +696,7 @@ impl Rules<'_, '_, '_> {
                     _ => false,
                 };
             }
-            let is_given = !arguments
-                .iter()
-                .any(|&argument| self.may_be_missing(argument, within));
-            return self.is_quiet_function(callee, is_given, within);
+            return self.is_quiet_function(callee, &Run::With(&arguments), within);
         }
         if callee.kind(ast) != SyntaxKind::PropertyAccessExpression {
             return false;
@@ -760,15 +766,14 @@ impl Rules<'_, '_, '_> {
             return false;
         };
         QUIET_METHODS.contains(&method) && self.is_array_value(of) && {
-            let is_given = !self.may_an_element_be_missing(of, within);
-            self.is_quiet_function(skip_parentheses(ast, *callback), is_given, within)
+            self.is_quiet_function(skip_parentheses(ast, *callback), &Run::Over(of), within)
         }
     }
 
     /// Whether the function that `callee`, a name or a function written there,
-    /// holds throws nothing whatever it is called with; where `is_given`, what is
-    /// there surely.
-    fn is_quiet_function(&mut self, callee: Node, is_given: bool, within: &mut Within) -> bool {
+    /// holds throws nothing whatever it is called with, but for what may be missing of
+    /// what `run` gives it.
+    fn is_quiet_function(&mut self, callee: Node, run: &Run<'_>, within: &mut Within) -> bool {
         let ast = self.ast;
         let function = match callee.kind(ast) {
             SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression => callee,
@@ -796,20 +801,24 @@ impl Rules<'_, '_, '_> {
         {
             return false;
         }
+        let given = match *run {
+            Run::With(arguments) => self.given_by_call(function, arguments, within),
+            Run::Over(list) => Given::each(self.lacks_of_elements(list, within)),
+        };
         // (One written in a function that is given what may be missing reads that.)
         let is_known_alone = within
             .iter()
-            .all(|&(one, is_given)| is_given || !is_node_descendant_of(ast, function, one));
-        if is_known_alone && self.writers.quiet.contains(&(function, is_given)) {
+            .all(|&(one, given)| given.is_there() || !is_node_descendant_of(ast, function, one));
+        if is_known_alone && self.writers.quiet.contains(&(function, given)) {
             return true;
         }
-        within.push((function, is_given));
+        within.push((function, given));
         let is_quiet = self.throws_nothing(function.body(ast), within);
         within.pop();
         // (That it throws nothing is so whoever calls it so; what may throw
         // ends the question.)
         if is_quiet && is_known_alone {
-            self.writers.quiet.insert((function, is_given));
+            self.writers.quiet.insert((function, given));
         }
         is_quiet
     }

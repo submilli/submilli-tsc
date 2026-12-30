@@ -24,20 +24,36 @@
     clippy::cast_precision_loss
 )]
 
+use std::rc::Rc;
+
+use rustc_hash::FxHashMap;
+
 use super::bounds::Held;
+use super::function_around;
+use super::lacks::{Given, Lacks};
 use super::least::loop_of;
 use super::origins::Origin;
 use super::stored::{Place, Reading, Stored, Stores};
-use super::{NAMES, function_around, wider::is_written_on};
-use crate::ast::{Ast, skip_parentheses};
+use super::through::Step;
+use crate::ast::{Ast, for_each_return_statement, skip_parentheses};
 use crate::predicate_rules::Rules;
 use crate::predicate_rules::members::{past_casts, past_marks};
 use crate::predicate_rules::throws::Within;
 use crate::predicate_rules::writers::given_at;
-use crate::prelude::{Name, Node, SymbolId, SyntaxKind, TypeFlags, TypeId};
+use crate::prelude::{
+    ModifierFlags, Name, Node, SymbolFlags, SymbolId, SyntaxKind, TypeFlags, TypeId,
+};
 
 /// The patterns that one is followed through, each within the one before it.
 const WITHIN: usize = 8;
+
+/// The fields that one is followed through, each given what the next one holds: past them, it may
+/// be missing.
+const FIELDS: usize = 32;
+
+/// What it costs to compare the class of a field with a type: each question of a member compares
+/// each field of its name.
+const COMPARING: usize = 4;
 
 /// The part of an object that `declaration`, of a pattern, takes with no default: its name,
 /// and its place in an array.
@@ -46,7 +62,7 @@ pub(super) fn part_taken(ast: &Ast, declaration: Node) -> Option<(Name, Option<u
 }
 
 /// [`part_taken`], of one with a default too.
-fn part_named(ast: &Ast, declaration: Node) -> Option<(Name, Option<usize>)> {
+pub(super) fn part_named(ast: &Ast, declaration: Node) -> Option<(Name, Option<usize>)> {
     let pattern = declaration.parent(ast);
     if declaration.dot_dot_dot_token(ast).is_some() {
         return None;
@@ -84,23 +100,85 @@ fn member_given(ast: &Ast, write: Node, target: Node) -> Option<Name> {
 }
 
 impl Rules<'_, '_, '_> {
-    /// Whether the part that `declaration`, of a pattern, takes of an object may be
-    /// missing: not one that the object's type names, or the first of a text that is
-    /// split, where none is stored there.
-    pub(super) fn may_a_part_be_missing(&mut self, declaration: Node, within: &Within) -> bool {
+    /// What the part that `declaration`, of a pattern, takes of an object may be that is missing: not
+    /// one that the object's type names, or the first of a text that is split, where none is
+    /// stored there.
+    pub(super) fn lacks_of_part(
+        &mut self,
+        declaration: Node,
+        names: usize,
+        within: &Within,
+    ) -> Lacks {
         let ast = self.ast;
-        let whole = declaration.parent(ast).parent(ast);
+        // (What is left is a new list, or a new object.)
+        if declaration.dot_dot_dot_token(ast).is_some() {
+            return Lacks::NONE;
+        }
         let Some((name, place)) = part_named(ast, declaration) else {
+            return Lacks::EITHER;
+        };
+        let lacks = self.lacks_taken(declaration, (name, place), within)
+            | self.lacks_through_part(declaration, within);
+        let default = declaration.initializer(ast);
+        // (What another pattern is around may be cast where it is made, as may what a caller gives.)
+        let is_deep = declaration.parent(ast).parent(ast).kind(ast) == SyntaxKind::BindingElement;
+        let is_asked = default.is_some() || is_deep && lacks.any();
+        let is_null = is_asked && self.hides_null()
+            || self.may_part_hold_null(declaration.parent(ast).parent(ast), name, within);
+        let lacks = lacks | Lacks::NULL.when(is_null);
+        if default.is_some() {
+            // (A default is taken in the place of `undefined` alone.)
+            let of_default = match names.checked_sub(1) {
+                Some(names) => self.lacks_by(default, names, within),
+                None => self.lacks_unknown(),
+            };
+            lacks.without(Lacks::UNDEFINED) | of_default
+        } else {
+            lacks
+        }
+    }
+
+    /// Whether `null` may be stored where the member `name` of what `whole` takes apart is read:
+    /// where something is stored there that may be missing, and any store of the guard, or of what
+    /// it runs, is of a `null`. Whichever store a copy is of, as what a literal is given is told
+    /// in part (I-2906).
+    fn may_part_hold_null(&mut self, whole: Node, name: Name, within: &Within) -> bool {
+        let stores = match self.taken_from(whole) {
+            Some(from) => self.stores_for(from, within),
+            None => self.stores_of(within),
+        };
+        let all = || stores.missing.iter().chain(stores.lacking.iter());
+        if !all().any(|store| store.lacks.null) {
+            return false;
+        }
+        let Some(of) = self.taken_apart(whole, (&stores, within), WITHIN) else {
             return true;
         };
+        let reading = Reading {
+            place: Place::named(self.ast, name),
+            ..of
+        };
+        let reading = self.as_callers(&stores, reading);
+        all().any(|store| {
+            !matches!(store.stored, Stored::Nothing | Stored::HoleOf(_))
+                && self.may_reach(store, &reading)
+        })
+    }
+
+    /// [`Self::lacks_of_part`], by what is stored where it takes the part.
+    fn lacks_taken(
+        &mut self,
+        declaration: Node,
+        (name, place): (Name, Option<usize>),
+        within: &Within,
+    ) -> Lacks {
+        let ast = self.ast;
+        let whole = declaration.parent(ast).parent(ast);
         let default = declaration.initializer(ast);
-        if default.is_some() {
-            return self.may_be_missing(default, within)
-                || self.may_part_be_null(whole, name, within);
-        }
+        let mut lacks = Lacks::NONE;
         if let Some(place) = place {
-            if let Some(may) = self.may_a_pair_lack(whole, place, within) {
-                return may;
+            if let Some(lacks) = self.lacks_of_pair(whole, place, within) {
+                return lacks;
             }
             // (A tuple may be shortened by another name, of a wider type.)
             let function = function_around(ast, whole);
@@ -111,28 +189,55 @@ impl Rules<'_, '_, '_> {
                 && self
                     .hidden_of(function, Held::Name)
                     .is_some_and(|calls| calls.is_empty());
-            if !is_kept {
-                return true;
-            }
+            lacks = Lacks::UNDEFINED.when(!is_kept);
             let made = (whole.kind(ast) == SyntaxKind::VariableDeclaration)
                 .then(|| whole.initializer(ast))
                 .filter(|made| made.is_some());
             if let Some(made) = made
                 && self.count_made(made).is_some_and(|count| count > place)
             {
-                return self.may_an_element_be_missing(made, within);
+                return lacks | self.lacks_of_elements(made, within);
             }
         }
         let from = self.taken_from(whole);
+        // (What a list holds, or an object, is not told of by who has that: `for (const { r } of
+        // xs.slice())`.)
+        let taken_of = from.filter(|_| {
+            whole.kind(ast) == SyntaxKind::VariableDeclaration && whole.initializer(ast).is_some()
+        });
         let stores = match from {
             Some(from) => self.stores_for(from, within),
             None => self.stores_of(within),
         };
-        let Some(of) = self.taken_apart(whole, (&stores, within), WITHIN) else {
-            return true;
+        let taken = self.taken_apart(whole, (&stores, within), WITHIN);
+        let part = taken.and_then(|of| {
+            let whole = of.ty?;
+            let ty = self.member_type(whole, name).or_else(|| {
+                // (A list may have fewer.)
+                lacks = lacks | Lacks::UNDEFINED;
+                let (_, of_all) = place.and_then(|_| self.elements_of(whole))?;
+                Some(of_all)
+            })?;
+            Some((of, ty))
+        });
+        let Some((of, ty)) = part else {
+            // (Of what is not told, anything that is stored may be read.)
+            let is_null = stores
+                .missing
+                .iter()
+                .chain(stores.lacking.iter())
+                .any(|store| store.lacks.null);
+            let is_deep = whole.kind(ast) == SyntaxKind::BindingElement;
+            return Lacks::UNDEFINED
+                | Lacks::NULL.when(is_null || is_deep)
+                | Lacks::EITHER.when(self.is_past_call(whole, taken_of, within));
         };
-        let Some(ty) = of.ty.and_then(|ty| self.member_type(ty, name)) else {
-            return true;
+        // (A test may have told more than the type of the whole says: `if (o.r) { const { r } = o; }`.)
+        let named = if default.is_nil() && declaration.name(ast).kind(ast) == SyntaxKind::Identifier
+        {
+            self.checker.get_type_of_symbol(declaration.symbol(ast))
+        } else {
+            ty
         };
         let reading = Reading {
             place: if self.is_of_members(whole) {
@@ -140,182 +245,27 @@ impl Rules<'_, '_, '_> {
             } else {
                 Place::named(ast, name)
             },
-            ty: Some(ty),
+            ty: Some(named),
             of: of.ty,
             ..of
         };
-        // (What such a function does to an object is not told of by a pattern.)
-        let lacking = TypeFlags::NULLABLE.union(TypeFlags::VOID);
-        if self.is_part_cast(declaration, lacking)
-            || reading.held.is_none() && self.is_past_call(whole, within)
-        {
-            return true;
-        }
+        let narrowed = self.lacks_typed(ty).without(self.lacks_typed(named));
+        let is_moved = narrowed.any() && place.is_some() && self.is_moved(&stores, reading);
+        let is_stranger = from.is_some_and(|from| self.is_stranger(from));
+        let lacks_of_field = if taken_of.is_some_and(|of| self.is_made_as_literal(of)) {
+            Lacks::NONE
+        } else {
+            self.lacks_of_field_typed(of.ty, name)
+        };
         // (An object that a pattern within one names may be another too.)
-        self.may_be_stored(&stores, reading)
-            || self.may_be_lacking(&stores, reading, from)
-            || from.is_some_and(|from| self.is_stranger(from))
-            || self.may_getter_named_give_missing(name, Some(ty), within)
-            || self.may_a_whole_be_another(whole, from, (&stores, within))
-    }
-
-    /// Whether a cast of what the pattern around `declaration` takes apart, or of what a `const`
-    /// that it names is given, says that the part is there where the type of what is cast says
-    /// that it may be one of `lacking`.
-    fn is_part_cast(&mut self, declaration: Node, lacking: TypeFlags) -> bool {
-        let ast = self.ast;
-        // The parts that lead to it, from the last.
-        let mut parts = Vec::new();
-        let mut whole = declaration;
-        while whole.kind(ast) == SyntaxKind::BindingElement {
-            let Some((name, place)) = part_named(ast, whole).filter(|_| parts.len() <= WITHIN)
-            else {
-                return true;
-            };
-            parts.push((name, place));
-            whole = whole.parent(ast).parent(ast);
-        }
-        let Some(mut at) = self.taken_from(whole) else {
-            return false;
-        };
-        let is_element = whole.initializer(ast).is_nil();
-        for _ in 0..NAMES {
-            while is_written_on(ast, at) {
-                let is_cast = matches!(
-                    at.kind(ast),
-                    SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
-                );
-                at = at.expression(ast);
-                if is_cast && self.may_a_part_lack((at, is_element), &parts, lacking) {
-                    return true;
-                }
-            }
-            let value = self
-                .symbol_named(at)
-                .and_then(|symbol| self.value_of_const(symbol));
-            match value {
-                Some(value) => at = value,
-                None => return false,
-            }
-        }
-        // (By more names than are followed.)
-        true
-    }
-
-    /// Whether the type of `of`, or (`is_element`) of its elements, says that the part that
-    /// `parts` lead to, from the last, may be one of `lacking`. (One that says nothing of it is
-    /// no such.)
-    fn may_a_part_lack(
-        &mut self,
-        (of, is_element): (Node, bool),
-        parts: &[(Name, Option<usize>)],
-        lacking: TypeFlags,
-    ) -> bool {
-        let mut at = self.type_of(of);
-        if is_element {
-            at = at
-                .and_then(|ty| self.elements_of(ty))
-                .map(|(_, of_all)| of_all);
-        }
-        for &(name, place) in parts.iter().rev() {
-            let Some(ty) = at else {
-                return false;
-            };
-            // (Nothing is taken apart of `null`: that throws.)
-            let there: Vec<TypeId> = self
-                .parts_of(ty, TypeFlags::UNION)
-                .into_iter()
-                .filter(|&part| !self.checker.ty(part).flags.intersects(TypeFlags::NULLABLE))
-                .collect();
-            let ty = self.checker.get_union_type(&there);
-            let untold = TypeFlags::ANY_OR_UNKNOWN | TypeFlags::INSTANTIABLE;
-            if self.checker.ty(ty).flags.intersects(untold) {
-                return false;
-            }
-            let next = match place.and_then(|_| self.elements_of(ty)) {
-                Some((_, of_all)) => Some(of_all),
-                None => self.member_type(ty, name),
-            };
-            let Some(next) = next else {
-                return lacking.intersects(TypeFlags::UNDEFINED);
-            };
-            at = Some(next);
-        }
-        at.is_some_and(|ty| {
-            self.parts_of(ty, TypeFlags::UNION)
-                .into_iter()
-                .any(|part| self.checker.ty(part).flags.intersects(lacking))
-        })
-    }
-
-    /// Whether `declaration`, of a pattern, has a default that is there: what it names is not
-    /// `undefined`, though it may be `null`.
-    pub(super) fn is_default_there(&mut self, declaration: Node, within: &Within) -> bool {
-        let default = declaration.initializer(self.ast);
-        declaration.kind(self.ast) == SyntaxKind::BindingElement
-            && default.is_some()
-            && !self.may_be_missing(default, within)
-    }
-
-    /// Whether what `declaration` names, where it is of a pattern, may be `null`.
-    pub(super) fn may_part_named_be_null(&mut self, declaration: Node, within: &Within) -> bool {
-        let ast = self.ast;
-        declaration.kind(ast) == SyntaxKind::BindingElement
-            && (self.is_part_cast(declaration, TypeFlags::NULL)
-                || part_named(ast, declaration).is_some_and(|(name, _)| {
-                    let whole = declaration.parent(ast).parent(ast);
-                    // (What another pattern is around may be cast where it is made.)
-                    if declaration.initializer(ast).is_some()
-                        || whole.kind(ast) == SyntaxKind::BindingElement
-                    {
-                        self.may_part_be_null(whole, name, within)
-                    } else {
-                        // (A pair of a `Map` is told apart by no name.)
-                        self.may_null_be_stored(whole, name, within)
-                            .unwrap_or_else(|| self.is_null_stored(within))
-                    }
-                }))
-    }
-
-    /// Whether the member `name` of what `whole` takes apart may have been given `null`, for
-    /// which a default is not taken: where a mark or a cast of the program may hide one, or
-    /// one may be stored there.
-    fn may_part_be_null(&mut self, whole: Node, name: Name, within: &Within) -> bool {
-        self.hides_null() || self.may_null_be_stored(whole, name, within).unwrap_or(true)
-    }
-
-    /// Whether anything that the guard, or what it runs, stores may be `null`.
-    fn is_null_stored(&mut self, within: &Within) -> bool {
-        let stores = self.stores_of(within);
-        let mut all = stores.missing.iter().chain(stores.lacking.iter());
-        all.any(|store| self.may_store_null(store.stored))
-    }
-
-    /// Whether `null` may be stored where the member `name` of what `whole` takes apart is read:
-    /// past a call of what may store one in an object of the caller's, or where something is
-    /// stored there that may be missing, and a store's type, or what a mark of it hides, allows
-    /// `null`. None where what it takes apart is not told.
-    fn may_null_be_stored(&mut self, whole: Node, name: Name, within: &Within) -> Option<bool> {
-        let stores = match self.taken_from(whole) {
-            Some(from) => self.stores_for(from, within),
-            None => self.stores_of(within),
-        };
-        let of = self.taken_apart(whole, (&stores, within), WITHIN)?;
-        if of.held.is_none() && self.is_past_call(whole, within) {
-            return Some(true);
-        }
-        let reading = Reading {
-            place: Place::named(self.ast, name),
-            ..of
-        };
-        let reading = self.as_callers(&stores, reading);
-        let all = || stores.missing.iter().chain(stores.lacking.iter());
-        let is_stored = all().any(|store| {
-            !matches!(store.stored, Stored::Nothing | Stored::HoleOf(_))
-                && self.may_reach(store, &reading)
-        });
-        // (Whichever store a copy is of.)
-        Some(is_stored && all().any(|store| self.may_store_null(store.stored)))
+        lacks
+            | narrowed.when(is_moved)
+            | self.lacks_stored(&stores, reading, from)
+            | self.lacks_got_by_name(name, Some(ty), within)
+            | lacks_of_field
+            | Lacks::UNDEFINED.when(is_stranger)
+            | Lacks::EITHER.when(self.is_past_call(whole, taken_of, within))
+            | Lacks::UNDEFINED.when(self.may_a_whole_be_another(whole, from, (&stores, within)))
     }
 
     /// The expression that the pattern of `whole` takes apart, or that it is within, or
@@ -348,11 +298,19 @@ impl Rules<'_, '_, '_> {
         let ast = self.ast;
         let mut whole = whole;
         while whole.kind(ast) == SyntaxKind::BindingElement {
+            let named = part_named(ast, whole);
             whole = whole.parent(ast).parent(ast);
-            let Some(of) = self.taken_apart(whole, (stores, within), WITHIN) else {
+            let taken = self.taken_apart(whole, (stores, within), WITHIN);
+            let Some(((name, _), of)) = named.zip(taken) else {
                 return true;
             };
-            if self.may_be_lacking(stores, of, from) {
+            let reading = Reading {
+                place: Place::named(ast, name),
+                ty: of.ty.and_then(|ty| self.member_type(ty, name)).or(of.ty),
+                of: of.ty,
+                ..of
+            };
+            if self.lacks_by_wider(stores, reading, from).any() {
                 return true;
             }
         }
@@ -415,10 +373,10 @@ impl Rules<'_, '_, '_> {
         Some(self.checker.get_union_type(&types))
     }
 
-    /// Whether the part at `place` of the pair that a turn of a loop gives `whole` may be
+    /// What the part at `place` of the pair that a turn of a loop gives `whole` may be that is
     /// missing: of an index and an element, or of a key and a value of a `Map`; none of
     /// another.
-    fn may_a_pair_lack(&mut self, whole: Node, place: usize, within: &Within) -> Option<bool> {
+    fn lacks_of_pair(&mut self, whole: Node, place: usize, within: &Within) -> Option<Lacks> {
         let ast = self.ast;
         let statement =
             loop_of(ast, whole).filter(|one| one.kind(ast) == SyntaxKind::ForOfStatement)?;
@@ -426,17 +384,16 @@ impl Rules<'_, '_, '_> {
         if let Some(of) = self.asked_for_keys(over, "entries")
             && of.parent(ast).kind(ast) == SyntaxKind::PropertyAccessExpression
         {
-            let may = match place {
-                0 => false,
-                1 => self.may_an_element_be_missing(of, within),
-                _ => true,
-            };
-            return Some(may);
+            return Some(match place {
+                0 => Lacks::NONE,
+                1 => self.lacks_of_elements(of, within),
+                _ => Lacks::UNDEFINED,
+            });
         }
         let ty = self.type_of(skip_parentheses(ast, over))?;
         let is_map = self.is_prelude_type(ty, &["Map", "ReadonlyMap"]);
         // (A `Map` is told apart from no other by what is stored in it.)
-        is_map.then(|| place > 1 || self.may_an_element_be_missing(over, within))
+        is_map.then(|| Lacks::UNDEFINED.when(place > 1) | self.lacks_of_elements(over, within))
     }
 
     /// What the pattern of `whole`, a declaration, takes apart, as the object that is
@@ -472,7 +429,11 @@ impl Rules<'_, '_, '_> {
                 let function = whole.parent(ast);
                 let is_lacking = whole.initializer(ast).is_some()
                     || whole.dot_dot_dot_token(ast).is_some()
-                    || within.contains(&(function, false));
+                    || super::place_of(ast, function, whole).is_none_or(|place| {
+                        within
+                            .iter()
+                            .any(|&(one, given)| one == function && given.at(place).any())
+                    });
                 if is_lacking {
                     return None;
                 }
@@ -519,21 +480,211 @@ impl Rules<'_, '_, '_> {
         })
     }
 
-    /// Whether the member `name` of the value of `of` may be missing.
-    pub(super) fn may_a_member_be_missing(
-        &mut self,
-        of: Node,
-        name: Name,
-        within: &Within,
-    ) -> bool {
+    /// What the member `name` of the value of `of` may be that its type does not say.
+    pub(super) fn lacks_of_member(&mut self, of: Node, name: Name, within: &Within) -> Lacks {
         let Some(ty) = self.type_of(of).and_then(|ty| self.member_type(ty, name)) else {
-            return true;
+            return Lacks::UNDEFINED;
         };
         let stores = self.stores_for(of, within);
         let place = Place::named(self.ast, name);
         let reading = self.reading((place, Some(ty)), of, of, (&stores, within));
-        self.may_be_stored(&stores, reading)
-            || self.may_be_lacking(&stores, reading, Some(of))
-            || self.may_getter_named_give_missing(name, Some(ty), within)
+        self.lacks_stored(&stores, reading, Some(of))
+            | self.lacks_got_by_name(name, Some(ty), within)
+            | self.lacks_through(of, vec![Step::Member(name)], within)
+            | self.lacks_of_field(of, name)
+            | Lacks::EITHER.when(self.is_past_call(of, Some(of), within))
     }
+
+    /// What the class of `of` gives its member `name` where it is declared, though its type there
+    /// says not (`r: string[] = null!`).
+    pub(super) fn lacks_of_field(&mut self, of: Node, name: Name) -> Lacks {
+        let of = past_casts(self.ast, of);
+        if self.is_made_as_literal(of) {
+            return Lacks::NONE;
+        }
+        let ty = self.type_of(of);
+        self.lacks_of_field_typed(ty, name)
+    }
+
+    /// Whether `of` is an object that a literal makes, which is of no class.
+    fn is_made_as_literal(&mut self, of: Node) -> bool {
+        let made = self.origin_of(of, None);
+        matches!(made, Origin::Made(made) if made.kind(self.ast) == SyntaxKind::ObjectLiteralExpression)
+    }
+
+    fn lacks_of_field_typed(&mut self, of: Option<TypeId>, name: Name) -> Lacks {
+        let ast = self.ast;
+        let Some(of) = of else {
+            return Lacks::NONE;
+        };
+        let fields = self.fields_marked();
+        let Some(fields) = fields.get(&name) else {
+            return Lacks::NONE;
+        };
+        let mut lacks = Lacks::NONE;
+        for part in self.parts_of(of, TypeFlags::UNION) {
+            let member = self.checker.get_property_of_type(part, &name);
+            if member == SymbolId::NIL {
+                continue;
+            }
+            let declared = self.checker.sym(member).value_declaration;
+            for &field in fields {
+                if lacks == Lacks::EITHER {
+                    break;
+                }
+                // (An object of a class may be read by an interface, or by a class that it extends.)
+                if field == declared || self.is_field_of(field, part) {
+                    lacks = lacks | self.lacks_first_given(field, name);
+                }
+            }
+        }
+        lacks
+    }
+
+    /// Whether an object of the class that declares `field` may be read at the type `ty`.
+    fn is_field_of(&mut self, field: Node, ty: TypeId) -> bool {
+        let ast = self.ast;
+        if !self.pay(COMPARING) {
+            return true;
+        }
+        // (No other type has a member that is `private`.)
+        if crate::ast::has_syntactic_modifier(ast, field, ModifierFlags::PRIVATE) {
+            return false;
+        }
+        let class = field.parent(ast).symbol(ast);
+        if class == SymbolId::NIL {
+            return true;
+        }
+        let made = self.checker.get_declared_type_of_symbol(class);
+        self.may_be_both(made, ty) && self.has_each_member_of(made, ty)
+    }
+
+    /// Whether the class `made` has each member that `ty` says is there, but where a literal is what
+    /// `ty` is the type of: no object of the class is one.
+    fn has_each_member_of(&mut self, made: TypeId, ty: TypeId) -> bool {
+        let symbol = self.checker.ty(ty).symbol;
+        let is_literal = symbol != SymbolId::NIL
+            && self
+                .checker
+                .sym(symbol)
+                .flags
+                .intersects(SymbolFlags::OBJECT_LITERAL);
+        let members = self.checker.get_properties_of_type(ty).to_vec();
+        !is_literal
+            && (!self.pay(members.len())
+                || members.into_iter().all(|member| {
+                    let (name, is_optional) = {
+                        let member = self.checker.sym(member);
+                        (member.name, member.flags.intersects(SymbolFlags::OPTIONAL))
+                    };
+                    is_optional || self.checker.get_property_of_type(made, &name) != SymbolId::NIL
+                }))
+    }
+
+    /// The fields of the classes of the program that are given what a mark or a cast is written on,
+    /// or what is read elsewhere, by their names.
+    fn fields_marked(&mut self) -> Rc<FxHashMap<Name, Vec<Node>>> {
+        if let Some(known) = &self.writers.fields_marked {
+            return Rc::clone(known);
+        }
+        let ast = self.ast;
+        let mut found: FxHashMap<Name, Vec<Node>> = FxHashMap::default();
+        let mut stack: Vec<Node> = self.files.roots().collect();
+        while let Some(node) = stack.pop() {
+            if node.kind(ast) == SyntaxKind::PropertyDeclaration
+                && may_give_none(ast, node.initializer(ast))
+            {
+                let name = node.name(ast);
+                if matches!(
+                    name.kind(ast),
+                    SyntaxKind::Identifier
+                        | SyntaxKind::PrivateIdentifier
+                        | SyntaxKind::StringLiteral
+                ) {
+                    let member = self.checker.sym(node.symbol(ast)).name;
+                    found.entry(member).or_default().push(node);
+                }
+            }
+            node.for_each_child(ast, |child| {
+                stack.push(child);
+                false
+            });
+        }
+        let found = Rc::new(found);
+        self.writers.fields_marked = Some(Rc::clone(&found));
+        found
+    }
+
+    /// What `field`, of a class, is given where it is declared that is missing, but where the
+    /// constructor gives it another value, whatever it is given. Asked once, of the whole program:
+    /// any function of it may have made the object.
+    fn lacks_first_given(&mut self, field: Node, name: Name) -> Lacks {
+        let ast = self.ast;
+        if let Some(&known) = self.writers.fields.get(&field) {
+            return known;
+        }
+        if is_given_when_made(ast, field.parent(ast), name) {
+            self.writers.fields.insert(field, Lacks::NONE);
+            return Lacks::NONE;
+        }
+        // (A field that is given what it holds itself, or through too many others, may be.)
+        let open = self.writers.fields_open;
+        if open >= FIELDS {
+            return Lacks::EITHER;
+        }
+        self.writers.fields_open = open.saturating_add(1);
+        self.writers.fields.insert(field, Lacks::EITHER);
+        let lacks = self.of_program(|rules| {
+            rules.lacks_of(field.initializer(ast), &vec![(Node::NIL, Given::THERE)])
+        });
+        self.writers.fields_open = open;
+        self.writers.fields.insert(field, lacks);
+        lacks
+    }
+}
+
+/// Whether `value`, that a field is given, is no literal, which is there.
+fn may_give_none(ast: &Ast, value: Node) -> bool {
+    value.is_some()
+        && !matches!(
+            value.kind(ast),
+            SyntaxKind::ArrayLiteralExpression
+                | SyntaxKind::ArrowFunction
+                | SyntaxKind::FalseKeyword
+                | SyntaxKind::FunctionExpression
+                | SyntaxKind::NewExpression
+                | SyntaxKind::NumericLiteral
+                | SyntaxKind::ObjectLiteralExpression
+                | SyntaxKind::StringLiteral
+                | SyntaxKind::TrueKeyword
+        )
+}
+
+/// Whether the constructor of `class` gives its object's member `name` a value, by a statement of
+/// its own that nothing returns before.
+fn is_given_when_made(ast: &Ast, class: Node, name: Name) -> bool {
+    let constructor = class
+        .members(ast)
+        .iter()
+        .find(|member| member.kind(ast) == SyntaxKind::Constructor && member.body(ast).is_some());
+    constructor.is_some_and(|constructor| {
+        let mut statements = constructor.body(ast).statements(ast).iter();
+        statements
+            .by_ref()
+            .take_while(|&statement| !for_each_return_statement(ast, statement, |_| true))
+            .any(|statement| {
+                if statement.kind(ast) != SyntaxKind::ExpressionStatement {
+                    return false;
+                }
+                let write = statement.expression(ast);
+                write.kind(ast) == SyntaxKind::BinaryExpression
+                    && write.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
+                    && {
+                        let target = write.left(ast);
+                        target.kind(ast) == SyntaxKind::PropertyAccessExpression
+                            && target.expression(ast).kind(ast) == SyntaxKind::ThisKeyword
+                            && target.name(ast).text_name(ast) == name
+                    }
+            })
+    })
 }

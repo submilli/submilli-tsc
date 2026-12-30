@@ -10,9 +10,11 @@
 //! steps (`steps`) and where the function is called (`calls`), by the length of another
 //! list (`lengths`) or what a method makes of one (`gives`); whether what is
 //! there was given a missing value, in `stored`, of the stores that `search` finds and the
-//! objects that `origins` tells apart, and by a wider type, in `wider`; what a pattern takes
-//! apart, in `parts`; what a mark or a cast says of a value that its type lets be missing,
-//! and whether it may be `null`, in `marks`.
+//! objects that `origins` tells apart, and by another type, in `wider`, where one object may
+//! be of `both`; what a cast says of an object on the way there, in `through`; what a pattern
+//! takes apart, in `parts`; what a mark or a cast says of a value that its type lets be missing,
+//! in `marks`. Each answers with what the value may be, `undefined` or `null` (`lacks`), as a
+//! test for the one tells nothing of the other.
 //!
 //! What it does not own: what else throws (`throws`), and what a missing value is
 //! at run time (row `missing-value`).
@@ -35,10 +37,12 @@
     clippy::cast_precision_loss
 )]
 
+mod both;
 mod bounds;
 mod calls;
 mod gives;
 mod hidden;
+mod lacks;
 mod least;
 mod lengths;
 mod marks;
@@ -47,10 +51,12 @@ mod parts;
 mod search;
 mod steps;
 mod stored;
+mod through;
 mod wider;
 
 pub(super) use bounds::{Held, OwnShortened, Shortened, Shorteners};
 pub(super) use hidden::{Hidden, Unshown};
+pub(super) use lacks::{Given, Lacks};
 pub(super) use least::{Added, Answers};
 pub(super) use lengths::Lengths;
 pub(super) use search::Implicit;
@@ -73,6 +79,8 @@ use crate::prelude::{
     FlowFlags, FlowNodeId, FunctionFlags, Name, Node, SymbolFlags, SymbolId, SyntaxKind, TypeFlags,
     TypeId, call_node_antecedent, get_flow_node_of_node,
 };
+use calls::place_of;
+use lacks::Lack;
 use least::loop_of;
 
 /// The names, each given what the one before it is, of which it is asked whether
@@ -85,14 +93,14 @@ const RUNS: usize = 32;
 
 /// `within` where `function` is run in it: the guard, and those whose parameters are read
 /// there, which are around it.
-fn within_run(ast: &Ast, function: Node, is_given: bool, within: &Within) -> Within {
+fn within_run(ast: &Ast, function: Node, given: Given, within: &Within) -> Within {
     let guard = within.iter().take(1);
     let around = within
         .iter()
         .skip(1)
         .filter(|&&(one, _)| one != function && is_node_descendant_of(ast, function, one));
     let mut run: Within = guard.chain(around).copied().collect();
-    run.push((function, is_given));
+    run.push((function, given));
     run
 }
 
@@ -138,23 +146,6 @@ impl Passed {
 enum What<'r> {
     Name(SymbolId),
     Read(&'r Row, Part),
-}
-
-/// What a value that is missing is.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Lack {
-    Undefined,
-    Null,
-}
-
-impl Lack {
-    /// Its `typeof`.
-    const fn kind(self) -> &'static str {
-        match self {
-            Self::Undefined => "undefined",
-            Self::Null => "object",
-        }
-    }
 }
 
 /// The flow around `function`, where it is written as a value.
@@ -224,28 +215,39 @@ fn equality(operator: SyntaxKind, outcome: bool) -> Option<(bool, bool)> {
 }
 
 impl Rules<'_, '_, '_> {
-    /// Whether the value of `node` may be `undefined` though its type says not:
-    /// what an index reads that an array, a string or an index signature does not
-    /// have, by a name given it too, through at most [`NAMES`] of them, or by the
-    /// parameter of a function that is called with it.
+    /// Whether the value of `node` may be missing though its type says not: what an index
+    /// reads that an array, a string or an index signature does not have, by a name given it
+    /// too, through at most [`NAMES`] of them, or by the parameter of a function that is called
+    /// with it.
     pub(super) fn may_be_missing(&mut self, node: Node, within: &Within) -> bool {
-        self.may_be_missing_by(node, NAMES, within)
+        self.lacks_of(node, within).any()
     }
 
-    fn may_be_missing_by(&mut self, node: Node, names: usize, within: &Within) -> bool {
+    /// What the value of `node` may be then: `undefined`, `null` or either.
+    pub(super) fn lacks_of(&mut self, node: Node, within: &Within) -> Lacks {
+        self.lacks_by(node, NAMES, within)
+    }
+
+    /// [`Self::lacks_of`], through at most `names` names.
+    fn lacks_by(&mut self, node: Node, names: usize, within: &Within) -> Lacks {
         let ast = self.ast;
+        let mut lacks = Lacks::NONE;
         let mut stack = vec![node];
         while let Some(node) = stack.pop() {
+            if lacks == Lacks::EITHER {
+                break;
+            }
             if let Some(marked) = self.marked_within(node) {
-                if self.may_mark_missing(marked, names, within) {
-                    return true;
-                }
+                let hidden = self.lacks_marked(marked, names, within);
+                lacks = lacks | hidden.without(self.lacks_by_type(node));
                 continue;
             }
             let node = past_casts(ast, node);
-            match node.kind(ast) {
+            let said = self.lacks_by_type(node);
+            let own = match node.kind(ast) {
                 SyntaxKind::ConditionalExpression => {
                     stack.extend([node.when_true(ast), node.when_false(ast)]);
+                    continue;
                 }
                 SyntaxKind::BinaryExpression => {
                     // (Of the left, only what is there is the value.)
@@ -261,144 +263,251 @@ impl Rules<'_, '_, '_> {
                     let is_left = node.operator_token(ast).kind(ast)
                         == SyntaxKind::QuestionQuestionToken
                         && !self.is_nullable(left)
-                        && !self.may_be_missing_by(left, names, within);
+                        && !self.lacks_by(left, names, within).any();
                     stack.extend(Some(node.right(ast)).filter(|_| !is_left));
                     stack.extend(Some(left).filter(|_| !is_right));
+                    continue;
                 }
                 SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
-                    let is_there = self.is_of_declared_member(node)
-                        && (self.is_builtin_member(node)
-                            || !self.is_stranger(node.expression(ast)))
-                        || self.is_within_bounds(node);
-                    let hidden = self.lacks_hidden(node.expression(ast));
-                    let lacks = if !is_there || self.may_hold_missing(node, within) {
-                        (true, hidden.1)
-                    } else {
-                        hidden
-                    };
-                    if lacks != (false, false) && !self.is_read_told(node, names, lacks, within) {
-                        return true;
-                    }
+                    self.lacks_read(node, names, within)
                 }
-                SyntaxKind::Identifier => {
-                    if self.may_name_missing(node, names, within) {
-                        return true;
-                    }
-                }
-                SyntaxKind::CallExpression => {
-                    let callee = skip_parentheses(ast, node.expression(ast));
-                    let may = if self.is_builtin_member(callee) {
-                        self.may_reduce_to_missing(node, callee, names, within)
-                    } else {
-                        !self.is_global(callee)
-                            && !self.is_function_of_caller(callee, within)
-                            && self.may_return_missing(node, callee, names, within)
-                    };
-                    if may {
-                        return true;
-                    }
-                }
-                _ => {}
-            }
+                SyntaxKind::Identifier => self.lacks_of_name(node, names, within),
+                SyntaxKind::CallExpression => self.lacks_of_call(node, names, within),
+                _ => Lacks::NONE,
+            };
+            lacks = lacks | own.without(said);
         }
-        false
+        lacks
     }
 
-    /// Whether what the call `call` of `callee`, a function of the program, gives
-    /// may be missing.
-    fn may_return_missing(
-        &mut self,
-        call: Node,
-        callee: Node,
-        names: usize,
-        within: &Within,
-    ) -> bool {
+    /// Whether an optional chain that `node` is, or is of, ends before it: what a `?.` of it is
+    /// written on may be missing, though its type says not (`xs[5]?.r`, a `string[]` by its type).
+    fn may_chain_end(&mut self, node: Node, names: usize, within: &Within) -> bool {
         let ast = self.ast;
+        let mut links = Vec::new();
+        let mut at = node;
+        while is_optional_chain(ast, at) {
+            links.push(at);
+            at = at.expression(ast);
+        }
+        // (From the first: past it, what each reads is asked alone, where none before it ended.)
+        links.into_iter().rev().any(|link| {
+            let of = link.expression(ast);
+            link.question_dot_token(ast).is_some()
+                && if !is_optional_chain(ast, of) {
+                    self.lacks_by(of, names, within).any()
+                } else {
+                    let lacks = if of.kind(ast) == SyntaxKind::CallExpression {
+                        self.lacks_run(of, names, within)
+                    } else {
+                        self.lacks_linked(of, names, within)
+                    };
+                    lacks.without(self.lacks_by_type(of)).any()
+                }
+        })
+    }
+
+    /// What the access `node` may read that is missing, but what a test on each way there tells
+    /// that it does not.
+    fn lacks_read(&mut self, node: Node, names: usize, within: &Within) -> Lacks {
+        let ast = self.ast;
+        let ended = Lacks::UNDEFINED
+            .when(is_optional_chain(ast, node) && self.may_chain_end(node, names, within));
+        ended | self.lacks_linked(node, names, within)
+    }
+
+    /// [`Self::lacks_read`], where no chain that it is of ends before it.
+    fn lacks_linked(&mut self, node: Node, names: usize, within: &Within) -> Lacks {
+        let ast = self.ast;
+        // (`xs.length`.)
+        if self.is_builtin_member(node) {
+            return Lacks::NONE;
+        }
+        let is_there = self.is_of_declared_member(node) && !self.is_stranger(node.expression(ast))
+            || self.is_within_bounds(node);
+        let lacks = Lacks::UNDEFINED.when(!is_there)
+            | self.lacks_held(node, within)
+            | self.lacks_moved(node, within);
+        let lacks = lacks.without(self.lacks_by_type(node));
+        if lacks.any() {
+            self.lacks_untold(node, names, lacks, within)
+        } else {
+            lacks
+        }
+    }
+
+    /// What the call `call` may give that is missing.
+    fn lacks_of_call(&mut self, call: Node, names: usize, within: &Within) -> Lacks {
+        let ast = self.ast;
+        let ended = Lacks::UNDEFINED
+            .when(is_optional_chain(ast, call) && self.may_chain_end(call, names, within));
+        ended | self.lacks_run(call, names, within)
+    }
+
+    /// [`Self::lacks_of_call`], where it is run.
+    fn lacks_run(&mut self, call: Node, names: usize, within: &Within) -> Lacks {
+        let ast = self.ast;
+        let callee = skip_parentheses(ast, call.expression(ast));
+        if self.is_builtin_member(callee) {
+            let is_one = bounds::method_of(ast, call)
+                .is_some_and(|method| bounds::GIVES_ONE.contains(&method));
+            let of = callee.expression(ast);
+            return if is_one && self.is_array_value(of) {
+                self.lacks_of_elements(of, within)
+            } else if bounds::method_of(ast, call) == Some("get")
+                && self.is_collection(past_casts(ast, of))
+            {
+                self.lacks_of_value(call, of, within)
+            } else {
+                self.lacks_reduced(call, callee, names, within)
+            };
+        }
+        if self.is_global(callee) || self.is_function_of_caller(callee, within) {
+            return Lacks::NONE;
+        }
         let functions = self.functions_called(callee);
         let (Some(&[function]), Some(names)) = (functions.as_deref(), names.checked_sub(1)) else {
-            return true;
+            return self.lacks_unknown();
         };
-        let is_given = call
-            .arguments(ast)
-            .iter()
-            .all(|argument| !self.may_be_missing_by(argument, names, within));
-        self.may_function_give_missing(function, is_given, names, within)
+        let arguments: Vec<Node> = call.arguments(ast).iter().collect();
+        let given = self.given_to(function, &arguments, names, within);
+        self.lacks_of_function(function, given, names, within)
     }
 
-    /// Whether `function`, which is given what is there (`is_given`) or not, may give what is
-    /// missing.
-    fn may_function_give_missing(
+    /// What `function` is given by a call with `arguments`.
+    fn given_to(
         &mut self,
         function: Node,
-        is_given: bool,
+        arguments: &[Node],
         names: usize,
         within: &Within,
-    ) -> bool {
-        let within = within_run(self.ast, function, is_given, within);
-        let lacking = within.iter().filter(|&&(_, is_given)| !is_given).count();
-        let run = (function, is_given, lacking);
+    ) -> Given {
+        let ast = self.ast;
+        let parameters: Vec<Node> = function.parameters(ast).iter().collect();
+        let mut given = Given::THERE;
+        for (place, &argument) in arguments.iter().enumerate() {
+            if argument.kind(ast) == SyntaxKind::SpreadElement {
+                // (Each past it is one of its elements.)
+                let lacks = self.lacks_of_elements(argument.expression(ast), within);
+                for place in place..parameters.len().max(place) {
+                    given.add(place, lacks);
+                }
+                break;
+            }
+            let lacks = self.lacks_given(argument, parameters.get(place).copied(), names, within);
+            given.add(place, lacks);
+        }
+        given
+    }
+
+    /// [`Self::given_to`], of a call that `within` runs.
+    pub(super) fn given_by_call(
+        &mut self,
+        function: Node,
+        arguments: &[Node],
+        within: &Within,
+    ) -> Given {
+        self.given_to(function, arguments, NAMES, within)
+    }
+
+    /// What `argument` may be that the type of `parameter`, a parameter or another name which it is
+    /// given to, does not say: one of any type says nothing (`x!` of a `x: T`), where the
+    /// argument's own type may.
+    fn lacks_given(
+        &mut self,
+        argument: Node,
+        parameter: Option<Node>,
+        names: usize,
+        within: &Within,
+    ) -> Lacks {
+        let lacks = self.lacks_by(argument, names, within);
+        if !self.is_nullable(argument) {
+            return lacks;
+        }
+        let ty = parameter
+            .map(|parameter| parameter.symbol(self.ast))
+            .filter(|&symbol| symbol != SymbolId::NIL)
+            .map(|symbol| self.checker.get_type_of_symbol(symbol));
+        let Some(ty) = ty.filter(|&ty| self.is_untold_type(ty)) else {
+            return lacks;
+        };
+        let marked = self.lacks_marked(argument, names, within);
+        lacks | marked.without(self.lacks_typed(ty))
+    }
+
+    /// What `function`, which is given what `given` says, may give that is missing.
+    fn lacks_of_function(
+        &mut self,
+        function: Node,
+        given: Given,
+        names: usize,
+        within: &Within,
+    ) -> Lacks {
+        let within = within_run(self.ast, function, given, within);
+        let lacking = within.iter().filter(|(_, given)| !given.is_there()).count();
+        let run = (function, given, lacking);
         // (What a call of itself gives is missing only where another `return` is.)
         if self.writers.asked_returns.contains(&run) {
             self.writers.is_assumed = true;
-            return false;
+            return Lacks::NONE;
         }
         if self.writers.asked_returns.len() >= RUNS {
-            return true;
+            return Lacks::EITHER;
         }
         let asked = (function, names, within);
         if let Some(&known) = self.writers.missing.get(&asked) {
             return known;
         }
         self.writers.asked_returns.push(run);
-        let may = !self.pay_walk(function) || self.may_give_back_missing(function, names, &asked.2);
+        let lacks = if self.pay_walk(function) {
+            self.lacks_given_back(function, names, &asked.2)
+        } else {
+            Lacks::EITHER
+        };
         self.writers.asked_returns.pop();
-        if may && self.writers.is_assumed {
+        if lacks.any() && self.writers.is_assumed {
             self.forget_what_is_there();
         }
         self.writers.is_assumed &= !self.writers.asked_returns.is_empty();
-        self.writers.missing.insert(asked, may);
-        may
+        self.writers.missing.insert(asked, lacks);
+        lacks
     }
 
-    /// Forgets each value that is told to be there: by what is so no more.
+    /// Forgets each value that is told not to be missing, or to be one of the two alone: by what
+    /// is so no more.
     fn forget_what_is_there(&mut self) {
-        self.writers.missing.retain(|_, &mut may| may);
-        self.writers.marked.retain(|_, &mut may| may);
-        self.writers.told.retain(|_, &mut is_told| !is_told);
+        let is_kept = |lacks: Lacks| lacks == Lacks::EITHER;
+        self.writers.missing.retain(|_, &mut lacks| is_kept(lacks));
+        self.writers.marked.retain(|_, &mut lacks| is_kept(lacks));
+        self.writers.fields.retain(|_, &mut lacks| is_kept(lacks));
+        self.writers
+            .told
+            .retain(|(_, _, asked, _), &mut lacks| lacks == *asked);
     }
 
-    /// Whether the call `call` of `callee`, a method of the prelude's, may give back what it
-    /// was given to start from, or what its callback gives (`reduce`), and that may be missing;
-    /// the first element of a list, where it is given none.
-    fn may_reduce_to_missing(
-        &mut self,
-        call: Node,
-        callee: Node,
-        names: usize,
-        within: &Within,
-    ) -> bool {
+    /// What the call `call` of `callee`, a method of the prelude's, may give back that is missing:
+    /// what it was given to start from, or what its callback gives (`reduce`); the first element of
+    /// a list, where it is given none.
+    fn lacks_reduced(&mut self, call: Node, callee: Node, names: usize, within: &Within) -> Lacks {
         let ast = self.ast;
         let is_one = callee.kind(ast) == SyntaxKind::PropertyAccessExpression
             && matches!(callee.name(ast).text(ast), "reduce" | "reduceRight");
         if !is_one {
-            return false;
+            return Lacks::NONE;
         }
         let Some(names) = names.checked_sub(1) else {
-            return true;
+            return self.lacks_unknown();
         };
         let of = callee.expression(ast);
         let mut arguments = call.arguments(ast).iter();
         let (function, first) = (arguments.next(), arguments.next());
         // (With none to start from, an empty list throws, and another gives its first.)
-        let may_start = match first {
-            Some(first) => self.may_be_missing_by(first, names, within),
-            None => self.may_an_element_be_missing(of, within),
+        let start = match first {
+            Some(first) => self.lacks_by(first, names, within),
+            None => self.lacks_of_elements(of, within),
         };
-        if may_start {
-            return true;
-        }
         let Some(function) = function.map(|one| skip_parentheses(ast, one)) else {
-            return false;
+            return start;
         };
         let run = match function.kind(ast) {
             SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression => Some(vec![function]),
@@ -406,11 +515,17 @@ impl Rules<'_, '_, '_> {
         };
         // (One that the caller gives gives what its type says.)
         let Some(run) = run else {
-            return !self.is_function_of_caller(function, within);
+            let is_callers = self.is_function_of_caller(function, within);
+            return if is_callers {
+                start
+            } else {
+                start | self.lacks_unknown()
+            };
         };
-        let is_given = !self.may_an_element_be_missing(of, within);
-        run.into_iter()
-            .any(|function| self.may_function_give_missing(function, is_given, names, within))
+        let given = Given::each(start | self.lacks_of_elements(of, within));
+        run.into_iter().fold(start, |lacks, function| {
+            lacks | self.lacks_of_function(function, given, names, within)
+        })
     }
 
     /// Whether `callee` is a function that the caller of the guard gave, itself or as a
@@ -434,8 +549,8 @@ impl Rules<'_, '_, '_> {
                 && !self.is_method_of_program(callee)
     }
 
-    /// Whether a `return` of `function` may give what is missing.
-    fn may_give_back_missing(&mut self, function: Node, names: usize, within: &Within) -> bool {
+    /// What a `return` of `function` may give that is missing.
+    fn lacks_given_back(&mut self, function: Node, names: usize, within: &Within) -> Lacks {
         let ast = self.ast;
         let body = function.body(ast);
         let mut returned = Vec::new();
@@ -447,9 +562,16 @@ impl Rules<'_, '_, '_> {
         } else {
             returned.push(body);
         }
-        returned
-            .into_iter()
-            .any(|value| value.is_nil() || self.may_be_missing_by(value, names, within))
+        let mut lacks = Lacks::NONE;
+        for value in returned {
+            lacks = lacks
+                | if value.is_nil() {
+                    Lacks::UNDEFINED
+                } else {
+                    self.lacks_by(value, names, within)
+                };
+        }
+        lacks
     }
 
     /// Whether the access `node` is of a member that its object's type names, not
@@ -461,91 +583,108 @@ impl Rules<'_, '_, '_> {
             .is_some_and(|member| member != SymbolId::NIL)
     }
 
-    /// [`Self::may_be_missing`] of the name `name`, through at most `names`: asked
-    /// once, as each value given to it asks of the names before it.
-    fn may_name_missing(&mut self, name: Node, names: usize, within: &Within) -> bool {
+    /// [`Self::lacks_by`] of the name `name`: asked once, as each value given to it asks of the
+    /// names before it.
+    fn lacks_of_name(&mut self, name: Node, names: usize, within: &Within) -> Lacks {
         let asked = (name, names, within.clone());
         if let Some(&known) = self.writers.missing.get(&asked) {
             return known;
         }
-        let may = self.may_name_missing_now(name, names, within);
-        self.writers.missing.insert(asked, may);
-        may
+        let lacks = self.lacks_of_name_now(name, names, within);
+        self.writers.missing.insert(asked, lacks);
+        lacks
     }
 
-    fn may_name_missing_now(&mut self, name: Node, names: usize, within: &Within) -> bool {
-        let ast = self.ast;
+    fn lacks_of_name_now(&mut self, name: Node, names: usize, within: &Within) -> Lacks {
         let symbol = self.checker.get_resolved_symbol(name);
+        // (Its type says what it is.)
+        if symbol == self.checker.undefined_symbol {
+            return Lacks::NONE;
+        }
         let declaration = self.checker.sym(symbol).value_declaration;
         if declaration.is_nil() || !self.pay(1) {
-            return true;
+            return Lacks::EITHER;
         }
+        let declared = self.lacks_declared(declaration, names, within);
         let is_assigned = self.checker.is_symbol_assigned(symbol);
-        if !is_assigned && !self.may_declare_missing(declaration, names, within) {
-            return false;
-        }
-        if is_assigned && self.may_a_function_give_missing(name, symbol, names, within) {
-            return true;
-        }
-        let mut is_told = |rules: &mut Self, asked: Lack, passed: Passed| match passed {
-            Passed::Test(test, outcome) => {
-                let is_told = rules.tells_there(test, outcome, (What::Name(symbol), asked));
-                is_told.then_some(true)
+        let mut given: Vec<(Node, Lacks)> = Vec::new();
+        let mut elsewhere = Lacks::NONE;
+        if is_assigned {
+            match self.lacks_assigned(name, symbol, names, within) {
+                Some((here, others)) => (given, elsewhere) = (here, others),
+                None => return Lacks::EITHER,
             }
-            Passed::Given(target) if target == declaration => {
-                Some(!rules.may_declare_missing(declaration, names, within))
-            }
-            Passed::Given(target) if rules.is_name_of(target, symbol) => {
-                Some(!rules.may_give_missing(target, names, within))
-            }
-            Passed::Given(_) | Passed::Called(_) | Passed::Grown(_) | Passed::Case(_) => None,
-        };
-        let mut is_there = |rules: &mut Self, asked: Lack| {
-            rules.is_told_before(name, !is_assigned, &mut |rules, passed| {
-                is_told(rules, asked, passed)
-            })
-        };
-        // (A default is there in the place of `undefined`.)
-        if !is_assigned && self.is_default_there(declaration, within) {
-            return !is_there(self, Lack::Null);
         }
-        let value = self.value_of_const(symbol);
-        // (Of a value that is `null` where it is missing, that is all to test.)
-        let is_null = value.is_some_and(|value| self.is_null_alone(value, within));
-        if !is_null && !is_there(self, Lack::Undefined) {
-            return true;
+        let may_be = declared | given.iter().map(|&(_, lacks)| lacks).collect();
+        let mut lacks = elsewhere;
+        for lack in Lack::EACH {
+            if !may_be.has(lack) || lacks.has(lack) {
+                continue;
+            }
+            let is_told =
+                self.is_told_before(name, !is_assigned, &mut |rules, passed| match passed {
+                    Passed::Test(test, outcome) => {
+                        let is_told = rules.tells_there(test, outcome, (What::Name(symbol), lack));
+                        is_told.then_some(true)
+                    }
+                    Passed::Given(target) if target == declaration => Some(!declared.has(lack)),
+                    Passed::Given(target) if rules.is_name_of(target, symbol) => {
+                        let known = given.iter().find(|&&(one, _)| one == target);
+                        let lacks = match known {
+                            Some(&(_, lacks)) => lacks,
+                            None => rules.lacks_assigned_to(target, names, within),
+                        };
+                        Some(!lacks.has(lack))
+                    }
+                    Passed::Given(_) | Passed::Called(_) | Passed::Grown(_) | Passed::Case(_) => {
+                        None
+                    }
+                });
+            lacks = lacks | Lacks::only(lack).when(!is_told);
         }
-        self.may_be_null(value.unwrap_or(name), within) && !is_there(self, Lack::Null)
+        lacks
     }
 
-    /// Whether what is assigned to `target`, a name, may be missing: not an element
-    /// that a loop gives it, but one that was given what is missing.
-    fn may_give_missing(&mut self, target: Node, names: usize, within: &Within) -> bool {
+    /// What is assigned to `target`, a name, may be: not an element that a loop gives it, but one
+    /// that was given what is missing.
+    fn lacks_assigned_to(&mut self, target: Node, names: usize, within: &Within) -> Lacks {
         let ast = self.ast;
         let given = write_of(ast, target).filter(|write| {
             write.kind(ast) == SyntaxKind::BinaryExpression
                 && write.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
         });
-        match given.zip(names.checked_sub(1)) {
-            Some((write, names)) => self.may_be_missing_by(write.right(ast), names, within),
-            None => {
-                let around = target.parent(ast);
-                around.kind(ast) != SyntaxKind::ForOfStatement
-                    || around.initializer(ast) != target
-                    || self.may_an_element_be_missing(around.expression(ast), within)
-            }
+        if let Some(write) = given {
+            return match names.checked_sub(1) {
+                Some(names) => {
+                    let symbol = self.symbol_named(target);
+                    let declaration =
+                        symbol.map(|symbol| self.checker.sym(symbol).value_declaration);
+                    let declaration = declaration.filter(|declaration| declaration.is_some());
+                    self.lacks_given(write.right(ast), declaration, names, within)
+                }
+                None => self.lacks_unknown(),
+            };
+        }
+        let around = target.parent(ast);
+        let is_of_loop =
+            around.kind(ast) == SyntaxKind::ForOfStatement && around.initializer(ast) == target;
+        if is_of_loop {
+            self.lacks_of_elements(around.expression(ast), within)
+        } else {
+            self.lacks_unknown()
         }
     }
 
-    /// Whether another function than the one that reads `name` may give it a value
-    /// that is missing, which no flow there passes.
-    fn may_a_function_give_missing(
+    /// What each assignment to the name `symbol` may give it that is missing: those of the function
+    /// that reads it by `name`, and of all others together, which no flow there passes. None where
+    /// they are not told.
+    fn lacks_assigned(
         &mut self,
         name: Node,
         symbol: SymbolId,
         names: usize,
         within: &Within,
-    ) -> bool {
+    ) -> Option<(Vec<(Node, Lacks)>, Lacks)> {
         let ast = self.ast;
         let declaration = self.checker.sym(symbol).value_declaration;
         let mut around = function_around(ast, declaration);
@@ -553,50 +692,85 @@ impl Rules<'_, '_, '_> {
             around = self.root;
         }
         if !self.pay_walk(around) {
-            return true;
+            return None;
         }
         let function = function_around(ast, name);
-        uses_of(ast, around, name.text(ast))
-            .into_iter()
-            .any(|found| {
-                is_assignment_target(ast, found)
-                    && function_around(ast, found) != function
-                    && self.is_name_of(found, symbol)
-                    && self.may_give_missing(found, names, within)
-            })
+        let mut here = Vec::new();
+        let mut others = Lacks::NONE;
+        for found in uses_of(ast, around, name.text(ast)) {
+            // (`(r satisfies T) = e`.)
+            let mut written = found;
+            while wider::is_written_on(ast, written.parent(ast)) {
+                written = written.parent(ast);
+            }
+            let is_assigned =
+                is_assignment_target(ast, found) || is_assignment_target(ast, written);
+            if !is_assigned || !self.is_name_of(found, symbol) {
+                continue;
+            }
+            let lacks = self.lacks_assigned_to(found, names, within);
+            if function_around(ast, found) == function {
+                here.push((found, lacks));
+            } else {
+                others = others | lacks;
+            }
+        }
+        Some((here, others))
     }
 
-    /// Whether what `declaration` gives its name may be missing.
-    fn may_declare_missing(&mut self, declaration: Node, names: usize, within: &Within) -> bool {
+    /// What `declaration` may give its name that is missing.
+    fn lacks_declared(&mut self, declaration: Node, names: usize, within: &Within) -> Lacks {
         let ast = self.ast;
         let is_named = declaration.name(ast).kind(ast) == SyntaxKind::Identifier;
+        let by_value = |rules: &mut Self, value: Node| match names.checked_sub(1) {
+            Some(names) => rules.lacks_given(value, Some(declaration), names, within),
+            None => rules.lacks_unknown(),
+        };
         match declaration.kind(ast) {
+            // (The list of the rest is there.)
+            SyntaxKind::Parameter if is_named && declaration.dot_dot_dot_token(ast).is_some() => {
+                Lacks::NONE
+            }
             SyntaxKind::Parameter if is_named => {
+                let function = declaration.parent(ast);
+                let lacks = place_of(ast, function, declaration)
+                    .into_iter()
+                    .flat_map(|place| {
+                        within
+                            .iter()
+                            .filter(|(run, _)| *run == function)
+                            .map(move |(_, given)| given.at(place))
+                    })
+                    .collect::<Lacks>()
+                    | self.lacks_given_by_itself(declaration, within);
                 let value = declaration.initializer(ast);
-                within.contains(&(declaration.parent(ast), false))
-                    || self.is_given_missing_by_itself(declaration, within)
-                    || value.is_some()
-                        && names
-                            .checked_sub(1)
-                            .is_none_or(|names| self.may_be_missing_by(value, names, within))
+                if value.is_nil() {
+                    return lacks;
+                }
+                // (A default is there in the place of `undefined`.)
+                lacks.without(Lacks::UNDEFINED) | by_value(self, value)
             }
             SyntaxKind::VariableDeclaration if is_named => {
                 // (With none, its type says so.)
                 if let Some(statement) = loop_of(ast, declaration) {
-                    return statement.kind(ast) == SyntaxKind::ForOfStatement
-                        && self.may_an_element_be_missing(statement.expression(ast), within);
+                    return if statement.kind(ast) == SyntaxKind::ForOfStatement {
+                        self.lacks_of_elements(statement.expression(ast), within)
+                    } else {
+                        Lacks::NONE
+                    };
                 }
                 let value = declaration.initializer(ast);
-                value.is_some()
-                    && names
-                        .checked_sub(1)
-                        .is_none_or(|names| self.may_be_missing_by(value, names, within))
+                if value.is_some() {
+                    by_value(self, value)
+                } else {
+                    Lacks::NONE
+                }
             }
             SyntaxKind::BindingElement if is_named => {
-                self.may_a_part_be_missing(declaration, within)
+                self.lacks_of_part(declaration, names, within)
             }
             // (What a pattern takes apart may lack the part.)
-            _ => true,
+            _ => self.lacks_unknown(),
         }
     }
 

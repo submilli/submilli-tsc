@@ -753,10 +753,17 @@ fn the_error_of_a_catch_names_the_row_that_may_be_missing_and_its_repair() {
         ),
         (
             "const q = { r: [\"a\"] }; q.r = o.r!; const r = q.r; try { if (r.length > 0) { } } catch { return false; }",
+            "; the `catch` runs where `r.length` throws: `r` may be `null` there",
+            "this may throw: `r` may be `null` there",
+            "test `r` before it is read there (`if (r !== null) { … }`)",
+            "const q = { r: [\"a\"] }; q.r = o.r!; const r = q.r; if (r !== null) { try { if (r.length > 0) { } } catch { return false; } }",
+        ),
+        (
+            "const q = { r: [\"a\"] }; q.r = xs.length > 2 ? xs[5] : o.r!; const r = q.r; try { if (r.length > 0) { } } catch { return false; }",
             "; the `catch` runs where `r.length` throws: `r` may be `undefined` or `null` there",
             "this may throw: `r` may be `undefined` or `null` there",
             "test `r` before it is read there (`if (r !== undefined && r !== null) { … }`)",
-            "const q = { r: [\"a\"] }; q.r = o.r!; const r = q.r; if (r !== undefined && r !== null) { try { if (r.length > 0) { } } catch { return false; } }",
+            "const q = { r: [\"a\"] }; q.r = xs.length > 2 ? xs[5] : o.r!; const r = q.r; if (r !== undefined && r !== null) { try { if (r.length > 0) { } } catch { return false; } }",
         ),
         (
             "try { JSON.parse(\"1\"); } catch { return false; }",

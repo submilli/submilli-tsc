@@ -30,10 +30,11 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::bounds::{Held, outermost_of, root_of};
+use super::lacks::Lacks;
 use super::least::stepped;
 use super::origins::Origin;
 use super::parts::part_taken;
-use super::stored::{Place, Store, Stored};
+use super::stored::{Called, Place, Store, Stored};
 use super::wider::is_written_on;
 use crate::ast::{
     Ast, for_each_return_statement, get_class_extends_heritage_element, get_containing_function,
@@ -51,6 +52,16 @@ pub(super) const NESTED: usize = 16;
 
 /// The members that an operator, a loop or a function of the library runs of an object.
 const RUN_UNSEEN: &[&str] = &["iterator", "next", "toJSON", "toString", "valueOf"];
+
+/// The methods of an array that give its elements other places in it.
+const MOVES: &[&str] = &[
+    "copyWithin",
+    "reverse",
+    "shift",
+    "sort",
+    "splice",
+    "unshift",
+];
 
 /// The functions of the program that are run with no call.
 #[derive(Default)]
@@ -114,11 +125,10 @@ pub(super) struct Search {
     pub(super) is_untold: bool,
     /// Whether something is read that a module declares, or of a `this`.
     pub(super) reads_outside: bool,
-    /// The first place in the text of the guard's outermost function where a function may be run
-    /// that its caller gave, or that nothing tells.
-    pub(super) called_at: Option<i32>,
-    /// Each function that runs such a one, and where in it.
-    called: Vec<(Node, i32)>,
+    /// Where a function is run that the guard's caller gave, or that nothing tells.
+    pub(super) called: Vec<Called>,
+    /// The calls that may give an element of a list another place in it.
+    pub(super) moves: Vec<Store>,
     /// The guard, or none of the whole program.
     guard: Option<Node>,
     functions: Vec<Node>,
@@ -127,6 +137,7 @@ pub(super) struct Search {
     /// The function that is read, and where in it.
     owner: Node,
     at: i32,
+    node: Node,
     /// Whether that is in its own flow, and no function's within it.
     is_own: bool,
     /// Whether a call makes one of pairs, whose elements are its members then.
@@ -149,12 +160,24 @@ impl Search {
             owner: self.owner,
             first: self.at,
             at: None,
+            lacks: Lacks::NONE,
         }
     }
 
     /// Notes that a function is run that nothing tells, or (`is_callers`) one of the caller's.
-    fn run_other(&mut self, is_callers: bool) {
-        self.called.push((self.owner, self.at));
+    fn run_other(&mut self, ast: &Ast, is_callers: bool) {
+        // (What a call is written on is evaluated before it: `[...xs].map(p)`.)
+        let first = if self.at > 0 && self.node.kind(ast) == SyntaxKind::CallExpression {
+            self.node.expression(ast).end(ast)
+        } else {
+            self.at
+        };
+        self.called.push(Called {
+            node: self.node,
+            owner: self.owner,
+            first,
+            at: Some(self.node).filter(|_| self.is_own),
+        });
         self.is_untold |= !is_callers;
     }
 
@@ -334,6 +357,7 @@ impl Rules<'_, '_, '_> {
             while let Some((node, is_early, is_own)) = stack.pop() {
                 search.at = if is_early { 0 } else { node.pos(ast) };
                 search.is_own = is_own;
+                search.node = node;
                 self.stores_at(node, &mut search);
                 let is_early = is_early || node != function && is_hoisted(ast, node);
                 let is_own = is_own
@@ -869,7 +893,7 @@ impl Rules<'_, '_, '_> {
     fn untold_call(&mut self, callee: Node, arguments: &[Node], search: &mut Search) {
         let ast = self.ast;
         let is_callers = self.is_given_to_guard(root_of(ast, callee), search.guard);
-        search.run_other(is_callers);
+        search.run_other(ast, is_callers);
         let place = if is_callers {
             Place::Any
         } else {
@@ -901,7 +925,7 @@ impl Rules<'_, '_, '_> {
                     None if self.is_global(argument) => {}
                     None => {
                         let root = root_of(ast, argument);
-                        search.run_other(self.is_given_to_guard(root, search.guard));
+                        search.run_other(ast, self.is_given_to_guard(root, search.guard));
                     }
                 }
             }
@@ -1034,6 +1058,7 @@ impl Rules<'_, '_, '_> {
             "with" => (1, 2, true),
             "concat" | "of" => (0, usize::MAX, true),
             "toSpliced" => (2, usize::MAX, true),
+            _ if MOVES.contains(&method) => (0, 0, false),
             // (Of a `Set` or a `Map`.)
             "add" => (0, 1, false),
             "set" => (0, 2, false),
@@ -1051,6 +1076,15 @@ impl Rules<'_, '_, '_> {
         } else {
             Place::Element
         };
+        if MOVES.contains(&method) {
+            search.moves.push(Store {
+                origin,
+                held: self.held_alone_by(into),
+                into: Some(of),
+                at: Some(call).filter(|_| search.is_own),
+                ..search.found(place, Stored::Nothing)
+            });
+        }
         for &argument in arguments.iter().take(last).skip(first) {
             let store = Store {
                 origin,
@@ -1201,7 +1235,10 @@ impl Rules<'_, '_, '_> {
                 _ => None,
             };
             if run.is_none() && self.may_be_called(argument) && !self.is_global(argument) {
-                search.run_other(self.is_given_to_guard(root_of(ast, argument), search.guard));
+                search.run_other(
+                    ast,
+                    self.is_given_to_guard(root_of(ast, argument), search.guard),
+                );
             }
             for function in run.unwrap_or_default() {
                 search.run(ast, function, search.at);
@@ -1318,12 +1355,13 @@ fn place_in_text(search: &mut Search, around: Option<Node>) {
         Some(_) => first.get(&owner).copied().unwrap_or(0),
         None => 0,
     };
-    search.called_at = search
-        .called
-        .iter()
-        .map(|&(owner, at)| first_of(owner, at))
-        .min();
-    for store in &mut search.stores {
+    for called in &mut search.called {
+        called.first = first_of(called.owner, called.first);
+        if around != Some(called.owner) || is_again {
+            called.at = None;
+        }
+    }
+    for store in search.stores.iter_mut().chain(&mut search.moves) {
         store.first = first_of(store.owner, store.first);
         if around != Some(store.owner) || is_again {
             store.at = None;
