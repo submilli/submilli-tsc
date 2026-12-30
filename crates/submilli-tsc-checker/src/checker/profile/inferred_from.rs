@@ -83,9 +83,16 @@ impl InferredFrom {
 
 /// The declarations and the tests of a program's sources, by name.
 #[derive(Debug, Default)]
-struct NamesOfProgram {
+pub(super) struct NamesOfProgram {
     /// Each declaration that a property's name or an import's may name.
-    declarations: FxHashMap<Name, Vec<Node>>,
+    pub(super) declarations: FxHashMap<Name, Vec<Node>>,
+    /// The members that an assignment writes by their names, and each element
+    /// access of another key that one writes.
+    pub(super) written: FxHashSet<Name>,
+    pub(super) written_by_key: Vec<Node>,
+    /// Whether a function of the library that gives an object a member of any
+    /// name is named ([`MAKES_MEMBERS`]).
+    pub(super) makes_members: bool,
     /// Each expression whose outcome may narrow a variable it names, an
     /// assignment to one and a call that may assert it: the outermost, in the
     /// order of their places in each source.
@@ -287,7 +294,8 @@ fn read_names(ast: &Ast, file: Node, names: &mut NamesOfProgram) {
         } else if test.is_nil() && is_test(ast, node) {
             test = node;
         }
-        if other.is_none() {
+        // (What a function that a constant names tests is no test of the constant.)
+        if other.is_none() && !is_function_like(ast, node) {
             other = other_test(ast, node).map(|constant| (node, constant));
         }
         if let Some(root) = root_name(ast, node) {
@@ -307,6 +315,8 @@ fn read_names(ast: &Ast, file: Node, names: &mut NamesOfProgram) {
                 tests.push(test);
             }
         }
+        read_member_written(ast, node, names);
+        names.makes_members |= names_a_maker_of_members(ast, node);
         let is_default = matches!(node.kind(ast), SyntaxKind::ExportAssignment)
             || has_syntactic_modifier(ast, node, ModifierFlags::DEFAULT);
         if is_default {
@@ -327,6 +337,48 @@ fn read_names(ast: &Ast, file: Node, names: &mut NamesOfProgram) {
             pending.push((child, test, other));
             false
         });
+    }
+}
+
+/// The functions of `Object` that give an object a member whose name is a value,
+/// and `Reflect`, which has more.
+const MAKES_MEMBERS: [&str; 4] = [
+    "fromEntries",
+    "defineProperty",
+    "defineProperties",
+    "Reflect",
+];
+
+/// Whether `node` names one of [`MAKES_MEMBERS`].
+fn names_a_maker_of_members(ast: &Ast, node: Node) -> bool {
+    let is_name = matches!(
+        node.kind(ast),
+        SyntaxKind::Identifier
+            | SyntaxKind::StringLiteral
+            | SyntaxKind::NoSubstitutionTemplateLiteral
+    );
+    is_name && MAKES_MEMBERS.contains(&node.text(ast))
+}
+
+/// Reads the member that `node` is into `names`, where an assignment writes it.
+fn read_member_written(ast: &Ast, node: Node, names: &mut NamesOfProgram) {
+    let is_access = matches!(
+        node.kind(ast),
+        SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+    );
+    if !is_access || !is_assignment_target(ast, node) {
+        return;
+    }
+    let name = if node.kind(ast) == SyntaxKind::PropertyAccessExpression {
+        Some(node.name(ast).text_name(ast))
+    } else {
+        literal_name(ast, skip_parentheses(ast, node.argument_expression(ast)))
+    };
+    match name {
+        Some(name) => {
+            names.written.insert(name);
+        }
+        None => names.written_by_key.push(node),
     }
 }
 
@@ -417,7 +469,7 @@ impl Checker<'_> {
 
     /// The names of the program's sources, read once. (A declaration file
     /// writes each type.)
-    fn names_of_program(&mut self) -> Rc<NamesOfProgram> {
+    pub(super) fn names_of_program(&mut self) -> Rc<NamesOfProgram> {
         if let Some(known) = &self.typed_facts.object_assign.inferred.names {
             return Rc::clone(known);
         }

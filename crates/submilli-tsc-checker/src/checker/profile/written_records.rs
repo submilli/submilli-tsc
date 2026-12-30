@@ -31,12 +31,25 @@
     clippy::cast_precision_loss
 )]
 
+use super::held_reads::Narrowed;
 use super::read_by_keys::HeldAtTarget;
 use crate::prelude::*;
 
 /// Most nodes read of the scope of one constant; past them it may be used in
 /// any way.
 pub(super) const NODES_OF_A_SCOPE: usize = 1 << 16;
+
+/// The nodes that were read for one value, [`NODES_OF_A_SCOPE`] at most.
+#[derive(Debug, Default)]
+pub(super) struct Steps(usize);
+
+impl Steps {
+    /// Takes a step; none is left past [`NODES_OF_A_SCOPE`].
+    pub(super) fn step(&mut self) -> bool {
+        self.0 = self.0.saturating_add(1);
+        self.0 <= NODES_OF_A_SCOPE
+    }
+}
 
 impl Checker<'_> {
     /// The type of what the value that `target` writes by a key of the type
@@ -90,7 +103,7 @@ impl Checker<'_> {
             return None;
         }
         let mut takes_reads = || {
-            let object = target.expression(ast);
+            let object = skip_parentheses(ast, target.expression(ast));
             are_primitive
                 && object.kind(ast) == SyntaxKind::Identifier
                 && members
@@ -161,7 +174,7 @@ impl Checker<'_> {
     pub(super) fn is_key_of_no_literal(
         &mut self,
         key: Node,
-        keys: &mut FxHashSet<SymbolId>,
+        keys: &mut FxHashMap<SymbolId, Narrowed>,
     ) -> bool {
         let ast = self.ast;
         let key = skip_parentheses(ast, key);
@@ -175,28 +188,36 @@ impl Checker<'_> {
                 if known.contains(&symbol) {
                     return true;
                 }
-                // (A call that is not resolved yet may still tell nothing.)
-                if keys.contains(&symbol) {
-                    return false;
+                match self.what_narrows_a_key(key, keys) {
+                    Narrowed::Never => {
+                        let known = &mut self.typed_facts.object_assign.never_narrowed;
+                        known.insert(symbol);
+                        true
+                    }
+                    // (`if (j === "z")` leaves the `string` beside its branch.)
+                    Narrowed::ByLiterals => self.is_left_whole(key, self.string_type),
+                    Narrowed::Otherwise => false,
                 }
-                let is_never_narrowed = self.is_never_narrowed(key, NODES_OF_A_SCOPE);
-                if is_never_narrowed {
-                    let known = &mut self.typed_facts.object_assign.never_narrowed;
-                    known.insert(symbol);
-                } else {
-                    keys.insert(symbol);
-                }
-                is_never_narrowed
             }
             SyntaxKind::AsExpression => key.type_(ast).kind(ast) == SyntaxKind::StringKeyword,
             // (TypeScript puts together a constant of no written type, and what
-            // is made of such: `` `${c}` `` is the literal.)
+            // is made of such: `` `${c}` `` is the literal, and so is that of a
+            // variable that a test of literals leaves one.)
             SyntaxKind::TemplateExpression => {
                 key.template_spans(ast).nodes(ast).iter().any(|span| {
                     let part = skip_parentheses(ast, span.expression(ast));
-                    let keywords = [SyntaxKind::StringKeyword, SyntaxKind::NumberKeyword];
-                    part.kind(ast) == SyntaxKind::Identifier
-                        && self.is_of_a_keyword(part, &keywords)
+                    if part.kind(ast) != SyntaxKind::Identifier {
+                        return false;
+                    }
+                    let whole = if self.is_of_a_keyword(part, &[SyntaxKind::StringKeyword]) {
+                        self.string_type
+                    } else if self.is_of_a_keyword(part, &[SyntaxKind::NumberKeyword]) {
+                        self.number_type
+                    } else {
+                        return false;
+                    };
+                    self.what_narrows_a_key(part, keys) != Narrowed::ByLiterals
+                        || self.is_left_whole(part, whole)
                 })
             }
             // (`+` gives a `string` where a side is one, and no literal.)
@@ -217,6 +238,28 @@ impl Checker<'_> {
             }
             _ => false,
         }
+    }
+
+    /// [`Self::what_narrows`], of the key `key` or a part of one, kept in `keys`
+    /// for the one value: a call that is not resolved yet may still tell nothing.
+    fn what_narrows_a_key(
+        &mut self,
+        key: Node,
+        keys: &mut FxHashMap<SymbolId, Narrowed>,
+    ) -> Narrowed {
+        let symbol = self.get_resolved_symbol(key);
+        if let Some(&known) = keys.get(&symbol) {
+            return known;
+        }
+        let narrowed = self.what_narrows(key, NODES_OF_A_SCOPE);
+        keys.insert(symbol, narrowed);
+        narrowed
+    }
+
+    /// Whether the variable that the identifier `node` names, which tests of
+    /// literals alone narrow, has all of its declared type `whole` there.
+    fn is_left_whole(&mut self, node: Node, whole: TypeId) -> bool {
+        self.get_flow_type_of_reference(node, whole) == whole
     }
 
     /// Whether the identifier `node` names a variable or a parameter whose

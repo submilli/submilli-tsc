@@ -49,6 +49,7 @@
     clippy::cast_precision_loss
 )]
 
+use super::functions_called::MembersNamed;
 use super::inferred_from::{InferredFrom, is_written};
 use super::written_records::is_target_of_a_sum;
 use crate::prelude::*;
@@ -108,6 +109,9 @@ struct ReadInGeneric {
 struct AddedObjects {
     symbols: FxHashSet<SymbolId>,
     types: FxHashSet<TypeId>,
+    /// The classes of a `this` that a read is of: a call that gives the read has
+    /// the instance's own class for it, or one below it (I-2698).
+    classes: FxHashSet<TypeId>,
     /// What a test left of a read, where it left such objects alone.
     left: FxHashSet<TypeId>,
     /// What a read has for a function that returns the read
@@ -142,12 +146,18 @@ pub(crate) struct ReadByKeys {
     /// By a type, that of the same members of which each signature is what a
     /// key writes (`Checker::type_as_written`).
     pub(super) as_written: FxHashMap<TypeId, TypeId>,
-    /// By a constant that a write by a key asks about, whether nothing reads
+    /// By a variable that a write by a key asks about, whether nothing reads
     /// its value by its signature (`Checker::is_read_by_keys_alone`).
     pub(super) read_by_keys_alone: FxHashMap<SymbolId, bool>,
     /// By a function that returns such a value, what its one `return` gives
     /// (`Checker::returned_alone`).
     pub(super) returned_alone: FxHashMap<Node, Option<Node>>,
+    /// By a member's name, the functions of the program that are one
+    /// (`Checker::members_named`).
+    pub(super) members_named: FxHashMap<Name, Option<MembersNamed>>,
+    /// The names of the members that the library declares
+    /// (`Checker::library_members`).
+    pub(super) library_members: Option<Rc<FxHashSet<Name>>>,
     /// The variables of a written type that nothing narrows, of those that are
     /// the key of a value of `read_by_keys_alone`.
     pub(super) never_narrowed: FxHashSet<SymbolId>,
@@ -623,10 +633,14 @@ impl Checker<'_> {
         for member in members {
             let data = self.ty(member);
             let (flags, symbol) = (data.flags, data.symbol);
+            let is_named = data.object_flags.intersects(ObjectFlags::REFERENCE);
             // (`this` too, whose class's members a comparison asks for.)
             let is_this = self.is_this_type_parameter(member);
+            if is_this && symbol.is_some() {
+                let class = self.get_declared_type_of_symbol(symbol);
+                self.typed_facts.object_assign.added.classes.insert(class);
+            }
             if flags.intersects(TypeFlags::OBJECT | TypeFlags::INTERSECTION) || is_this {
-                let is_named = data.object_flags.intersects(ObjectFlags::REFERENCE);
                 let added = &mut self.typed_facts.object_assign.added;
                 if symbol.is_some() && !is_named && !is_this {
                     added.symbols.insert(symbol);
@@ -639,13 +653,44 @@ impl Checker<'_> {
 
     /// Whether the object type `t`, no union, is one that a read by a key is of
     /// where TypeScript has it of the signature alone.
-    fn is_added_by_a_read(&self, t: TypeId) -> bool {
+    fn is_added_by_a_read(&mut self, t: TypeId) -> bool {
         let added = &self.typed_facts.object_assign.added;
         let symbol = self.ty(t).symbol;
         added.types.contains(&t)
             || symbol.is_some()
                 && added.symbols.contains(&symbol)
                 && !self.is_this_type_parameter(t)
+            || self.is_of_a_class_read(t)
+    }
+
+    /// Whether `t` is an instance's type of a class of [`AddedObjects::classes`]
+    /// or of one below it, or the `this` of one, by the bases that are known:
+    /// none is asked for, as it may be what is being resolved.
+    fn is_of_a_class_read(&mut self, t: TypeId) -> bool {
+        if self.typed_facts.object_assign.added.classes.is_empty() {
+            return false;
+        }
+        let of = if self.is_this_type_parameter(t) {
+            let class = self.ty(t).symbol;
+            self.get_declared_type_of_symbol(class)
+        } else {
+            t
+        };
+        let classes = &self.typed_facts.object_assign.added.classes;
+        let mut seen = FxHashSet::default();
+        let mut pending = vec![of];
+        while let Some(part) = pending.pop() {
+            let class = self.get_target_type(part);
+            if classes.contains(&class) {
+                return true;
+            }
+            if seen.insert(class)
+                && let Some(bases) = self.ty(class).resolved_base_types()
+            {
+                pending.extend(bases.iter());
+            }
+        }
+        false
     }
 
     /// What a read has for a member that is a function that returns the read,
@@ -696,7 +741,7 @@ impl Checker<'_> {
         if ty == declared || added.symbols.is_empty() && added.types.is_empty() {
             return;
         }
-        let is_added = |c: &Self, t: TypeId| {
+        let is_added = |c: &mut Self, t: TypeId| {
             let members = c.members_of(t);
             members
                 .into_iter()
@@ -755,6 +800,80 @@ impl Checker<'_> {
         apart.extend(rest);
         members.retain(|member| apart.contains(member));
         Some(is_reduced)
+    }
+
+    /// Whether the object type `t` is one that a read by a key adds and that
+    /// holds a function whose type is inferred, and names no type parameter of
+    /// `context`: what a generic call infers from the read asks for none of its
+    /// members (I-2698), as TypeScript has none of it there.
+    pub(crate) fn is_apart_from_inference(
+        &mut self,
+        t: TypeId,
+        context: InferenceContextId,
+    ) -> bool {
+        let added = &self.typed_facts.object_assign.added;
+        !(added.symbols.is_empty() && added.types.is_empty())
+            && self.is_added_by_a_read(t)
+            && !self.is_written_apart(t)
+            && !self.may_name_a_parameter_of(t, context)
+    }
+
+    /// Whether the type `t` may name a type parameter of `context`, which is then
+    /// inferred from the same type: the parameter `l: List<T>` of a recursive call
+    /// `wrap(l)`. An object's type names those of what its declaration is within.
+    fn may_name_a_parameter_of(&mut self, t: TypeId, context: InferenceContextId) -> bool {
+        let ast = self.ast;
+        let inferences = &self.inference_context(context).inferences;
+        let parameters: Vec<TypeId> = inferences.iter().map(|one| one.type_parameter).collect();
+        let mut around = Vec::new();
+        for &parameter in &parameters {
+            let symbol = self.ty(parameter).symbol;
+            if symbol.is_nil() {
+                return true;
+            }
+            let declarations = self.sym(symbol).declarations.iter();
+            around.extend(declarations.map(|declaration| declaration.parent(ast)));
+        }
+        let mut seen = FxHashSet::default();
+        let mut pending = vec![t];
+        while let Some(part) = pending.pop() {
+            if !seen.insert(part) {
+                continue;
+            }
+            if parameters.contains(&part) || seen.len() > PARTS_OF_A_RETURN {
+                return true;
+            }
+            let data = self.ty(part);
+            let (flags, of, symbol) = (data.flags, data.object_flags, data.symbol);
+            if flags.intersects(TypeFlags::UNION_OR_INTERSECTION) {
+                pending.extend(data.types());
+                continue;
+            }
+            let is_this = self.is_this_type_parameter(part);
+            if !is_this && !flags.intersects(TypeFlags::OBJECT) {
+                if flags.intersects(TypeFlags::INSTANTIABLE)
+                    && !flags.intersects(TypeFlags::TYPE_PARAMETER)
+                {
+                    return true;
+                }
+                continue;
+            }
+            let is_reference = of.intersects(ObjectFlags::REFERENCE);
+            let is_within = symbol.is_nil()
+                || self.sym(symbol).declarations.iter().any(|&made| {
+                    let mut around = around.iter();
+                    around.any(|around| around.contains(ast, made))
+                });
+            if is_within && !self.is_tuple_type(part)
+                || of.intersects(ObjectFlags::INSTANTIATED) && !is_reference
+            {
+                return true;
+            }
+            if is_reference {
+                pending.extend(self.get_type_arguments(part).iter());
+            }
+        }
+        false
     }
 
     /// The type `t` of `left`, the left operand of `??` or `||`, as the context

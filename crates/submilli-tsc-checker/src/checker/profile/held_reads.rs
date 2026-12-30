@@ -31,6 +31,7 @@
     clippy::cast_precision_loss
 )]
 
+use super::held_arrays::is_null_or_undefined_expression;
 use super::inferred_from::{holder_of_this, literal_name, name_written, root_name};
 use crate::prelude::*;
 
@@ -135,6 +136,87 @@ enum Guard {
     /// Anything: which function it calls, or whether TypeScript infers a
     /// predicate for it, is not known yet, and is not asked for here.
     Unknown,
+}
+
+/// What may narrow a variable at a read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Narrowed {
+    /// Nothing.
+    Never,
+    /// Tests of its own value and of literals: what they leave at a read asks for
+    /// the type of nothing else.
+    ByLiterals,
+    /// Any test.
+    Otherwise,
+}
+
+/// What the test around the identifier `node`, a variable of the type `string`
+/// or `number`, tells of it: an order (`j > "a"`), a member (`j.length`) or a
+/// part of another value tells nothing.
+fn what_narrows_a_primitive(ast: &Ast, node: Node) -> Narrowed {
+    let mut at = node;
+    while is_outer_expression(ast, at.parent(ast)) {
+        at = at.parent(ast);
+    }
+    let around = at.parent(ast);
+    match around.kind(ast) {
+        SyntaxKind::BinaryExpression => match around.operator_token(ast).kind(ast) {
+            SyntaxKind::LessThanToken
+            | SyntaxKind::GreaterThanToken
+            | SyntaxKind::LessThanEqualsToken
+            | SyntaxKind::GreaterThanEqualsToken
+            | SyntaxKind::PlusToken
+            | SyntaxKind::InKeyword => Narrowed::Never,
+            SyntaxKind::EqualsEqualsEqualsToken | SyntaxKind::ExclamationEqualsEqualsToken => {
+                let other = if around.left(ast) == at {
+                    around.right(ast)
+                } else {
+                    around.left(ast)
+                };
+                if is_told_alone(ast, other) {
+                    Narrowed::ByLiterals
+                } else {
+                    Narrowed::Otherwise
+                }
+            }
+            SyntaxKind::AmpersandAmpersandToken
+            | SyntaxKind::BarBarToken
+            | SyntaxKind::QuestionQuestionToken => Narrowed::ByLiterals,
+            _ => Narrowed::Otherwise,
+        },
+        SyntaxKind::SwitchStatement => {
+            let mut clauses = around.case_block(ast).clauses(ast).nodes(ast).iter();
+            let are_told = clauses.all(|clause| {
+                clause.kind(ast) != SyntaxKind::CaseClause
+                    || is_told_alone(ast, clause.expression(ast))
+            });
+            if are_told {
+                Narrowed::ByLiterals
+            } else {
+                Narrowed::Otherwise
+            }
+        }
+        SyntaxKind::PrefixUnaryExpression
+        | SyntaxKind::TypeOfExpression
+        | SyntaxKind::IfStatement
+        | SyntaxKind::WhileStatement
+        | SyntaxKind::DoStatement
+        | SyntaxKind::ForStatement
+        | SyntaxKind::ConditionalExpression => Narrowed::ByLiterals,
+        SyntaxKind::PropertyAccessExpression
+        | SyntaxKind::ElementAccessExpression
+        | SyntaxKind::TemplateSpan
+        | SyntaxKind::PostfixUnaryExpression
+        | SyntaxKind::CallExpression => Narrowed::Never,
+        _ => Narrowed::Otherwise,
+    }
+}
+
+/// Whether the type of the expression `node` is told by its own text: a
+/// literal, `null` or `undefined`.
+fn is_told_alone(ast: &Ast, node: Node) -> bool {
+    literal_name(ast, skip_parentheses(ast, node)).is_some()
+        || is_null_or_undefined_expression(ast, node)
 }
 
 /// `node` without the parentheses, `!`, `satisfies` and casts around it.
@@ -727,14 +809,24 @@ impl Checker<'_> {
     /// its declaration at every read, by the text: it is assigned nowhere, and
     /// no test names it. (Past `limit` nodes it may not.)
     pub(super) fn is_never_narrowed(&mut self, node: Node, limit: usize) -> bool {
+        self.what_narrows(node, limit) == Narrowed::Never
+    }
+
+    /// What may narrow the variable that the identifier `node` names, by the
+    /// text, of `limit` nodes at most.
+    pub(super) fn what_narrows(&mut self, node: Node, limit: usize) -> Narrowed {
         let ast = self.ast;
         // (An assignment narrows a variable of a union alone.)
         let symbol = self.get_resolved_symbol(node);
         let declaration = self.sym(symbol).value_declaration;
-        let is_string = declaration.is_some()
+        let is_primitive = declaration.is_some()
             && declaration.type_(ast).is_some()
-            && declaration.type_(ast).kind(ast) == SyntaxKind::StringKeyword;
+            && matches!(
+                declaration.type_(ast).kind(ast),
+                SyntaxKind::StringKeyword | SyntaxKind::NumberKeyword
+            );
         let text = node.text_name(ast);
+        let mut found = Narrowed::Never;
         let mut steps = 0_usize;
         for test in self.tests_of_root(node) {
             let around = test.parent(ast);
@@ -745,17 +837,27 @@ impl Checker<'_> {
             while let Some((part, is_tested)) = pending.pop() {
                 steps = steps.saturating_add(1);
                 if steps > limit {
-                    return false;
+                    return Narrowed::Otherwise;
                 }
                 let is_tested = is_tested || part != test && is_test_within(ast, part);
                 if part.kind(ast) == SyntaxKind::Identifier
                     && part.text_name(ast) == text
                     && !is_key(ast, part)
-                    && (is_tested
-                        || !is_string && is_assignment_target(ast, part)
-                        || self.is_guarded_by_a_call(part))
                 {
-                    return false;
+                    let by_test = match is_tested {
+                        true if is_primitive => what_narrows_a_primitive(ast, part),
+                        true => Narrowed::Otherwise,
+                        false => Narrowed::Never,
+                    };
+                    if by_test == Narrowed::Otherwise
+                        || !is_primitive && is_assignment_target(ast, part)
+                        || self.is_guarded_by_a_call(part)
+                    {
+                        return Narrowed::Otherwise;
+                    }
+                    if by_test == Narrowed::ByLiterals {
+                        found = by_test;
+                    }
                 }
                 part.for_each_child(ast, |child| {
                     pending.push((child, is_tested));
@@ -763,7 +865,7 @@ impl Checker<'_> {
                 });
             }
         }
-        true
+        found
     }
 
     /// Whether the identifier `node` is an argument of a call that may tell its

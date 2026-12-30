@@ -1,5 +1,5 @@
-//! Where the value of an `Object.assign` with a `Record` goes (I-2577, D-1629):
-//! whether anyone reads it by TypeScript's signature.
+//! Where the value of an `Object.assign` with a `Record` goes (I-2577, I-2697;
+//! D-1629, D-1647): whether anyone reads it by TypeScript's signature.
 //!
 //! The value holds the call's named members too, and its signature is the
 //! `Record`'s, `[key: string]: number` (row `object-assign-record-source`,
@@ -10,13 +10,16 @@
 //!
 //! - a read or write of a named member, or by a key of which the type is no
 //!   literal's, where the value is of the call's own type;
-//! - one that reads no member by a type: a list of it, `in`, `typeof`, a
+//! - one that reads no member by a type: a list of it, `in`, `typeof`, a test, a
 //!   comparison;
-//! - a constant, a copy `{ ...r }`, a parameter of a function of the program or
-//!   what one returns, whose every use is followed in turn.
+//! - a variable, a copy `{ ...r }`, a choice (`c ? r : r`), a member of a
+//!   literal (`{ r }`), a parameter of a function of the program
+//!   (`functions_called`) or what one gives back, whose every use is followed in
+//!   turn;
+//! - a type that is written and takes at every key what the value holds.
 //!
-//! The uses are told by the text alone: what is not one of these forms is a use
-//! that may read the value by its type.
+//! The uses are told by the text: what is not one of these forms is a use that
+//! may read the value by its type.
 //!
 //! SUBMILLI INTERVENTION (D-231): this module is Submilli's, a part of the
 //! profile hooks' module, with no counterpart in the pin; Go: none.
@@ -39,7 +42,12 @@
     clippy::cast_precision_loss
 )]
 
-use super::written_records::NODES_OF_A_SCOPE;
+use super::functions_called::{declaration_naming, is_of_an_own_statement, parameters_given};
+use super::held_arrays::is_null_or_undefined_expression;
+use super::held_reads::Narrowed;
+use super::inferred_from::{literal_name, name_written};
+use super::record_makers::Makers;
+use super::written_records::Steps;
 use crate::prelude::*;
 
 /// The functions of the library that list a value and read none of its members
@@ -54,265 +62,326 @@ const LISTS: [(&str, &str); 7] = [
     ("console", "info"),
 ];
 
-/// How a name or an expression that holds the value reads it.
+/// Most members, one of another, through which a value is followed.
+const MEMBERS_DEEP: usize = 4;
+
+/// Most names from an alias to the type that it stands for.
+const ALIASES_DEEP: usize = 16;
+
+/// By what a name or an expression that holds the value reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Holding {
-    /// By the call's own type: a key read is of the members' types too.
+enum Reading {
+    /// The call's own type: a key read is of the members' types too.
     Itself,
-    /// By the type of the literal that the call wrote onto: its own members.
+    /// The type of the literal that the call wrote onto: its own members.
     Target,
-    /// By a type that is written, of which no member may be read.
-    AsWritten,
+    /// This type that is written: a member that it declares.
+    Written(Node),
+    /// Another type, by which no member may be read.
+    Other,
+}
+
+/// How a name or an expression holds the value.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Holding {
+    reading: Reading,
+    /// The members through which it is reached, the one that is read first last;
+    /// none where it is the value itself.
+    members: Vec<Name>,
+    /// The parameter that was given the value: a `return` of its function gives
+    /// it back to the calls that gave it.
+    parameter: Option<SymbolId>,
+}
+
+impl Holding {
+    fn of(reading: Reading) -> Self {
+        Self {
+            reading,
+            members: Vec::new(),
+            parameter: None,
+        }
+    }
+
+    fn read_by(&self, reading: Reading) -> Self {
+        Self {
+            reading,
+            ..self.clone()
+        }
+    }
+
+    /// By what an object of some of the members of this one, or of others too,
+    /// is read: a member that holds the value is of its own type there.
+    fn reading_of_a_part(&self) -> Reading {
+        if self.members.is_empty() {
+            Reading::Other
+        } else {
+            self.reading
+        }
+    }
+
+    /// The same of a literal whose member `name` holds it.
+    fn within(&self, name: Name) -> Option<Self> {
+        let mut around = self.clone();
+        around.members.push(name);
+        (around.members.len() <= MEMBERS_DEEP).then_some(around)
+    }
+}
+
+/// How a function gives back the value that a call gave to its parameter.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct GivenBack {
+    function: Node,
+    /// By what the call's own value is read; none where it is of the type of the
+    /// argument, which the call has for the parameter's type parameter.
+    reading: Option<Reading>,
+    members: Vec<Name>,
+}
+
+/// A part of the walk.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Part {
+    /// A variable or a parameter, for its uses.
+    Name(SymbolId, Holding),
+    /// A function that returns the value, for its calls.
+    Calls(SymbolId, Holding),
+    /// An expression, for what is around it.
+    Value(Node, Holding),
 }
 
 /// What is still to be followed.
-#[derive(Default)]
 struct Walk {
-    /// The constant that the value was made for, and that of the literal that it
-    /// was made of: every name that holds it has the members of one of them, and
-    /// their types are known where the value is written.
-    made: SymbolId,
-    target: SymbolId,
-    /// The names whose uses are to be looked for, each with how it holds the
-    /// value, and those that were pushed.
-    pending: Vec<(SymbolId, Holding)>,
-    seen: FxHashSet<(SymbolId, Holding)>,
-    /// The functions that return the value, each with how its calls hold it.
-    returning: Vec<(SymbolId, Holding)>,
-    returned: FxHashSet<(SymbolId, Holding)>,
-    /// The keys that a test may narrow.
-    keys: FxHashSet<SymbolId>,
-    /// The nodes that were read, [`NODES_OF_A_SCOPE`] at most.
-    steps: usize,
+    makers: Makers,
+    /// The type of the variable that is asked about, `null` and `undefined`
+    /// aside, which is each value's ([`Checker::makers_of`]). It is known where
+    /// the variable is written, as that of another name of a value may not be:
+    /// its own may be what is being inferred.
+    held: TypeId,
+    pending: Vec<Part>,
+    seen: FxHashSet<Part>,
+    /// By a parameter, the calls that give it the value, each with how its
+    /// argument holds it.
+    given: FxHashMap<SymbolId, FxHashSet<(Node, Holding)>>,
+    /// By a parameter, how each `return` of its function gives the value back.
+    given_back: FxHashMap<SymbolId, FxHashSet<GivenBack>>,
+    /// What may narrow the keys that something does.
+    keys: FxHashMap<SymbolId, Narrowed>,
+    steps: Steps,
 }
 
 impl Walk {
-    fn step(&mut self) -> bool {
-        self.steps = self.steps.saturating_add(1);
-        self.steps <= NODES_OF_A_SCOPE
+    /// The walk from where `makers` make the values, and from each name of one.
+    fn of(makers: Makers, held: TypeId) -> Self {
+        let mut walk = Self {
+            makers,
+            held,
+            pending: Vec::new(),
+            seen: FxHashSet::default(),
+            given: FxHashMap::default(),
+            given_back: FxHashMap::default(),
+            keys: FxHashMap::default(),
+            steps: Steps::default(),
+        };
+        for value in walk.makers.values.clone() {
+            walk.follow(Part::Value(value, Holding::of(Reading::Itself)));
+        }
+        for made in walk.makers.made.clone() {
+            walk.follow(Part::Name(made, Holding::of(Reading::Itself)));
+        }
+        if let Some(target) = walk.makers.target {
+            walk.follow(Part::Name(target, Holding::of(Reading::Target)));
+        }
+        walk
     }
 
-    fn follow(&mut self, symbol: SymbolId, holding: Holding) {
-        if self.seen.insert((symbol, holding)) {
-            self.pending.push((symbol, holding));
+    fn follow(&mut self, part: Part) {
+        if self.seen.insert(part.clone()) {
+            self.pending.push(part);
         }
     }
 
-    fn follow_calls(&mut self, function: SymbolId, holding: Holding) {
-        if self.returned.insert((function, holding)) {
-            self.returning.push((function, holding));
-        }
+    /// Follows `value`, which holds what `holding` says; whether it can.
+    fn value(&mut self, value: Node, holding: Holding) -> bool {
+        self.follow(Part::Value(value, holding));
+        true
     }
 }
 
 impl Checker<'_> {
-    /// Whether the identifier `node` names a constant that holds what an
+    /// Gives `walk` what the call `call` gives, which was given the value as
+    /// `given`, where a function that it runs gives it back as `back`.
+    fn give_back(&mut self, call: Node, given: &Holding, back: &GivenBack, walk: &mut Walk) {
+        let ast = self.ast;
+        let is_inferred = call.type_arguments(ast).iter().next().is_none();
+        // (By another signature than the function's own, as an interface's, the
+        // call is of the type that that one has.)
+        let is_its_own = self.function_of_a_callee(call.expression(ast)) == Some(back.function);
+        let reading = match back.reading {
+            _ if !is_its_own => Reading::Other,
+            Some(reading) => reading,
+            None if is_inferred && back.members.starts_with(&given.members) => given.reading,
+            None => Reading::Other,
+        };
+        walk.follow(Part::Value(
+            call,
+            Holding {
+                reading,
+                members: back.members.clone(),
+                parameter: given.parameter,
+            },
+        ));
+    }
+
+    /// Whether the identifier `node` names a variable that holds what an
     /// `Object.assign` made of a literal, or a copy of it, and whose value no
     /// one reads by TypeScript's signature. Found once for each value.
     pub(super) fn is_read_by_keys_alone(&mut self, node: Node) -> bool {
         let symbol = self.get_resolved_symbol(node);
-        let Some((made, target)) = self.maker_of(symbol) else {
-            return false;
-        };
         let known = &self.typed_facts.object_assign.read_by_keys_alone;
-        if let Some(&known) = known.get(&made) {
+        if let Some(&known) = known.get(&symbol) {
             return known;
         }
-        let mut walk = Walk {
-            made,
-            target: target.unwrap_or_default(),
-            ..Walk::default()
+        let mut steps = Steps::default();
+        let is_alone = match self.makers_of(symbol, &mut steps) {
+            Some(makers) => {
+                let held = self.get_type_of_symbol(symbol);
+                let held = self.get_non_nullable_type(held);
+                self.are_read_by_keys_alone(makers, held)
+            }
+            None => false,
         };
-        walk.follow(made, Holding::Itself);
-        if let Some(target) = target {
-            walk.follow(target, Holding::Target);
-        }
-        let is_alone = self.are_uses_by_keys(&mut walk);
         let known = &mut self.typed_facts.object_assign.read_by_keys_alone;
-        known.insert(made, is_alone);
+        known.insert(symbol, is_alone);
         is_alone
     }
 
-    /// The constant that the value of the constant `symbol` was made for, by an
-    /// `Object.assign` onto a literal or a copy of one's value, with the
-    /// constant of that literal where it has a name of its own.
-    fn maker_of(&mut self, symbol: SymbolId) -> Option<(SymbolId, Option<SymbolId>)> {
-        let ast = self.ast;
-        let mut made = symbol;
-        let mut seen = FxHashSet::default();
-        while seen.insert(made) {
-            let value = self.initializer_of_constant(made)?;
-            match value.kind(ast) {
-                SyntaxKind::Identifier => made = self.get_resolved_symbol(value),
-                SyntaxKind::ObjectLiteralExpression => {
-                    return lone_spread(ast, value).map(|_| (made, None));
-                }
-                SyntaxKind::CallExpression => {
-                    // (Or what a function of the program returns.)
-                    if value.expression(ast).kind(ast) == SyntaxKind::Identifier {
-                        let callee = self.get_resolved_symbol(value.expression(ast));
-                        let function = self.function_of_a_name(callee)?;
-                        let returned = self.returned_alone(function)?;
-                        if returned.kind(ast) != SyntaxKind::Identifier {
-                            return None;
-                        }
-                        made = self.get_resolved_symbol(returned);
-                        continue;
-                    }
-                    let signature = self.recorded_signature(value)?;
-                    if !self.is_object_assign(signature) {
-                        return None;
-                    }
-                    let target = value.arguments(ast).iter().next()?;
-                    let target = skip_parentheses(ast, target);
-                    if target.kind(ast) == SyntaxKind::ObjectLiteralExpression {
-                        return Some((made, None));
-                    }
-                    if target.kind(ast) != SyntaxKind::Identifier {
-                        return None;
-                    }
-                    let target = self.get_resolved_symbol(target);
-                    let literal = self.initializer_of_constant(target)?;
-                    let is_literal = literal.kind(ast) == SyntaxKind::ObjectLiteralExpression;
-                    return is_literal.then_some((made, Some(target)));
-                }
-                _ => return None,
-            }
+    /// [`Self::is_read_by_keys_alone`], of the values of `makers`, which are of
+    /// the type `held`.
+    fn are_read_by_keys_alone(&mut self, makers: Makers, held: TypeId) -> bool {
+        // (A name of one value is each other name's of it.)
+        let made = match makers.made.as_slice() {
+            &[made] => Some(made),
+            _ => None,
+        };
+        let known = &self.typed_facts.object_assign.read_by_keys_alone;
+        if let Some(&known) = made.and_then(|made| known.get(&made)) {
+            return known;
         }
-        None
+        let is_alone = self.are_uses_by_keys(&mut Walk::of(makers, held));
+        if let Some(made) = made {
+            let known = &mut self.typed_facts.object_assign.read_by_keys_alone;
+            known.insert(made, is_alone);
+        }
+        is_alone
     }
 
     /// [`only_returned`], found once for each function.
-    fn returned_alone(&mut self, function: Node) -> Option<Node> {
+    pub(super) fn returned_alone(&mut self, function: Node) -> Option<Node> {
         let known = &self.typed_facts.object_assign.returned_alone;
         if let Some(&known) = known.get(&function) {
             return known;
         }
-        let returned = only_returned(self.ast, function, &mut Walk::default());
+        // (Of steps of its own: the answer is each value's that comes to it.)
+        let returned = only_returned(self.ast, function, &mut Steps::default());
         let known = &mut self.typed_facts.object_assign.returned_alone;
         known.insert(function, returned);
         returned
     }
 
-    /// What the constant `symbol`, of no written type and no export, is
-    /// initialized with.
-    fn initializer_of_constant(&mut self, symbol: SymbolId) -> Option<Node> {
-        let ast = self.ast;
-        let declaration = self.sym(symbol).value_declaration;
-        if declaration.is_nil()
-            || declaration.kind(ast) != SyntaxKind::VariableDeclaration
-            || declaration.name(ast).kind(ast) != SyntaxKind::Identifier
-            || declaration.type_(ast).is_some()
-            || !self.is_constant_variable(symbol)
-        {
-            return None;
-        }
-        let statement = declaration.parent(ast).parent(ast);
-        let value = declaration.initializer(ast);
-        let is_own = statement.kind(ast) == SyntaxKind::VariableStatement
-            && !has_syntactic_modifier(ast, statement, ModifierFlags::EXPORT)
-            && value.is_some();
-        is_own.then(|| skip_parentheses(ast, value))
-    }
-
     /// Whether no use that `walk` comes to reads the value by a signature.
     fn are_uses_by_keys(&mut self, walk: &mut Walk) -> bool {
-        loop {
-            let is_followed = if let Some((symbol, holding)) = walk.pending.pop() {
-                self.are_uses_of_a_name(symbol, holding, walk)
-            } else if let Some((function, holding)) = walk.returning.pop() {
-                self.are_uses_of_calls(function, holding, walk)
-            } else {
-                return true;
-            };
+        while let Some(part) = walk.pending.pop() {
+            let is_followed = walk.steps.step()
+                && match part {
+                    Part::Name(symbol, holding) => self.are_uses_of_a_name(symbol, &holding, walk),
+                    Part::Calls(function, holding) => {
+                        self.are_uses_of_calls(function, &holding, walk)
+                    }
+                    Part::Value(value, holding) => self.is_followed(value, &holding, walk),
+                };
             if !is_followed {
                 return false;
             }
         }
+        true
     }
 
     /// The uses of the variable or the parameter `symbol`, in the block that
-    /// declares it. (One of another variable of the name counts as its own.)
-    fn are_uses_of_a_name(&mut self, symbol: SymbolId, holding: Holding, walk: &mut Walk) -> bool {
-        let ast = self.ast;
+    /// declares it.
+    fn are_uses_of_a_name(&mut self, symbol: SymbolId, holding: &Holding, walk: &mut Walk) -> bool {
         let declaration = self.sym(symbol).value_declaration;
-        let Some(uses) = uses_of_a_name(ast, declaration, walk) else {
+        let Some(uses) = self.uses_of(symbol, declaration, &mut walk.steps) else {
             return false;
         };
         uses.into_iter()
-            .all(|node| self.is_followed(node, (symbol, holding), walk))
+            .all(|node| walk.value(node, holding.clone()))
     }
 
     /// The uses of the function `symbol`, which returns the value: each a call,
     /// whose own value is followed.
-    fn are_uses_of_calls(&mut self, symbol: SymbolId, holding: Holding, walk: &mut Walk) -> bool {
+    fn are_uses_of_calls(&mut self, symbol: SymbolId, holding: &Holding, walk: &mut Walk) -> bool {
         let ast = self.ast;
         let declaration = self.sym(symbol).value_declaration;
-        let Some(uses) = uses_of_a_name(ast, declaration, walk) else {
+        let Some(uses) = self.uses_of(symbol, declaration, &mut walk.steps) else {
             return false;
         };
         uses.into_iter().all(|node| {
             let call = node.parent(ast);
             call.kind(ast) == SyntaxKind::CallExpression
                 && call.expression(ast) == node
-                && self.is_followed(call, (SymbolId::NIL, holding), walk)
+                && walk.value(call, holding.clone())
         })
     }
 
-    /// Whether the expression `node`, which holds the value as `holding` (of the
-    /// name `symbol`, if it is one), is used in none but the ways of the module
-    /// documentation; `walk` is given the names that hold it from here.
-    fn is_followed(
-        &mut self,
-        node: Node,
-        (symbol, holding): (SymbolId, Holding),
-        walk: &mut Walk,
-    ) -> bool {
+    /// Whether the expression `node`, which holds the value as `holding`, is used
+    /// in none but the ways of the module documentation; `walk` is given what
+    /// holds it from here.
+    fn is_followed(&mut self, node: Node, holding: &Holding, walk: &mut Walk) -> bool {
         let ast = self.ast;
-        let mut node = node;
-        while node.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
-            node = node.parent(ast);
-        }
         let around = node.parent(ast);
         match around.kind(ast) {
-            SyntaxKind::PropertyAccessExpression if around.expression(ast) == node => {
-                let whole = match holding {
-                    Holding::Itself => walk.made,
-                    Holding::Target => walk.target,
-                    Holding::AsWritten => return false,
-                };
-                symbol.is_some() && self.is_a_member_of(whole, around.name(ast))
+            SyntaxKind::ParenthesizedExpression
+            | SyntaxKind::NonNullExpression
+            | SyntaxKind::SatisfiesExpression => walk.value(around, holding.clone()),
+            SyntaxKind::PropertyAccessExpression => {
+                let name = around.name(ast).text_name(ast);
+                self.is_member_followed(around, name, holding, walk)
             }
-            SyntaxKind::PropertyAccessExpression => true,
-            SyntaxKind::PropertyAssignment => around.name(ast) == node,
-            SyntaxKind::ElementAccessExpression => {
-                holding == Holding::Itself
-                    && around.expression(ast) == node
-                    && self.is_key_of_no_literal(around.argument_expression(ast), &mut walk.keys)
+            SyntaxKind::ElementAccessExpression if around.expression(ast) == node => {
+                self.is_element_followed(around, holding, walk)
             }
+            SyntaxKind::PropertyAssignment | SyntaxKind::ShorthandPropertyAssignment => {
+                self.is_member_made(around, holding, walk)
+            }
+            SyntaxKind::SpreadAssignment => is_copy_followed(ast, around, holding, walk),
             SyntaxKind::ForInStatement => around.expression(ast) == node,
-            SyntaxKind::TypeOfExpression | SyntaxKind::ExpressionStatement => true,
-            SyntaxKind::BinaryExpression => match around.operator_token(ast).kind(ast) {
-                SyntaxKind::InKeyword => around.right(ast) == node,
-                SyntaxKind::EqualsEqualsEqualsToken | SyntaxKind::ExclamationEqualsEqualsToken => {
-                    true
-                }
-                _ => false,
-            },
-            SyntaxKind::VariableDeclaration => {
-                around.initializer(ast) == node
-                    && self.is_followed_to_a_constant(around, holding, walk)
+            SyntaxKind::TypeOfExpression
+            | SyntaxKind::VoidExpression
+            | SyntaxKind::ExpressionStatement
+            | SyntaxKind::IfStatement
+            | SyntaxKind::WhileStatement
+            | SyntaxKind::DoStatement
+            | SyntaxKind::ForStatement => true,
+            SyntaxKind::PrefixUnaryExpression => {
+                around.operator(ast) == SyntaxKind::ExclamationToken
             }
-            SyntaxKind::SpreadAssignment => {
-                let copy = around.parent(ast);
-                holding != Holding::Target
-                    && lone_spread(ast, copy).is_some()
-                    && self.is_followed(copy, (SymbolId::NIL, holding), walk)
+            SyntaxKind::ConditionalExpression => {
+                let (whole, other) = (around.when_true(ast), around.when_false(ast));
+                if node == around.condition(ast) {
+                    return true;
+                }
+                let other = if node == whole { other } else { whole };
+                self.is_choice_followed(around, other, holding, walk)
+            }
+            SyntaxKind::BinaryExpression => self.is_operand_followed(around, node, holding, walk),
+            SyntaxKind::VariableDeclaration => {
+                around.initializer(ast) == node && self.is_variable_followed(around, holding, walk)
             }
             SyntaxKind::CallExpression if around.expression(ast) != node => {
-                self.is_call_of_a_list(around)
-                    || holding == Holding::Target && self.is_the_call_onto(around, node, walk)
-                    || self.is_followed_to_a_parameter(around, node, walk)
+                self.is_call_of_the_library(around, &LISTS)
+                    || holding.reading == Reading::Target
+                        && holding.members.is_empty()
+                        && self.is_the_call_onto(around, node, walk)
+                    || self.is_followed_to_parameters(around, node, holding, walk)
             }
             SyntaxKind::ReturnStatement | SyntaxKind::ArrowFunction => {
                 self.is_followed_to_the_calls(around, holding, walk)
@@ -321,99 +390,503 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether `name` is a member that the type of the constant `symbol` names,
-    /// one whose type is known. (The type of a name that is followed may be the
-    /// one being inferred: `const s = f(r[j] = 1)` of an `f` that returns `r`.)
-    fn is_a_member_of(&mut self, symbol: SymbolId, name: Node) -> bool {
-        let ty = self.get_type_of_symbol(symbol);
-        let name = name.text_name(self.ast);
-        self.get_property_of_type(ty, &name).is_some()
+    /// Whether the read `access` of the member `name` of what holds the value as
+    /// `holding` is of a member that its type names, or of another than the one
+    /// that holds the value.
+    fn is_member_followed(
+        &mut self,
+        access: Node,
+        name: Name,
+        holding: &Holding,
+        walk: &mut Walk,
+    ) -> bool {
+        let ast = self.ast;
+        let mut within = holding.clone();
+        let Some(member) = within.members.pop() else {
+            return self.may_be_read(holding, name, walk);
+        };
+        if member == name {
+            within.reading = self.reading_of_member(holding.reading, name);
+            return walk.value(access, within);
+        }
+        // (No function of a literal reads it by `this`: that is a class's alone.)
+        true
     }
 
-    /// Whether `declaration`, which is initialized with the value, declares a
-    /// constant that is not exported: `walk` is given its name.
-    fn is_followed_to_a_constant(
+    /// [`Self::is_member_followed`], of a read by a key.
+    fn is_element_followed(&mut self, access: Node, holding: &Holding, walk: &mut Walk) -> bool {
+        let ast = self.ast;
+        let key = skip_parentheses(ast, access.argument_expression(ast));
+        if let Some(name) = literal_name(ast, key) {
+            return self.is_member_followed(access, name, holding, walk);
+        }
+        holding.reading == Reading::Itself
+            && holding.members.is_empty()
+            && self.is_key_of_no_literal(key, &mut walk.keys)
+    }
+
+    /// Whether the value held as `holding` may be read by its member `name`: one
+    /// that its type names.
+    fn may_be_read(&mut self, holding: &Holding, name: Name, walk: &Walk) -> bool {
+        match holding.reading {
+            Reading::Itself => {}
+            Reading::Target => {
+                return walk.makers.target.is_some_and(|target| {
+                    let target = self.get_type_of_symbol(target);
+                    self.get_property_of_type(target, &name).is_some()
+                });
+            }
+            Reading::Written(ty) => {
+                if self.member_written(ty, name).is_none() {
+                    return false;
+                }
+            }
+            Reading::Other => return false,
+        }
+        self.get_property_of_type(walk.held, &name).is_some()
+    }
+
+    /// By what the value is read where the member `name` of what is read by
+    /// `reading` holds it.
+    fn reading_of_member(&mut self, reading: Reading, name: Name) -> Reading {
+        match reading {
+            Reading::Written(ty) => self
+                .member_written(ty, name)
+                .map_or(Reading::Other, Reading::Written),
+            reading => reading,
+        }
+    }
+
+    /// The type that the written type `ty` has for its member `name`: of a type
+    /// literal or an interface of members alone, or of a name for one, `null`
+    /// and `undefined` aside.
+    fn member_written(&mut self, ty: Node, name: Name) -> Option<Node> {
+        let ast = self.ast;
+        let mut at = ty;
+        for _ in 0..ALIASES_DEEP {
+            match at.kind(ast) {
+                SyntaxKind::ParenthesizedType => at = at.type_(ast),
+                SyntaxKind::UnionType => at = lone_member_of_union(ast, at)?,
+                SyntaxKind::TypeLiteral | SyntaxKind::InterfaceDeclaration => {
+                    let mut found = None;
+                    for member in at.members(ast).iter() {
+                        if member.kind(ast) == SyntaxKind::IndexSignature {
+                            return None;
+                        }
+                        if member.kind(ast) == SyntaxKind::PropertySignature
+                            && name_written(ast, member.name(ast)) == Some(name)
+                        {
+                            found = Some(member.type_(ast)).filter(|ty| ty.is_some());
+                        }
+                    }
+                    return found;
+                }
+                SyntaxKind::TypeReference if at.type_arguments(ast).iter().next().is_none() => {
+                    let symbol = self.get_symbol_from_type_reference(at);
+                    let &[declaration] = self.sym(symbol).declarations.as_ref() else {
+                        return None;
+                    };
+                    at = match declaration.kind(ast) {
+                        SyntaxKind::TypeAliasDeclaration => declaration.type_(ast),
+                        SyntaxKind::TypeParameter => declaration.constraint(ast),
+                        SyntaxKind::InterfaceDeclaration
+                            if declaration
+                                .heritage_clauses(ast)
+                                .nodes(ast)
+                                .iter()
+                                .next()
+                                .is_none() =>
+                        {
+                            declaration
+                        }
+                        _ => return None,
+                    };
+                }
+                _ => return None,
+            }
+            if at.is_nil() {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// How what is held as `holding` is held where the type `ty` is written for
+    /// it; none where the type takes at every key what the value holds, so that
+    /// whoever reads it by the type reads it right.
+    fn is_held_by_type(&mut self, ty: Node, holding: &Holding, walk: &Walk) -> Option<Holding> {
+        let takes_all = holding.members.is_empty() && self.takes_what_is_held(ty, walk.held);
+        (!takes_all).then(|| holding.read_by(Reading::Written(ty)))
+    }
+
+    /// Whether the written type `ty` is an object type with an index signature of
+    /// each `string`, and each value that one of the type `held` holds is one of
+    /// each of its signatures and members. (A type parameter of such a bound is
+    /// of the value's own type, which its function may give on.)
+    fn takes_what_is_held(&mut self, ty: Node, held: TypeId) -> bool {
+        if !self.ask_written(|checker, names| checker.asks_no_expression(ty, names)) {
+            return false;
+        }
+        let target = self.get_type_from_type_node(ty);
+        let target = self.get_non_nullable_type(target);
+        let string = self.string_type;
+        if !self.ty(target).flags.intersects(TypeFlags::OBJECT)
+            || self.get_index_info_of_type(target, string).is_nil()
+        {
+            return false;
+        }
+        let taken = self.values_held_by(target);
+        let values: Vec<TypeId> = self
+            .members_of(held)
+            .into_iter()
+            .flat_map(|part| self.values_held_by(part))
+            .collect();
+        !values.is_empty()
+            && values.into_iter().all(|value| {
+                taken
+                    .iter()
+                    .all(|&taken| self.is_type_assignable_to(value, taken))
+            })
+    }
+
+    /// The type of each index signature and of each member of the type `t`.
+    fn values_held_by(&mut self, t: TypeId) -> Vec<TypeId> {
+        let mut values = Vec::new();
+        for info in self.get_index_infos_of_type(t) {
+            values.push(self.index_info(info).value_type);
+        }
+        for property in self.get_properties_of_type(t) {
+            values.push(self.get_type_of_symbol(property));
+        }
+        values
+    }
+
+    /// Whether the member `property` of an object literal, which holds the value,
+    /// is followed: each read of it through the literal. A pattern of an
+    /// assignment is no literal: it gives the name another value.
+    fn is_member_made(&mut self, property: Node, holding: &Holding, walk: &mut Walk) -> bool {
+        let ast = self.ast;
+        let literal = property.parent(ast);
+        if is_assignment_target(ast, literal) {
+            return property.kind(ast) == SyntaxKind::ShorthandPropertyAssignment
+                && property.object_assignment_initializer(ast).is_nil()
+                || property.kind(ast) == SyntaxKind::PropertyAssignment
+                    && is_assignment_target(ast, property.initializer(ast));
+        }
+        let around = name_written(ast, property.name(ast)).and_then(|name| holding.within(name));
+        around.is_some_and(|around| walk.value(literal, around))
+    }
+
+    /// Whether the value of `whole`, a choice of what is held as `holding` and of
+    /// `other`, is followed: by its own type where the other is of the same call.
+    fn is_choice_followed(
+        &mut self,
+        whole: Node,
+        other: Node,
+        holding: &Holding,
+        walk: &mut Walk,
+    ) -> bool {
+        let is_alike = holding.reading == Reading::Itself
+            && holding.members.is_empty()
+            && (is_null_or_undefined_expression(self.ast, other)
+                || self
+                    .makers_of_value(other, &mut walk.steps)
+                    .is_some_and(|other| other.are_among(&walk.makers)));
+        let reading = if is_alike {
+            Reading::Itself
+        } else {
+            Reading::Other
+        };
+        walk.value(whole, holding.read_by(reading))
+    }
+
+    /// Whether the operator `whole` reads no member of its operand `node`, or
+    /// gives the value on.
+    fn is_operand_followed(
+        &mut self,
+        whole: Node,
+        node: Node,
+        holding: &Holding,
+        walk: &mut Walk,
+    ) -> bool {
+        let ast = self.ast;
+        let is_left = whole.left(ast) == node;
+        match whole.operator_token(ast).kind(ast) {
+            SyntaxKind::InKeyword | SyntaxKind::InstanceOfKeyword => {
+                is_left == (whole.operator_token(ast).kind(ast) == SyntaxKind::InstanceOfKeyword)
+            }
+            SyntaxKind::EqualsEqualsEqualsToken | SyntaxKind::ExclamationEqualsEqualsToken => true,
+            SyntaxKind::CommaToken => is_left || walk.value(whole, holding.clone()),
+            // (An object is no value that is left for the right operand.)
+            SyntaxKind::AmpersandAmpersandToken if is_left => true,
+            SyntaxKind::QuestionQuestionToken | SyntaxKind::BarBarToken => {
+                let other = if is_left {
+                    whole.right(ast)
+                } else {
+                    whole.left(ast)
+                };
+                self.is_choice_followed(whole, other, holding, walk)
+            }
+            SyntaxKind::AmpersandAmpersandToken => {
+                walk.value(whole, holding.read_by(Reading::Other))
+            }
+            // (An assignment to the name gives it another value.)
+            SyntaxKind::EqualsToken if is_left => true,
+            SyntaxKind::EqualsToken => {
+                self.is_assigned_to(whole.left(ast), holding, walk)
+                    && walk.value(whole, holding.clone())
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the target `target` of an assignment of the value is a variable or
+    /// a pattern of its members: `walk` is given the variable.
+    fn is_assigned_to(&mut self, target: Node, holding: &Holding, walk: &mut Walk) -> bool {
+        let ast = self.ast;
+        let target = skip_parentheses(ast, target);
+        if target.kind(ast) == SyntaxKind::ObjectLiteralExpression {
+            return holding.members.is_empty()
+                && target.properties(ast).iter().all(|property| {
+                    let name = name_written(ast, property.name(ast));
+                    property.kind(ast) != SyntaxKind::SpreadAssignment
+                        && name.is_some_and(|name| self.may_be_read(holding, name, walk))
+                });
+        }
+        if target.kind(ast) != SyntaxKind::Identifier {
+            return false;
+        }
+        let symbol = self.get_resolved_symbol(target);
+        let declaration = self.sym(symbol).value_declaration;
+        if declaration.is_nil()
+            || declaration.kind(ast) != SyntaxKind::VariableDeclaration
+            || !is_of_an_own_statement(ast, declaration)
+        {
+            return false;
+        }
+        // (A variable of another function keeps the value for its later calls.)
+        let mut holding = holding.clone();
+        holding.parameter = holding.parameter.filter(|&parameter| {
+            let parameter = self.sym(parameter).value_declaration;
+            parameter.parent(ast).contains(ast, declaration)
+        });
+        let ty = declaration.type_(ast);
+        if ty.is_some() {
+            return self
+                .is_held_by_type(ty, &holding, walk)
+                .is_none_or(|holding| self.is_name_followed(symbol, holding, walk));
+        }
+        // (The variable is of the type of its first value.)
+        let is_alike = holding.reading == Reading::Itself
+            && holding.members.is_empty()
+            && (walk.makers.made.contains(&symbol)
+                || self.initializer_of_a_name(symbol).is_some_and(|first| {
+                    self.makers_of_value(first, &mut walk.steps)
+                        .is_some_and(|first| first.are_of_the_type_of(&walk.makers))
+                }));
+        let reading = if is_alike {
+            Reading::Itself
+        } else {
+            Reading::Other
+        };
+        self.is_name_followed(symbol, holding.read_by(reading), walk)
+    }
+
+    /// Gives `walk` the variable `symbol`, which holds the value as `holding`.
+    fn is_name_followed(&mut self, symbol: SymbolId, holding: Holding, walk: &mut Walk) -> bool {
+        if symbol.is_some() {
+            walk.follow(Part::Name(symbol, holding));
+        }
+        symbol.is_some()
+    }
+
+    /// Whether `declaration`, which is initialized with the value, declares
+    /// variables that are not exported: `walk` is given each that holds it.
+    fn is_variable_followed(
+        &mut self,
+        declaration: Node,
+        holding: &Holding,
+        walk: &mut Walk,
+    ) -> bool {
+        let ast = self.ast;
+        if !is_of_an_own_statement(ast, declaration) {
+            return false;
+        }
+        let ty = declaration.type_(ast);
+        let holding = if ty.is_some() {
+            match self.is_held_by_type(ty, holding, walk) {
+                Some(holding) => holding,
+                None => return true,
+            }
+        } else {
+            holding.clone()
+        };
+        self.is_binding_followed(declaration, holding, walk)
+    }
+
+    /// Whether the variable, the parameter or the part of a pattern
+    /// `declaration`, which is given what is held as `holding`, is followed: by
+    /// its name, or by each that its pattern has. A part of a pattern that is a
+    /// member of the value holds it no more.
+    fn is_binding_followed(
         &mut self,
         declaration: Node,
         holding: Holding,
         walk: &mut Walk,
     ) -> bool {
         let ast = self.ast;
-        let statement = declaration.parent(ast).parent(ast);
-        let symbol = self.get_symbol_of_declaration(declaration);
-        if symbol.is_nil()
-            || declaration.name(ast).kind(ast) != SyntaxKind::Identifier
-            || !self.is_constant_variable(symbol)
-            || statement.kind(ast) != SyntaxKind::VariableStatement
-            || has_syntactic_modifier(ast, statement, ModifierFlags::EXPORT)
-        {
-            return false;
+        // An explicit stack: a pattern nests as deep as the parser allows.
+        let mut pending = vec![(declaration, holding)];
+        while let Some((declaration, holding)) = pending.pop() {
+            let name = declaration.name(ast);
+            if name.kind(ast) == SyntaxKind::Identifier {
+                let symbol = self.get_symbol_of_declaration(declaration);
+                if !self.is_name_followed(symbol, holding, walk) {
+                    return false;
+                }
+                continue;
+            }
+            if name.kind(ast) != SyntaxKind::ObjectBindingPattern {
+                return false;
+            }
+            for element in name.elements(ast).iter() {
+                if !walk.steps.step() {
+                    return false;
+                }
+                if has_dot_dot_dot_token(ast, element) {
+                    // (What is left of the value has the signature, and not each
+                    // member.)
+                    let reading = holding.reading_of_a_part();
+                    pending.push((element, holding.read_by(reading)));
+                    continue;
+                }
+                let written = element.property_name(ast);
+                let written = if written.is_some() {
+                    written
+                } else {
+                    element.name(ast)
+                };
+                let Some(read) = name_written(ast, written) else {
+                    return false;
+                };
+                let mut within = holding.clone();
+                let is_followed = match within.members.pop() {
+                    None => self.may_be_read(&holding, read, walk),
+                    Some(member) if member == read => {
+                        within.reading = if element.initializer(ast).is_some() {
+                            Reading::Other
+                        } else {
+                            self.reading_of_member(holding.reading, read)
+                        };
+                        pending.push((element, within));
+                        true
+                    }
+                    Some(_) => true,
+                };
+                if !is_followed {
+                    return false;
+                }
+            }
         }
-        let is_written = declaration.type_(ast).is_some();
-        let holding = if is_written {
-            Holding::AsWritten
-        } else {
-            holding
-        };
-        walk.follow(symbol, holding);
         true
     }
 
-    /// Whether the call `call` writes onto its argument `node` and gives the
-    /// value to the constant that `walk` follows: each other call onto the
-    /// literal gives it a type that is not followed.
-    fn is_the_call_onto(&mut self, call: Node, node: Node, walk: &Walk) -> bool {
+    /// Whether the call `call` writes onto its argument `node` and gives a
+    /// variable a value that `walk` follows: each other call onto the literal
+    /// gives it a type that is not followed.
+    fn is_the_call_onto(&self, call: Node, node: Node, walk: &Walk) -> bool {
         let ast = self.ast;
         let around = walk_up_parenthesized_expressions(ast, call.parent(ast));
         call.arguments(ast).iter().next() == Some(node)
             && around.kind(ast) == SyntaxKind::VariableDeclaration
-            && {
-                let made = self.get_symbol_of_declaration(around);
-                walk.seen.contains(&(made, Holding::Itself))
-            }
+            && walk.makers.values.contains(&call)
     }
 
     /// Whether the argument `node` of the call `call` is given to a parameter of
-    /// a function of the program that is known by its name: `walk` is given it.
-    fn is_followed_to_a_parameter(&mut self, call: Node, node: Node, walk: &mut Walk) -> bool {
+    /// functions of the program alone: `walk` is given each.
+    fn is_followed_to_parameters(
+        &mut self,
+        call: Node,
+        node: Node,
+        holding: &Holding,
+        walk: &mut Walk,
+    ) -> bool {
         let ast = self.ast;
-        let callee = call.expression(ast);
-        if callee.kind(ast) != SyntaxKind::Identifier {
-            return false;
-        }
-        let symbol = self.get_resolved_symbol(callee);
-        let Some(function) = self.function_of_a_name(symbol) else {
+        let Some(functions) = self.functions_called(call.expression(ast), &mut walk.steps) else {
             return false;
         };
-        let mut parameters = function.parameters(ast).iter();
+        let mut before = 0_usize;
         for argument in call.arguments(ast).iter() {
-            let Some(parameter) = parameters.next() else {
-                return false;
-            };
-            if argument.kind(ast) == SyntaxKind::SpreadElement
-                || has_dot_dot_dot_token(ast, parameter)
-            {
+            if argument == node {
+                break;
+            }
+            if argument.kind(ast) == SyntaxKind::SpreadElement {
                 return false;
             }
-            if argument == node {
-                let symbol = self.get_symbol_of_declaration(parameter);
-                let is_named = parameter.name(ast).kind(ast) == SyntaxKind::Identifier;
-                if is_named && symbol.is_some() {
-                    walk.follow(symbol, Holding::AsWritten);
-                }
-                return is_named && symbol.is_some();
+            before = before.saturating_add(1);
+        }
+        functions
+            .into_iter()
+            .all(|function| self.is_given_to(function, before, (call, holding), walk))
+    }
+
+    /// Whether the parameter of `function` at `position`, which `call` gives what
+    /// is held as `holding`, is followed.
+    fn is_given_to(
+        &mut self,
+        function: Node,
+        position: usize,
+        (call, holding): (Node, &Holding),
+        walk: &mut Walk,
+    ) -> bool {
+        let ast = self.ast;
+        let parameters = parameters_given(ast, function);
+        let is_rest = |parameter: &Node| has_dot_dot_dot_token(ast, *parameter);
+        // (A rest parameter takes each argument from its own place on.)
+        if !walk.steps.step()
+            || parameters
+                .iter()
+                .take(position.saturating_add(1))
+                .any(is_rest)
+        {
+            return false;
+        }
+        let Some(&parameter) = parameters.get(position) else {
+            // (A callback of fewer parameters does not read it.)
+            return true;
+        };
+        let ty = parameter.type_(ast);
+        let mut held = if ty.is_some() {
+            match self.is_held_by_type(ty, holding, walk) {
+                Some(held) => held,
+                None => return true,
+            }
+        } else {
+            holding.read_by(Reading::Other)
+        };
+        if parameter.name(ast).kind(ast) != SyntaxKind::Identifier {
+            held.parameter = None;
+            return self.is_binding_followed(parameter, held, walk);
+        }
+        let symbol = self.get_symbol_of_declaration(parameter);
+        held.parameter = Some(symbol);
+        let given = (call, holding.clone());
+        let is_new = walk.given.entry(symbol).or_default().insert(given);
+        if is_new {
+            for back in walk.given_back.get(&symbol).cloned().unwrap_or_default() {
+                self.give_back(call, holding, &back, walk);
             }
         }
-        false
+        self.is_name_followed(symbol, held, walk)
     }
 
     /// Whether `returning`, a `return` of the value or an arrow function whose
-    /// body it is, is the only one of a function that is known by its name:
-    /// `walk` is given it.
+    /// body it is, gives it to calls that are known: those that gave the value to
+    /// a parameter of the function, or every one of its name.
     fn is_followed_to_the_calls(
         &mut self,
         returning: Node,
-        holding: Holding,
+        holding: &Holding,
         walk: &mut Walk,
     ) -> bool {
         let ast = self.ast;
@@ -425,81 +898,110 @@ impl Checker<'_> {
         if function.is_nil() || get_function_flags(ast, function) != FunctionFlags::NORMAL {
             return false;
         }
-        let name = if function.kind(ast) == SyntaxKind::FunctionDeclaration {
-            function
-        } else {
-            walk_up_parenthesized_expressions(ast, function.parent(ast))
+        let name = declaration_naming(ast, function);
+        let written = [Some(function), name]
+            .into_iter()
+            .flatten()
+            .map(|declaration| declaration.type_(ast))
+            .find(|ty| ty.is_some());
+        let reading = match written {
+            Some(ty) if ty == function.type_(ast) => Reading::Written(ty),
+            Some(_) => Reading::Other,
+            // (Another value that it may return makes the type a union.)
+            None if self.returned_alone(function).is_some() => holding.reading,
+            None => Reading::Other,
         };
-        let is_named = matches!(
-            name.kind(ast),
-            SyntaxKind::FunctionDeclaration | SyntaxKind::VariableDeclaration
-        );
-        if !is_named || name.name(ast).is_nil() {
-            return false;
+        let given = holding.parameter.filter(|&parameter| {
+            let declaration = self.sym(parameter).value_declaration;
+            declaration.is_some() && declaration.parent(ast) == function
+        });
+        if let Some(symbol) = given {
+            let parameter = self.sym(symbol).value_declaration;
+            // (The parameter's type is what the call has for `T`.)
+            let is_as_given = holding.reading == Reading::Written(parameter.type_(ast))
+                && reading != Reading::Other
+                && self.gives_back_its_own_type(function, parameter);
+            let back = GivenBack {
+                function,
+                reading: (!is_as_given).then_some(reading),
+                members: holding.members.clone(),
+            };
+            let known = walk.given_back.entry(symbol).or_default();
+            if known.insert(back.clone()) {
+                for (call, given) in walk.given.get(&symbol).cloned().unwrap_or_default() {
+                    self.give_back(call, &given, &back, walk);
+                }
+            }
+            return true;
         }
+        let Some(name) = name else {
+            return false;
+        };
         let symbol = self.get_symbol_of_declaration(name);
         // (The host calls `main`, and reads what it returns by its type.)
         if symbol.is_nil()
             || name.name(ast).text(ast) == "main"
             || self.function_of_a_name(symbol) != Some(function)
-            || only_returned(ast, function, walk).is_none()
         {
             return false;
         }
-        let is_written = function.type_(ast).is_some() || name.type_(ast).is_some();
-        let holding = if is_written {
-            Holding::AsWritten
-        } else {
-            holding
-        };
-        walk.follow_calls(symbol, holding);
+        let returned = holding.read_by(reading);
         // (A function expression's own name, which its body may call.)
         if function.kind(ast) == SyntaxKind::FunctionExpression && function.name(ast).is_some() {
             let own = self.get_symbol_of_declaration(function);
-            walk.follow_calls(own, holding);
+            walk.follow(Part::Calls(own, returned.clone()));
         }
+        walk.follow(Part::Calls(symbol, returned));
         true
     }
 
-    /// The function that each call of the name `symbol` runs: a declaration's
-    /// with a body and no overload, or the one that a constant is initialized
-    /// with; not exported.
-    fn function_of_a_name(&mut self, symbol: SymbolId) -> Option<Node> {
+    /// Whether `function`, called with no type argument written, gives what it is
+    /// given for its parameter `parameter` the argument's own type: that is a
+    /// type parameter of the function, which no other of its parameters' types
+    /// names, and so is what it returns, if that is written.
+    pub(super) fn gives_back_its_own_type(&mut self, function: Node, parameter: Node) -> bool {
         let ast = self.ast;
-        let found = self.sym(symbol);
-        let (declaration, count) = (found.value_declaration, found.declarations.len());
-        if declaration.is_nil() || count != 1 {
-            return None;
-        }
-        if declaration.kind(ast) == SyntaxKind::FunctionDeclaration {
-            let is_own = declaration.body(ast).is_some()
-                && !has_syntactic_modifier(ast, declaration, ModifierFlags::EXPORT);
-            return is_own.then_some(declaration);
-        }
-        if declaration.kind(ast) != SyntaxKind::VariableDeclaration
-            || !self.is_constant_variable(symbol)
+        let Some(own) = self.type_parameter_of(function, parameter.type_(ast)) else {
+            return false;
+        };
+        let is_named = declaration_naming(ast, function)
+            .is_some_and(|name| name != function && name.type_(ast).is_some());
+        let returned = function.type_(ast);
+        if is_named || returned.is_some() && self.type_parameter_of(function, returned) != Some(own)
         {
-            return None;
+            return false;
         }
-        let statement = declaration.parent(ast).parent(ast);
-        let value = declaration.initializer(ast);
-        if statement.kind(ast) != SyntaxKind::VariableStatement
-            || has_syntactic_modifier(ast, statement, ModifierFlags::EXPORT)
-            || value.is_nil()
-        {
-            return None;
-        }
-        let value = skip_parentheses(ast, value);
-        let is_function = matches!(
-            value.kind(ast),
-            SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
-        );
-        is_function.then_some(value)
+        let name = parameter.type_(ast).type_name(ast).text_name(ast);
+        parameters_given(ast, function)
+            .into_iter()
+            .filter(|&other| other != parameter)
+            .all(|other| {
+                let ty = other.type_(ast);
+                ty.is_some() && !names_type(ast, ty, name)
+            })
     }
 
-    /// Whether the call `node` is of a function of the library that lists its
-    /// arguments ([`LISTS`]).
-    fn is_call_of_a_list(&mut self, node: Node) -> bool {
+    /// The type parameter of `function` that the written type `ty` is.
+    fn type_parameter_of(&mut self, function: Node, ty: Node) -> Option<SymbolId> {
+        let ast = self.ast;
+        if ty.is_nil() || ty.kind(ast) != SyntaxKind::TypeReference {
+            return None;
+        }
+        let symbol = self.get_symbol_from_type_reference(ty);
+        let &[declaration] = self.sym(symbol).declarations.as_ref() else {
+            return None;
+        };
+        (declaration.kind(ast) == SyntaxKind::TypeParameter && declaration.parent(ast) == function)
+            .then_some(symbol)
+    }
+
+    /// Whether `node` calls one of `functions` of the library, by an object's
+    /// name and a member's.
+    pub(super) fn is_call_of_the_library(
+        &mut self,
+        node: Node,
+        functions: &[(&str, &str)],
+    ) -> bool {
         let ast = self.ast;
         let callee = node.expression(ast);
         if callee.kind(ast) != SyntaxKind::PropertyAccessExpression
@@ -509,15 +1011,28 @@ impl Checker<'_> {
         }
         let object = callee.expression(ast);
         let named = (object.text(ast), callee.name(ast).text(ast));
-        LISTS.contains(&named) && {
+        functions.contains(&named) && {
             let symbol = self.get_resolved_symbol(object);
             self.is_declared_by_prelude(symbol)
         }
     }
 }
 
+/// Whether the copy that `spread` is a part of is followed: `{ ...r }` is of the
+/// value's own type, and one of other members too of none that is told.
+fn is_copy_followed(ast: &Ast, spread: Node, holding: &Holding, walk: &mut Walk) -> bool {
+    let copy = spread.parent(ast);
+    if is_assignment_target(ast, copy) {
+        return false;
+    }
+    if lone_spread(ast, copy).is_some() {
+        return walk.value(copy, holding.clone());
+    }
+    walk.value(copy, holding.read_by(holding.reading_of_a_part()))
+}
+
 /// What the object literal `node` copies, where it is `{ ...value }`.
-fn lone_spread(ast: &Ast, node: Node) -> Option<Node> {
+pub(super) fn lone_spread(ast: &Ast, node: Node) -> Option<Node> {
     if node.kind(ast) != SyntaxKind::ObjectLiteralExpression {
         return None;
     }
@@ -527,49 +1042,38 @@ fn lone_spread(ast: &Ast, node: Node) -> Option<Node> {
     is_lone.then(|| spread.expression(ast))
 }
 
-/// The identifiers of the name of `declaration`, a variable's, a parameter's or
-/// a function's, in the block that declares it, but its own; none where a
-/// function reads its parameters by `arguments`, or `walk` has read too much.
-fn uses_of_a_name(ast: &Ast, declaration: Node, walk: &mut Walk) -> Option<Vec<Node>> {
-    let name = declaration.name(ast);
-    let text = name.text_name(ast);
-    let is_parameter = declaration.kind(ast) == SyntaxKind::Parameter;
-    // (Of a `case`, every clause: a function of another may read it.)
-    let scope = if is_parameter {
-        declaration.parent(ast)
-    } else {
-        get_enclosing_block_scope_container(ast, declaration)
-    };
-    if scope.is_nil() {
-        return None;
-    }
-    let mut found = Vec::new();
-    // An explicit stack: a source nests as deep as the parser allows.
-    let mut pending = vec![scope];
+/// The one member of the union type `ty` but `null` and `undefined`.
+fn lone_member_of_union(ast: &Ast, ty: Node) -> Option<Node> {
+    let mut members = ty.types(ast).nodes(ast).iter().filter(|member| {
+        let is_null = member.kind(ast) == SyntaxKind::LiteralType
+            && member.literal(ast).kind(ast) == SyntaxKind::NullKeyword;
+        member.kind(ast) != SyntaxKind::UndefinedKeyword && !is_null
+    });
+    let member = members.next()?;
+    members.next().is_none().then_some(member)
+}
+
+/// Whether the written type `ty` has a part of the name `name`, or too many.
+fn names_type(ast: &Ast, ty: Node, name: Name) -> bool {
+    let mut steps = Steps::default();
+    // An explicit stack: a type nests as deep as the parser allows.
+    let mut pending = vec![ty];
     while let Some(node) = pending.pop() {
-        if !walk.step() {
-            return None;
-        }
-        if node.kind(ast) == SyntaxKind::Identifier && node != name {
-            let read = node.text_name(ast);
-            if is_parameter && node.text(ast) == "arguments" {
-                return None;
-            }
-            if read == text {
-                found.push(node);
-            }
+        if !steps.step() || node.kind(ast) == SyntaxKind::Identifier && node.text_name(ast) == name
+        {
+            return true;
         }
         node.for_each_child(ast, |child| {
             pending.push(child);
             false
         });
     }
-    Some(found)
+    false
 }
 
 /// What the function `function` returns, where it is by one `return` alone, or
 /// an arrow function's body.
-fn only_returned(ast: &Ast, function: Node, walk: &mut Walk) -> Option<Node> {
+fn only_returned(ast: &Ast, function: Node, steps: &mut Steps) -> Option<Node> {
     let body = function.body(ast);
     if body.is_nil() {
         return None;
@@ -580,7 +1084,7 @@ fn only_returned(ast: &Ast, function: Node, walk: &mut Walk) -> Option<Node> {
     let mut found = None;
     let mut pending = vec![body];
     while let Some(node) = pending.pop() {
-        if !walk.step() {
+        if !steps.step() {
             return None;
         }
         if node.kind(ast) == SyntaxKind::ReturnStatement

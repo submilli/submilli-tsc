@@ -739,7 +739,7 @@ fn is_evolving_declaration(ast: &Ast, node: Node) -> bool {
 
 /// Whether `node`, through parentheses, is `null` or `undefined`
 /// (`isNullOrUndefined`).
-fn is_null_or_undefined_expression(ast: &Ast, node: Node) -> bool {
+pub(super) fn is_null_or_undefined_expression(ast: &Ast, node: Node) -> bool {
     let node = skip_parentheses(ast, node);
     node.kind(ast) == SyntaxKind::NullKeyword
         || node.kind(ast) == SyntaxKind::Identifier && node.text(ast) == "undefined"

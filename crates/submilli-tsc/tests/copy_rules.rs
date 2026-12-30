@@ -3923,9 +3923,9 @@ fn what_a_key_reads_of_a_records_value_is_written_back_where_keys_alone_read_it(
         ),
         (
             VALUE,
-            "r[j] = r[k]; const { z, ...rest } = r; console.log(z, rest);",
+            "r[j] = r[k]; const { z, ...rest } = r; console.log(z, rest.y);",
         ),
-        (VALUE, "r[j] = r[k]; const o = { r }; console.log(o);"),
+        (VALUE, "r[j] = r[k]; const o = { r }; console.log(o.r.y);"),
         (VALUE, "const g = () => r; r[j] = r[k]; console.log(g);"),
         // It is another's too, which a second call gives a type of its own.
         (
@@ -3938,7 +3938,7 @@ fn what_a_key_reads_of_a_records_value_is_written_back_where_keys_alone_read_it(
         ),
         (
             "let r = Object.assign({ z: \"a\" as string | number }, m);",
-            "r[j] = r[k]; r = Object.assign({ z: \"b\" as string | number }, m);",
+            "r[j] = r[k]; r = Object.assign({ z: \"b\" as string | number }, m); console.log(r.y);",
         ),
         // The key may name a member of another type.
         (
@@ -4055,6 +4055,7 @@ fn a_records_value_is_followed_to_where_it_is_read() {
             "const a = r; a[k] = a[j]; const b = a; console.log(b[j], b.z);",
         ),
         ("", "const c = { ...r }; c[j] = c[k]; console.log(c[j], c);"),
+        ("", "const c = { ...r, y: 1 }; console.log(c);"),
         (
             "",
             "console.log(JSON.stringify({ ...r }), Object.hasOwn(r, \"q\"), r === r);",
@@ -4126,7 +4127,6 @@ fn a_records_value_is_followed_to_where_it_is_read() {
             "",
             "const c = { ...r }; const n: number = c.y ?? 0; console.log(n);",
         ),
-        ("", "const c = { ...r, y: 1 }; console.log(c);"),
         (
             "",
             "function g(): Record<string, number> { return r; } console.log(g().y);",

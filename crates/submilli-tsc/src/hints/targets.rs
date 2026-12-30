@@ -106,8 +106,10 @@ impl Hinter<'_, '_, '_, '_> {
         }
         let checked = self.checked_against(node)?;
         // (What a logical assignment's value is checked against is its target's
-        // type as a write has it; what the target holds may be more.)
-        let held = self.checker.type_held_at(node);
+        // type as a write has it; what the target holds may be more. It is of
+        // the access within the parentheses, `(r[j]) = v`, I-2699.)
+        let target = crate::ast::skip_parentheses(self.ast, node);
+        let held = self.checker.type_held_at(target);
         Some((checked.source, held.unwrap_or(checked.target)))
     }
 }

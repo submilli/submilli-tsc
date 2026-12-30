@@ -21007,7 +21007,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Cause: `record_uses.rs` follows constants, copies, and the parameters and the returns of functions that are known by their
   names; what is of another form may be read by the signature.
 - Owner: PRF-273.
-- Status: open.
+- Status: closed. Fixed by PRF-273 (D-1647) for each way named; what is still not followed stays O-596's error (D-1648, I-2756).
 
 ## I-2698 — False TS7023 of a read by a key whose member is `this`, or that a callback gives back
 
@@ -21021,7 +21021,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `hook_reduce_apart` leave it out of the read itself and of a union, and neither is asked of `this`, whose class's getter is
   inferred, or of the type arguments that a generic call infers from the read.
 - Owner: PRF-273.
-- Status: open.
+- Status: closed. Fixed by PRF-273 (D-1646).
 
 ## I-2699 — TypeScript's TS2322 of a write onto an `Object.assign`'s value is lost where the target is in parentheses
 
@@ -21029,10 +21029,49 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   of an `xs: number[]` and a `u: string | number`: `(r[j]) = [r[i]!, u][1]!;`, and with `&&=` and `||=`.
 - TypeScript: TS2322. JavaScript: writes a `string`. Ours: accepted, and the `string` is written. With `r[j]` in no parentheses
   it is the error.
-- Cause: `checked_against` (`crates/submilli-tsc/src/hints/assign.rs`) finds the operator by the target's parent, so the types
-  compared (`misfit_at`, D-1626) are those of the context, and the error is taken for one of the value.
-- Fix: go up the parentheses there; the hints that read it are to be looked at with it.
+- Cause: `misfit_at` (`crates/submilli-tsc/src/hints/targets.rs`, D-1626) asked what the target holds (`type_held_at`) of the
+  parentheses, where nothing is recorded, and took the type that a write has. (`checked_against`, first named here, goes up the
+  parentheses.)
+- Fix: ask it of the access within them.
 - Owner: PRF-273.
+- Status: closed. Fixed by PRF-273.
+
+## I-2756 — Uses of an `Object.assign`'s value with a `Record` that no rule follows
+
+- Programs (PRF-273), of an `r = Object.assign({ z: "a" as string | number }, m)` with an `m: Record<string, number>` and a
+  `r[j] = r[k];`: `const a = [r];`, `[r].map((v) => …)`, `Object.values(r)`, `r as { z: string | number }`, `new C(r)`, `o.p = r`; and
+  a write through another way to it, `o.r[j] = o.r[k]`, `const { p } = { p: r }; p[j] = p[k]`, `const c = pick(r, b); c[j] = c[k]` of a
+  `pick` of two `return`s, `const c = wrap(r).v; c[j] = c[k]`.
+- TypeScript: accepts each. Ours: TS2322 at the write, as at PRF-273's base.
+- Why kept: the read is a `number | string` by O-596, whose write onto a `number` is TypeScript's own error; it is taken only where
+  the program's text shows every reader and the call that the type comes of (D-1648). The repair is a target of the wider type.
+- Owner: PRF-273.
+- Status: closed. Kept (D-1648, O-596).
+
+## I-2757 — A text of a key reads by the signature what a key may have written
+
+- Program (PRF-273's fix check 1; the same at its base), with an `m: Record<string, number>`: `const r = Object.assign({ z: "a" as string |
+  number }, m); r[j] = r[k]; const v = r[`x${i}`]; return String(v);` of a `j` of `"x1"`, a `k` of `"z"` and an `i: string` of `"1"`.
+- TypeScript: accepts it, `v` a `number`. JavaScript: `a`. Ours: accepted, and the back end's `TypeError`, "expected number, got string".
+  The same of an `i: number`. `r["x" + i]` is right: it is of both types.
+- Cause: the key's type is `` `x${string}` ``, which names no member `z`, so the read is of the signature alone (`hook_read_by_key`), and
+  `is_key_of_no_literal` (`written_records.rs`) takes a text of a variable for a key that reads all that is held.
+- Fix: such a read is of what a key may have written too, where one does; or the write is refused where such a read is met, which
+  refuses programs that run (`` typeof r[`k${n}`] `` in a loop).
+- Owner: PRF-281.
+- Status: open.
+
+## I-2758 — A text of a key that a test of another name leaves one literal reads by the signature
+
+- Program (PRF-273's fix check 2; the same at its base), with an `m: Record<string, number>`: `const r = Object.assign({ z: "a" as string |
+  number }, m); r[j] = r[k]; const c = "y"; const f = (i: string): string => i === c ? String(r[`${i}`] + 1) : ""; return f("y");` of a `j`
+  of `"y"` and a `k` of `"z"`. The same of a guard `isY(s: string): s is "y"`.
+- TypeScript: accepts it, the read a `number`. JavaScript: `a1`. Ours: accepted, and the back end's `TypeError`, "expected number, got
+  string". With `i === "y"` the write is refused.
+- Cause: `what_narrows_a_key` (`written_records.rs`) tells the tests of literals from the others, and a text of a key that one of the
+  others narrows is taken for a whole `string`: a test of a constant and a guard may leave a literal too.
+- Fix: with I-2757's, whose read is by the signature for the like reason.
+- Owner: PRF-281.
 - Status: open.
 
 ## I-2606 — Refusals beside an error that INT-117 leaves

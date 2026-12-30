@@ -92,6 +92,16 @@ impl<'a> Checker<'a> {
             }
             return;
         }
+        // SUBMILLI INTERVENTION (D-1646): nothing is inferred from what a key
+        // read of the value of `Object.assign` adds to TypeScript's type to
+        // itself, where it names no type parameter of the inference:
+        // TypeScript, which has none of it there, asks for no type of the
+        // functions that it holds (`is_apart_from_inference`, row
+        // `object-assign-record-source`, O-596); Go:
+        // checker/inference.go:inferFromTypes
+        if source == target && self.is_apart_from_inference(source, n.inferences) {
+            return;
+        }
         if self.ty(target).flags.intersects(TypeFlags::UNION) {
             // PORT: a single source is read from a stack array, not a new list.
             let (source_list, single);
