@@ -20881,17 +20881,19 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: no error. Here: accepted, and it runs as TypeScript types it. JavaScript has no `enum`; what a compiler
   that writes it as a `let` gives is JavaScript's early error, as of O-653's forms.
 - Never reported to microsoft/TypeScript (AGENTS.md).
-- `Proposed` row `catch-block-enum` (O-677), with the recommendation to keep TypeScript's behavior.
-- Owner: none: nothing is to be built unless the operator approves the rule.
-- Status: open, for the operator.
+- Fix: none: row `catch-block-enum` (O-677), dropped by the operator on 2026-12-30 (D-1746): TypeScript's
+  behavior is kept.
+- Owner: none (decided).
+- Status: closed.
 
 ## I-2546 — `undefined` and `null` given to a type parameter that `Object.assign` copies
 
 - Program (found by PRF-233, the same at its review base): `function merge<T, U>(t: T, u: U): T & U { return
   Object.assign({}, t, u); }`, `function f(o: { b: number } | undefined): number { return merge({ a: 1 }, o).b; }`.
 - TypeScript: accepts it. JavaScript: `f(undefined)` is `undefined`, and `merge({ a: 1 }, o).b.toFixed()` a `TypeError`.
-- Fix: row `object-assign-parameter-nullish` (O-709), `Proposed`; the recommendation is to keep TypeScript's behavior.
-- Owner: PRF-253.
+- Fix: none: row `object-assign-parameter-nullish` (O-709), dropped by the operator on 2026-12-30 (D-1746): TypeScript's
+  behavior is kept.
+- Owner: none (decided).
 
 ## I-2547 — Tests before an `Object.assign` that its rules do not read
 
@@ -20973,17 +20975,19 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-2456 — A test for a primitive leaves an `enum`, a template type, a brand or a type parameter where a `void` may be another value
 
-- `Proposed` row `void-narrower-value-test` (O-685), with its programs; found by PRF-229, at the base too.
+- Fix: none: row `void-narrower-value-test` (O-685), dropped by the operator on 2026-12-30 (D-1746): TypeScript's
+  behavior is kept. The row has the programs. Found by PRF-229, at the base too.
 - TypeScript: no error. JavaScript: `k` is `"bad"` at `` `a${string}` ``, at an `Id` and at a `T extends string` that is
   `"ok"`, and `5` at an `enum` of the one member `1`.
-- Owner: PRF-241.
+- Owner: none (decided).
 
 ## I-2457 — An equality with a value and a guard leave a type where a `void` may be another value
 
-- `Proposed` row `void-equal-value` (O-686), with its programs; found by PRF-229, at the base too.
+- Fix: none: row `void-equal-value` (O-686), dropped by the operator on 2026-12-30 (D-1746): TypeScript's
+  behavior is kept. The row has the programs. Found by PRF-229, at the base too.
 - TypeScript: no error. JavaScript: `k` is `"bad"` at the type `"ok"` past `o === d`, `case d:` and `isStr(o)`, and `null`
   at the type `{ a: number }` past `n === null`.
-- Owner: PRF-241.
+- Owner: none (decided).
 
 ## I-2458 — An error at a body's end does not say which row left a value of the `switch` untold
 
@@ -21020,7 +21024,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   number[]`.
 - TypeScript: accepts it, as `r[i]` is a `number`. JavaScript: `"[object Object]1"`, and `41` of a `{ valueOf: () => 40 }`.
   Ours: STC0025. (Where no member takes any text, `{ a: number } | number`, it is STC0069, as the text would not be of the target's type.) Of a `Record`'s value, `r[k] += 1` where `r[k]` is the object throws the back end's `TypeError`.
-- Cause: the contract's `+` has one result type (CD-287, `Proposed`), and the object's `valueOf` decides at run time.
+- Cause: the contract's `+` has one result type (CD-287, rejected for now by the operator, D-1746), and the object's `valueOf` decides at run time.
 - Owner: INT-398.
 - Status: open.
 
@@ -21195,9 +21199,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `const g = (v: Record<string, number>) => v[k] * 2; g(r)`.
 - TypeScript: accepts both, and `n` is a `number`. JavaScript: `n` is `"a"`, and `g(r)` is `NaN`. Ours: accepted, and a `TypeError` at run time
   ("expected number, got string").
-- Fix: row `object-assign-record-name` (O-797), `Proposed`; the compiler keeps TypeScript's behavior until the operator answers.
-- Owner: PRF-297.
-- Status: open.
+- Fix: none: row `object-assign-record-name` (O-797), dropped by the operator on 2026-12-30 (D-1746): TypeScript's
+  behavior is kept.
+- Owner: none (decided).
+- Status: closed.
 
 ## I-2878 — A false TS7023 where a loop or a `switch` narrows what is written by what a function gives
 
