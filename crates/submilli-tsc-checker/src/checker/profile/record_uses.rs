@@ -16,7 +16,8 @@
 //! - a variable, a copy `{ ...r }`, a choice (`c ? r : r`), a member of a
 //!   literal (`{ r }`), a parameter of a function of the program
 //!   (`functions_called`) or what one gives back, whose every use is followed in
-//!   turn;
+//!   turn, whether a type is written for it that is the value's own (`typeof
+//!   r`) or none;
 //! - a type that is written and takes at every key what the value holds.
 //!
 //! The uses are told by the text: what is not one of these forms is a use that
@@ -254,7 +255,16 @@ impl Checker<'_> {
         let symbol = self.get_resolved_symbol(node);
         let held = self.get_type_of_symbol(symbol);
         let held = self.get_non_nullable_type(held);
-        matches!(self.followed_from(symbol, held, true), Followed::ToKeys(_))
+        match self.followed_from(symbol, held, true) {
+            Followed::ToKeys(_) => true,
+            Followed::ToAReader => false,
+            // (The write is an error, and may be none once that is told.)
+            Followed::NotTold => {
+                let not_told = &mut self.typed_facts.object_assign.names_not_told;
+                not_told.insert(symbol);
+                false
+            }
+        }
     }
 
     /// Where the value of the variable `symbol` goes, whose type is `held`; kept
@@ -268,6 +278,9 @@ impl Checker<'_> {
         let known = &self.typed_facts.object_assign.read_by_keys_alone;
         if let Some(known) = known.get(&symbol) {
             return followed_as(known.clone());
+        }
+        if let Some(texts) = self.told_to_be_read_by_keys(symbol) {
+            return Followed::ToKeys(texts);
         }
         let not_asked = self.typed_facts.object_assign.not_asked;
         let mut steps = Steps::default();
@@ -357,7 +370,7 @@ impl Checker<'_> {
     }
 
     /// The uses of the function `symbol`, which returns the value: each a call,
-    /// whose own value is followed.
+    /// whose own value is followed, or the name of its type.
     fn are_uses_of_calls(&mut self, symbol: SymbolId, holding: &Holding, walk: &mut Walk) -> bool {
         let ast = self.ast;
         let declaration = self.sym(symbol).value_declaration;
@@ -366,9 +379,11 @@ impl Checker<'_> {
         };
         uses.into_iter().all(|node| {
             let call = node.parent(ast);
-            call.kind(ast) == SyntaxKind::CallExpression
-                && call.expression(ast) == node
-                && walk.value(call, holding.clone())
+            // (`ReturnType<typeof make>` calls nothing.)
+            call.kind(ast) == SyntaxKind::TypeQuery
+                || call.kind(ast) == SyntaxKind::CallExpression
+                    && call.expression(ast) == node
+                    && walk.value(call, holding.clone())
         })
     }
 
@@ -394,6 +409,8 @@ impl Checker<'_> {
             }
             SyntaxKind::SpreadAssignment => is_copy_followed(ast, around, holding, walk),
             SyntaxKind::ForInStatement => around.expression(ast) == node,
+            // (`typeof r` as a type, or of a member, holds no value.)
+            SyntaxKind::TypeQuery | SyntaxKind::QualifiedName => true,
             SyntaxKind::TypeOfExpression
             | SyntaxKind::VoidExpression
             | SyntaxKind::ExpressionStatement
@@ -557,12 +574,67 @@ impl Checker<'_> {
         None
     }
 
-    /// How what is held as `holding` is held where the type `ty` is written for
-    /// it; none where the type takes at every key what the value holds, so that
-    /// whoever reads it by the type reads it right.
-    fn is_held_by_type(&mut self, ty: Node, holding: &Holding, walk: &Walk) -> Option<Holding> {
+    /// How what is held as `holding` is held where `declaration` has a type
+    /// written for it; none where the type takes at every key what the value holds,
+    /// so that whoever reads it by the type reads it right.
+    fn is_held_by_type(
+        &mut self,
+        declaration: Node,
+        holding: &Holding,
+        walk: &Walk,
+    ) -> Option<Holding> {
+        let ty = declaration.type_(self.ast);
         let takes_all = holding.members.is_empty() && self.takes_what_is_held(ty, walk.held);
-        (!takes_all).then(|| holding.read_by(Reading::Written(ty)))
+        (!takes_all).then(|| {
+            let reading = self.reading_by_type(declaration, holding, walk);
+            holding.read_by(reading)
+        })
+    }
+
+    /// By what the value is read by the type that is written for `declaration`,
+    /// which is given what is held as `holding`: the call's own type where the
+    /// written one is that, `typeof r` or a name for it.
+    fn reading_by_type(&mut self, declaration: Node, holding: &Holding, walk: &Walk) -> Reading {
+        let ty = declaration.type_(self.ast);
+        if self.is_type_of_what_is_held(declaration, &holding.members, walk.held) {
+            Reading::Itself
+        } else {
+            Reading::Written(ty)
+        }
+    }
+
+    /// Whether the type written for `declaration` has the type `held` itself at the
+    /// member that `members` come to, or is it where there are none.
+    fn is_type_of_what_is_held(
+        &mut self,
+        declaration: Node,
+        members: &[Name],
+        held: TypeId,
+    ) -> bool {
+        let ty = declaration.type_(self.ast);
+        // (A type that names no expression down its members has not the value's own.)
+        if self.ask_written(|checker, names| checker.writes_members(ty, names)) {
+            return false;
+        }
+        // During the check only a type that is known is read, and no member of it is
+        // looked up: a `typeof` there may name what a call that is being resolved
+        // gives, and to infer it may ask for the next of these.
+        let is_known = members.is_empty() && self.type_node_links.get(ty).resolved_type.is_some();
+        if !is_known && !self.typed_facts.check_over {
+            self.note_not_asked();
+            return false;
+        }
+        let written = self.get_type_from_type_node(ty);
+        let mut at = self.get_non_nullable_type(written);
+        for name in members.iter().rev() {
+            let property = self.get_property_of_type(at, name);
+            if property.is_nil() {
+                return false;
+            }
+            let member = self.get_type_of_symbol(property);
+            at = self.get_non_nullable_type(member);
+        }
+        at == held
     }
 
     /// Whether the written type `ty` is an object type with an index signature of
@@ -716,10 +788,9 @@ impl Checker<'_> {
             let parameter = self.sym(parameter).value_declaration;
             parameter.parent(ast).contains(ast, declaration)
         });
-        let ty = declaration.type_(ast);
-        if ty.is_some() {
+        if declaration.type_(ast).is_some() {
             return self
-                .is_held_by_type(ty, &holding, walk)
+                .is_held_by_type(declaration, &holding, walk)
                 .is_none_or(|holding| self.is_name_followed(symbol, holding, walk));
         }
         // (The variable is of the type of its first value.)
@@ -758,9 +829,8 @@ impl Checker<'_> {
         if !is_of_an_own_statement(ast, declaration) {
             return false;
         }
-        let ty = declaration.type_(ast);
-        let holding = if ty.is_some() {
-            match self.is_held_by_type(ty, holding, walk) {
+        let holding = if declaration.type_(ast).is_some() {
+            match self.is_held_by_type(declaration, holding, walk) {
                 Some(holding) => holding,
                 None => return true,
             }
@@ -901,9 +971,8 @@ impl Checker<'_> {
             // (A callback of fewer parameters does not read it.)
             return true;
         };
-        let ty = parameter.type_(ast);
-        let mut held = if ty.is_some() {
-            match self.is_held_by_type(ty, holding, walk) {
+        let mut held = if parameter.type_(ast).is_some() {
+            match self.is_held_by_type(parameter, holding, walk) {
                 Some(held) => held,
                 None => return true,
             }
@@ -945,17 +1014,21 @@ impl Checker<'_> {
             return false;
         }
         let name = declaration_naming(ast, function);
-        let written = [Some(function), name]
-            .into_iter()
-            .flatten()
-            .map(|declaration| declaration.type_(ast))
-            .find(|ty| ty.is_some());
-        let reading = match written {
-            Some(ty) if ty == function.type_(ast) => Reading::Written(ty),
-            Some(_) => Reading::Other,
+        // (A call by a name of a written type reads by that: no more than a value of the
+        // written result has, but not the value's own type where that is it.)
+        let is_name_typed = name.is_some_and(|name| name != function && name.type_(ast).is_some());
+        let returned = function.type_(ast);
+        let reading = if returned.is_some() && is_name_typed {
+            Reading::Written(returned)
+        } else if returned.is_some() {
+            self.reading_by_type(function, holding, walk)
+        } else if is_name_typed {
+            Reading::Other
+        } else if self.returned_alone(function).is_some() {
+            holding.reading
+        } else {
             // (Another value that it may return makes the type a union.)
-            None if self.returned_alone(function).is_some() => holding.reading,
-            None => Reading::Other,
+            Reading::Other
         };
         let given = holding.parameter.filter(|&parameter| {
             let declaration = self.sym(parameter).value_declaration;

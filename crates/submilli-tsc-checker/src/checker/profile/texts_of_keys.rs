@@ -17,7 +17,9 @@
 //!
 //! The writes and where their values go are told by the program's text, and what
 //! is written by its type, where that may be asked for: the read may be what the
-//! type is inferred from. Where it may not, the text decides.
+//! type is inferred from. Where it may not, the text decides; and where that does
+//! not tell either, the read is of the wider type, and the program is checked
+//! again once that is told (`told_again`).
 //!
 //! SUBMILLI INTERVENTION (D-231): this module is Submilli's, a part of the
 //! profile hooks' module, with no counterpart in the pin; Go: none.
@@ -41,6 +43,7 @@
 )]
 
 use super::held_reads::{GivenValue, NODES_OF_A_SOURCE, skip_outer_expressions};
+use super::inferred_from::by_two_names;
 use super::record_uses::{Followed, lone_spread};
 use super::written_records::{Steps, Writing, writing_of};
 use crate::prelude::*;
@@ -118,6 +121,15 @@ struct WritesOfAName {
     writes: Vec<KeyWrite>,
 }
 
+/// An access by a text of a key that the check asked about.
+#[derive(Debug, Clone, Copy)]
+struct AskedText {
+    /// The type of the value that it is of.
+    held: TypeId,
+    /// Whether it was ever taken to meet a key's write.
+    is_of_a_write: bool,
+}
+
 /// What is known of the program's texts of keys.
 #[derive(Debug, Default)]
 pub(super) struct TextsOfKeys {
@@ -135,6 +147,9 @@ pub(super) struct TextsOfKeys {
     /// By a write of no other key's read, the reads by a text that its value may
     /// be of.
     texts_written: FxHashMap<Node, Rc<[Node]>>,
+    /// By a variable and the name of a key, how many accesses have them
+    /// ([`Checker::is_surely_wider`]).
+    by_two_names: Option<Rc<FxHashMap<[SymbolId; 2], usize>>>,
     /// By a variable, where its values are made, with what they are copies of or
     /// without ([`Checker::places_of_values`]).
     places: FxHashMap<(SymbolId, bool), Option<Rc<Places>>>,
@@ -144,6 +159,30 @@ pub(super) struct TextsOfKeys {
     /// How many reads by a text, and guards, are being told, each asked for by a
     /// type that the one before asks for.
     depth: usize,
+    /// The accesses by a text that the check asked about.
+    asked: FxIndexMap<Node, AskedText>,
+    /// Whether one of them was taken to meet a write where that was not told.
+    pub(super) is_guessed: bool,
+    /// Whether what is written is taken for TypeScript's where its type is wider and
+    /// that may come of a guess ([`Checker::texts_to_read_as_typescript`]).
+    is_hopeful: bool,
+}
+
+impl TextsOfKeys {
+    /// What is known of the same program where nothing is told yet but its
+    /// writes.
+    pub(super) fn of_the_same_writes(&self) -> Self {
+        Self {
+            writes: self.writes.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// Has each of `accesses` be told to meet no write.
+    pub(super) fn take_as_unmet(&mut self, accesses: impl IntoIterator<Item = Node>) {
+        let answers = accesses.into_iter().map(|access| (access, false));
+        self.answers.extend(answers);
+    }
 }
 
 /// How many of these may each ask for a type that has the next: past it
@@ -219,12 +258,53 @@ impl<'a> Checker<'a> {
     /// [`Self::may_be_of_a_write`], of a read that is given its type by it now:
     /// what is told later goes by that type, as others may be inferred from it.
     pub(super) fn is_read_of_a_write(&mut self, node: Node, held: TypeId) -> bool {
-        let is_of_a_write = self.may_be_of_a_write(node, held);
+        let is_of_a_write = self.is_text_of_a_write(node, held);
         if is_of_a_write {
             let answers = &mut self.typed_facts.object_assign.texts.answers;
             answers.insert(node, true);
         }
         is_of_a_write
+    }
+
+    /// [`Self::may_be_of_a_write`], of an access whose type goes by it now, which is
+    /// noted for the question whether the check stands (`told_again`).
+    pub(super) fn is_text_of_a_write(&mut self, node: Node, held: TypeId) -> bool {
+        if !is_by_a_text(self.ast, node) {
+            return false;
+        }
+        let is_of_a_write = self.may_be_of_a_write(node, held);
+        let texts = &mut self.typed_facts.object_assign.texts;
+        texts.is_guessed |= is_of_a_write && !texts.answers.contains_key(&node);
+        let asked = texts.asked.entry(node).or_insert(AskedText {
+            held,
+            is_of_a_write,
+        });
+        asked.held = held;
+        asked.is_of_a_write |= is_of_a_write;
+        is_of_a_write
+    }
+
+    /// Of the accesses that the check of `before` took to meet a write, those
+    /// that may meet none, asked once the check is over: where only the type of what
+    /// is written says so, that may be wider as a guess made it, which the next
+    /// check tells.
+    pub(super) fn texts_to_read_as_typescript(&mut self, before: &TextsOfKeys) -> Vec<Node> {
+        self.typed_facts.object_assign.texts.is_hopeful = true;
+        let mut found = Vec::new();
+        for (&access, asked) in &before.asked {
+            if asked.is_of_a_write && !self.may_be_of_a_write(access, asked.held) {
+                found.push(access);
+            }
+        }
+        self.typed_facts.object_assign.texts.is_hopeful = false;
+        found
+    }
+
+    /// Whether the access `text`, by a text, that the check of `before` was given
+    /// as one that meets no write meets one by the types that it found.
+    pub(super) fn is_met_after_all(&mut self, text: Node, before: &TextsOfKeys) -> bool {
+        let asked = before.asked.get(&text);
+        asked.is_some_and(|asked| self.may_be_of_a_write(text, asked.held))
     }
 
     /// Whether the check of `node`, a function or an expression, may be asked for
@@ -453,7 +533,10 @@ impl<'a> Checker<'a> {
                 };
                 let ty = self.get_non_nullable_type(ty);
                 let written = self.type_of_the_signature(held);
-                if !written.is_some_and(|written| self.is_type_assignable_to(ty, written)) {
+                if written.is_some_and(|written| self.is_type_assignable_to(ty, written)) {
+                    continue;
+                }
+                if !self.typed_facts.object_assign.texts.is_hopeful || self.is_surely_wider(part) {
                     return Given::More;
                 }
             }
@@ -462,6 +545,47 @@ impl<'a> Checker<'a> {
         let known = &mut self.typed_facts.object_assign.texts.texts_written;
         known.insert(write.access, Rc::clone(&texts));
         Given::Texts(texts)
+    }
+
+    /// Whether `part` is what another key reads, of its whole type, which no guess
+    /// makes. An assignment or a test may narrow a read to a type that is one's, or
+    /// leave it whole as a guess made it an error's `any`: so it is only where the
+    /// source has the variable by this name of a key nowhere else.
+    fn is_surely_wider(&mut self, part: Node) -> bool {
+        let ast = self.ast;
+        if part.kind(ast) != SyntaxKind::ElementAccessExpression
+            || is_by_a_text(ast, part)
+            || !self.is_wider_read(part)
+        {
+            return false;
+        }
+        // (TypeScript narrows no read by another key.)
+        let key = skip_outer_expressions(ast, part.argument_expression(ast));
+        key.kind(ast) != SyntaxKind::Identifier
+            || by_two_names(ast, part).is_some_and(|names| {
+                let names = names.map(|name| self.get_resolved_symbol(name));
+                self.accesses_by_two_names().get(&names) == Some(&1)
+            })
+    }
+
+    /// How often the program has each variable's element by each name of a key:
+    /// read once.
+    fn accesses_by_two_names(&mut self) -> Rc<FxHashMap<[SymbolId; 2], usize>> {
+        if let Some(known) = &self.typed_facts.object_assign.texts.by_two_names {
+            return Rc::clone(known);
+        }
+        let ast = self.ast;
+        let mut found: FxHashMap<[SymbolId; 2], usize> = FxHashMap::default();
+        for &access in &self.names_of_program().by_two_names {
+            if let Some(names) = by_two_names(ast, access) {
+                let names = names.map(|name| self.get_resolved_symbol(name));
+                let count = found.entry(names).or_default();
+                *count = count.saturating_add(1);
+            }
+        }
+        let found = Rc::new(found);
+        self.typed_facts.object_assign.texts.by_two_names = Some(Rc::clone(&found));
+        found
     }
 
     /// The reads by a text of a key that `part` may be, written onto a value of

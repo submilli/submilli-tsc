@@ -21008,6 +21008,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `r[j] = r[k];`: `const a = [r];`, `[r].map((v) => …)`, `Object.values(r)`, `r as { z: string | number }`, `new C(r)`, `o.p = r`; and
   a write through another way to it, `o.r[j] = o.r[k]`, `const { p } = { p: r }; p[j] = p[k]`, `const c = pick(r, b); c[j] = c[k]` of a
   `pick` of two `return`s, `const c = wrap(r).v; c[j] = c[k]`.
+  PRF-289 adds `(v: typeof r = { ...r }) => v[j]`, a copy that is a parameter's default, and `(v: typeof r) => { v[j] = v[k]; }`, a write
+  through a parameter, whose value no text tells the call of.
 - TypeScript: accepts each. Ours: TS2322 at the write, as at PRF-273's base.
 - Why kept: the read is a `number | string` by O-596, whose write onto a `number` is TypeScript's own error; it is taken only where
   the program's text shows every reader and the call that the type comes of (D-1648). The repair is a target of the wider type.
@@ -21073,7 +21075,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   that may not be asked about is taken for a test of its argument in the same way (`guard_of_call`).
 - Fix: give the reads their types after the program's check, as a rule of the layer.
 - Owner: PRF-289.
-- Status: open.
+- Status: closed. Fixed by PRF-289 (D-1686): the program is checked again once the types are known, in every order. What is left of it is
+  I-2876.
 
 ## I-2818 — A parameter of the type `typeof r` is taken for a reader by the signature
 
@@ -21084,7 +21087,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   followed (`record_uses.rs`); a read of it by a key is of both types, as it is `r`'s own type.
 - Fix: a parameter written `typeof` a name of the value is followed as one of an inferred type.
 - Owner: PRF-289.
-- Status: open.
+- Status: closed. Fixed by PRF-289 (D-1687), and so are `const c: typeof r = r`, a function's result and `ReturnType<typeof make>`.
 
 ## I-2819 — A getter's or a method's type may ask for the next one's through what a text of a key reads
 
@@ -21110,6 +21113,37 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   though a name of another function's block holds nothing that it reads.
 - Owner: HRD-002.
 - Status: open.
+
+## I-2876 — A chain of values told by types alone keeps its guesses past four checks
+
+- Program (PRF-289), of an `s0` to `s6` of `Object.assign({ z: "a" as string | number }, m)` with an `m: Record<string, number>`: `s0[j] =
+  s0[k];`, then of each `s1` to `s6` in turn ``[1].map((e) => { s1[j] = [s0[`x${h}`]].map((d) => d)[0] ?? e; return s1[`x${i}`]; })``, and
+  beside them ``const v: number = [1].map((e) => { r[j] = e; return r[`x${i}`]; })[0];`` of an `r` that no text reaches.
+- TypeScript: accepts it. Ours: TS2322 at `v`, as at PRF-289's base; accepted with an `s0` to `s3`, or without the chain.
+- Cause: each check that is told finds one more value of the chain to hold a text, as only the type of what is written says so, and the
+  fifth is given nothing (`MAX_TELLINGS`), so that every guess of the program stands. Each guess is wider than a run needs, so none is unsound.
+- Fix: leave out all that a write of a failed read's type may reach at once, or keep what never failed.
+- Owner: HRD-002.
+- Status: open.
+
+## I-2877 — A name of the type `Record` reads what the member of an `Object.assign`'s value holds as the signature's
+
+- Program (found by PRF-289's review, round 1; the same at its review base): `const m: Record<string, number> = { q: 4 }; const r =
+  Object.assign({ z: "a" as string | number }, m); const v: Record<string, number> = r; const k: string = "z"; const n = v[k];`, and
+  `const g = (v: Record<string, number>) => v[k] * 2; g(r)`.
+- TypeScript: accepts both, and `n` is a `number`. JavaScript: `n` is `"a"`, and `g(r)` is `NaN`. Ours: accepted, and a `TypeError` at run time
+  ("expected number, got string").
+- Fix: row `object-assign-record-name` (O-797), `Proposed`; the compiler keeps TypeScript's behavior until the operator answers.
+- Owner: PRF-297.
+- Status: open.
+
+## I-2878 — A false TS7023 where a loop or a `switch` narrows what is written by what a function gives
+
+- Program (found by PRF-289's review, fix check 2; the same at its review base), of an `r` and an `s` of `Object.assign({ z: "a" as string |
+  number }, m)`: ``const g = () => r[`x${i}`]; for (s[j] of [g()]) { r[j] = s[j]; } g() * 2;``, and `switch (s[j]) { case g(): r[j] = s[j]; }`.
+- TypeScript: accepts both. Ours: TS7023 at `g`: the walk of what a type may be inferred from (`inferred_from.rs`) read the tests and the
+  assignments that name a variable, and neither what a loop goes over nor the cases of a `switch`, which narrow it and do not name it.
+- Status: closed. Fixed by PRF-289 (`NamesOfProgram::given`).
 
 ## I-2606 — Refusals beside an error that INT-117 leaves
 

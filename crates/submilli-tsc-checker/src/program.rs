@@ -61,6 +61,11 @@ pub struct CheckerPool<'a> {
     // `object-assign-instance-source`, O-217); Go:
     // compiler/checkerpool.go:checkerPool
     has_typescripts_reads: bool,
+    // SUBMILLI INTERVENTION (D-1686): what a check before told of the values
+    // of `Object.assign`, until the checker is made
+    // (`CheckerPool::with_told_values`, row `object-assign-record-source`,
+    // O-596); Go: compiler/checkerpool.go:checkerPool
+    told_values: Option<ToldValues>,
     // PERF: boxed, as `Checker` is large and the pool moves with its holder.
     checker: Option<Box<Checker<'a>>>,
 }
@@ -86,6 +91,7 @@ impl<'a> CheckerPool<'a> {
             program,
             undefined_reads,
             has_typescripts_reads: false,
+            told_values: None,
             checker: None,
         }
     }
@@ -106,6 +112,21 @@ impl<'a> CheckerPool<'a> {
         }
     }
 
+    // SUBMILLI INTERVENTION (D-1686): the pool of a program that is checked
+    // again as its types tell what the check before guessed; Go:
+    // compiler/checkerpool.go:newCheckerPool
+    /// The pool, with no checker yet, whose checker is given what the checks of
+    /// the program before told of the values of `Object.assign`, if one did
+    /// (row `object-assign-record-source`,
+    /// `Checker::values_for_another_check`).
+    #[must_use]
+    pub fn with_told_values(self, told_values: Option<ToldValues>) -> Self {
+        CheckerPool {
+            told_values,
+            ..self
+        }
+    }
+
     /// The program of the pool.
     #[must_use]
     pub fn program(&self) -> &'a Program {
@@ -121,6 +142,7 @@ impl<'a> CheckerPool<'a> {
         let program = self.program;
         let undefined_reads = &mut self.undefined_reads;
         let has_typescripts_reads = self.has_typescripts_reads;
+        let told_values = &mut self.told_values;
         self.checker.get_or_insert_with(|| {
             bind_all(program);
             publish::fill_include_diagnostics(program);
@@ -132,6 +154,11 @@ impl<'a> CheckerPool<'a> {
             // TypeScript's; Go: compiler/checkerpool.go:createCheckers
             if has_typescripts_reads {
                 checker.read_as_typescript();
+            }
+            // SUBMILLI INTERVENTION (D-1686): what the check before told; Go:
+            // compiler/checkerpool.go:createCheckers
+            if let Some(told) = told_values.take() {
+                checker.take_told_values(told);
             }
             checker
         })

@@ -49,6 +49,7 @@ use submilli_front_end::Span;
 
 use super::script::Lowerer;
 use super::stored_reads::{is_storing_operator, skip_outer};
+use crate::checker::ToldValues;
 use crate::diagnostic::{Code, Diagnostic, Help, Related, Stc};
 use crate::prelude::{ContextFlags, Node, SyntaxKind};
 use crate::typescripts_errors::TypeScriptsErrors;
@@ -57,6 +58,12 @@ use crate::typescripts_errors::TypeScriptsErrors;
 /// reads found where TypeScript infers a type from them. One more is enough
 /// where the types the second check infers reach no further such read.
 const MAX_CHECKS: usize = 4;
+
+/// The checks of one program that are given what the one before told of the values
+/// of `Object.assign` (`Checker::values_for_another_check`), at most: the
+/// first tells what may be otherwise than it guessed, and each other leaves out
+/// what its types show to be wrong.
+const MAX_TELLINGS: usize = 4;
 
 /// The locals TypeScript types by one another's initializers that are
 /// followed to the read that types the first, at most: longer chains are the
@@ -284,6 +291,35 @@ pub(crate) struct Retyping {
     /// What TypeScript's own check found, for the next check to tell which are
     /// none of its errors.
     asked: Option<Rc<TypeScriptsErrors>>,
+    /// What the checks told of the values of `Object.assign`.
+    pub(crate) told_values: ValueTellings,
+}
+
+/// What the checks of one program told of the values of `Object.assign`, for the
+/// next.
+#[derive(Clone, Default)]
+pub(crate) struct ValueTellings {
+    told: Option<ToldValues>,
+    /// How many of the checks told something else than the one before.
+    tellings: usize,
+}
+
+impl ValueTellings {
+    /// What the check that begins is given.
+    pub(crate) fn told(&self) -> Option<ToldValues> {
+        self.told.clone()
+    }
+
+    /// The next check is given `told`; past [`MAX_TELLINGS`] nothing, so that it
+    /// guesses as the first did and is followed by no other.
+    pub(crate) fn tell(&mut self, told: ToldValues) {
+        self.tellings = self.tellings.saturating_add(1);
+        self.told = Some(if self.tellings <= MAX_TELLINGS {
+            told
+        } else {
+            ToldValues::default()
+        });
+    }
 }
 
 impl Retyping {

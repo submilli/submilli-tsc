@@ -924,3 +924,233 @@ fn a_value_is_followed_in_bounded_time() {
     accepted(&program(&declared, "console.log(g300(r));"));
     assert!(start.elapsed() < Duration::from_secs(20));
 }
+
+#[test]
+fn a_parameter_of_the_values_own_type_is_followed_as_one_of_none_written() {
+    all_accepted(&[
+        // I-2818.
+        (
+            "",
+            "const get = (v: typeof r, p: string) => v[p]; console.log(get(r, j));",
+        ),
+        (
+            "",
+            "const size = (v: typeof r) => Object.keys(v).length; console.log(size(r), size);",
+        ),
+        (
+            "",
+            "const get = (v: typeof r, p: string): string => `${v.z}${v[\"z\"]}${String(v[`x${p}`])}`; console.log(get(r, j));",
+        ),
+        // It may be missing, and may have a default.
+        (
+            "",
+            "const get = (v?: typeof r) => (v ? String(v[j]) : \"-\"); console.log(get(r), get());",
+        ),
+        (
+            "",
+            "const get = (v: typeof r | null) => v?.[j]; console.log(get(r), get(null));",
+        ),
+        (
+            "",
+            "const get = (v: typeof r = Object.assign({ z: 1 as string | number }, m)) => v[j]; console.log(get(r), get());",
+        ),
+        // By a name, and by a function that makes one.
+        (
+            "",
+            "type R = typeof r; const get = (v: R, p: string) => v[p]; console.log(get(r, j));",
+        ),
+        (
+            "const make = () => Object.assign({ z: \"a\" as string | number }, m); const get = (v: ReturnType<typeof make>, p: string) => v[p];",
+            "const s = make(); s[j] = s[k]; console.log(get(s, j));",
+        ),
+        // A member of a value of such a type, and that member's own type.
+        (
+            "",
+            "const o = { r, n: 1 }; const get = (v: typeof o) => v.r[j]; console.log(get(o));",
+        ),
+        (
+            "",
+            "const o = { r }; const get = (v: typeof o.r) => v[j]; console.log(get(o.r));",
+        ),
+        // On to another function, a variable, and what a function returns.
+        (
+            "",
+            "const last = (w: typeof r) => w[j]; const get = (v: typeof r) => last(v); console.log(get(r));",
+        ),
+        ("", "const c: typeof r = r; console.log(c[j], c.z);"),
+        (
+            "",
+            "let c: typeof r | undefined; c = r; console.log(c[j], c.z);",
+        ),
+        (
+            "",
+            "const get = (v: typeof r): typeof r => v; const own = (): typeof r => r; console.log(get(r)[j], own()[j]);",
+        ),
+        // A type that names it holds no value.
+        ("", "type R = typeof r; const a = m as R; console.log(a);"),
+        ("", "const at: keyof typeof r = \"z\"; console.log(at);"),
+    ]);
+    all_refused(&[
+        // By the signature.
+        ("", "const get = (v: typeof r) => v.y; console.log(get(r));"),
+        (
+            "",
+            "const get = (v: typeof r) => v[\"y\"]; console.log(get(r));",
+        ),
+        (
+            "",
+            "const get = (v: typeof r) => { const w: Rec = v; return w.y; }; console.log(get(r));",
+        ),
+        (
+            "",
+            "const get = ({ y }: typeof r) => y; console.log(get(r));",
+        ),
+        ("", "const c: typeof r = r; console.log(c.y);"),
+        (
+            "",
+            "const get = (v: typeof r): Rec => v; console.log(get(r).y);",
+        ),
+        (
+            "",
+            "const o = { r }; const get = (v: typeof o) => v.r.y; console.log(get(o));",
+        ),
+        // The type of another value, or of what is made of this one's.
+        (
+            "const other = Object.assign({ z: 1 as string | number, y: 1 }, m);",
+            "const get = (v: Pick<typeof r, string>) => v[j]; console.log(get(r), other);",
+        ),
+        (
+            "",
+            "const get = (v: Readonly<typeof r>) => v.y; console.log(get(r));",
+        ),
+    ]);
+}
+
+#[test]
+fn a_function_is_read_by_the_type_of_its_name() {
+    all_accepted(&[
+        // A function of a written result whose name has a type of the members alone.
+        (
+            "type Z = { z: string | number };",
+            "const own: () => Z = (): Z => r; console.log(own().z);",
+        ),
+        (
+            "",
+            "const own: () => { z: string | number } = function (): { z: string | number } { return r; }; const e = own(); console.log(e.z);",
+        ),
+        (
+            "type Z = { z: string | number };",
+            "const own: () => { r: Z } = (): { r: Z } => ({ r }); console.log(own().r.z);",
+        ),
+    ]);
+    all_refused(&[
+        // A function whose name has another written type is called by that.
+        (
+            "",
+            "const own: () => Rec = (): typeof r => r; console.log(own()[\"\" + j]);",
+        ),
+        (
+            "",
+            "const own: () => Rec = function (): typeof r { return r; }; console.log(own().y);",
+        ),
+        (
+            "type Own = () => Rec;",
+            "const own: Own = (): typeof r => r; const o = { c: own() }; console.log(o.c.y);",
+        ),
+        (
+            "",
+            "const get = (v: typeof r) => { const own: () => Rec = (): typeof r => v; return own().y; }; console.log(get(r));",
+        ),
+        (
+            "",
+            "const get: (v: typeof r) => Rec = (v): typeof r => v; console.log(get(r).y);",
+        ),
+    ]);
+}
+
+#[test]
+fn a_written_type_that_may_not_be_asked_for_yet_is_told_by_the_next_check() {
+    // `v` is of what `made` returns, which is being inferred where the write is
+    // checked.
+    let source = |read: &str| {
+        format!(
+            "{DECLARED}function made(j: string, k: string) {{ const r = Object.assign({{ z: \"a\" as string | number }}, m); const later = (): string => show(r, k); return (r[j] = r[k], later(), r); }}
+function show(v: ReturnType<typeof made>, p: string): string {{ return String({read}); }}
+console.log(show(made(\"q\", \"z\"), \"q\"), list(m), read(m), id(yes()));
+"
+        )
+    };
+    accepted(&source("v[p]"));
+    refused(&source("v.y"));
+}
+
+#[test]
+fn a_typeof_of_what_a_call_being_resolved_gives_is_not_asked_for_yet() {
+    // The write is checked where the call infers `U`; `typeof u` is of `U`.
+    let calls = [
+        (
+            "function two<T, U>(t: T, a: (e: T) => U, b: (u: U) => string): string { return b(a(t)); }",
+            "two(o1, (e) => (r[j] = r[k], e), (u) => { BODY })",
+        ),
+        (
+            "function one<T, U>(o: { t: T; a: (e: T) => U; b: (u: U) => string }): string { return o.b(o.a(o.t)); }",
+            "one({ t: o1, a: (e) => (r[j] = r[k], e), b: (u) => { BODY } })",
+        ),
+    ];
+    for (declared, call) in calls {
+        let of = |body: &str| {
+            let call = call.replace("BODY", body);
+            format!("const o1: object = {{ n: 1 }}; console.log({call});")
+        };
+        let given = "const g = (v: typeof u) => 1; return String(g(r)) + String(g(u));";
+        accepted(&program(declared, &of(given)));
+        let held = "const s: typeof u = r; return String(s === u);";
+        accepted(&program(declared, &of(held)));
+        // A member's type is asked for no sooner.
+        for member in [
+            "interface Q { p: typeof u } const g = (v: Q) => 1; return String(g({ p: r })) + String(g({ p: u }));",
+            "interface P { p: typeof u } interface Q extends P { n: number } const g = (v: Q) => 1; return String(g({ p: r, n: 1 }));",
+            "interface A { p: object } interface B { p: typeof u } const g = (v: A | B) => 1; return String(g({ p: r })) + String(g({ p: u }));",
+            "const g = (v: { p: object } | { p: typeof u } | null) => 1; return String(g({ p: r })) + String(g({ p: u }));",
+            "interface Q { p: { q: typeof u } } const s: Q = { p: { q: r } }; return String(s.p.q === u);",
+        ] {
+            accepted(&program(declared, &of(member)));
+        }
+        // By the signature: the write of the call is an error, as the first is.
+        let source = program(
+            declared,
+            &of("const g = (v: typeof r) => v.y; return String(g(r)) + String(u);"),
+        );
+        let found = found(&source);
+        assert_eq!(found.len(), 2, "{source}\n{found:?}");
+        assert!(found.iter().all(|(at, _)| at == "r[j]"), "{found:?}");
+    }
+}
+
+#[test]
+fn written_types_that_name_the_next_function_are_told_one_by_one() {
+    // Each `h` is given a value whose own type asks for the next function's, itself
+    // or by a member.
+    for (written, given) in [
+        ("NEXT", "t"),
+        ("{ p: NEXT }", "{ p: t }"),
+        ("{ p: object; z?: number } | { p: NEXT }", "{ p: t }"),
+    ] {
+        let mut source = String::from(DECLARED);
+        for at in 0..150 {
+            let next = at + 1;
+            let written = written.replace("NEXT", &format!("ReturnType<typeof g{next}>"));
+            writeln!(
+                source,
+                "function g{at}(j: string, k: string) {{ const t = Object.assign({{ z: \"a\" as string | number }}, m); const later = () => h{at}({given}); return (t[j] = t[k], {{}} as object); }}
+interface Q{at} {{ v: {written} }}
+function h{at}(v: Q{at}[\"v\"]): number {{ return Object.keys(v).length; }}"
+            )
+            .unwrap();
+        }
+        source.push_str("function g150() { return {} as object; }\nconsole.log(g0(\"q\", \"z\"), list(m), read(m), id(yes()));\n");
+        let start = Instant::now();
+        accepted(&source);
+        assert!(start.elapsed() < Duration::from_secs(20));
+    }
+}

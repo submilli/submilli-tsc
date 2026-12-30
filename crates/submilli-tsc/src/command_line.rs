@@ -61,15 +61,17 @@ use submilli_tsc_core::hashing::KeyedState;
 use submilli_front_end::FileId;
 
 use crate::boundary::{self, ProgramFailure};
+use crate::checker::ToldValues;
 use crate::frontend::compiler::{ProgramInput, ProgramOptions, new_cached_fs_compiler_host};
 use crate::frontend::diagnosticwriter::FileLike;
 use crate::frontend::vfs::{Entries, FileInfo, Fs, FsError};
 use crate::global_scope::{GlobalScope, LIBRARY_DIRECTORY, RuntimeDeclarations, is_library_file};
+use crate::lowering::ValueTellings;
 use crate::memory_fs::MemoryFs;
 use crate::modules::{Modules, Resolution};
 use crate::prelude::CompilerOptions;
 use crate::prelude::{Diagnostic, Node};
-use crate::program::{self, Program};
+use crate::program::{self, CheckerPool, Program};
 use crate::sources::{Files, SourceModule, text_at_byte_offsets};
 use submilli_tsc_core::budget::Budget;
 use submilli_tsc_core::options::Profile;
@@ -156,7 +158,40 @@ pub(crate) fn check_with_budget<R>(
     let scope = runtime_scope(&runtime).map_err(unlocated)?;
     let options = program_options(paths, current_directory, fs, &scope, host_keys);
     let program = boundary::load_program_with_budget(options, budget)?;
-    let checked = boundary::check_loaded_with_checker(&program, |program, pool, diagnostics| {
+    let loaded = program.ast().budget().spent_so_far();
+    let mut told_values = ValueTellings::default();
+    let mut render = render;
+    // As `front_end`'s: a check that guessed what a write by a key puts into the
+    // value of an `Object.assign` is followed by one that is told (D-1686).
+    loop {
+        let pool = CheckerPool::new(&program).with_told_values(told_values.told());
+        match check_once(&program, pool, &scope, render)? {
+            Round::Done(rendered) => return Ok(rendered),
+            Round::TellAgain(told, unused) => {
+                told_values.tell(told);
+                program.ast().budget().return_to(&loaded);
+                render = unused;
+            }
+        }
+    }
+}
+
+/// What a check of the program ends with.
+enum Round<R, F> {
+    Done(R),
+    /// What the next check is given of the values of `Object.assign`, and what is to
+    /// render that one.
+    TellAgain(ToldValues, F),
+}
+
+/// One check of `program`, by the checker that `pool` makes.
+fn check_once<'p, R, F: FnOnce(&Program, &[Diagnostic], &Checked) -> R>(
+    program: &'p Program,
+    pool: CheckerPool<'p>,
+    scope: &GlobalScope<'_>,
+    render: F,
+) -> Result<Round<R, F>, ProgramFailure> {
+    let checked = boundary::check_loaded_with_pool(program, pool, |program, pool, diagnostics| {
         let ast = program.ast();
         let roots: Vec<Node> = caller_files(program);
         let library = program::source_files(program)
@@ -196,13 +231,17 @@ pub(crate) fn check_with_budget<R>(
             // pin's diagnostics in the caller's files get their hints
             // (DIA-002) before anything is added.
             pool.checker().settle_typed_facts();
+            let has_errors = !diagnostics.is_empty();
+            if let Some(told) = pool.checker().values_for_another_check(has_errors) {
+                return Ok(Round::TellAgain(told, render));
+            }
             // (The command line's modules are its files, D-139.)
-            let resolution = Resolution::new(Modules::Files, &scope);
+            let resolution = Resolution::new(Modules::Files, scope);
             crate::hints::attach(
                 program,
                 pool,
                 &sources,
-                &scope,
+                scope,
                 &resolution,
                 diagnostics,
                 &mut reported,
@@ -217,7 +256,7 @@ pub(crate) fn check_with_budget<R>(
             };
             // By file name, as the pin sorts its diagnostics, then by
             // position: the order of those no error follows from.
-            let mut unavailable = crate::unavailable::check(program, pool, &sources, &scope)?;
+            let mut unavailable = crate::unavailable::check(program, pool, &sources, scope)?;
             unavailable.sort_by(|(one, _), (other, _)| {
                 (name(one.span.file), one.span.start)
                     .cmp(&(name(other.span.file), other.span.start))
@@ -247,7 +286,7 @@ pub(crate) fn check_with_budget<R>(
             diagnostics: reported,
             files,
         };
-        Ok(render(program, diagnostics, &checked))
+        Ok(Round::Done(render(program, diagnostics, &checked)))
     })?;
     checked.map_err(unlocated)
 }

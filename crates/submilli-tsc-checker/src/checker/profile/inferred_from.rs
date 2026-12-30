@@ -39,6 +39,7 @@
     clippy::cast_precision_loss
 )]
 
+use super::held_reads::skip_outer_expressions;
 use crate::prelude::*;
 
 /// Most nodes that the walks of one program read, and most names and texts
@@ -90,6 +91,8 @@ pub(super) struct NamesOfProgram {
     /// access of another key that one writes.
     pub(super) written: FxHashSet<Name>,
     pub(super) written_by_key: Vec<Node>,
+    /// The element accesses of a variable by the name of a key ([`by_two_names`]).
+    pub(super) by_two_names: Vec<Node>,
     /// Whether a function of the library that gives an object a member of any
     /// name is named ([`MAKES_MEMBERS`]).
     pub(super) makes_members: bool,
@@ -102,6 +105,10 @@ pub(super) struct NamesOfProgram {
     /// name, which a test of the constant is a test of (`const same = u === 1;
     /// if (same)`), and what a loop assigns.
     others: FxHashMap<(Node, Name), Vec<(Node, Option<Name>)>>,
+    /// By a variable, what narrows it by its type and does not name it: what a loop
+    /// goes over whose target names the variable (`for (v of xs)`), and each `case` of
+    /// a `switch` whose value does.
+    given: FxHashMap<(Node, Name), Vec<Node>>,
     /// The constants of `others` that a test names, or the value of another
     /// such constant (`const b = !a; if (b)`).
     tested: FxHashSet<(Node, Name)>,
@@ -315,7 +322,17 @@ fn read_names(ast: &Ast, file: Node, names: &mut NamesOfProgram) {
                 tests.push(test);
             }
         }
+        let given = given_by_type(ast, node);
+        if !given.is_empty() {
+            for name in names_in(ast, node) {
+                let known = names.given.entry((file, name)).or_default();
+                known.extend(&given);
+            }
+        }
         read_member_written(ast, node, names);
+        if by_two_names(ast, node).is_some() {
+            names.by_two_names.push(node);
+        }
         names.makes_members |= names_a_maker_of_members(ast, node);
         let is_default = matches!(node.kind(ast), SyntaxKind::ExportAssignment)
             || has_syntactic_modifier(ast, node, ModifierFlags::DEFAULT);
@@ -338,6 +355,46 @@ fn read_names(ast: &Ast, file: Node, names: &mut NamesOfProgram) {
             false
         });
     }
+}
+
+/// What narrows by its type what `node` names: what the loop goes over whose target
+/// `node` is, or the cases of the `switch` whose value it is.
+fn given_by_type(ast: &Ast, node: Node) -> Vec<Node> {
+    let parent = node.parent(ast);
+    if parent.is_nil() {
+        return Vec::new();
+    }
+    if parent.kind(ast) == SyntaxKind::SwitchStatement && parent.expression(ast) == node {
+        let clauses = parent.case_block(ast).clauses(ast).nodes(ast);
+        return clauses
+            .iter()
+            .filter(|clause| clause.kind(ast) == SyntaxKind::CaseClause)
+            .map(|clause| clause.expression(ast))
+            .collect();
+    }
+    // (A constant's value is no more than a test of the constant.)
+    let is_of_a_loop = other_test(ast, node) == Some(None);
+    is_of_a_loop
+        .then(|| parent.expression(ast))
+        .into_iter()
+        .collect()
+}
+
+/// The names that `target` has.
+fn names_in(ast: &Ast, target: Node) -> FxHashSet<Name> {
+    let mut found = FxHashSet::default();
+    // An explicit stack: a source nests as deep as the parser allows.
+    let mut pending = vec![target];
+    while let Some(node) = pending.pop() {
+        if node.kind(ast) == SyntaxKind::Identifier {
+            found.insert(node.text_name(ast));
+        }
+        node.for_each_child(ast, |child| {
+            pending.push(child);
+            false
+        });
+    }
+    found
 }
 
 /// The functions of `Object` that give an object a member whose name is a value,
@@ -380,6 +437,20 @@ fn read_member_written(ast: &Ast, node: Node, names: &mut NamesOfProgram) {
         }
         None => names.written_by_key.push(node),
     }
+}
+
+/// The names of the variable and of the key of `node`, where it is an access such
+/// as `r[k]`.
+pub(super) fn by_two_names(ast: &Ast, node: Node) -> Option<[Node; 2]> {
+    if node.kind(ast) != SyntaxKind::ElementAccessExpression {
+        return None;
+    }
+    let parts = [node.expression(ast), node.argument_expression(ast)];
+    let parts = parts.map(|part| skip_outer_expressions(ast, part));
+    let are_names = parts
+        .iter()
+        .all(|part| part.is_some() && part.kind(ast) == SyntaxKind::Identifier);
+    are_names.then_some(parts)
 }
 
 /// Whether the type of the declaration `node` is written, and not inferred.
@@ -492,7 +563,7 @@ impl Checker<'_> {
                 read_names(ast, file, &mut names);
             }
         }
-        for tests in names.tests.values_mut() {
+        for tests in names.tests.values_mut().chain(names.given.values_mut()) {
             tests.sort_by_key(|test| test.pos(ast));
         }
         names.find_tested();
@@ -892,20 +963,25 @@ impl Checker<'_> {
             get_source_file_of_node(ast, declaration)
         };
         let file = get_source_file_of_node(ast, declaration);
-        let Some(tests) = names.tests.get(&(file, name.text_name(ast))) else {
-            return;
-        };
-        let first = tests.partition_point(|test| test.pos(ast) < around.pos(ast));
-        for &test in tests.iter().skip(first) {
-            if !self.typed_facts.object_assign.inferred.step() {
-                found.anything = true;
-                return;
-            }
-            if test.pos(ast) > around.end(ast) {
-                return;
-            }
-            if around.contains(ast, test) {
-                found.texts.push(test);
+        let name = (file, name.text_name(ast));
+        for known in [&names.tests, &names.given] {
+            let tests = known.get(&name).map_or(&[][..], Vec::as_slice);
+            let first = tests.partition_point(|test| test.pos(ast) < around.pos(ast));
+            for &test in tests.iter().skip(first) {
+                if !self.typed_facts.object_assign.inferred.step() {
+                    found.anything = true;
+                    return;
+                }
+                if test.pos(ast) > around.end(ast) {
+                    break;
+                }
+                if around.contains(ast, test) {
+                    found.texts.push(test);
+                    // (A loop calls what an iterable has.)
+                    if test.parent(ast).kind(ast) == SyntaxKind::ForOfStatement {
+                        found.call_unnamed(ast);
+                    }
+                }
             }
         }
     }

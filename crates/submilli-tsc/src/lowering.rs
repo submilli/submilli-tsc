@@ -209,7 +209,9 @@ use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
 pub(crate) use auto_accessors::is_auto_accessor_storage;
 pub(crate) use evaluations::take_evaluation;
-pub(crate) use retyped::{CheckAgain, Retyping, Trial, TriedReads, UndefinedReads, Verdict};
+pub(crate) use retyped::{
+    CheckAgain, Retyping, Trial, TriedReads, UndefinedReads, ValueTellings, Verdict,
+};
 use rustc_hash::FxHashMap;
 pub(crate) use script::LoweringFailure;
 pub(crate) use stored_reads::is_dropped;

@@ -404,6 +404,33 @@ fn check_of_a_clean_file_prints_nothing_and_exits_0() {
 }
 
 #[test]
+fn check_tells_a_program_again_what_its_first_check_guessed() {
+    // Row `object-assign-record-source` (D-1686): what `r`'s text reads is told by
+    // the type of a call, which the first check does not know there yet.
+    let source = |written: &str| {
+        format!(
+            "const m: Record<string, number> = {{ y: 6, x1: 3 }};
+const r = Object.assign({{ z: \"a\" as string | number }}, m);
+function first(a: string, n: number) {{ if (n < 0) {{ return 5; }} r[a] = [{written}].map((e) => e)[0] ?? 1; return r[`x${{a}}`]; }}
+const v: number = first(\"1\", 1); console.log(v);
+"
+        )
+    };
+    let dir = project(&[("a.ts", &source("r[`x${a}`]")), ("b.ts", &source("r[a]"))]);
+    let output = run(&dir, &["check", "--pin", "a.ts"]);
+    assert_eq!(text(&output.stdout), "");
+    assert_eq!(output.status.code(), Some(0));
+    let output = run(&dir, &["check", "--pin", "b.ts"]);
+    assert_eq!(
+        text(&output.stdout),
+        "b.ts(4,7): error TS2322: Type 'string | number' is not assignable to type 'number'.\n  Type 'string' is not assignable to type 'number'.\n"
+    );
+    assert_api_agrees(&dir, "a.ts");
+    assert_api_agrees(&dir, "b.ts");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn check_pin_prints_the_stc_errors_by_file_and_position_after_the_pins() {
     // As before DIA-001: an STC0027 that a pin error follows from (D-821)
     // still prints in place among the STC errors, by position.

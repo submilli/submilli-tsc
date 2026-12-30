@@ -4138,7 +4138,6 @@ fn a_records_value_is_followed_to_where_it_is_read() {
         ("", "const a = j > k ? r : m; console.log(a.y);"),
         ("", "console.log(Object.values(r));"),
         ("", "const n: number = 3; console.log(r[n]);"),
-        ("", "type R = typeof r; const a = m as R; console.log(a);"),
     ] {
         let source = program(declared, body);
         mistyped(&source, "r[j]", UNION);

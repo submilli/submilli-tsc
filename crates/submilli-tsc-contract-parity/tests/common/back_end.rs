@@ -270,7 +270,7 @@ pub fn trusts_its_guards(source: &str) -> bool {
 /// Whether the script `source` states in its leading comment lines (`//
 /// checked again: <why>`) that its first check has an error of the profile's
 /// that the check after it, which it is lowered from, has not (row
-/// `missing-read-storage`, D-1278).
+/// `missing-read-storage`, D-1278; row `object-assign-record-source`, D-1686).
 pub fn is_checked_again(source: &str) -> bool {
     source
         .lines()

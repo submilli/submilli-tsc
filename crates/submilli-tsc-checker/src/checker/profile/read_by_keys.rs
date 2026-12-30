@@ -52,6 +52,7 @@
 use super::functions_called::MembersNamed;
 use super::inferred_from::{InferredFrom, is_written};
 use super::texts_of_keys::TextsOfKeys;
+use super::told_again::ToldValues;
 use super::written_records::is_target_of_a_sum;
 use crate::prelude::*;
 
@@ -155,6 +156,12 @@ pub(crate) struct ReadByKeys {
     /// inferred, or what a call tells of its arguments, before its check: what
     /// that decides may be another later.
     pub(super) not_asked: usize,
+    /// The variables whose value a write by a key was not told to be read by keys
+    /// alone, for a type that could not be asked for.
+    pub(super) names_not_told: FxIndexSet<SymbolId>,
+    /// What a check of the program before this one told of its values
+    /// (`Checker::take_told_values`).
+    pub(super) told_before: Option<ToldValues>,
     /// The functions whose type predicates are being inferred: each has none till
     /// then (`Checker::hook_predicate_from_body`).
     pub(super) guards_in_progress: Vec<Node>,

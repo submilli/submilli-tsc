@@ -180,7 +180,11 @@ A program whose check typed a read of an `Object.assign`'s value wider than
 TypeScript does is checked once more by TypeScript's reads alone, and, where
 that finds an error of an assignment or of a circular type that the program's
 own check has not, a last time with it among TypeScript's errors
-(`typescripts_errors`, D-1626).
+(`typescripts_errors`, D-1626). Before either, a check that guessed what a write
+by a key puts into such a value, as the type that tells was being inferred, is
+followed by one that is told, whose own types then show whether that holds
+(`Checker::values_for_another_check`, D-1686; five more at most). The command
+line's check (`command_line`) does so too.
 Beside the rule, `lowering/stored_locals` takes the reads of a local that holds
 a stored read (D-1239) and `lowering/stored_texts` says which `JSON.stringify`
 that gives no text is a store (D-1240). And it

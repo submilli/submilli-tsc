@@ -33,7 +33,6 @@
 
 use super::held_reads::Narrowed;
 use super::read_by_keys::HeldAtTarget;
-use super::texts_of_keys::is_by_a_text;
 use crate::prelude::*;
 
 /// Most nodes read of the scope of one constant; past them it may be used in
@@ -77,8 +76,7 @@ impl Checker<'_> {
         };
         let writing = writing_of(ast, target)?;
         // (By a text of a key it is of more members than the key names.)
-        let is_by_a_text = is_by_a_text(ast, target);
-        let is_of_a_write = is_by_a_text && self.may_be_of_a_write(target, held);
+        let is_of_a_write = self.is_text_of_a_write(target, held);
         // What is written may be read by a member's name.
         let mut members = Vec::new();
         let mut others = Vec::new();

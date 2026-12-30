@@ -470,6 +470,252 @@ function f4(a: string): void {{ r[`x${{a}}`] = o.m(r[`x${{a}}`]) ?? 1; }} f1(\"1
     accepted_by_typescript(&source);
 }
 
+/// Module functions of inferred types that read and write an `r` and a `q`.
+const OF_INFERRED: &str = "const m: Record<string, number> = { q: 4, y: 6, x1: 3 };
+let out = \"\";
+const r = Object.assign({ z: \"a\" as string | number }, m);
+const q = Object.assign({ z: \"b\" as string | number }, m);
+";
+
+/// Each order of `functions`.
+fn orders(functions: &[&str]) -> Vec<String> {
+    let mut found = vec![Vec::new()];
+    for &function in functions {
+        found = found
+            .into_iter()
+            .flat_map(|order: Vec<&str>| {
+                (0..=order.len()).map(move |at| {
+                    let mut order = order.clone();
+                    order.insert(at, function);
+                    order
+                })
+            })
+            .collect();
+    }
+    let shown = "console.log(f0, f1, f2, out);";
+    found
+        .into_iter()
+        .map(|order| format!("{OF_INFERRED}{}\n{shown}\n", order.join("\n")))
+        .collect()
+}
+
+#[test]
+fn a_read_is_of_the_same_type_in_every_order_of_the_functions() {
+    // I-2817: what `f0` writes is told by its type alone, which may not be asked
+    // for where `f0` is inferred.
+    let issue = [
+        "function f0(a: string, b: string, n: number) { if (n < 0) { return 5; } r[a] = [q[`x${a}`]].map((e) => e)[0] ?? 1; return r[`x${a}`]; }",
+        "function f1(a: string, b: string, n: number): string | number | undefined { if (n < 0) { return 5; } const c0 = f0(a, b, n - 1); r[a] = c0 ?? 3; out += `,${(q[`x${b}`] ?? 0) * 2}`; return r[a]; }",
+        "function f2(a: string, b: string, n: number): string | number | undefined { if (n < 0) { return 5; } out += `,${(r[`x${a}`] ?? 0) * 2}`; return r[`x${a}`]; }",
+    ];
+    // Two values that are each written what the other's text reads.
+    let mutual = [
+        "function f0(a: string, n: number) { if (n < 0) { return 5; } r[a] = [q[`x${a}`]].map((e) => e)[0] ?? 1; return r[`x${a}`]; }",
+        "function f1(a: string, n: number) { if (n < 0) { return 5; } q[a] = [r[`x${a}`]].map((e) => e)[0] ?? 1; return q[`x${a}`]; }",
+        "function f2(a: string): number { return (r[`x${a}`] ?? 0) * 2 + (q[`x${a}`] ?? 0) * 2 + f0(a, 1) + f1(a, 1); }",
+    ];
+    for source in orders(&issue).into_iter().chain(orders(&mutual)) {
+        assert_eq!(found(&source), [], "{source}");
+        accepted_by_typescript(&source);
+    }
+    // One of them may hold a text, and the other is told apart from it.
+    let one = [
+        "function f0(a: string, n: number) { if (n < 0) { return 5; } r[a] = [q[a]].map((e) => e)[0] ?? 1; return r[`x${a}`]; }",
+        "function f1(a: string, n: number) { if (n < 0) { return 5; } q[a] = [q[`x${a}`]].map((e) => e)[0] ?? 1; return q[`x${a}`]; }",
+        "function f2(a: string): number { const v: number = r[`x${a}`]; return v + (q[`x${a}`] ?? 0) * 2; }",
+    ];
+    for source in orders(&one) {
+        let found = found(&source);
+        assert!(
+            matches!(found.as_slice(), [(at, message)] if at == "v"
+                && message == "Type 'string | number' is not assignable to type 'number'."),
+            "{source}\n{found:?}"
+        );
+        accepted_by_typescript(&source);
+    }
+}
+
+#[test]
+fn a_keys_read_that_an_assignment_narrows_is_of_what_was_guessed() {
+    // `s[j]` is of the type of `c`, which is a guess where the write is checked.
+    let of = |declared: &str, written: &str| {
+        program(
+            declared,
+            &format!(
+                "const s = make(); const c = (() => r[`x${{i}}`])(); s[j] = c; r[j] = {written}; const v: number = r[`x${{i}}`]; console.log(v);"
+            ),
+        )
+    };
+    for declared in [
+        "",
+        "type Made = ReturnType<typeof make>;",
+        "const z1 = (v: ReturnType<typeof make>) => String(v.z); console.log(z1);",
+    ] {
+        let source = of(declared, "s[j]");
+        assert_eq!(found(&source), [], "{source}");
+        accepted_by_typescript(&source);
+        // What another key reads is a text's too.
+        let source = of(declared, "s[k]");
+        let found = found(&source);
+        assert!(
+            matches!(found.as_slice(), [(at, message)] if at == "v"
+                && message == "Type 'string | number' is not assignable to type 'number'."),
+            "{source}\n{found:?}"
+        );
+        accepted_by_typescript(&source);
+    }
+    // What it writes may be an error by the guess, and so an `any`.
+    for body in [
+        "const g = () => r[`x${i}`]; const s = make(); s[j] = g() + 1; r[j] = s[j]; const v: number = g() * 2;",
+        "const g = () => r[`x${i}`]; const s = make(); const c = g() + 1; s[j] = c; r[j] = s[j]; const v: number = g() * 2;",
+        "r[j] = [1].map((e) => r[`x${i}`] + e)[0]; r[k + \"1\"] = r[j]; const v: number = r[`x${i}`] * 2;",
+        "const g = () => r[`x${i}`]; const s = make(); s[j] = g(); if (yes()) { s[j] = g() + 1; } r[j] = s[j]; const v: number = g() * 2;",
+        "const g = () => r[`x${i}`]; const s = make(); s![j] = g(); r[j] = s[j]; const v: number = g() * 2;",
+        "const g = () => r[`x${i}`]; const s = make(); if (s![j] === g()) { r[j] = s[j]; } const v: number = g() * 2;",
+        // By a loop, whose target is of what it goes over.
+        "const g = () => r[`x${i}`]; const s = make(); for (s[j] of [g()]) { r[j] = s[j]; } const v: number = g() * 2;",
+        "const g = () => r[`x${i}`]; const s = make(); const xs = [g()]; for (s[j] of xs) { r[j] = s[j]; } const v: number = g() * 2;",
+        "const g = () => r[`x${i}`]; let w: number | string = 1; for (w of [g(), 2]) { r[j] = w; } const v: number = g() * 2;",
+        "const g = () => r[`x${i}`]; const s = make(); switch (s[j]) { case g(): r[j] = s[j]; break; default: } const v: number = g() * 2;",
+        "const s = make(); for (s[j] of [r[`x${i}`]]) { r[j] = s[j]; } const v: number = r[`x${i}`] * 2;",
+        "const g = () => r[`x${i}`]; const s = make(); if (s[j] === g() + 1) { r[j] = s[j]; } const v: number = g() * 2;",
+    ] {
+        for declared in ["", "type Made = ReturnType<typeof make>;"] {
+            let source = program(declared, &format!("{body} console.log(v);"));
+            assert_eq!(found(&source), [], "{source}");
+            accepted_by_typescript(&source);
+        }
+    }
+    let functions = [
+        "function f0(b: string) { out += `,${(r[`x${b}`] ?? 0) * 2}`; return 3; }",
+        "function f1(a: string, b: string): string | number | undefined { const c0 = q[`w${a}`]; r[a] = c0 ?? 3; q[b] = r[a] ?? 1; return r[`w${b}`]; }",
+        "function f2(v: typeof q, p: string) { return String(v[p]); }",
+    ];
+    for source in orders(&functions) {
+        assert_eq!(found(&source), [], "{source}");
+        accepted_by_typescript(&source);
+    }
+}
+
+/// `const v: number` of what a callback gives, which writes `written` and reads
+/// `read`: the type of what it writes is not known where that of the call is
+/// inferred.
+fn from_a_callback(written: &str, read: &str) -> String {
+    format!(
+        "const v: number = [1].map((e) => {{ r[j] = {written}; return {read}; }})[0]; console.log(v);"
+    )
+}
+
+#[test]
+fn what_a_callback_writes_is_told_once_its_call_is_checked() {
+    let written = |all: &[&str]| -> Vec<String> {
+        let bodies = all.iter();
+        bodies
+            .map(|one| from_a_callback(one, "r[`x${i}`]"))
+            .collect()
+    };
+    let numbers = written(&[
+        "e",
+        "id(e)",
+        "Math.max(e, 2)",
+        "[e].map((d) => d + 1)[0]",
+        // Of the text's own read: a number where it is taken for one.
+        "[r[`x${i}`]].map((d) => d)[0]",
+        "[r[`w${i}`]].map((d) => d)[0]",
+    ]);
+    all_numbers(&numbers.iter().map(String::as_str).collect::<Vec<_>>());
+    // What an operator reads, and gives.
+    let updated = ["(r[`x${i}`] += 1)", "(r[`x${i}`] ||= e)", "r[`x${i}`]++"];
+    let updated = updated.map(|read| from_a_callback("e", read));
+    all_numbers(&updated.each_ref().map(String::as_str));
+    all_numbers(&[
+        "const v: number = [1].reduce((a, e) => { r[j] = [a].map((d) => d + e)[0]; return a + r[`x${i}`] * 2; }, 0); console.log(v);",
+    ]);
+    let held = written(&[
+        "r[k]",
+        "[r[k]].map((d) => d)[0]",
+        "id(r[k])",
+        "(e > 1 ? e : r[k])",
+        "[r[`${h}`]].map((d) => d)[0]",
+    ]);
+    all_wider(&held.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+#[test]
+fn what_was_taken_for_typescripts_is_not_where_the_next_check_tells_more() {
+    // Each value is told by a type alone to hold what the one before may, and the
+    // first holds `first`: where that is a text, the assumption that none does fails
+    // value by value.
+    let chain = |count: usize, first: &str| {
+        let mut body = format!("const s0 = make(); s0[j] = {first}; ");
+        for at in 1..=count {
+            let before = at - 1;
+            write!(
+                body,
+                "const s{at} = make(); console.log([1].map((e) => {{ s{at}[j] = [s{before}[`x${{h}}`]].map((d) => d)[0] ?? e; return s{at}[`x${{i}}`]; }})); "
+            )
+            .unwrap();
+        }
+        body
+    };
+    for count in 1..8 {
+        let read = format!(
+            "const v: number = [1].map((e) => (e > 1 ? 1 : s{count}[`x${{i}}`]))[0]; console.log(v);"
+        );
+        all_wider(&[&(chain(count, "s0[k]") + &read)]);
+        all_numbers(&[&(chain(count, "1") + &read)]);
+    }
+    // A value apart from them is told by the same checks. Past the bound on those
+    // every guess stands (I-2876).
+    let apart = from_a_callback("e", "r[`x${i}`]");
+    all_numbers(&[&(chain(3, "s0[k]") + &apart)]);
+    all_wider(&[&(chain(6, "s0[k]") + &apart)]);
+}
+
+#[test]
+fn a_write_beside_a_call_in_a_callback_is_told_once_the_call_is_checked() {
+    let of = |call: &str| {
+        program(
+            "const xs = [\"a\"]; const isY = (s: string) => s === \"y\";",
+            &format!("[1].forEach((e) => {{ r[j] = r[k]; console.log({call}, e); }});"),
+        )
+    };
+    let source = of("xs.includes(j)");
+    assert_eq!(found(&source), [], "{source}");
+    accepted_by_typescript(&source);
+    // A guard may leave the key a literal, by which the signature is read.
+    let source = of("isY(j) ? r[j] : 1");
+    assert_eq!(
+        found(&source),
+        [(
+            "r[j]".to_string(),
+            "Type 'string | number' is not assignable to type 'number'.".to_string()
+        )],
+        "{source}"
+    );
+    accepted_by_typescript(&source);
+}
+
+#[test]
+fn a_program_that_is_told_again_keeps_its_other_errors_once() {
+    let source = program(
+        "",
+        "const n1: number = \"s\"; const w: string = [1].map((e) => { r[j] = e; return r[`x${i}`]; })[0]; console.log(n1, w);",
+    );
+    let text = |at: &str, from: &str, to: &str| {
+        let message = format!("Type '{from}' is not assignable to type '{to}'.");
+        (at.to_string(), message)
+    };
+    assert_eq!(
+        found(&source),
+        [
+            text("n1", "string", "number"),
+            text("w", "number", "string")
+        ],
+        "{source}"
+    );
+}
+
 #[test]
 fn texts_of_keys_are_told_in_bounded_time() {
     let seconds = |source: &str| {
@@ -545,6 +791,18 @@ fn texts_of_keys_are_told_in_bounded_time() {
             .unwrap();
         }
         program("", &format!("{body} r[`t-${{i}}`] = r[k];"))
+    });
+    // What each of many callbacks writes is told by the next check.
+    grows(&|count| {
+        let mut body = String::new();
+        for at in 0..count {
+            write!(
+                body,
+                "const v{at}: number = [1].map((e) => {{ r[j] = [r[`a{at}${{i}}`]].map((d) => d)[0] ?? e; return r[`x{at}${{i}}`]; }})[0]; console.log(v{at}); "
+            )
+            .unwrap();
+        }
+        program("", &body)
     });
     // What is written has a type that is asked for before its place.
     grows(&|count| {

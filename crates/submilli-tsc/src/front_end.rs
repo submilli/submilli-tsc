@@ -47,6 +47,7 @@ use submilli_front_end::{
 use crate::ast::{Ast, source_file_info};
 use crate::bindings::Compile;
 use crate::boundary::{self, ProgramFailure};
+use crate::checker::ToldValues;
 use crate::features::Features;
 use crate::flags::ModuleDetectionKind;
 use crate::frontend::compiler::{ProgramInput, ProgramOptions, new_cached_fs_compiler_host};
@@ -275,6 +276,9 @@ enum Round {
     Done(Ended),
     /// The reads the next check types with `undefined`.
     CheckAgain(UndefinedReads),
+    /// What the next check is given of the values of `Object.assign`, some of
+    /// which this one guessed.
+    TellAgain(ToldValues),
 }
 
 /// A program that is checked and lowered.
@@ -302,7 +306,10 @@ impl CheckedCompile<'_> {
     /// round of reads that may hold a stored missing value by which TypeScript
     /// infers a type (row `missing-read-storage`, `lowering`'s `retyped`),
     /// each with the allowances `loaded` of a loaded program. `retyping` is
-    /// what the checks before these found.
+    /// what the checks before these found. A check that guessed what a write by a
+    /// key puts into the value of an `Object.assign` is followed by one that is
+    /// told (row `object-assign-record-source`, D-1686), before anything else is
+    /// asked of it.
     fn check(
         &self,
         program: &Program,
@@ -310,21 +317,27 @@ impl CheckedCompile<'_> {
         retyping: &mut Retyping,
     ) -> Result<Ended, CompileError> {
         loop {
-            let checked = boundary::check_loaded_with_undefined_reads(
-                program,
-                retyping.reads(),
-                |program, pool, diagnostics| self.lower(program, pool, diagnostics, retyping),
-            )
-            // (A later check that fails loses none of the first's errors.)
-            .map_err(|failure| {
-                located(failure, self.modules).with_prior_diagnostics(
-                    &crate::diagnostic::project_all(retyping.first_errors()),
-                )
-            })?;
+            let pool = CheckerPool::with_undefined_reads(program, retyping.reads())
+                .with_told_values(retyping.told_values.told());
+            let checked =
+                boundary::check_loaded_with_pool(program, pool, |program, pool, diagnostics| {
+                    self.lower(program, pool, diagnostics, retyping)
+                })
+                // (A later check for its reads that fails loses none of the first's
+                // errors; those of a check that guessed may be none of the program's.)
+                .map_err(|failure| {
+                    located(failure, self.modules).with_prior_diagnostics(
+                        &crate::diagnostic::project_all(retyping.first_errors()),
+                    )
+                })?;
             match checked.map_err(CompileError::from)?? {
                 Round::Done(ended) => return Ok(ended),
                 Round::CheckAgain(reads) => {
                     retyping.add(reads);
+                    program.ast().budget().return_to(loaded);
+                }
+                Round::TellAgain(told) => {
+                    retyping.told_values.tell(told);
                     program.ast().budget().return_to(loaded);
                 }
             }
@@ -388,6 +401,10 @@ impl CheckedCompile<'_> {
         // The check is over: the questions after it keep its records
         // (D-392).
         pool.checker().settle_typed_facts();
+        let has_errors = !reported.is_empty();
+        if let Some(told) = pool.checker().values_for_another_check(has_errors) {
+            return Ok(Ok(Round::TellAgain(told)));
+        }
         let reads_more = pool.checker().reads_more_than_typescript();
         // The hints of the pin's diagnostics, each of its
         // projection (DIA-002), before anything is added.
