@@ -396,7 +396,8 @@ operand may be missing or stale: a pass over the script before the lowering
 gives the `!`, the operators over it, the locals, and the functions nothing but
 calls by name take, the types they have where it is a `boolean`; a value not of
 its place goes there as a `never`, and is tested only where it is called or
-iterated; INT-161, INT-148, D-1046, D-1280),
+iterated; out of a generic function, each type parameter of it is an
+`unknown`; INT-161, INT-148, INT-467, D-1046, D-1280, D-1823),
 `literals` (object, array and tuple literals: an object's members in
 source order and its fields' origins in canonical order, a spread's
 properties as sources of their own, a computed key's literal built by

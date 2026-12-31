@@ -21,6 +21,10 @@
 //! it is of every type, and the back end carries what it is
 //! ([`Lowerer::is_carried_to`]).
 //!
+//! Where it goes out of a generic function, its type goes on with an `unknown` for
+//! each type parameter of that one, which nothing outside can name
+//! ([`Lowerer::write_outside`]).
+//!
 //! Any other place (a member, an element, a method's parameter or result) keeps the
 //! type the program or another expression gives it. The value is stored there as
 //! it is, as JavaScript stores it, since the back end finds what it is where it is
@@ -65,10 +69,11 @@ use crate::flow_walks::left_by_the_walk;
 use crate::getter_reads::operator_type;
 use crate::narrowing_rules::parts;
 use crate::prelude::{
-    AssignmentKind, Ast, Checker, ContextFlags, ExpressionFacts, ModifierFlags, Node, NodeFlags,
-    SignatureId, SignatureKind, SymbolFlags, SymbolId, SyntaxKind, TypeFacts, TypeFlags, TypeId,
-    get_assignment_target_kind, is_const_type_reference,
+    AssignmentKind, Ast, Checker, ContextFlags, ExpressionFacts, MapperId, ModifierFlags, Node,
+    NodeFlags, ObjectFlags, SignatureId, SignatureKind, SymbolFlags, SymbolId, SyntaxKind,
+    TypeFacts, TypeFlags, TypeId, get_assignment_target_kind, is_const_type_reference,
 };
+use crate::type_parts::{HeldWalk, held_parts, holds_part};
 
 /// Most members the type of an expression or of a slot has beside those TypeScript
 /// gives it: one with more is an `unknown`, which any value is.
@@ -898,7 +903,7 @@ impl Lowerer<'_, '_> {
                 }
                 Place::Of(place) => {
                     spread.has_escaped |= self.holds_the_other_boolean(ty, place);
-                    self.note_escaped(ty, place, spread);
+                    self.note_escaped(node, ty, place, spread);
                     if is_assignment(self.ast, holder) {
                         self.give(holder, ty, spread);
                     }
@@ -955,14 +960,85 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    /// Notes the objects and functions of `ty` that `place` does not hold.
-    fn note_escaped(&mut self, ty: TypeId, place: TypeId, spread: &mut Spread) {
+    /// Notes the objects and functions of `ty`, the type of the expression `node`,
+    /// that `place` does not hold: any read of the script may find one.
+    fn note_escaped(&mut self, node: Node, ty: TypeId, place: TypeId, spread: &mut Spread) {
         let mut objects = self.members_beside(ty, &[place]);
         objects.retain(|&member| self.holds_an_object(member));
         if !objects.is_empty() {
+            self.write_outside(&mut objects, node, None);
             objects.extend(spread.escaped);
             let escaped = self.checker.get_union_type(&objects);
             spread.escaped = Some(self.bounded(escaped, None));
+        }
+    }
+
+    /// Makes `types`, those of the value of the expression `node`, what they are
+    /// written as at `place`, or anywhere in the script. A type parameter in scope of
+    /// `node` and not there (a parameter that takes the value, or a variable, is of no
+    /// `T` of the function that gives it) is the `unknown` it may be, and a class's
+    /// `this` the class.
+    fn write_outside(&mut self, types: &mut [TypeId], node: Node, place: Option<Node>) {
+        // (The scopes are walked once, and where a type may name one alone.)
+        if !types
+            .iter()
+            .any(|&ty| self.checker.could_contain_type_variables(ty))
+        {
+            return;
+        }
+        let mut left = self.checker.get_outer_type_parameters(node, true);
+        if let Some(place) = place {
+            let around = self.checker.get_outer_type_parameters(place, true);
+            let around: FxHashSet<TypeId> = around.into_iter().collect();
+            left.retain(|parameter| !around.contains(parameter));
+        }
+        if left.is_empty() {
+            return;
+        }
+        let unknown = self.checker.unknown_type;
+        let any_value = vec![unknown; left.len()];
+        let of_any = self.checker.new_type_mapper(&left, &any_value);
+        let written: Vec<TypeId> = left
+            .iter()
+            .map(|&parameter| {
+                let class = self.class_of_this_type(parameter);
+                class.map_or(unknown, |class| {
+                    self.checker.instantiate_type(class, of_any)
+                })
+            })
+            .collect();
+        let mapper = self.checker.new_type_mapper(&left, &written);
+        let left: FxHashSet<TypeId> = left.into_iter().collect();
+        for ty in types {
+            let Some(named) = names_of(self.checker, *ty, &left) else {
+                continue;
+            };
+            if !named.is_certain {
+                let outside = self.checker.instantiate_type(*ty, mapper);
+                if self.checker.is_type_identical_to(*ty, outside) {
+                    continue;
+                }
+            }
+            *ty = if named.in_constraint {
+                unknown
+            } else {
+                self.instantiated_outside(*ty, mapper)
+            };
+        }
+    }
+
+    /// `ty` with the type parameters out of scope as `mapper` writes them; an
+    /// `unknown` where not every value of `ty` is of that (a function that takes a
+    /// `T`), or where the checker's limit of an instantiation leaves an error in it.
+    fn instantiated_outside(&mut self, ty: TypeId, mapper: MapperId) -> TypeId {
+        let outside = self.checker.instantiate_type(ty, mapper);
+        let is_whole = holds_part(self.checker, outside, |checker, part| {
+            checker.is_error_type(part)
+        }) == Some(false);
+        if is_whole && self.checker.is_type_assignable_to(ty, outside) {
+            outside
+        } else {
+            self.checker.unknown_type
         }
     }
 
@@ -1087,6 +1163,7 @@ impl Lowerer<'_, '_> {
                 }
             }
         }
+        self.write_outside(&mut kinds, node, Some(declaration));
         let known = spread.extra.get(&declaration).copied();
         if self.is_called_parameter(declaration) {
             if !self.is_followed_to(node) {
@@ -2366,6 +2443,93 @@ impl Lowerer<'_, '_> {
             None => self.checker.get_type_of_symbol(symbol),
         }
     }
+}
+
+/// How a type names one of some type parameters.
+#[derive(Clone, Copy, Default)]
+struct Named {
+    /// Whether a part of it is one. Else it may name one: it has a type operator the
+    /// checker has not evaluated, whose operands are not walked, or more parts than
+    /// are walked.
+    is_certain: bool,
+    /// Whether the constraint of a generic function in it does, or may: the function
+    /// goes to no type of another constraint.
+    in_constraint: bool,
+}
+
+/// How `ty` names one of `parameters`, if it may. Its parts are [`held_parts`]' and
+/// those that its signatures alone name ([`types_of_signatures`]), without those that
+/// hold no type variable: a union of literals is not walked.
+fn names_of(
+    checker: &mut Checker<'_>,
+    ty: TypeId,
+    parameters: &FxHashSet<TypeId>,
+) -> Option<Named> {
+    let mut named: Option<Named> = None;
+    let mut seen: FxHashSet<(TypeId, bool)> = FxHashSet::default();
+    let mut pending = vec![(ty, false)];
+    let mut walk = HeldWalk {
+        pending: Vec::new(),
+        reached: 0,
+    };
+    while let Some((ty, in_constraint)) = pending.pop() {
+        if !checker.could_contain_type_variables(ty) || !seen.insert((ty, in_constraint)) {
+            continue;
+        }
+        let flags = checker.ty(ty).flags;
+        let is_certain = parameters.contains(&ty);
+        let is_operator = flags.intersects(TypeFlags::INSTANTIABLE)
+            && !flags.intersects(TypeFlags::TYPE_PARAMETER)
+            || checker.is_generic_mapped_type(ty);
+        if is_certain || is_operator {
+            let named = named.get_or_insert_default();
+            named.is_certain |= is_certain;
+            named.in_constraint |= in_constraint;
+        } else if flags.intersects(TypeFlags::UNION_OR_INTERSECTION) {
+            let members = checker.ty(ty).types().iter();
+            pending.extend(members.map(|&member| (member, in_constraint)));
+        } else {
+            if held_parts(checker, ty, &mut walk).is_none() {
+                named.get_or_insert_default().in_constraint = true;
+                break;
+            }
+            let held = std::mem::take(&mut walk.pending);
+            pending.extend(held.into_iter().map(|part| (part, in_constraint)));
+            if checker
+                .ty(ty)
+                .object_flags
+                .intersects(ObjectFlags::ANONYMOUS)
+            {
+                for (part, is_own) in types_of_signatures(checker, ty) {
+                    pending.push((part, in_constraint || is_own));
+                }
+            }
+        }
+    }
+    named
+}
+
+/// The types that the signatures of the object type `ty` name beside their parameters
+/// and returns, each with whether it is the constraint of a type parameter: what a
+/// type predicate tells (`x is T`), and the constraint and the default of a type
+/// parameter (`<U extends T = T>`).
+fn types_of_signatures(checker: &mut Checker<'_>, ty: TypeId) -> Vec<(TypeId, bool)> {
+    let mut types = Vec::new();
+    for kind in [SignatureKind::CALL, SignatureKind::CONSTRUCT] {
+        for &signature in checker.get_signatures_of_type(ty, kind).iter() {
+            let predicate = checker.get_type_predicate_of_signature_exported(signature);
+            if !predicate.is_nil() {
+                types.push((checker.pred(predicate).type_(), false));
+            }
+            for parameter in checker.sig(signature).type_parameters.clone() {
+                let constraint = checker.get_constraint_of_type_parameter_exported(parameter);
+                let default = checker.get_default_from_type_parameter_exported(parameter);
+                types.extend([(constraint, true), (default, false)]);
+            }
+        }
+    }
+    types.retain(|(ty, _)| !ty.is_nil());
+    types
 }
 
 /// The members of the union `ty`, or `ty` itself.

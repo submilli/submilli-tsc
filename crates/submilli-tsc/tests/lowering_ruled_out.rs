@@ -322,6 +322,202 @@ fn what_a_place_is_taken_as_is_no_matter_of_the_functions_before_it() {
     }
 }
 
+/// The type of the local `v` of `functions`, or of the function `take` they give a
+/// value to where they have none. An `@` declares a `done` that no longer is what
+/// TypeScript types it.
+fn taken_by(functions: &str) -> String {
+    let functions = functions.replace(
+        '@',
+        "let done = false; const set = () => { done = true; }; set();",
+    );
+    let taken = if functions.contains(" v = ") || functions.contains(" v: ") {
+        "w"
+    } else {
+        "v"
+    };
+    let source = format!("function take(c: boolean): void {{ const {taken} = c; }}\n{functions}\n");
+    local(&lowered(&source), "v")
+}
+
+#[test]
+fn a_type_parameter_is_named_where_it_is_in_scope_alone() {
+    // (I-3206: a place out of the function named its type parameter.)
+    let nested = format!("{}one{}", "[".repeat(150), "]".repeat(150));
+    let deep = format!("function f<T>(one: T): void {{ @ take(!done || {nested}); }}");
+    let mut wrong = Vec::new();
+    for (functions, ty) in [
+        // The parameter of a function called by its name (I-3206).
+        (
+            "function f<T>(items: T[]): void { @ take(!done || [...[items]]); }",
+            "boolean|unknown[][]",
+        ),
+        (
+            "function f<T>(items: T[], ok: true): void { take(ok || [...items]); }\nfunction g(o: { n: number }[]): boolean { return !o[7]; }",
+            "boolean|unknown[]",
+        ),
+        (
+            "class C<T> { f(items: T[]): void { @ take(!done || [...items]); } }",
+            "boolean|unknown[]",
+        ),
+        (
+            "class C<T> { f(items: T[]): void { @ take(!done || [this]); } }",
+            "C<unknown>[]|boolean",
+        ),
+        (
+            "const f: <T>(items: T[]) => void = (items) => { @ take(!done || [...items]); };",
+            "boolean|unknown[]",
+        ),
+        // One nested past the checker's limit of an instantiation, 100.
+        (&deep, "unknown"),
+        // Of no type parameter, though a function around it has one.
+        (
+            "function f<T>(items: number[], one: T): void { @ take(!done || [...items]); }",
+            "boolean|number[]",
+        ),
+        (
+            "class C { f(): void { @ take(!done || [this]); } }",
+            "C[]|boolean",
+        ),
+        // In scope: a function in the generic one.
+        (
+            "function f<T>(items: T[]): void { @ take(true); function own(c: boolean): void { const v = c; } own(!done || [...items]); }",
+            "T[]|boolean",
+        ),
+        (
+            "function f<T>(items: T[]): void { @ take(true); const v: boolean = !done || [...items]; }",
+            "T[]|boolean",
+        ),
+        // Out of an inner generic function, in scope of the outer one alone.
+        (
+            "function f<T>(items: T[]): void { take(true); let v: boolean = false; function inner<U>(own: U[]): void { @ v = !done || [...items]; v = !done || [...own]; } inner(items); }",
+            "T[]|boolean|unknown[]",
+        ),
+        // A variable of the script.
+        (
+            "let kept: boolean = false;\nfunction f<T>(items: T[]): void { @ kept = !done || [...items]; }\nfunction g(): void { const v = kept; }",
+            "boolean|unknown[]",
+        ),
+        // A value of a type parameter itself, and a function that takes one.
+        (
+            "function f<T>(one: T): void { @ take(!done || one); }",
+            "unknown",
+        ),
+        (
+            "function f<T>(one: T): void { @ take(!done || ((x: T) => x)); }",
+            "unknown",
+        ),
+        // An object and a function that name none, in the methods of any class; and
+        // one of the type the place states, which it has.
+        (
+            "class C { f(): void { @ take(!done || { n: 1 }); } }",
+            "boolean|{ n: number }",
+        ),
+        (
+            "function f<T>(one: T): void { @ take(!done || (() => 1)); }",
+            "() => number|boolean",
+        ),
+        (
+            "type G = boolean | { n: unknown };\nfunction give(c: G): void { const v = c; }\nfunction f<T>(n: T): void { @ take(true); give(!done || { n }); }",
+            "G",
+        ),
+        // A read of a place that one like it may have gone to, elsewhere.
+        (
+            "interface I { on: true }\nfunction f<T>(items: T[], i: I): void { @ i.on = !done || [...items]; }\nfunction g(i: I): void { const v = i.on || 6; }",
+            "6|true|unknown[]",
+        ),
+    ] {
+        let found = taken_by(functions);
+        if found != ty {
+            wrong.push(format!("{functions}: {found}, not {ty}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_type_parameter_that_a_signature_alone_names_is_out_of_scope_too() {
+    // (In what a predicate tells, and in the default and the constraint of a type
+    // parameter of the function's own.)
+    let mut wrong = Vec::new();
+    for (functions, ty) in [
+        (
+            "function f<T>(is: (x: unknown) => x is T): void { @ take(!done || is); }",
+            "(arg0: unknown) => boolean|boolean",
+        ),
+        (
+            "function f<T>(one: T): void { @ take(!done || [<U = T>(): U[] => []]); }",
+            "(<U = unknown>() => U[])[]|boolean",
+        ),
+        (
+            "function f<T>(one: T): void { @ take(!done || (<U extends T>(): number => 1)); }",
+            "unknown",
+        ),
+        (
+            "function f<T>(one: T): void { @ take(!done || [<K extends keyof T>(k: K): string => typeof one[k]]); }",
+            "unknown",
+        ),
+        (
+            "function f<T>(one: T): void { @ take(!done || (<U extends string>(u: U): U => u)); }",
+            "<U extends string>(arg0: U) => U|boolean",
+        ),
+        // A constraint of an operator over the function's own, which names none.
+        (
+            "class C { f(): void { @ take(!done || (<U, K extends keyof U>(u: U, k: K): U[K] => u[k])); } }",
+            "<U, K extends keyof U>(arg0: U, arg1: K) => U[K]|boolean",
+        ),
+        (
+            "function f<T>(one: T): void { @ take(!done || (<A extends string, B extends `x${A}`>(a: A, b: B): A => a)); }",
+            "<A extends string, B extends `x${A}`>(arg0: A, arg1: B) => A|boolean",
+        ),
+        (
+            "function f<T>(one: T): void { @ take(!done || (<U, W extends Partial<U>>(u: U, w: W): U => u)); }",
+            "<U, W extends Partial<U>>(arg0: U, arg1: W) => U|boolean",
+        ),
+    ] {
+        let found = taken_by(functions);
+        if found != ty {
+            wrong.push(format!("{functions}: {found}, not {ty}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_type_of_many_parts_that_names_no_type_parameter_is_kept() {
+    // (600 members: of a union of literals, which is not walked, and of an object
+    // type, past the walk's bound.)
+    let stale = "let done = false; const set = () => { done = true; }; set();";
+    let codes: Vec<String> = (0..600).map(|index| format!("\"k{index}\"")).collect();
+    let members: Vec<String> = (0..600)
+        .map(|index| format!("m{index}: (x: number) => number"))
+        .collect();
+    let members = members.join("; ");
+    for (stated, given) in [
+        (codes.join(" | "), "(): Many => \"k1\""),
+        (format!("{{ {members}}}"), "(): Many => many"),
+    ] {
+        for function in ["class C { f", "function g<T>(one: T): void { function f"] {
+            let source = format!(
+                "type Many = {stated};\nfunction act(call: boolean | (() => Many)): string {{ const v = call; return typeof v === \"function\" ? typeof v() : \"none\"; }}\n{function}(many: Many): string {{ {stale} return act(!done || ({given})); }} }}\n"
+            );
+            assert_eq!(
+                local(&lowered(&source), "v"),
+                "() => Many|boolean",
+                "{function}"
+            );
+        }
+    }
+    // One that names one past the bound is an `unknown`.
+    let object: Vec<String> = (0..600)
+        .map(|index| format!("m{index}: () => {index}"))
+        .collect();
+    let object = object.join(", ");
+    let source = format!(
+        "function take(c: boolean): void {{ const v = c; }}\nfunction f<T>(one: T): void {{ {stale} const many = {{ {object}}}; take(!done || {{ last: [one], many }}); }}\n"
+    );
+    assert_eq!(local(&lowered(&source), "v"), "unknown");
+}
+
 #[test]
 fn a_switch_of_a_value_typescript_rules_out_is_lowered() {
     // (A clause TypeScript finds none of is no reason to refuse it.)
@@ -430,11 +626,26 @@ fn the_values_typescript_rules_out_are_found_in_linear_time() {
         body.push_str(";\n");
         body
     };
-    let forms: [(&str, &dyn Fn(usize) -> String); 4] = [
+    // Values out of generic functions, each into one variable and one member.
+    let generics = |n: usize| {
+        let mut body = String::from(
+            "  let v: boolean = false;\n  const o: { on: boolean } = { on: false };\n",
+        );
+        for index in 0..n {
+            writeln!(
+                body,
+                "  function g{index}<T>(x: T): void {{ v = !us[\"a\"] && [x]; o.on = !us[\"a\"] && [x]; }}"
+            )
+            .unwrap();
+        }
+        body
+    };
+    let forms: [(&str, &dyn Fn(usize) -> String); 5] = [
         ("reads", &reads),
         ("chain", &chain),
         ("calls", &calls),
         ("operands", &operands),
+        ("generics", &generics),
     ];
     for (name, form) in forms {
         let program = |n: usize| {

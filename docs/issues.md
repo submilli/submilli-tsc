@@ -22022,8 +22022,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: no error. With a `chk` that `asserts c`, with the prelude's `assert`, and with `const z: boolean = ok || [...[items]]`, it compiles here too.
 - Ours: "lowering: the typed AST is invalid: a type names a type parameter outside its scope", so the program publishes nothing. Without `beside` it compiles:
   its `state || …` is a second operator whose left side always holds.
-- Owner: INT-467, with the program as a test.
-- Status: open.
+- Cause: `lowering/ruled_out.rs` gives a place outside the generic function (here `chk`'s parameter) the type of the value that comes to it, `boolean | T[][]`, and
+  nothing there can name `T`. The template TypeScript types `never` in `beside` is what starts that walk; a `!` does too.
+- Fixed in INT-467 (D-1823): the place's type has an `unknown` for the `T`. So of a variable, a member, an element, a class's `T` and `this`. Tests:
+  `a_type_parameter_is_named_where_it_is_in_scope_alone`, parity `1453`.
+- Status: fixed.
 
 ## I-3207 — A guard that returns what TypeScript types `never` by a stale test is accepted
 
@@ -22067,4 +22070,95 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   walk, which does, is not trusted for the name (D-1802). With `if (v instanceof P) throw …` for the `switch` it is accepted.
 - Fix: `EachTest` reads the tests of a `switch (true)`.
 - Owner: PRF-341, with the program as a test.
+- Status: open.
+
+## I-3266 — A string or a number stored in a place of `true` alone throws at an operator that reads the place
+
+- Found by INT-467's search (2026-12-31); its review base `a20a4c682` does the same. No type parameter is needed.
+- Program:
+
+  ```ts
+  class F { m: true = true; or(): string { return String(this.m || 6); } }
+  const h = new F();
+  function run(s: string): void {
+    let done = false; const set = () => { done = true; }; set();
+    h.m = !done || s;
+  }
+  function main(): string { run("a"); return h.or(); }
+  ```
+
+  So with `this.m && 5`, a number for the string, a parameter `c: true` of a method, and a `this` or a value `one: T` of a type parameter for the string. With `m: boolean`, or an array or an object for the string, it runs as JavaScript.
+- An array or an object stored so and joined to a string throws too, of `on: boolean` and `on: true`: `i.on = !done || x` of an `x: number[]`, then `"a" + i.on` or `g(i.on)` of a `g(c: boolean) { return "a" + c; }`: `TypeError: type
+  mismatch: expected number | bigint | string | boolean | null | undefined, got array`, JavaScript's `"a1"`. Given directly (`g(!done || x)`) it is right (INT-467's rust review).
+- TypeScript: no error. JavaScript: `"a"`.
+- Ours: `TypeError: type mismatch: expected boolean, got string`, loud. The reads of such places are seen with the objects that escaped to one (`Spread::escaped`,
+  `note_escaped`), and not with the primitives.
+- Fix: `note_escaped` keeps each kind the place leaves out; the reads of `true` and `false` in the script then have those types, which is to be searched as D-1046 was.
+- Owner: INT-475, with the programs as tests.
+- Status: open.
+
+## I-3267 — A value TypeScript rules out, given to a parameter with a default of a function value or a method, throws
+
+- Found by INT-467's search (2026-12-31); its review base `a20a4c682` does the same. No type parameter is needed.
+- Program:
+
+  ```ts
+  const arrow = (d: boolean = true): string => typeof d;
+  function stale(items: number[]): string {
+    let done = false; const set = () => { done = true; }; set();
+    return arrow(!done || [...items]);
+  }
+  function main(): string { return stale([1]); }
+  ```
+
+  So of a method (`m(d: boolean = true)`), and of a string or a number. A declared function called by its name (`function f(d: boolean = true)`), and the same arrow with no default, run as JavaScript.
+- TypeScript: no error. JavaScript: `"object"`.
+- Ours: `TypeError: type mismatch: expected boolean, got array`, loud. Not told yet: whether the tree tests the value, or the back end where it takes the default (then an upstream note, D-190).
+- Owner: INT-475, with the programs as tests.
+- Status: open.
+
+## I-3268 — A value of a type parameter given to a place of a boolean or a function is refused where `typeof` tells them apart
+
+- Found by INT-467's search (2026-12-31); its review base `a20a4c682` refuses it too, with an internal failure beside it.
+- Program:
+
+  ```ts
+  function act(cb: boolean | (() => string)): string { return typeof cb === "function" ? cb() : "none"; }
+  function f<T>(one: T): string {
+    let done = false; const set = () => { done = true; }; set();
+    return act(!done || one);
+  }
+  function main(): string { return f(1); }
+  ```
+
+  So where a function that takes a `T` (`(x: T) => x`), or whose own type parameter is constrained by it (`<U extends T>() => 1`), goes to a member, and another member of `true | (() => string)` is read into a local and tested by `typeof`.
+- TypeScript: no error. JavaScript: `"none"`.
+- Ours: STC0025, "cannot lower the type `Function | (() => string)`": the place is an `unknown` (D-1823), and TypeScript's test of one by `typeof` gives the global `Function` beside the stated type.
+- Fix: a read past such a test is of what is left of the stated type alone, or the back end's type of any function.
+- Owner: INT-475, with the programs as tests.
+- Status: open.
+
+## I-3269 — A write by a name narrowed from a place that took another's value is an internal failure
+
+- Found by INT-467's behavior review (2026-12-31); its review base `a20a4c682` does the same.
+- Program:
+
+  ```ts
+  const h: { m: true | { n: number; s?: string } } = { m: true };
+  const flag: { on: true } = { on: true };
+  function f<T>(one: T): void {
+    let done = false; const set = () => { done = true; }; set();
+    flag.on = !done || one; h.m = !done;
+  }
+  function main(): string {
+    f(1); h.m = { n: 1 };
+    const m = h.m;
+    if (typeof m !== "boolean") { m.s = "q"; return m.s; }
+    return "no";
+  }
+  ```
+
+- TypeScript: no error. JavaScript: `"q"`.
+- Ours: "lowering: the typed AST is invalid: a narrowed read's path is not the reference its source reads", so the program publishes nothing.
+- Owner: INT-475, with the program as a test.
 - Status: open.
