@@ -157,6 +157,8 @@ extra	compiler/isolatedModulesExportDeclarationType.ts	Cannot find module './doe
 extra	compiler/unusedImportWithSpread.ts	Spread types may only be created from object types.			row suppression-directives an error a `@ts-ignore` hides in tsc (O-10)
 extra	compiler/declarationEmitPrivateSymbolCausesVarDeclarationEmit2.ts	Class 'D' incorrectly extends base class 'C'.			row index-variance a mutable index signature of `12` over one of `number` (O-47); the member named by `Symbol()`, which the runtime does not have, is an index signature
 extra	compiler/inferredIndexerOnNamespaceImport.ts	Argument of type 'typeof import(*)' is not assignable to parameter of type '*'.			row readonly-member-view a module's exports, which are read-only, at a mutable index signature (O-22)
+extra	conformance/override/override5.ts	Class 'D' incorrectly extends base class 'B'.			row readonly-member-view a `readonly` field over the base's writable one (O-22)
+extra	conformance/override/override7.ts	Class 'D' incorrectly extends base class 'B'.			row readonly-member-view a `readonly` field over the base's writable one (O-22)
 extra	conformance/externalModules/exportAssignmentTopLevelEnumdule.ts	Type 'number' is not assignable to type 'foo'.			row nominal-enums a number of no enum, a literal or a `number`, at a numeric enum (O-31)
 extra	conformance/externalModules/typeOnly/generic.ts	Type '*' is not assignable to type 'A<*>'.			row nominal-classes an object literal at a class (O-30)
 # What tsc prints as the author wrote it, and the tree holds resolved: a type query, an alias, a

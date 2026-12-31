@@ -70,7 +70,7 @@ fixtures/classes/expect_error_redeclared_at_a_different_kind.ts	differs ours TS2
 fixtures/classes/expect_error_redeclared_at_a_different_kind_cross_package	differs ours TS2415[readonly-member-view]@main:10 TS2611@main:11 TS2416@main:17 TS2416@main:21 TS2426@main:21 TS2416@main:28 TS2425@main:28 upstream @main:11 @main:17 @main:21 @main:28	row readonly-member-view; typescript TS2416; typescript TS2425; typescript TS2426
 fixtures/classes/expect_error_static_accessor.ts	accepted upstream @5 @6 @7 @8	row class-forms
 fixtures/classes/expect_error_static_class_generic.ts	differs ours TS2302@8 TS2302@8 upstream @8	typescript TS2302
-fixtures/classes/expect_error_static_constructor.ts	refused STC0025[not-lowered]@4 TS1089@4	typescript TS1089; owner EXT-001
+fixtures/classes/expect_error_static_constructor.ts	differs ours TS1089@4 upstream @4 @5	typescript none
 fixtures/classes/expect_error_static_instance_name_collision.ts	refused STC0025[not-lowered]@40 STC0025[not-lowered]@44 TS2576@48 TS2576@50	owner EXT-001
 fixtures/classes/expect_error_static_via_namespace_import	refused STC0025[not-lowered]@main:5	owner EXT-001
 fixtures/classes/expect_error_super_as_value.ts	differs ours TS1034@14 upstream @11 @14	typescript none	`super.count` in a static initializer, which TypeScript accepts
@@ -209,7 +209,7 @@ fixtures/expect_error_object_or_class_for_signature_interface.ts	differs ours ST
 fixtures/expect_error_optional_chain_limit.ts	accepted upstream @12	dropped front-end-limits
 fixtures/expect_error_optional_chain_on_namespace.ts	differs ours TS7053@24 upstream @16 @18 @20 @22 @24 @24 @27	typescript TS7053; typescript none
 fixtures/expect_error_parameter_modifier_line_break.ts	differs ours TS1005@9 upstream @9 @11	typescript none
-fixtures/expect_error_readonly_constructor.ts	refused STC0025[not-lowered]@4 TS1024@4	typescript TS1024; owner EXT-001
+fixtures/expect_error_readonly_constructor.ts	differs ours TS1024@4 upstream @4 @5	typescript none
 fixtures/expect_error_readonly_line_break_class_member.ts	differs ours TS7008@7 upstream @8 @8	typescript TS7008; typescript none
 fixtures/expect_error_readonly_line_break_type_member.ts	differs ours TS7008@5 upstream @6	typescript TS7008; typescript none
 fixtures/expect_error_readonly_to_mutating_interface.ts	differs ours TS2741@22 TS2741@23 TS2322[optional-member-width]@24 TS2339@27 upstream @22 @23 @27	row optional-member-width

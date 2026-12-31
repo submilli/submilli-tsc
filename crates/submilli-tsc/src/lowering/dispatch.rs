@@ -3047,7 +3047,11 @@ impl<'l> Lowerer<'l, '_> {
     /// holds, by the groups a call of it is dispatched over (I-515): the
     /// dispatch calls it, as it does a member of any other name.
     pub(super) fn calls_class_method_by_index(&mut self, callee: Node) -> bool {
-        if !matches!(self.member_key(callee), Ok(Some(_))) {
+        // (The callee of a `?.()` that tests a missing read may be the local
+        // that holds it, I-3566: no element access.)
+        if callee.kind(self.ast) != SyntaxKind::ElementAccessExpression
+            || !matches!(self.member_key(callee), Ok(Some(_)))
+        {
             return false;
         }
         let name = self.callee_member_text(callee);

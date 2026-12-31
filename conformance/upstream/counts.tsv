@@ -3,10 +3,10 @@
 # two reasons counts at both). Written by the update, as ledger.tsv.
 fixtures	cases	3170
 fixtures	pass	2671
-fixtures	refused	22
+fixtures	refused	20
 fixtures	rejected	183
 fixtures	accepted	107
-fixtures	differs	183
+fixtures	differs	185
 fixtures	fails	4
 snapshots	cases	45
 snapshots	pass	39
@@ -48,7 +48,7 @@ reason	dropped self-applied-utility	2
 reason	dropped string-escapes	1
 reason	dropped type-query-order	2
 reason	dropped unknown-condition	2
-reason	owner EXT-001	35
+reason	owner EXT-001	33
 reason	owner INT-047	4
 reason	row absent-globals	3
 reason	row accessor-half-redefinition	4

@@ -1,0 +1,23 @@
+types: 6 of 32 tsc entries compared, 2 differ
+
+line 38: buildSchema
+  tsc:  <V extends string>(version: V) => objectOutputType<{ version: ZodLiteral<V>; }>
+  ours: <V extends string>(arg0: V) => { [k_11 in "version" | (undefined extends V ? never : "version")]: (Pick<{ version: V }, undefined extends V ? never : "version"> & { version?: V })[k_11] }
+
+line 38: <V extends string>( version: V ): objectOutputType<{ version: ZodLiteral<V>; }> => ({} as any)
+  tsc:  <V extends string>(version: V) => objectOutputType<{ version: ZodLiteral<V>; }>
+  ours: <V extends string>(arg0: V) => { [k_11 in "version" | (undefined extends V ? never : "version")]: (Pick<{ version: V }, undefined extends V ? never : "version"> & { version?: V })[k_11] }
+
+errors:
+line 3: ours: `declare` is not allowed in a script (tsc accepts)
+line 7: ours: `declare` is not allowed in a script (tsc accepts)
+line 12: ours: `declare` is not allowed in a script (tsc accepts)
+line 14: ours: `declare` is not allowed in a script (tsc accepts)
+line 18: ours: `declare` is not allowed in a script (tsc accepts)
+line 22: ours: `declare` is not allowed in a script (tsc accepts)
+line 24: ours: `declare` is not allowed in a script (tsc accepts)
+line 26: ours: `declare` is not allowed in a script (tsc accepts)
+line 30: ours: `declare` is not allowed in a script (tsc accepts)
+line 34: ours: `declare` is not allowed in a script (tsc accepts)
+line 42: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 57: ours: a cast to `{ [k in keyof { [k in keyof o]-?: [k, o[k] & ({} | null)]; }[o extends readonly unknown[] ? keyof o & number : keyof o]]: { [k in keyof o]-?: [k, o[k] & ({} | null)]; }[o extends ... ? keyof o & number : keyof o][k]; }[]` cannot be checked at run time (tsc accepts)

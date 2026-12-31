@@ -218,9 +218,14 @@ impl<'l> Lowerer<'l, '_> {
         else {
             return Ok(None);
         };
-        // One base (more is the pin's TS1174, which covers them).
+        // One base (more is the pin's TS1174, which covers them; none, its
+        // TS1097, which stands past the clause's end: `extends {`).
         let Some(base) = clause.types(ast).nodes(ast).first() else {
-            return Err(self.refuse_kind(clause));
+            return Err(if self.has_errors() {
+                Stop::Covered
+            } else {
+                self.refuse_kind(clause)
+            });
         };
         let text = self.source_text(base);
         // Its name, in parentheses too (`extends (B)`).
@@ -570,6 +575,11 @@ impl<'l> Lowerer<'l, '_> {
         callee: Node,
     ) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
+        // A base's field by its key, which no prototype has: the call of what
+        // the read gives, which runs the key itself (`super_fields`).
+        if self.absent_super_field(callee).is_some() {
+            return self.lower_function_value_call(node, node.expression(ast), None);
+        }
         if callee.kind(ast) != SyntaxKind::ElementAccessExpression
             || crate::element_keys::is_literal_key(ast, callee.argument_expression(ast))
         {
@@ -1470,7 +1480,7 @@ impl Lowerer<'_, '_> {
 /// What a class's member is, by the slot the contract's class layout gives
 /// it: a field (a data property), an accessor's property, or a method.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SlotKind {
+pub(super) enum SlotKind {
     Field,
     Accessor,
     Method,
@@ -1489,7 +1499,7 @@ impl SlotKind {
     /// declares, if it declares one. A private name (`#x`) is the class's
     /// own member, which no member of a subclass named by its text (`"#x"`)
     /// redeclares (`private_names`).
-    fn of(entry: &TypeSymbol, name: &str) -> Option<Self> {
+    pub(super) fn of(entry: &TypeSymbol, name: &str) -> Option<Self> {
         let TypeKind::Class {
             fields,
             methods,
@@ -1876,7 +1886,7 @@ impl<'l> Lowerer<'l, '_> {
     /// `arePropertiesAbstractOrInterface` of a base's member): its entry's
     /// `abstract_member` (CD-030), of a class of the script, of a caller's
     /// package or of the global scope.
-    fn is_abstract_member(&self, entry: &TypeSymbol, name: &str, method: bool) -> bool {
+    pub(super) fn is_abstract_member(&self, entry: &TypeSymbol, name: &str, method: bool) -> bool {
         let TypeKind::Class {
             methods, accessors, ..
         } = &entry.kind

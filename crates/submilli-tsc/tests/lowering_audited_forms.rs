@@ -8,6 +8,7 @@
 
 mod common;
 
+use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use common::typecheck_to_typed_ast;
@@ -263,20 +264,6 @@ fn the_forms_that_wait_for_the_operator_are_refused_and_name_their_row() {
     lowered(&format!(
         "{plain}function f(o: {{ w: number }}): unknown {{ return {{ ...o, ...new Plain() }}; }}\n"
     ));
-    // D-1851: a base's field by a key through `super`; its method is the
-    // prototype's.
-    let base = "class A { d = 5; m(): number { return 1; } }\n";
-    assert_eq!(
-        messages(&format!(
-            "{base}class B extends A {{ t(): number {{ return super[\"d\"]; }} }}\n"
-        )),
-        [not_lowered(
-            "the member `super[\"d\"]` of a base read through `super`"
-        )]
-    );
-    lowered(&format!(
-        "{base}class B extends A {{ t(): number {{ return super[\"m\"](); }} }}\n"
-    ));
 }
 
 #[test]
@@ -393,4 +380,226 @@ fn many_and_deep_forms_are_lowered_in_linear_time() {
             source.chars().take(200).collect::<String>()
         );
     }
+}
+
+/// Asserts the messages of `source`.
+#[track_caller]
+fn reports(source: &str, expected: &[&str]) {
+    let found = messages(source);
+    assert_eq!(found, expected, "{source}");
+}
+
+#[test]
+fn a_field_through_super_is_read_only_where_no_prototype_has_its_name() {
+    // D-1933: the key read of an object that has none (`IndexAccess`), so row
+    // `missing-value` decides its use.
+    let base = "class A { d = 5; get g(): number { return 1; } m(): number { return 1; } }\n\
+                class M extends A { override m = (): number => 2; toString = (): string => \"o\"; }\n";
+    let read = |member: &str| {
+        format!("{base}class B extends M {{ t(): unknown {{ return {member}; }} }}\n")
+    };
+    let typed_ast = lowered(&read("super[\"d\"]"));
+    let reads = (0..typed_ast.exprs_len())
+        .filter(|index| {
+            let id = ExprId(u32::try_from(*index).unwrap());
+            matches!(
+                typed_ast.try_expr(id).unwrap().kind,
+                TypedExprKind::IndexAccess { .. }
+            )
+        })
+        .count();
+    assert_eq!(reads, 1);
+    // A prototype has the name behind the field: a method of the base's base,
+    // `Object`'s, or a class's of the global scope.
+    for member in ["super[\"m\"]", "super[\"toString\"]"] {
+        reports(
+            &read(member),
+            &[&not_lowered(&format!(
+                "the member `{member}` of a base read through `super`"
+            ))],
+        );
+    }
+    reports(
+        "class B extends Error { t(): string { return super[\"message\"]; } }\n",
+        &[&not_lowered(
+            "the member `super[\"message\"]` of a base read through `super`",
+        )],
+    );
+    lowered(&read("super[\"g\"]"));
+    // A write through it that reads it first.
+    for write in ["super[\"d\"] += 1", "super[\"d\"]++"] {
+        reports(
+            &format!("{base}class B extends A {{ t(): void {{ {write}; }} }}\n"),
+            &[&not_lowered(
+                "the member `super[\"d\"]` of a base written through `super`",
+            )],
+        );
+    }
+    // Beside an error of a member of what it reads, nothing more is reported.
+    let found = messages(&read("super[\"d\"].missing"));
+    assert!(
+        matches!(found.as_slice(), [only] if only.contains("does not exist")),
+        "{found:?}"
+    );
+    // By its name TypeScript rejects it (TS2855).
+    let found = messages(&read("super.d"));
+    assert!(
+        matches!(found.as_slice(), [only] if only.contains("is not accessible in the child class via super")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_field_read_through_super_is_stored_as_a_missing_read_is() {
+    // Row `missing-read-storage`: decided before the classes are lowered.
+    let source = |using: &str| {
+        format!(
+            "let held: number | undefined;\nclass A {{ d = 5; }}\nclass B extends A {{ t(): unknown {{ held = super[\"d\"]; return {using}; }} }}\n"
+        )
+    };
+    lowered(&source("held ?? 1"));
+    let found = messages(&source("held + 1"));
+    assert!(
+        matches!(found.as_slice(), [only] if only.contains("`held` may hold the missing value")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_field_through_super_down_a_long_chain_is_found_in_linear_time() {
+    // (A chain of classes has a cost of its own, which the same chain with no
+    // `super` tells.)
+    let time = |read: &str| {
+        let mut source = "class C0 { d = 0; }\n".to_string();
+        for index in 1..250 {
+            let above = index - 1;
+            writeln!(
+                source,
+                "class C{index} extends C{above} {{ override d = {index}; t{index}(): number {{ return {read} ?? 1; }} }}"
+            )
+            .unwrap();
+        }
+        let started = Instant::now();
+        lowered(&source);
+        started.elapsed()
+    };
+    time("super[\"d\"]");
+    let (without, with) = (time("[this.d][0]"), time("super[\"d\"]"));
+    assert!(
+        with < without.saturating_mul(2) + Duration::from_millis(300),
+        "{without:?} {with:?}"
+    );
+}
+
+#[test]
+fn an_optional_call_of_a_local_that_holds_a_missing_read_lowers() {
+    // I-3566: the local is no element access.
+    for holder in [
+        "const f = r[\"f\"];",
+        "let f = r[\"f\"];",
+        "const f = xs[0];",
+        "const [f] = xs;",
+        "const f: (() => number) | undefined = xs[0];",
+    ] {
+        lowered(&format!(
+            "function g(r: Record<string, () => number>, xs: (() => number)[]): number {{ {holder} return f?.() ?? 1; }}\n"
+        ));
+    }
+}
+
+#[test]
+fn a_modifier_typescript_rejects_is_its_error_alone() {
+    // D-1935: the lowering refuses the declaration for the modifier alone.
+    for member in [
+        "async constructor() {}",
+        "static constructor() {}",
+        "export foo(): void {}",
+        "static const h = 1;",
+        "in x: number = 1;",
+        "async get x(): number { return 1; }",
+        // A constructor has no name for TS1248 to be at.
+        "const constructor() {}",
+        "static const constructor() {}",
+        "const private constructor() {}",
+        // Of two rejected ones TypeScript reports the first.
+        "async static constructor() {}",
+    ] {
+        let found = messages(&format!("class C {{ {member} }}\n"));
+        assert!(
+            matches!(found.as_slice(), [only] if !only.contains("cannot lower")),
+            "{member}: {found:?}"
+        );
+    }
+    let found = messages("class C extends { }\n");
+    assert_eq!(found, ["'extends' list cannot be empty."]);
+    // One it accepts and the lowering does not reach is refused as before.
+    let found = messages("class C { async m(): Promise<void> {} }\n");
+    assert!(
+        found.contains(&not_lowered("a `MethodDeclaration`")),
+        "{found:?}"
+    );
+    for statement in [
+        "async export function f() {}",
+        "async public const x = 1;",
+        "async accessor function f() {}",
+        "async declare const x = 1;",
+    ] {
+        let found = messages(&format!("{statement}\n"));
+        assert!(
+            !found.is_empty()
+                && found
+                    .iter()
+                    .all(|message| !message.contains("cannot lower")),
+            "{statement}: {found:?}"
+        );
+    }
+    // The gate's error of a script's `declare`, after `export` too.
+    for statement in [
+        "export declare class A { x: number; }",
+        "export declare enum E { a }",
+        "declare class A { x: number; }",
+        "export declare const x: number;",
+    ] {
+        reports(
+            &format!("{statement}\n"),
+            &["`declare` is not allowed in a script"],
+        );
+    }
+}
+
+#[test]
+fn a_utility_over_a_parameter_of_no_bound_is_read_at_unknown() {
+    // I-2937, form 5 (D-1749): what each gives is parity `1481_*`.
+    let foo = "interface Foo { foo: string; }\n";
+    for generics in [
+        "T",
+        "T extends unknown",
+        "U, T extends U",
+        "U, K extends keyof U, T extends U[K]",
+    ] {
+        lowered(&format!(
+            "{foo}function f<{generics}>(p: Readonly<T & Foo>): string {{ const {{ foo }} = p; return p.foo + foo; }}\n"
+        ));
+    }
+    let chain = (1..60).fold("T0".to_string(), |mut written, index| {
+        write!(written, ", T{index} extends T{}", index - 1).unwrap();
+        written
+    });
+    lowered(&format!(
+        "{foo}function f<{chain}>(p: Readonly<T59 & Foo>): string {{ return p.foo; }}\n"
+    ));
+    // A circular bound has none: TypeScript's error alone.
+    reports(
+        &format!(
+            "{foo}function f<T extends T>(p: Readonly<T & Foo>): string {{ return p.foo; }}\n"
+        ),
+        &["Type parameter 'T' has a circular constraint."],
+    );
+    let found = messages(&format!(
+        "{foo}function f<T>(p: Readonly<T & Foo>): string {{ return p.bar; }}\n"
+    ));
+    assert!(
+        matches!(found.as_slice(), [only] if only.contains("does not exist")),
+        "{found:?}"
+    );
 }

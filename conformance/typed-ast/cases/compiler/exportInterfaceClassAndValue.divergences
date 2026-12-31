@@ -1,0 +1,4 @@
+types: 1 of 3 tsc entries compared, 0 differ
+
+errors:
+line 3: ours: the class `foo` cannot merge with an interface of its name (tsc accepts)

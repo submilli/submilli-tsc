@@ -2,16 +2,12 @@
 # docs/plan.md that lowers it or the profile row's owner that rejects it, and what it is.
 `…`	EXT-001	a meta-property the runtime has no form of: `import.meta` (CD-019), `new.target` outside a class form
 `…` of the value `…` that is no class	EXT-001	row `class-forms`: `instanceof` of no class
-a `ClassDeclaration`	EXT-001	Cargo feature `nested-classes` (on in the run): a class that is a statement's body
 a `ConstructSignature`	EXT-001	Cargo feature `class-values` (on in the run; row `construct-signatures`, O-64)
-a `Constructor`	EXT-001	Cargo feature `overloads` (on in the run): a constructor of no body
 a `FunctionDeclaration`	EXT-001	Cargo features `overloads` and `async` (on in the run): an overload or an `async` function
 a `GetAccessor`	EXT-001	Cargo feature `object-accessors` (on in the run; row `object-literal-accessors`)
-a `HeritageClause`	EXT-001	row `class-forms`
 a `MethodDeclaration`	EXT-001	Cargo feature `async` (on in the run): an `async` method
 a `MethodSignature`, of `symbol`	EXT-001	Cargo feature `symbols` (on in the run): a member keyed by a symbol
 a `ModuleDeclaration`	EXT-001	Cargo feature `namespaces` (on in the run)
-a `PropertyDeclaration`	EXT-001	row `class-forms`
 a `PropertySignature`, of `symbol`	EXT-001	Cargo feature `symbols` (on in the run): a member keyed by a symbol
 a `SetAccessor`	EXT-001	Cargo feature `object-accessors` (on in the run; row `object-literal-accessors`)
 a `VariableDeclarationList`	EXT-001	Cargo feature `using` (on in the run): a `using` loop head
@@ -31,6 +27,7 @@ an `AsteriskToken`	EXT-001	Cargo feature `generators` (on in the run)
 an `AsyncKeyword`	EXT-001	Cargo feature `async` (on in the run)
 an `AwaitExpression`	EXT-001	Cargo feature `async` (on in the run)
 an `AwaitKeyword`	EXT-001	Cargo feature `async` (on in the run)
+an ambient declaration of a value	EXT-001	a package's `declare` of a variable, a function, a class or an enum outside `src/config.ts` (row `ambient-declarations`, O-86): it gives no value, and the runtime rejects it (D-1934)
 an `EnumDeclaration`	EXT-001	Cargo feature `enum-forms` (on in the run; row `enum-forms`, O-66)
 an `ExportDeclaration`	INT-462	a re-export with import attributes (I-1494)
 an `ImportDeclaration`	INT-462	an import with import attributes (I-1494)
@@ -53,8 +50,6 @@ the index signatures of the interface `…`, of `any`	INT-386	an index signature
 the index signatures of the interface `…`, of `symbol`	EXT-001	Cargo feature `symbols` (on in the run)
 the index signatures of the interface `…`, of a class's value	EXT-001	Cargo feature `class-values` (on in the run; row `construct-signatures`, O-64)
 the index signatures of the interface `…`, of a function with members	EXT-001	a call signature beside other members (row `function-expando`, O-84; a written interface is STC0054's)
-the member `…` of a base read through `…`	PRF-358	a base's field read as `super["d"]`, `undefined` in JavaScript (row `super-field-element`, proposed)
-the member `…` of a utility type over a type parameter	INT-430	a member no view of the utility names (I-2937)
 the member `…` that the class `…` does not declare, written	EXT-001	a member a `declare module` adds to a class (Cargo feature `namespaces`, on in the run; row `interface-merging`)
 the method `…` of a value of the type `…` read as a value	EXT-001	an unbound method (CD-020 (a)): a pattern's read of one, `const { toFixed } = 1`
 the method `…` of the class `…` read as a value	EXT-001	Cargo feature `class-values` (on in the run)

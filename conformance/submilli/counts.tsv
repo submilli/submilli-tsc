@@ -2,7 +2,7 @@
 # `row` lines: the cases whose differences name the row.
 # Written by `UPDATE_SUBMILLI_MODE=1`; any change fails the `conformance` stage.
 excluded	absent-globals	74
-excluded	ambient-declarations	730
+excluded	ambient-declarations	735
 excluded	arguments	15
 excluded	array-holes	4
 excluded	builtin-namespace-write	1
@@ -29,7 +29,7 @@ excluded	generic-value-conversions	6
 excluded	import-cycles	3
 excluded	import-equals	68
 excluded	interface-merging	17
-excluded	not-lowered	234
+excluded	not-lowered	218
 excluded	prototype-mutation	9
 excluded	require	8
 excluded	runtime-evaluation	12
@@ -55,7 +55,7 @@ not-a-script	.tsbuildinfo	1
 not-a-script	.tsx	350
 not-text		1
 option-mismatch		3341
-pass		1676
+pass		1687
 relax	named-iterator-protocol	3
 relax	typed-multi-catch	1
 strict	any-ban	199
@@ -155,7 +155,7 @@ row	no-function-type	6
 row	nominal-classes	122
 row	nominal-enums	12
 row	nominal-method-interfaces	7
-row	not-lowered	659
+row	not-lowered	627
 row	object-type-truthiness	1
 row	optional-member-width	35
 row	overload-type-parameter-erasure	3

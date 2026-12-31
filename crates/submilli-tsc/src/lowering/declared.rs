@@ -1092,7 +1092,7 @@ impl<'l> Lowerer<'l, '_> {
     /// The type of the global scope that `declaration` renders, with the
     /// package that declares it. Its readers take an interface's members
     /// from it and nothing from a type of another kind.
-    fn declared_type(&mut self, declaration: Node) -> Option<(&'l TypeSymbol, &'l str)> {
+    pub(super) fn declared_type(&mut self, declaration: Node) -> Option<(&'l TypeSymbol, &'l str)> {
         let entry = self.entry(declaration)?;
         match entry.symbol {
             Symbol::Type(symbol) => Some((symbol, entry.package)),

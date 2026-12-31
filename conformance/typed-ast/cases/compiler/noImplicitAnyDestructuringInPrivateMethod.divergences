@@ -1,0 +1,5 @@
+types: 2 of 9 tsc entries compared, 0 differ
+
+errors:
+line 9: ours: `declare` is not allowed in a script (tsc accepts)
+line 10: ours: TypeScript types this parameter's pattern '{ a: any; }', whose 'any' is excluded from this language profile. (tsc accepts)

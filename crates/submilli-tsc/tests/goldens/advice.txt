@@ -655,8 +655,8 @@ class C { static constructor() {} readonly m(): void {} constructor(): void {} }
 [note] remove the return type: a constructor always gives the instance
 [rewrite] remove the return type: remove it
   applied: TS1089, TS1024, STC0025
---- STC0025 this compiler cannot lower a `Constructor` to the runtime's typed AST yet
-(at) static constructor() {}
+--- STC0025 this compiler cannot lower the overloads of the constructor of the class `C` to the runtime's typed AST yet
+(at) constructor(): void {}
 [note] even once the program's errors are fixed, it cannot be compiled to run until the lowering supports this construct
 === a duplicate name
 let a = 1;

@@ -681,7 +681,8 @@ impl Lowerer<'_, '_> {
                 // is, INT-062.)
                 // (A static's class is named, with no value: `classes`; so
                 // is a namespace's object, `Math[k]`, whose member the walk
-                // reads by its declaration: INT-080's review, round 1.)
+                // reads by its declaration: INT-080's review, round 1; and
+                // `super` is no value, INT-158.)
                 SyntaxKind::ElementAccessExpression => {
                     pending.push((next.argument_expression(ast), true));
                     let receiver = next.expression(ast);
@@ -689,7 +690,9 @@ impl Lowerer<'_, '_> {
                         .expression_facts(skip_parentheses(ast, receiver))
                         .and_then(|facts| facts.symbol)
                         .is_some_and(|symbol| self.is_namespace_object(symbol));
-                    let value = !self.names_class_searched(receiver) && !namespace;
+                    let value = receiver.kind(ast) != SyntaxKind::SuperKeyword
+                        && !self.names_class_searched(receiver)
+                        && !namespace;
                     pending.push((receiver, value));
                     None
                 }
@@ -1520,6 +1523,9 @@ impl Lowerer<'_, '_> {
                 match self.super_accessor(node) {
                     None if self.is_absent_super_method(node) => {
                         self.lower_absent_super_method(node)?
+                    }
+                    None if let Some(name) = self.absent_super_field(node) => {
+                        self.lower_absent_super_field(node, name)?
                     }
                     Some(accessor) => self.lower_narrowable_access(node, |lowerer, ty| {
                         lowerer.lower_super_get(node, accessor, ty)

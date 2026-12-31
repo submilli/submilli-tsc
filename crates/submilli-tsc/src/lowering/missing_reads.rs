@@ -3160,7 +3160,9 @@ impl Lowerer<'_, '_> {
         if matches!(
             inner.kind(ast),
             SyntaxKind::ElementAccessExpression | SyntaxKind::PropertyAccessExpression
-        ) && (self.may_find_no_value(inner) || self.union_read_may_miss(inner))
+        ) && (self.may_find_no_value(inner)
+            || self.union_read_may_miss(inner)
+            || self.absent_super_field(inner).is_some())
         {
             let span = self.span(inner)?;
             self.missing_facts.unresolved.insert(span);
@@ -3600,8 +3602,9 @@ impl Lowerer<'_, '_> {
     /// not) may find no value, as row `missing-value` reads it: TypeScript
     /// resolved it to no one property ([`Self::may_find_no_value`]) and
     /// its key names no member every value declares
-    /// ([`Self::reads_declared_members`]), or it is a union's read through
-    /// an index signature ([`Self::union_read_may_miss`]).
+    /// ([`Self::reads_declared_members`]), it is a union's read through
+    /// an index signature ([`Self::union_read_may_miss`]), or it reads a
+    /// base's field through `super` ([`Self::absent_super_field`]).
     pub(super) fn read_may_miss(&mut self, node: Node) -> bool {
         // (A value TypeScript has none of has no element: `elements` reads none.)
         let access = super::expressions::skip_parentheses(self.ast, node);
@@ -3612,6 +3615,7 @@ impl Lowerer<'_, '_> {
         }
         (self.may_find_no_value(node) && !self.reads_declared_members(node))
             || self.union_read_may_miss(node)
+            || self.absent_super_field(access).is_some()
     }
 
     /// Whether `node` (with no parentheses) is a call of `JSON.stringify`

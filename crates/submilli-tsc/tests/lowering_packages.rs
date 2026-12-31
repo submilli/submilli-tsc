@@ -5886,6 +5886,48 @@ fn a_write_through_super_past_a_hidden_class_runs_its_setter_or_defines_a_proper
 }
 
 #[test]
+fn a_field_of_a_packages_class_through_super_is_a_missing_read() {
+    // D-1933, of a base another package declares: the field; and, where a
+    // class the package does not export has a method behind it, a refusal
+    // (I-3567), as of the script's own classes.
+    let messages = |classes: &str, body: &str| {
+        script_messages(
+            &[("lib", classes)],
+            &format!(
+                "import {{ A }} from \"@acme/p\";\nclass M extends A {{ r(): unknown {{ return {body}; }} }}\nfunction main(): void {{\n  console.log(String(new M().r()));\n}}\n"
+            ),
+        )
+    };
+    let fields = "class Hidden { x: number = 1; }\nexport class A extends Hidden { y: string = \"y\"; constructor(protected z: number = 2) { super(); } }\n";
+    for body in [
+        "super[\"x\"] ?? 1",
+        "super[\"y\"] ?? 1",
+        "super[\"z\"] ?? 1",
+        "super[\"y\"]?.length",
+    ] {
+        assert_eq!(messages(fields, body), Vec::<String>::new(), "{body}");
+    }
+    let method = "class Hidden { m(): number { return 1; } }\nexport class A extends Hidden { override m = (): number => 2; }\n";
+    assert_eq!(
+        messages(method, "super[\"m\"]()"),
+        [not_lowered(
+            "the member `super[\"m\"]` of a base read through `super`"
+        )]
+    );
+    let error = "export class A extends Error { extra: number = 1; }\n";
+    assert_eq!(
+        messages(error, "super[\"extra\"] ?? 1"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        messages(error, "super[\"message\"]"),
+        [not_lowered(
+            "the member `super[\"message\"]` of a base read through `super`"
+        )]
+    );
+}
+
+#[test]
 fn another_packages_private_static_by_a_key_of_several_names_is_refused() {
     // I-660: `Box[k]` of a key one of whose names is a `private` static's
     // (TypeScript accepts it), which no package exports (CD-045, rejected):

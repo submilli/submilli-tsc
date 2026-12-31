@@ -357,14 +357,32 @@ fn a_packages_declare_of_a_type_is_the_type() {
     .unwrap()
     .diagnostics;
     assert!(found.is_empty(), "{found:#?}");
-    // One of a value names nothing that exists at run time.
-    let found = messages(check_package(
-        "@acme/p",
-        &[("lib", "export declare function f(): number;\n")],
-        &[],
-        None,
-    ));
-    assert_eq!(found, [not_lowered("a `FunctionDeclaration`")]);
+    // One of a value names nothing that exists at run time (D-1934): the
+    // refusal says so, and what a package writes instead (O-86).
+    for value in [
+        "export declare function f(): number;",
+        "export declare const n: number;",
+        "declare let n: number;",
+        "export declare class C { x: number; }",
+        "export declare enum E { a }",
+    ] {
+        let found = check_package("@acme/p", &[("lib", value)], &[], None)
+            .unwrap()
+            .diagnostics;
+        let [only] = found.as_slice() else {
+            panic!("{value}: {found:#?}");
+        };
+        assert_eq!(
+            only.message,
+            not_lowered("an ambient declaration of a value")
+        );
+        assert!(
+            only.notes
+                .iter()
+                .any(|(_, note)| note.contains("src/config.ts")),
+            "{only:#?}"
+        );
+    }
 }
 
 /// The `this` type of a member of a package's interface is refused (D-1863,
@@ -3803,7 +3821,7 @@ fn overrides_that_name_no_parameter_or_hold_no_value_of_its_type_are_errors() {
     // const`, which TypeScript takes as declared elsewhere, as any is.
     assert_eq!(
         messages(configured(CONFIG, None)),
-        [not_lowered("a `VariableStatement`")]
+        [not_lowered("an ambient declaration of a value")]
     );
 }
 

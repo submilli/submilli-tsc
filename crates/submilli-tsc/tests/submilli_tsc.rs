@@ -1347,7 +1347,7 @@ fn check_reads_namespace_and_type_only_imports_as_typescript() {
         "a.ts(5,32): error TS1361: 'v' cannot be used as a value because it was imported using 'import type'.\n\
          a.ts(4,10): error STC0027: `Function` is not available in Submilli\n\
          \x20 help: the runtime has no such global; the type checker declares it for its own use only\n\
-         a.ts(6,1): error STC0025: this compiler cannot lower a `VariableStatement` to the runtime's typed AST yet\n\
+         a.ts(6,1): error STC0025: this compiler cannot lower an ambient declaration of a value to the runtime's typed AST yet\n\
          \x20 help: even once the program's errors are fixed, it cannot be compiled to run until the lowering supports this construct\n\
          b.ts(5,18): error STC0025: this compiler cannot lower the namespace `uuid` read as a value to the runtime's typed AST yet\n\
          \x20 help: even once the program's errors are fixed, it cannot be compiled to run until the lowering supports this construct\n"

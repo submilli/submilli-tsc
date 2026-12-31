@@ -1,0 +1,1 @@
+line 29 type: artifact a write through `super` writes the instance's own property (JavaScript's `Set` with `this`): the tree holds `this`, tsc prints the base `super` is typed as

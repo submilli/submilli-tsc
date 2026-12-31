@@ -152,6 +152,9 @@ pub(super) enum Cause {
     HeldThroughGenericSignature,
     /// The `this` type of an interface that a package declares (D-1863).
     ThisOfPackage,
+    /// No part of a type: the `declare` of a value in a module of a package
+    /// (D-1934).
+    AmbientValue,
 }
 
 impl Cause {
@@ -190,6 +193,13 @@ impl Cause {
                 "the `this` type of an interface has no form in a package's declaration (CD-375, \
                  owner INT-487); write the interface's own name, or make the interface generic in \
                  the type its members give",
+            ),
+            Self::AmbientValue => Some(
+                "`declare` says that the value is made elsewhere, and nothing makes one for a \
+                 package but its configuration, for the parameters of `src/config.ts` \
+                 (`export declare const name: string;`) when the package is built with one (row \
+                 `ambient-declarations`, the operator's O-86); define the value here, import it \
+                 from the module that defines it, or make it such a parameter",
             ),
             Self::ThisParameter => Some(
                 "a `this` parameter has no form in the runtime's typed AST (row \

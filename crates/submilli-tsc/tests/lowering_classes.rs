@@ -651,16 +651,16 @@ fn a_member_reached_only_under_a_suppression_directive_is_the_pins_error() {
 fn syntax_refused_members_under_a_directive_are_reported_beside_the_pins_error() {
     // An `async` constructor (TS1089) and two constructors' bodies (TS2392)
     // under a suppression directive, which hides nothing: the pin's errors,
-    // the directive's warnings, and the lowering's refusals of the forms,
-    // which are refused for their syntax alone and so reported beside the
-    // errors (`covering`).
+    // the directive's warnings, and the lowering's refusal of the second form,
+    // which is refused for its syntax alone and so reported beside the errors
+    // (`covering`); the first is refused for the modifier alone, which the
+    // pin's error at it covers (D-1935).
     for (source, expected) in [
         (
             "class C {\n  // @ts-ignore\n  async constructor() {}\n}\nfunction main(): number { return 0; }",
             vec![
                 "'async' modifier cannot appear on a constructor declaration.".to_string(),
                 IGNORED.to_string(),
-                not_lowered("a `Constructor`"),
             ],
         ),
         (

@@ -191,6 +191,7 @@ mod stored_reads;
 mod stored_texts;
 mod strings;
 mod structures;
+mod super_fields;
 #[cfg(test)]
 mod sweep_tests;
 mod switches;

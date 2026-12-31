@@ -34,10 +34,10 @@ use super::validate::Externals;
 use crate::ast::Ast;
 use crate::frontend::diagnosticwriter::FileLike;
 use crate::prelude::{
-    Checker, ExpressionFacts, Node, NodeFlags, SymbolFlags, SymbolId, SyntaxKind, TypeFlags,
-    TypeId, is_declaration,
+    Checker, ExpressionFacts, ModifierFlags, Node, NodeFlags, SymbolFlags, SymbolId, SyntaxKind,
+    TypeFlags, TypeId, is_declaration,
 };
-use crate::scanner_util::{get_token_pos_of_node, is_white_space_like};
+use crate::scanner_util::{get_error_range_for_node, get_token_pos_of_node, is_white_space_like};
 use crate::sources::{Files, literal_text};
 
 /// The most levels a typed tree has: the bound of the lowering's own
@@ -621,6 +621,9 @@ pub(super) struct Lowerer<'l, 'a> {
     /// What the tree cannot tell of the reads that may find no value
     /// (`missing_reads`, row `missing-value`).
     pub(super) missing_facts: super::missing_reads::MissingFacts,
+    /// Whether a prototype has each class member asked of so far, or may
+    /// (`super_fields`).
+    pub(super) on_prototypes: FxHashMap<SymbolId, bool>,
     /// The rule of row `missing-read-storage` over the program
     /// (`stored_reads`, STC0041).
     pub(super) stored_reads: super::stored_reads::StoredReads,
@@ -1470,6 +1473,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             private_declarations: FxHashMap::default(),
             copy_refusals: Vec::new(),
             missing_facts: super::missing_reads::MissingFacts::default(),
+            on_prototypes: FxHashMap::default(),
             stored_reads: super::stored_reads::StoredReads::default(),
             early_reads: FxHashMap::default(),
             pattern_targets: FxHashMap::default(),
@@ -1550,7 +1554,7 @@ impl Lowerer<'_, '_> {
                 // reads are rooted at it.
                 if statement
                     .modifier_flags(ast)
-                    .intersects(crate::prelude::ModifierFlags::DEFAULT)
+                    .intersects(ModifierFlags::DEFAULT)
                 {
                     let symbol = self.checker.get_symbol_of_declaration(statement);
                     if symbol.is_some() {
@@ -1959,7 +1963,7 @@ impl Lowerer<'_, '_> {
         // (One of no body is `declare`'s, a modifier refused apart.)
         let ambient = declaration
             .modifier_flags(ast)
-            .intersects(crate::prelude::ModifierFlags::AMBIENT);
+            .intersects(ModifierFlags::AMBIENT);
         declaration.name(ast).is_some()
             && (declaration.body(ast).is_some() || ambient)
             && declaration.asterisk_token(ast).is_nil()
@@ -2890,7 +2894,7 @@ impl Lowerer<'_, '_> {
                 if symbol.is_some()
                     && declaration
                         .modifier_flags(ast)
-                        .intersects(crate::prelude::ModifierFlags::DEFAULT)
+                        .intersects(ModifierFlags::DEFAULT)
                 {
                     symbols.push((declaration, symbol));
                 }
@@ -3730,21 +3734,63 @@ impl Lowerer<'_, '_> {
     }
 
     /// The refusal of the statement `node` for a modifier but `export`
-    /// alone at the top level (`exports::only_exported`), by its kind:
-    /// covered by an error reported at one of its modifiers (a gate's
-    /// STC0032 at `declare` after `export`, I-383), which is the modifier
-    /// it is refused for; else as [`Self::refuse_syntax_kind`].
+    /// alone at the top level (`exports::only_exported`)
+    /// ([`Self::refuse_modifiers_but`]).
     pub(super) fn refuse_modifiers(&mut self, node: Node) -> Stop {
-        if self.covering.has_errors() {
-            for modifier in node.modifiers(self.ast).nodes(self.ast).iter() {
-                match self.node_span(modifier) {
-                    Ok(span) if self.covering.is_at(span) => return Stop::Covered,
-                    Ok(_) => {}
+        let allowed = if self.modules.is_root(node.parent(self.ast)) {
+            ModifierFlags::EXPORT
+        } else {
+            ModifierFlags::NONE
+        };
+        self.refuse_modifiers_but(node, allowed)
+    }
+
+    /// The refusal of the declaration `node`, a statement or a class's
+    /// member, for a modifier outside `allowed`: covered where an error is
+    /// reported at a modifier of it (a gate's STC0032 at `declare` after
+    /// `export`, I-383; the pin's TS1031 at the `export` of a class's
+    /// member, D-1935). (At any one: TypeScript reports the first fault of a
+    /// declaration's modifiers alone, `async export function`'s at the
+    /// `export`.) A `declare` of a value is refused as one
+    /// ([`Cause::AmbientValue`](super::types::Cause), D-1934), any other as
+    /// [`Self::refuse_syntax_kind`].
+    pub(super) fn refuse_modifiers_but(&mut self, node: Node, allowed: ModifierFlags) -> Stop {
+        let ast = self.ast;
+        if self.has_errors() {
+            for modifier in node.modifiers(ast).nodes(ast).iter() {
+                match self.is_modifier_error(node, modifier) {
+                    Ok(false) => {}
+                    Ok(true) => return Stop::Covered,
                     Err(failure) => return Stop::Failed(failure),
                 }
             }
         }
+        if node.modifier_flags(ast).intersects(ModifierFlags::AMBIENT)
+            && !allowed.intersects(ModifierFlags::AMBIENT)
+            && crate::ast::is_statement(ast, node)
+        {
+            return self.refuse_syntax_for(
+                node,
+                "an ambient declaration of a value",
+                super::types::Cause::AmbientValue,
+            );
+        }
         self.refuse_syntax_kind(node)
+    }
+
+    /// Whether an error was reported at the modifier `modifier` of `node`,
+    /// or, of a member's `const` (the pin's TS1248), where the pin places an
+    /// error of the member itself.
+    fn is_modifier_error(&self, node: Node, modifier: Node) -> Result<bool, CompilerFailure> {
+        let ast = self.ast;
+        if modifier.kind(ast) == SyntaxKind::ConstKeyword && !crate::ast::is_statement(ast, node) {
+            let range = get_error_range_for_node(ast, self.root_of(node), node);
+            let span = self.span_of_range(node, range.pos(), range.end())?;
+            if self.covering.is_at(span) {
+                return Ok(true);
+            }
+        }
+        self.is_error_at(modifier)
     }
 
     /// Whether an error reported before the lowering is at exactly the

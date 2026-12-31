@@ -805,17 +805,7 @@ impl<'l> Lowerer<'l, '_> {
         }
         let mut targets = Vec::with_capacity(parameters.len());
         for parameter in &parameters {
-            let bound = self.checker.get_base_constraint_of_type(*parameter);
-            if bound.is_nil()
-                || self
-                    .checker
-                    .ty(bound)
-                    .flags
-                    .intersects(TypeFlags::TYPE_PARAMETER)
-            {
-                return None;
-            }
-            targets.push(bound);
+            targets.push(self.bound_or_unknown(*parameter));
         }
         // (A question after the check, with its own instantiation count.)
         self.checker.begin_query();
@@ -932,6 +922,27 @@ impl<'l> Lowerer<'l, '_> {
             })
         };
         self.named_members_view(t, view)
+    }
+
+    /// The base constraint of the type parameter `parameter`, and `unknown`
+    /// where the checker finds none: a plain `T`, or one bounded by another of
+    /// none (`U extends T`, `U extends T[K]`), is read as one that writes
+    /// `extends unknown` (`Readonly<T & Foo>` as `Readonly<unknown & Foo>`,
+    /// I-2937). (A circular bound has none either, which is the checker's
+    /// error.)
+    fn bound_or_unknown(&mut self, parameter: TypeId) -> TypeId {
+        let bound = self.checker.get_base_constraint_of_type(parameter);
+        if bound.is_nil()
+            || self
+                .checker
+                .ty(bound)
+                .flags
+                .intersects(TypeFlags::TYPE_PARAMETER)
+        {
+            self.checker.unknown_type
+        } else {
+            bound
+        }
     }
 
     /// Whether the tree writes `view` in at most [`MAX_WRITTEN_VIEW`] parts.

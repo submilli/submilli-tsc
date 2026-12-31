@@ -1,8 +1,8 @@
 # The outcomes of the TypedAst conformance (INT-028): outcome, construct, owner, cases.
 # A refused case counts once as `refused` and once per construct it refuses.
 # Written by `UPDATE_TYPED_AST=1`; any change fails the `typed` stage.
-compared			2878
-compared-with-errors			4878
+compared			2884
+compared-with-errors			4905
 limit			12
 not-a-script	.cjs		8
 not-a-script	.css		1
@@ -18,23 +18,19 @@ not-a-script	.mts		29
 not-a-script	.tsbuildinfo		1
 not-a-script	.tsx		350
 not-text			1
-refused			2458
+refused			2425
 refused-construct	`…`	EXT-001	15
 refused-construct	`…` of the value `…` that is no class	EXT-001	3
-refused-construct	a `ClassDeclaration`	EXT-001	30
 refused-construct	a `ConstructSignature`	EXT-001	117
-refused-construct	a `Constructor`	EXT-001	9
-refused-construct	a `FunctionDeclaration`	EXT-001	519
-refused-construct	a `GetAccessor`	EXT-001	51
-refused-construct	a `HeritageClause`	EXT-001	2
-refused-construct	a `MethodDeclaration`	EXT-001	44
+refused-construct	a `FunctionDeclaration`	EXT-001	479
+refused-construct	a `GetAccessor`	EXT-001	47
+refused-construct	a `MethodDeclaration`	EXT-001	42
 refused-construct	a `MethodSignature`, of `symbol`	EXT-001	2
 refused-construct	a `ModuleDeclaration`	EXT-001	744
-refused-construct	a `PropertyDeclaration`	EXT-001	5
 refused-construct	a `PropertySignature`, of `symbol`	EXT-001	8
-refused-construct	a `SetAccessor`	EXT-001	15
+refused-construct	a `SetAccessor`	EXT-001	13
 refused-construct	a `VariableDeclarationList`	EXT-001	7
-refused-construct	a `VariableStatement`	EXT-001	98
+refused-construct	a `VariableStatement`	EXT-001	59
 refused-construct	a `YieldExpression`	EXT-001	13
 refused-construct	a `…` of a value in the constructor of the class `…`	EXT-001	1
 refused-construct	a `…` of a value of type `…`	EXT-001	13
@@ -49,10 +45,11 @@ refused-construct	a value of the type `…`, which may hold a generic function, 
 refused-construct	an `AsteriskToken`	EXT-001	19
 refused-construct	an `AsyncKeyword`	EXT-001	78
 refused-construct	an `AwaitExpression`	EXT-001	16
-refused-construct	an `AwaitKeyword`	EXT-001	10
-refused-construct	an `EnumDeclaration`	EXT-001	6
+refused-construct	an `AwaitKeyword`	EXT-001	11
+refused-construct	an `EnumDeclaration`	EXT-001	1
 refused-construct	an `ExportDeclaration`	INT-462	4
 refused-construct	an `ImportDeclaration`	INT-462	9
+refused-construct	an ambient declaration of a value	EXT-001	95
 refused-construct	an index signature of the class `…`	EXT-001	98
 refused-construct	an instantiation expression of a value of type `…`	EXT-001	1
 refused-construct	the base `…` of the class `…`, which names no class	EXT-001	46
@@ -72,8 +69,6 @@ refused-construct	the index signatures of the interface `…`, of `any`	INT-386	
 refused-construct	the index signatures of the interface `…`, of `symbol`	EXT-001	4
 refused-construct	the index signatures of the interface `…`, of a class's value	EXT-001	3
 refused-construct	the index signatures of the interface `…`, of a function with members	EXT-001	3
-refused-construct	the member `…` of a base read through `…`	PRF-358	1
-refused-construct	the member `…` of a utility type over a type parameter	INT-430	1
 refused-construct	the member `…` that the class `…` does not declare, written	EXT-001	2
 refused-construct	the method `…` of a value of the type `…` read as a value	EXT-001	8
 refused-construct	the method `…` of the class `…` read as a value	EXT-001	21

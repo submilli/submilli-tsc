@@ -18181,7 +18181,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   row `ambient-declarations`' error (O-86); a package takes it as TypeScript does.
 - Ours: STC0025 "an `InterfaceDeclaration`", alone. (A `declare` of a value, `declare const`
   or `declare function`, in a module other than `config`, names nothing that exists at run
-  time, and is refused as a `VariableStatement` or a `FunctionDeclaration`.)
+  time, and is refused as "an ambient declaration of a value", D-1934.)
 - Fix: take `declare` on an interface of a package (and on a type alias, which the same check,
   `only_exported`, refuses) as no modifier.
 - Status: fixed by INT-461 (D-1862), for an interface and a type alias. Test: `lowering_package_modules.rs`.
@@ -21593,11 +21593,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
      keyof T]?: T[K] }): string { return o.toString!(); }`. JavaScript: `f(3)` is `"3"`.
   4. An instantiation of a value that is a primitive whose brand alone has the generic signature (`h: string & Gen`, `Extract<F,
      typeof id>` of an `F extends string`): TypeScript accepts it, and no value has the type.
-  5. A member of a utility over an intersection with a type parameter of no bound, refused at the row's base too: `interface Foo { foo:
-     string } function f<T>(p: Readonly<T & Foo>): string { return p.foo; }`. JavaScript: `f({ a: 1, foo: "x" })` is `"x"`. With `T
-     extends object` it lowers. It is the conformance's one refusal of the kind (`this.props.foo` of the pin's
-     `keyofAndIndexedAccess.ts`, stage `typed`).
-- Owner: INT-430; of form 5, INT-158 (D-1749).
+  5. (Closed by INT-158.) A member of a utility over an intersection with a type parameter of no bound: `interface Foo { foo: string }
+     function f<T>(p: Readonly<T & Foo>): string { return p.foo; }`. It lowers as the `T extends unknown` it is; parity `1481_*`.
+- Owner: INT-430.
 
 ## I-2938 — An empty object of a `Partial` over an array's bound traps
 
@@ -22477,8 +22475,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Program (INT-460, 2026-12-31; the pin's `controlFlowSuperPropertyAccess` case and its probes): `class B { x = 1; } class D extends B {
   m(): number { return super["x"]; } }`.
 - TypeScript: accepted, `number` (`super.x` is TS2855). JavaScript: `undefined`, as `B.prototype` has no `x`.
-- Ours: STC0025 "the member `super["x"]` of a base read through `super`", as at INT-460's base. Row `super-field-element` (`Proposed`,
-  D-1851).
+- Ours: since INT-158 (D-1933) a read that finds no value (row `missing-value`): `undefined` at a check or where the place's type names it, a
+  `MissingValueError` at any other use; parity `1480_*`. Refused (STC0025) before. The operator decided row
+  `super-field-element` (O-995, D-1943): PRF-358 rejects the form. Until then the error's text is the missing key's ("check with `in` first"): `"x" in super` is no
+  JavaScript, and the repair is `this["x"]`, which the rule's error names.
 - Owner: PRF-358.
 
 ## I-3327 — A key of many names off a mapped type of a class's instance beside another writes its fields out at each name
@@ -22689,3 +22689,52 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Found by PRF-372's review, by generated programs with errors.
 - Owner: HRD-001.
 - Status: open.
+
+## I-3566 — An optional call of a local that holds a missing read is an internal failure
+
+- Program (INT-158's probes, 2026-12-31; since INT-460): `function g(xs: (() => number)[]): number { const f = xs[0]; return f?.() ?? 1; }`; the
+  same of `const [f] = xs`, a `Record`'s key, and a `let`.
+- TypeScript: accepted. JavaScript: `1` for an empty array.
+- Ours: "internal compiler failure during Infer: ast field ArgumentExpression does not exist on node kind Identifier".
+- Cause: `calls_class_method_by_index` asked the key of a callee that is no element access.
+- Status: fixed by INT-158; parity `1480_*`, `lowering_audited_forms.rs`.
+
+## I-3567 — What a key reads through `super` where a prototype has the name of a base's field
+
+- Programs (INT-158, 2026-12-31): `class A { m(): number { return 1; } } class B extends A { override m = (): number => 2; } class C extends B {
+  t(): number { return super["m"](); } }` (JavaScript: `1`, `A`'s method); `super["message"]` in a subclass of `Error` (`""`);
+  `super["toString"]` of a field of the name (`Object`'s); and a write that reads the field first, `super["x"] += 1`, `super["x"]++`,
+  `super["x"] ??= 1` (`NaN`, `NaN`, `1`, each written to the instance).
+- TypeScript: accepted, at the field's type.
+- Ours: STC0025 "the member `super["m"]` of a base read through `super`" (or "written"), as at INT-158's base.
+- To do: PRF-358's rule (O-995, D-1943) rejects the forms of a class's own field; for what stays accepted, the read or the call of the nearest
+  prototype's member.
+- Owner: INT-484, after PRF-358.
+
+## I-3568 — A literal key off a `NonNullable` of an intersection with a `T extends object` is refused
+
+- Program (INT-158's generated search, 2026-12-31): `class C<T extends object> { constructor(readonly props: NonNullable<Foo & T>) {} g(): string {
+  return this.props["foo"]; } }` of an `interface Foo { foo: string }`.
+- TypeScript: accepted. JavaScript: the member.
+- Ours: STC0025 "an `ElementAccessExpression`", as at INT-158's base. `this.props.foo`, a `T` of no bound, of `{}` or of `Foo`, and `Foo & T &
+  {}` written out all lower.
+- Owner: INT-484.
+
+## I-3569 — A `?.` on a read that finds no value throws where the read's type names `null`
+
+- Program (INT-158's behavior review, 2026-12-31; the review base gives the same): `function f(r: Record<string, number[] | null>): string { return
+  String(r["k"]?.length ?? "z"); }`, `f({})`. Since INT-158 also `super["x"]?.length` of a field `x: number[] | null`.
+- TypeScript: accepted. JavaScript: `"z"`.
+- Ours: `MissingValueError`. With no `null` in the type the `?.` takes the missing value (INT-140, D-775): `chains.rs` asks
+  `tests_missing_read` only where the type is never nullish, and a type that names `null` alone is left out.
+- Owner: INT-484.
+
+## I-3570 — A call of a read that finds no value throws before its arguments run
+
+- Program (INT-158's behavior review, fix check 1, 2026-12-31; the review base gives the same): `let l = ""; function ar(): number { l += "a"; return
+  1; } function f(r: Record<string, (n: number) => number>): string { try { r["f"](ar()); } catch { l += "!"; } return l; }`, `f({})`. Since
+  INT-158 also `super["f"](ar())` of a base's field.
+- TypeScript: accepted. JavaScript: `a!`: the arguments run before the `TypeError`.
+- Ours: `!`: the callee's `MissingValueError` comes at its read, before the arguments.
+- To do: for a callee that may be missing and arguments with an effect, hold the read, run the arguments, then assert the value.
+- Owner: INT-484.

@@ -2676,7 +2676,7 @@ impl Lowerer<'_, '_> {
                 DeclarationKind::Interface | DeclarationKind::Alias => ModifierFlags::AMBIENT,
             };
         if !(flags & !allowed).is_empty() {
-            return Err(self.refuse_syntax_kind(declaration));
+            return Err(self.refuse_modifiers_but(declaration, allowed));
         }
         match script_type.merged {
             Merged::No => {}

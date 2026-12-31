@@ -660,8 +660,11 @@ impl Lowerer<'_, '_> {
         } else {
             MEMBER_MODIFIERS
         };
-        if !(flags & !modifiers).is_empty() || generator {
+        if generator {
             return Err(self.refuse_syntax_kind(member));
+        }
+        if !(flags & !modifiers).is_empty() {
+            return Err(self.refuse_modifiers_but(member, modifiers));
         }
         // A private name is `Private` (the contract's `TypedClassDecl`).
         let visibility = if private_name {
@@ -1487,8 +1490,9 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse(member, &construct));
         }
         let flags = member.modifier_flags(ast);
-        if !(flags & !ModifierFlags::ACCESSIBILITY_MODIFIER).is_empty() {
-            return Err(self.refuse_syntax_kind(member));
+        let modifiers = ModifierFlags::ACCESSIBILITY_MODIFIER;
+        if !(flags & !modifiers).is_empty() {
+            return Err(self.refuse_modifiers_but(member, modifiers));
         }
         let params = self.class_parameters(member)?;
         for (parameter, param) in member.parameters(ast).iter().zip(&params) {
