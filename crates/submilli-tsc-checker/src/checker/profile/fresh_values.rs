@@ -2047,7 +2047,7 @@ impl Checker<'_> {
 
     /// The names of the type that declares the default library's method
     /// `declaration`, and of the method.
-    fn names_of_a_librarys(&self, declaration: Node) -> Option<(&str, &str)> {
+    pub(super) fn names_of_a_librarys(&self, declaration: Node) -> Option<(&str, &str)> {
         let ast = self.ast;
         let owner = declaration.parent(ast);
         if !matches!(
@@ -2084,7 +2084,8 @@ impl Checker<'_> {
         self.method_of_the_library(call).is_some()
     }
 
-    fn method_of_the_library(&mut self, call: Node) -> Option<Node> {
+    /// The default library's method that `call` calls on a value of its type.
+    pub(super) fn method_of_the_library(&mut self, call: Node) -> Option<Node> {
         let signature = self.resolved_call(call)?;
         let declaration = self.declared_as(signature);
         let receiver = self.receiver_of(call)?;
@@ -2378,7 +2379,7 @@ impl Checker<'_> {
 
     /// Whether `argument` names one of the library's functions that keep
     /// nothing they are given ([`READS_ONLY`]).
-    fn names_a_reader(&mut self, argument: Node) -> bool {
+    pub(super) fn names_a_reader(&mut self, argument: Node) -> bool {
         let ast = self.ast;
         if argument.kind(ast) != SyntaxKind::Identifier || !READS_ONLY.contains(&argument.text(ast))
         {

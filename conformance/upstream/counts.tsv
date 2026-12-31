@@ -2,11 +2,11 @@
 # of each suite by outcome, and the lines of ledger.tsv by reason (a line of
 # two reasons counts at both). Written by the update, as ledger.tsv.
 fixtures	cases	3170
-fixtures	pass	2671
+fixtures	pass	2673
 fixtures	refused	20
 fixtures	rejected	183
 fixtures	accepted	107
-fixtures	differs	185
+fixtures	differs	183
 fixtures	fails	4
 snapshots	cases	45
 snapshots	pass	39
@@ -103,7 +103,7 @@ reason	row optional-inherited-member-type	1
 reason	row optional-member-width	23
 reason	row path-narrowing-across-calls	1
 reason	row product-intrinsics	3
-reason	row readonly-member-view	35
+reason	row readonly-member-view	30
 reason	row relational-same-type	1
 reason	row rest-and-overrides	3
 reason	row routed-primitive-view	2
@@ -125,5 +125,5 @@ reason	row update-write-soundness	4
 reason	row user-predicates	4
 reason	row void-member-narrowing	4
 reason	row void-position	7
-reason	row writable-member-invariance	45
+reason	row writable-member-invariance	44
 reason	typescript	205

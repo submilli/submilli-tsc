@@ -1,7 +1,7 @@
 # The outcomes of the TypedAst conformance (INT-028): outcome, construct, owner, cases.
 # A refused case counts once as `refused` and once per construct it refuses.
 # Written by `UPDATE_TYPED_AST=1`; any change fails the `typed` stage.
-compared			2884
+compared			2883
 compared-with-errors			4905
 limit			12
 not-a-script	.cjs		8
@@ -18,7 +18,7 @@ not-a-script	.mts		29
 not-a-script	.tsbuildinfo		1
 not-a-script	.tsx		350
 not-text			1
-refused			2425
+refused			2426
 refused-construct	`…`	EXT-001	15
 refused-construct	`…` of the value `…` that is no class	EXT-001	3
 refused-construct	a `ConstructSignature`	EXT-001	117
@@ -73,7 +73,7 @@ refused-construct	the member `…` that the class `…` does not declare, writte
 refused-construct	the method `…` of a value of the type `…` read as a value	EXT-001	8
 refused-construct	the method `…` of the class `…` read as a value	EXT-001	21
 refused-construct	the method `…` read as a value	EXT-001	3
-refused-construct	the namespace `…` read as a value	EXT-001	16
+refused-construct	the namespace `…` read as a value	EXT-001	17
 refused-construct	the overloads of `…` of the class `…`	EXT-001	64
 refused-construct	the overloads of `…` of the interface `…`	EXT-001	31
 refused-construct	the overloads of the call signature of the interface `…`	EXT-001	41

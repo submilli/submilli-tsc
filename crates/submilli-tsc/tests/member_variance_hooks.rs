@@ -151,7 +151,7 @@ fn a_mutable_array_at_a_wider_mutable_array_is_rejected() {
         "{error:#?}"
     );
     rejected(
-        "function f(xs: unknown[]): number {\n  return xs.length;\n}\nlet nums: number[] = [1];\nf(nums);\n",
+        "function f(xs: unknown[]): number {\n  return xs.push(\"a\");\n}\nlet nums: number[] = [1];\nf(nums);\n",
         "TS2345",
         "nums",
         ARRAY_INVARIANCE,
@@ -246,7 +246,7 @@ fn a_rest_s_packed_arguments_are_held_by_the_call_alone() {
         "function g(...xs: unknown[]): number {\n  return xs.length;\n}\nconst nums: number[] = [1];\ng(1, \"a\");\ng(...nums);\n",
     );
     rejected(
-        "function g(...xs: unknown[][]): number {\n  return xs.length;\n}\nlet nums: number[] = [1];\ng(nums);\n",
+        "function g(...xs: unknown[][]): number {\n  return xs[0]?.push(\"a\") ?? 0;\n}\nlet nums: number[] = [1];\ng(nums);\n",
         "TS2345",
         "nums",
         ARRAY_INVARIANCE,
@@ -690,7 +690,7 @@ fn a_fresh_literal_below_a_unions_member_is_accepted() {
     // I-855: the literal's own members are what the union's member is
     // compared with, at any depth.
     const PLACES: &str = "type U = string | { a: { b: string | number } };
-function m(x: U): void {}
+function m(x: U): void { if (typeof x !== \"string\") { x.a.b = 1; } }
 type Opt = { retry?: { max?: number; on?: (string | number)[] }; tags?: Record<string, string | number> };
 function c(x: number | Opt): void {}
 function xs(x: string | { xs: { v: string | number }[] }): void {}
@@ -727,9 +727,9 @@ function xs(x: string | { xs: { v: string | number }[] }): void {}
 fn the_literals_a_function_returns_are_held_by_no_other() {
     // One literal, or one on each way out: the function's caller alone
     // holds what it returns.
-    const RUN: &str = "function run(h: () => { v: string | null }): void { h(); }
-function all(h: () => (string | null)[]): void { h(); }
-function parts(h: () => { a?: number; b?: number }): void { h(); }
+    const RUN: &str = "function run(h: () => { v: string | null }): void { h().v = null; }
+function all(h: () => (string | null)[]): void { h().push(null); }
+function parts(h: () => { a?: number; b?: number }): void { h().a = 1; }
 const kept = { v: \"a\" };
 const ks = [\"a\"];
 ";

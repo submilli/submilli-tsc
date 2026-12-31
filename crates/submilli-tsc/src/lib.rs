@@ -118,6 +118,8 @@ mod narrowed_row_hook_tests;
 #[cfg(test)]
 mod narrowing_hook_tests;
 mod narrowing_rules;
+#[cfg(test)]
+mod only_read_stack_tests;
 mod operator_rules;
 #[cfg(any(test, feature = "test-support"))]
 pub mod oracle;

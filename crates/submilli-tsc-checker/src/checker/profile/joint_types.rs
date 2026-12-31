@@ -63,7 +63,7 @@
     clippy::cast_precision_loss
 )]
 
-use super::relations::RunOf;
+use super::relations::{PairPlace, RunOf};
 use super::written_values::{is_value, past_non_null, ways_out_past_casts};
 use crate::prelude::*;
 
@@ -125,6 +125,9 @@ pub(super) enum Part {
 enum View {
     /// The value, at this type and no other: a call's parameter.
     Alone(TypeId),
+    /// The value, at this type and no other, whose place writes none of it: a
+    /// parameter that its function only reads (`only_read`).
+    OnlyRead(TypeId),
     /// The value, at the `const`'s own type, and at this one where the read's
     /// place has one.
     Own(Option<TypeId>),
@@ -146,17 +149,26 @@ enum Use {
 }
 
 /// The types at which views see one place of a value: those that may write it,
-/// and those that only read it.
+/// those that only read it, and those that only read it and all that is in it.
 #[derive(Default)]
 struct Slot {
     writable: Vec<TypeId>,
     readonly: Vec<TypeId>,
+    only_read: Vec<TypeId>,
 }
 
-/// The views that a `const`'s own type fails: of its value, and of its members
-/// alone.
+impl Slot {
+    fn is_empty(&self) -> bool {
+        self.writable.is_empty() && self.readonly.is_empty() && self.only_read.is_empty()
+    }
+}
+
+/// The views that a `const`'s own type fails: of its value, of its value where
+/// the place writes nothing in it ([`View::OnlyRead`]), and of its members alone.
+#[derive(Default)]
 struct Failed {
     whole: Vec<TypeId>,
+    only_read: Vec<TypeId>,
     copied: Vec<(TypeId, Rc<FxHashSet<Name>>)>,
 }
 
@@ -267,7 +279,12 @@ impl Checker<'_> {
     /// one, then one of the members of each. A choice, which nothing proves.
     pub(super) fn types_for(&mut self, own: TypeId, places: &[TypeId]) -> Vec<TypeId> {
         let views: Vec<View> = places.iter().copied().map(View::Alone).collect();
-        let Some(failed) = self.failed_views(own, &views) else {
+        // (With no call that only reads there is one set of them.)
+        let Some(failed) = self
+            .failed_views(own, &views)
+            .and_then(|mut failed| failed.pop())
+            .and_then(|failed| self.of_objects(own, failed))
+        else {
             return Vec::new();
         };
         let mut found = match failed.whole.as_slice() {
@@ -283,57 +300,79 @@ impl Checker<'_> {
     fn find_joint_type(&mut self, variable: Node) -> Option<TypeId> {
         let own = self.get_type_of_symbol(variable.symbol(self.ast));
         let views = self.views_of(variable)?;
-        let failed = self.failed_views(own, &views)?;
-        let joint = self.joint_of(own, &failed, &mut { STEPS }, DEPTH)?;
-        (self.keeps_readonly(own, joint, &mut { STEPS }, DEPTH)
-            && self.serves(joint, variable, own, &views))
-        .then_some(joint)
+        self.failed_views(own, &views)?
+            .into_iter()
+            .find_map(|failed| {
+                let failed = self.of_objects(own, failed)?;
+                let joint = self.joint_of(own, &failed, &mut { STEPS }, DEPTH)?;
+                (self.keeps_readonly(own, joint, &mut { STEPS }, DEPTH)
+                    && self.serves(joint, variable, own, &views))
+                .then_some(joint)
+            })
     }
 
-    /// Those of `views` that `own`, the pin's type of a `const`, fails, as
-    /// object types; none where there is none, or where one is of several.
-    fn failed_views(&mut self, own: TypeId, views: &[View]) -> Option<Failed> {
-        let mut whole: Vec<TypeId> = Vec::new();
-        let mut copied = Vec::new();
+    /// Those of `views` that `own`, the pin's type of a `const`, fails; none where
+    /// there is none. First with each call that only reads as one that may write:
+    /// the type that it asks for serves the others most often. Then, where there is
+    /// such a call, with no more asked by it than that it reads.
+    fn failed_views(&mut self, own: TypeId, views: &[View]) -> Option<Vec<Failed>> {
+        let mut alike = Failed::default();
+        let mut apart = Failed::default();
         let mut asked: FxHashSet<TypeId> = FxHashSet::default();
+        let mut read: FxHashSet<TypeId> = FxHashSet::default();
         for view in views {
             match view {
                 View::Alone(ty) | View::Own(Some(ty)) => {
                     if asked.insert(*ty) && !self.is_held_as(own, *ty) {
-                        self.add_distinct(&mut whole, *ty);
+                        self.add_distinct(&mut alike.whole, *ty);
+                        self.add_distinct(&mut apart.whole, *ty);
+                    }
+                }
+                View::OnlyRead(ty) => {
+                    if read.insert(*ty) && !self.is_held_as(own, *ty) {
+                        self.add_distinct(&mut alike.whole, *ty);
+                        if !self.is_only_read_as(own, *ty) {
+                            self.add_distinct(&mut apart.only_read, *ty);
+                        }
                     }
                 }
                 View::Copied(Some(ty), over)
-                    if !copied
+                    if !apart
+                        .copied
                         .iter()
                         .any(|(known, names)| known == ty && names == over) =>
                 {
-                    copied.push((*ty, Rc::clone(over)));
+                    apart.copied.push((*ty, Rc::clone(over)));
                 }
                 _ => {}
             }
-            if whole.len().saturating_add(copied.len()) > VIEWS {
+            if alike.whole.len().saturating_add(apart.copied.len()) > VIEWS {
                 return None;
             }
         }
-        if whole.is_empty() && copied.is_empty() {
+        if apart.whole.is_empty() && apart.only_read.is_empty() && apart.copied.is_empty() {
             return None;
         }
-        let mut objects = Vec::with_capacity(whole.len());
-        for &view in &whole {
-            match self.object_part(view, own) {
-                Some(part) => objects.push(part),
-                // (Of a view that is any of several objects, itself.)
-                None if whole.len() == 1 && copied.is_empty() => {
-                    objects.push(self.get_non_nullable_type(view));
-                }
-                None => return None,
-            }
+        alike.copied.clone_from(&apart.copied);
+        if alike.whole.len() == apart.whole.len() {
+            return Some(vec![alike]);
         }
-        Some(Failed {
-            whole: objects,
-            copied,
-        })
+        Some(vec![alike, apart])
+    }
+
+    /// The views `failed` as object types; none where one is of several.
+    fn of_objects(&mut self, own: TypeId, mut failed: Failed) -> Option<Failed> {
+        let is_alone = failed.whole.len().saturating_add(failed.only_read.len()) == 1
+            && failed.copied.is_empty();
+        for view in failed.whole.iter_mut().chain(&mut failed.only_read) {
+            *view = match self.object_part(*view, own) {
+                Some(part) => part,
+                // (Of a view that is any of several objects, itself.)
+                None if is_alone => self.get_non_nullable_type(*view),
+                None => return None,
+            };
+        }
+        Some(failed)
     }
 
     /// How each place that holds the value of the `const` `variable`, or a part
@@ -370,7 +409,10 @@ impl Checker<'_> {
                 let Some(view) = view else {
                     continue;
                 };
-                if let View::Alone(ty) | View::Own(Some(ty)) | View::Copied(Some(ty), _) = view
+                if let View::Alone(ty)
+                | View::OnlyRead(ty)
+                | View::Own(Some(ty))
+                | View::Copied(Some(ty), _) = view
                     && self.is_of_a_scope_within(ty, read.name, scope)
                 {
                     return None;
@@ -388,6 +430,10 @@ impl Checker<'_> {
             return Some(view.clone());
         };
         let part = match view {
+            View::OnlyRead(ty) => {
+                let part = self.type_of_the_part(*ty, path);
+                return Some(part.map_or(View::Own(None), View::OnlyRead));
+            }
             View::Alone(ty) => self.type_of_the_part(*ty, path),
             View::Own(_) => None,
             View::Copied(ty, over) => {
@@ -644,7 +690,13 @@ impl Checker<'_> {
                         return Held::By(View::Alone(self.unknown_type));
                     }
                     return Held::By(match place {
-                        Some(ty) if self.have_one_place_each(&literals) => View::Alone(ty),
+                        Some(ty) if self.have_one_place_each(&literals) => {
+                            if self.is_given_to_be_read(parent, at) {
+                                View::OnlyRead(ty)
+                            } else {
+                                View::Alone(ty)
+                            }
+                        }
                         _ => View::Own(place),
                     });
                 }
@@ -707,7 +759,7 @@ impl Checker<'_> {
     /// no other type.
     fn only_place(&mut self, literal: Node) -> Option<TypeId> {
         match self.held_by(literal) {
-            Held::By(View::Alone(ty)) => self.only_object(ty),
+            Held::By(View::Alone(ty) | View::OnlyRead(ty)) => self.only_object(ty),
             _ => None,
         }
     }
@@ -830,23 +882,54 @@ impl Checker<'_> {
         Some(found).filter(|found| found.is_some())
     }
 
+    /// Whether the argument `argument` of `call` is given to a parameter that its
+    /// function only reads.
+    fn is_given_to_be_read(&mut self, call: Node, argument: Node) -> bool {
+        let arguments = call.arguments(self.ast);
+        let before = arguments.iter().take_while(|&each| each != argument);
+        let is_spread = before
+            .clone()
+            .any(|each| each.kind(self.ast) == SyntaxKind::SpreadElement);
+        let Ok(position) = i32::try_from(before.count()) else {
+            return false;
+        };
+        !is_spread
+            && matches!(
+                self.run_of_argument(call, PairPlace::Argument(position)),
+                Ok(RunOf::OnlyRead)
+            )
+    }
+
     /// Whether the rows relate a value of the type `source`, which other places
     /// hold too, to `target`.
     pub(super) fn is_held_as(&mut self, source: TypeId, target: TypeId) -> bool {
+        self.is_held_for(source, target, RunOf::Plain)
+    }
+
+    /// The same of a place that writes none of it ([`View::OnlyRead`]).
+    fn is_only_read_as(&mut self, source: TypeId, target: TypeId) -> bool {
+        self.is_held_for(source, target, RunOf::OnlyRead)
+    }
+
+    fn is_held_for(&mut self, source: TypeId, target: TypeId, of: RunOf) -> bool {
         source == target || {
             let saved = self.enter_value_hold(true, false, false);
-            let related = self.is_strictly_related(source, target);
+            let related = self.is_related_for(source, target, of);
             self.leave_value_hold(saved);
             related
         }
     }
 
     pub(super) fn is_strictly_related(&mut self, source: TypeId, target: TypeId) -> bool {
+        self.is_related_for(source, target, RunOf::Plain)
+    }
+
+    fn is_related_for(&mut self, source: TypeId, target: TypeId, of: RunOf) -> bool {
         self.run_strict(
             source,
             target,
             RelationKind::Assignable,
-            RunOf::Plain,
+            of,
             None,
             None,
             None,
@@ -990,8 +1073,13 @@ impl Checker<'_> {
     /// type `own`, and tells no less of it than `own` does
     /// ([`Checker::is_told_as`]).
     pub(super) fn is_seen_as(&mut self, source: TypeId, own: TypeId, target: TypeId) -> bool {
-        self.is_held_as(source, target)
-            && self.is_told_as(source, own, target, (&mut { STEPS }, DEPTH))
+        self.is_seen_for(source, own, target, RunOf::Plain)
+    }
+
+    /// The same of a place whose relation runs as `of` says.
+    fn is_seen_for(&mut self, source: TypeId, own: TypeId, target: TypeId, of: RunOf) -> bool {
+        self.is_held_for(source, target, of)
+            && self.is_told_as(source, own, (target, of), (&mut { STEPS }, DEPTH))
     }
 
     /// Whether `target`, a type that `source` is related to, tells of a value of
@@ -1009,7 +1097,7 @@ impl Checker<'_> {
         &mut self,
         source: TypeId,
         own: TypeId,
-        target: TypeId,
+        (target, of): (TypeId, RunOf),
         (steps, depth): (&mut usize, usize),
     ) -> bool {
         if source == target
@@ -1029,8 +1117,8 @@ impl Checker<'_> {
         let places = self.objects_of(target);
         objects.into_iter().all(|object| {
             places.iter().any(|&place| {
-                (places.len() == 1 || self.is_held_as(object, place))
-                    && self.has_its_parts_told_as(object, own, place, (&mut *steps, depth))
+                (places.len() == 1 || self.is_held_for(object, place, of))
+                    && self.has_its_parts_told_as(object, own, (place, of), (&mut *steps, depth))
             })
         })
     }
@@ -1040,7 +1128,7 @@ impl Checker<'_> {
         &mut self,
         source: TypeId,
         own: TypeId,
-        target: TypeId,
+        (target, of): (TypeId, RunOf),
         (steps, depth): (&mut usize, usize),
     ) -> bool {
         let mut parts = Vec::new();
@@ -1067,7 +1155,7 @@ impl Checker<'_> {
             let own = self.part_type(own, &part);
             match self.part_type(target, &part) {
                 Some(seen) => {
-                    self.is_told_as(held, own.unwrap_or(seen), seen, (&mut *steps, depth))
+                    self.is_told_as(held, own.unwrap_or(seen), (seen, of), (&mut *steps, depth))
                 }
                 None => own.is_some(),
             }
@@ -1079,9 +1167,13 @@ impl Checker<'_> {
     fn serves(&mut self, joint: TypeId, variable: Node, own: TypeId, views: &[View]) -> bool {
         let mut parts: FxHashSet<(&Part, Use)> = FxHashSet::default();
         let mut asked: FxHashSet<TypeId> = FxHashSet::default();
+        let mut read: FxHashSet<TypeId> = FxHashSet::default();
         for view in views {
             let served = match view {
                 View::Alone(ty) => !asked.insert(*ty) || self.is_seen_as(joint, own, *ty),
+                View::OnlyRead(ty) => {
+                    !read.insert(*ty) || self.is_seen_for(joint, own, *ty, RunOf::OnlyRead)
+                }
                 View::Own(place) => [Some(own), *place]
                     .into_iter()
                     .flatten()
@@ -1172,18 +1264,21 @@ impl Checker<'_> {
         depth: usize,
     ) -> Option<TypeId> {
         let depth = depth.checked_sub(1)?;
-        let views = &failed.whole;
+        let views = [failed.whole.as_slice(), &failed.only_read].concat();
         if self.is_array_type(own) && views.iter().all(|&view| self.is_array_type(view)) {
             let element = |c: &mut Self, array| c.get_type_arguments(array).first().copied();
             let held = element(self, own)?;
             let mut slot = Slot::default();
-            for &view in views {
+            for &view in &failed.whole {
                 let element = element(self, view)?;
                 if self.is_readonly_array_type(view) {
                     slot.readonly.push(element);
                 } else {
                     slot.writable.push(element);
                 }
+            }
+            for &view in &failed.only_read {
+                slot.only_read.push(element(self, view)?);
             }
             for (view, _) in &failed.copied {
                 slot.readonly.extend(self.part_type(*view, &Part::Element));
@@ -1204,7 +1299,7 @@ impl Checker<'_> {
         let members = self.symbols.new_table();
         let mut names: FxHashSet<Name> = FxHashSet::default();
         let asked = views.len().saturating_add(failed.copied.len());
-        for &ty in [own].iter().chain(views) {
+        for &ty in [own].iter().chain(&views) {
             for property in self.get_properties_of_type(ty) {
                 let name = self.sym(property).name.clone();
                 if !names.insert(name.clone()) {
@@ -1216,7 +1311,12 @@ impl Checker<'_> {
                 self.symbols.set(members, &name, member);
             }
         }
-        Some(self.new_anonymous_type(SymbolId::NIL, members, &[], &[], &[]))
+        // (It lists all that the literal has, so an index signature may take it.)
+        let literal = self
+            .objects_of(own)
+            .first()
+            .map_or(SymbolId::NIL, |&made| self.ty(made).symbol);
+        Some(self.new_anonymous_type(literal, members, &[], &[], &[]))
     }
 
     /// The member `name` of the joint type of the views `failed` and of a type
@@ -1256,6 +1356,19 @@ impl Checker<'_> {
                 slot.readonly.push(ty);
             }
         }
+        for &view in &failed.only_read {
+            let property = self.get_property_of_type(view, name);
+            if property.is_nil() {
+                continue;
+            }
+            let ty = self.get_type_of_symbol(property);
+            if !held.is_some_and(|held| {
+                self.is_only_read_as(held, ty) && !self.is_empty_array_seen_as_another(held, ty)
+            }) {
+                like = like.or(Some(property));
+                slot.only_read.push(ty);
+            }
+        }
         // (A copy holds the value of a member that there is, in its own place.)
         if let Some(held) = held {
             let member = Part::Member(name.clone());
@@ -1270,7 +1383,7 @@ impl Checker<'_> {
         }
         let like = like?;
         let ty = match held {
-            Some(held) if slot.writable.is_empty() && slot.readonly.is_empty() => held,
+            Some(held) if slot.is_empty() => held,
             _ => self.joint_slot(held, &slot, steps, depth)?,
         };
         Some(self.create_symbol_with_type(like, ty))
@@ -1295,14 +1408,29 @@ impl Checker<'_> {
         let Some(own) = own else {
             return Some(self.undefined_type);
         };
+        // (An empty array is of what is asked first.)
+        if let Some(&read) = slot.only_read.first()
+            && self.is_empty_array_literal_type(own)
+        {
+            return Some(read);
+        }
         let object = self.object_part(own, own)?;
         let mut whole = Vec::with_capacity(slot.readonly.len());
         for &ty in &slot.readonly {
             let part = self.object_part(ty, own)?;
             self.add_distinct(&mut whole, part);
         }
-        let copied = Vec::new();
-        let joint = self.joint_of(object, &Failed { whole, copied }, steps, depth)?;
+        let mut only_read = Vec::with_capacity(slot.only_read.len());
+        for &ty in &slot.only_read {
+            let part = self.object_part(ty, own)?;
+            self.add_distinct(&mut only_read, part);
+        }
+        let failed = Failed {
+            whole,
+            only_read,
+            copied: Vec::new(),
+        };
+        let joint = self.joint_of(object, &failed, steps, depth)?;
         let mut types = self.union_members(own);
         types.retain(|&member| member != object);
         types.push(joint);

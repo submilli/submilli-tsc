@@ -1974,7 +1974,8 @@ impl Checker<'_> {
         // `length` of a string: O-22 before the exemptions of the
         // variance, D-933 (9); but a literal's own property that a const
         // assertion made readonly is a field no other place holds.)
-        if self.is_readonly_symbol(source_prop)
+        if !self.is_only_read()
+            && self.is_readonly_symbol(source_prop)
             && !(self.is_held_here(source) && self.is_readonly_by_assertion(source_prop))
         {
             // (A name's text only where it is reported, as a type's.)
@@ -2122,7 +2123,7 @@ impl Checker<'_> {
             }
             ReadonlyHeld::IndexSignature => true,
         });
-        if let Some(readonly) = readonly {
+        if let Some(readonly) = readonly.filter(|_| !self.is_only_read()) {
             // (A type's text only where it is reported, as in
             // [`Checker::hook_optional_member_width`].)
             let (message, args) = match readonly {

@@ -66,7 +66,7 @@ type M = { w: ("a" | "b")[]; n: H };
     }
     source += &format!(
         r#"class C{CLASSES} {{ g() {{ return {{ w: ["a"] as ("a" | "b")[] }}; }} }}
-function take(q: H): number {{ return q.g().w.length; }}
+function take(q: H): number {{ return q.g().w.push("c"); }}
 take(new C{CLASSES}());
 take(new C0());
 "#

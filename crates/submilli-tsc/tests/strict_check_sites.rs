@@ -203,7 +203,7 @@ fn an_elaborated_spread_of_an_array_literal_publishes_its_errors() {
             "...[{ c: n }]",
         ),
         (
-            "function f(xs: { c: number[] }[]): number {\n  return xs.length;\n}\nexport const r = f([...[{ c: n }]]);\n",
+            "function f(xs: { c: number[] }[]): number {\n  return xs[0]?.c.push(3) ?? 0;\n}\nexport const r = f([...[{ c: n }]]);\n",
             "...[{ c: n }]",
         ),
     ] {
@@ -1006,7 +1006,7 @@ fn an_array_held_elsewhere_at_a_parameter_of_the_type_argument_is_still_rejected
     // `xs` is held at `number[]` by the caller, at `unknown[]` by `pair`,
     // which may write a string into it.
     rejected(
-        "function pair<T extends unknown[]>(a: T, b: T): number {\n  return a.length + b.length;\n}\nexport function k(xs: number[]): void {\n  pair(xs, [2]);\n}\n",
+        "function pair<T extends unknown[]>(a: T, b: T): number {\n  return a.push(\"s\") + b.length;\n}\nexport function k(xs: number[]): void {\n  pair(xs, [2]);\n}\n",
         "TS2345",
         "xs",
         ARRAY_INVARIANCE,

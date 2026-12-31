@@ -414,6 +414,73 @@ fn check_of_a_clean_file_prints_nothing_and_exits_0() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A function of another file that only reads its parameter is known as one of the
+/// same file is (PRF-367), in either order of the files; one that writes keeps the
+/// row's error.
+#[test]
+fn check_knows_what_a_function_of_another_file_only_reads() {
+    let dir = project(&[
+        (
+            "b.ts",
+            "export function show(p: { v: string | number }): string { return `${p.v}`; }\nexport function clear(p: { v: string | number }): void { p.v = \"\"; }\n",
+        ),
+        (
+            "a.ts",
+            "import { show, clear as empty } from \"./b\";\nexport function reads(s: { v: number }): string { return show(s); }\nexport function writes(s: { v: number }): void { empty(s); }\n",
+        ),
+    ]);
+    for files in [["a.ts", "b.ts"], ["b.ts", "a.ts"]] {
+        let output = run(&dir, &["check", "--json", files[0], files[1]]);
+        let found: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+        let found: Vec<(&str, u64)> = found["diagnostics"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|one| {
+                (
+                    one["rule"].as_str().unwrap_or_default(),
+                    one["start"]["line"].as_u64().unwrap_or_default(),
+                )
+            })
+            .collect();
+        assert_eq!(found, [("writable-member-invariance", 3)], "{files:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two files that import each other: the function of the one that is not checked yet
+/// may write, and asking of it checks nothing of its body early.
+#[test]
+fn check_does_not_walk_a_function_of_a_file_that_is_not_checked_yet() {
+    let dir = project(&[
+        (
+            "a.ts",
+            "import { h } from \"./b\";\nexport type W = { v: string | number };\nexport function use(s: { v: number }): void { h(s); }\n",
+        ),
+        (
+            "b.ts",
+            "import type { W } from \"./a\";
+function take(x: { a: number | string }, w: W): void { console.log(x.a, w.v); }
+export function h(p: W): void { const o = { a: 1 }; take(o, p); const t = [1, 2].reduce((acc, n) => { const q = [p].map((e) => e.v); return acc + n + q.length; }, 0); console.log(t); }
+",
+        ),
+    ]);
+    for (files, is_told) in [(["a.ts", "b.ts"], true), (["b.ts", "a.ts"], false)] {
+        let output = run(&dir, &["check", "--json", files[0], files[1]]);
+        let found: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+        let codes: Vec<&str> = found["diagnostics"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .filter_map(|one| one["code"].as_str())
+            .collect();
+        assert!(codes.contains(&"STC0029"), "{files:?}: {codes:?}");
+        assert!(!codes.contains(&"STC0025"), "{files:?}: {codes:?}");
+        assert_eq!(!codes.contains(&"TS2345"), is_told, "{files:?}: {codes:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn check_tells_a_program_again_what_its_first_check_guessed() {
     // Row `object-assign-record-source` (D-1686): what `r`'s text reads is told by

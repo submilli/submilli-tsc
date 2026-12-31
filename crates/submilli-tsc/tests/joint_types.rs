@@ -1022,9 +1022,9 @@ fn each(count: usize, part: impl Fn(usize) -> String) -> String {
 /// of two calls each, many members, and many places of one literal.
 #[test]
 fn many_reads_of_a_const_are_told_in_linear_time() {
-    const HEAD: &str = "type P = { limit: number; token?: string };
-function f(p: P): void {}
-";
+    const HEAD: &str = r#"type P = { limit: number; token?: string };
+function f(p: P): void { p.token = "s"; }
+"#;
     let calls = |count: usize| {
         let body = "f(o);
 "
@@ -1279,4 +1279,134 @@ fn consts_that_hold_each_other_have_the_pin_s_errors() {
             "{count}"
         );
     }
+}
+
+/// A `const` of a condition that has a literal on each way out (PRF-367): it is held
+/// as one of a literal is.
+#[test]
+fn a_literal_on_each_branch_is_accepted() {
+    const P: &str = r#"type P = { limit: number; token?: string; sort?: string | null };
+function f(p: P): string { const t = `${p.limit}${p.token ?? "-"}${p.sort ?? "-"}`; p.token = "x"; p.sort = null; return t; }
+"#;
+    for body in [
+        // Given to one call.
+        r"const o = more ? { limit: 5, token: t } : { limit: 5 }; return f(o);",
+        // To several, in a loop, a closure.
+        r"const o = more ? { limit: 5, token: t } : { limit: 5 }; return f(o) + f(o);",
+        r#"const o = more ? { limit: 5, token: t } : { limit: 5 }; let s = ""; for (let i = 0; i < 2; i++) { s += f(o); } return s;"#,
+        r"const o = more ? { limit: 5, token: t } : { limit: 5 }; const g = () => f(o); return g() + g();",
+        // A branch of a branch, one of a parenthesis.
+        r#"const o = more ? { limit: 5, token: t } : t === "" ? { limit: 5 } : ({ limit: 6, sort: "a" }); return f(o) + f(o);"#,
+        // Beside a read of a member that each has.
+        r"const o = more ? { limit: 5, token: t } : { limit: 6 }; return f(o) + f(o) + o.limit.toFixed(1);",
+        // Neither has the member; each has another.
+        r"const o = more ? { limit: 5 } : { limit: 6 }; return f(o) + f(o);",
+        r#"const o = more ? { limit: 5, token: t } : { limit: 6, sort: "a" }; return f(o) + f(o);"#,
+        // A spread of it, and a member of another literal.
+        r"const o = more ? { limit: 5, token: t } : { limit: 6 }; return f({ ...o }) + f({ ...o });",
+    ] {
+        accepted(&format!(
+            "{P}function main(more: boolean, t: string): string {{ {body} }}\n"
+        ));
+    }
+    // An array on each.
+    accepted(
+        r#"function f(xs: (string | number)[]): number { return xs.push("s"); }
+function main(more: boolean): string { const o = more ? [1, 2] : [3]; return `${f(o)}${f(o)}`; }
+"#,
+    );
+}
+
+/// The neighbours of [`a_literal_on_each_branch_is_accepted`]: another place holds the
+/// value at a type that a write through the call's breaks.
+#[test]
+fn a_literal_on_each_branch_that_another_place_holds_is_refused() {
+    for (program, errors) in [
+        // Two calls that disagree.
+        (
+            r#"type P = { limit: number; token?: string }; type Q = { limit: number; token?: number };
+function f(p: P): void { p.token = "a"; } function g(q: Q): number { return (q.token ?? 1) + 1; }
+function main(more: boolean): string { const o = more ? { limit: 5 } : { limit: 6 }; f(o); return `${g(o)}`; }
+"#,
+            vec![
+                ("TS2345", "o", OPTIONAL_MEMBER_WIDTH),
+                ("TS2345", "o", OPTIONAL_MEMBER_WIDTH),
+            ],
+        ),
+        // An alias that is read.
+        (
+            r#"type P = { v: string | null }; function f(p: P): void { p.v = null; }
+function main(more: boolean): string { const o = more ? { v: "a" } : { v: "b" }; let w = o; f(o); return w.v.toUpperCase(); }
+"#,
+            vec![("TS2345", "o", WRITABLE_MEMBER_INVARIANCE)],
+        ),
+        // A member that is read after.
+        (
+            r#"type P = { v: string | null }; function f(p: P): void { p.v = null; }
+function main(more: boolean): string { const o = more ? { v: "a" } : { v: "b" }; f(o); return o.v.toUpperCase(); }
+"#,
+            vec![("TS2345", "o", WRITABLE_MEMBER_INVARIANCE)],
+        ),
+        // A branch that another place holds.
+        (
+            r#"type P = { v: string | null }; function f(p: P): void { p.v = null; }
+function main(more: boolean, k: { v: string }): string { const o = more ? { v: "a" } : k; f(o); return k.v.toUpperCase(); }
+"#,
+            vec![("TS2345", "o", WRITABLE_MEMBER_INVARIANCE)],
+        ),
+        // A `let`.
+        (
+            r#"type P = { v: string | null }; function f(p: P): void { p.v = null; }
+function main(more: boolean): string { let o = more ? { v: "a" } : { v: "b" }; f(o); return o.v.toUpperCase(); }
+"#,
+            vec![("TS2345", "o", WRITABLE_MEMBER_INVARIANCE)],
+        ),
+    ] {
+        refused(program, &errors);
+    }
+}
+
+/// A call that only reads the literal (PRF-367) asks no more of its type than a read
+/// does, and lets the other calls have theirs; one that may read what another call
+/// writes at another type keeps the error.
+#[test]
+fn a_call_that_only_reads_leaves_the_others_their_type() {
+    accepted(
+        r#"type P = { limit: number; token?: string };
+function show(r: Record<string, unknown>): string { return Object.keys(r).join(","); }
+function look(r: { limit: number | null; token?: string }): string { return `${r.limit}${r.token ?? "-"}`; }
+function g(p: P): string { p.token = "a"; return p.token; }
+function main(): string { const o = { limit: 5 }; return show(o) + g(o) + look(o) + show(o) + o.limit.toFixed(1); }
+"#,
+    );
+    // One that only reads tells the type that the others are of, where the literal's
+    // does not.
+    accepted(
+        r"function f(p: { b?: { x: number | null }; c: number | null }): void { p.b?.x; }
+function g(p: { readonly b?: { x: number | null } }): void { if (p.b) { p.b.x = null; } }
+function main(more: boolean): void { const o = more ? { b: { x: null }, c: 1 } : { b: { x: 5 }, c: 2 }; g(o); f(o); }
+",
+    );
+    // An empty array, which another call may write (I-3538).
+    let empty = r#"function put(p: { readonly a?: (number | string)[] }): void { p.a?.push("w"); }
+function sum(p: { a?: number[]; b?: number | string }): number { return p.a?.length ?? 0; }
+function show(r: Record<string, unknown>): string { return Object.keys(r).join(","); }
+"#;
+    accepted(&format!(
+        "{empty}function main(): void {{ const o = {{ a: [], b: 1 }}; sum(o); show(o); sum(o); }}\n"
+    ));
+    refused(
+        &format!(
+            "{empty}function main(): void {{ const o = {{ a: [], b: 1 }}; put(o); sum(o); }}\n"
+        ),
+        &[("TS2345", "o", WRITABLE_MEMBER_INVARIANCE)],
+    );
+    refused(
+        r#"type P = { limit: number; token?: string };
+function sum(r: Record<string, number>): number { let n = 0; for (const k in r) { n += r[k] ?? 0; } return n; }
+function g(p: P): void { p.token = "a"; }
+function main(): string { const o = { limit: 5 }; g(o); return `${sum(o)}`; }
+"#,
+        &[("TS2345", "o", OPTIONAL_MEMBER_WIDTH)],
+    );
 }

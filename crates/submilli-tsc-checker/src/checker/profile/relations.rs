@@ -440,6 +440,11 @@ pub(super) enum RunOf {
     /// a writable member (O-20, O-21): what row `guard-constraint-variance`
     /// (O-434) holds a constraint to. An index signature's (O-47) stays.
     ReadingMembers,
+    /// The strict assignability at a parameter that its function only reads
+    /// (D-1923, `only_read`), as at its deeply read-only form: that of
+    /// [`RunOf::Reading`], where a read-only member may be of a writable one's
+    /// place too (O-22).
+    OnlyRead,
 }
 
 /// The writable places that a run of the strict check relates back.
@@ -451,6 +456,8 @@ enum PlacesHeld {
     Indexes,
     /// None ([`RunOf::Reading`]).
     None,
+    /// None, and none is asked to be writable ([`RunOf::OnlyRead`]).
+    NoneWritten,
 }
 
 impl From<Option<CastValue>> for RunOf {
@@ -480,8 +487,10 @@ pub struct StrictCheck {
     reading_relation: Rc<RefCell<Relation>>,
     /// The cache of [`RunOf::ReadingMembers`], as that.
     reading_members_relation: Rc<RefCell<Relation>>,
+    /// The cache of [`RunOf::OnlyRead`], as that.
+    only_read_relation: Rc<RefCell<Relation>>,
     /// The writable places related back: fewer than all while a run of
-    /// [`RunOf::Reading`] or [`RunOf::ReadingMembers`] relates (and no other run
+    /// [`RunOf::Reading`], [`RunOf::ReadingMembers`] or [`RunOf::OnlyRead`] relates (and no other run
     /// of the strict check inside it).
     places_held: PlacesHeld,
     /// While an overload's compatibility with its implementation is
@@ -774,6 +783,8 @@ pub struct StrictCheck {
     pub(super) read_once: super::read_once::ReadOnce,
     /// The types that `profile::joint_types` found.
     pub(super) joint_types: super::joint_types::JointTypes,
+    /// The parameters that `profile::only_read` told.
+    pub(super) only_read: super::only_read::OnlyRead,
     /// What `profile::sure_functions` found of the program's functions.
     pub(super) functions: super::sure_functions::SureFunctions,
     /// What the sites ask of the unions that dropped a member
@@ -1083,6 +1094,7 @@ enum StrictCache {
     CastProof,
     Reading,
     ReadingMembers,
+    OnlyRead,
 }
 
 /// The sites of a file's check that wait for its end
@@ -1126,6 +1138,7 @@ impl Default for StrictCheck {
             proving_cast: false,
             reading_relation: Rc::new(RefCell::new(Relation::default())),
             reading_members_relation: Rc::new(RefCell::new(Relation::default())),
+            only_read_relation: Rc::new(RefCell::new(Relation::default())),
             places_held: PlacesHeld::All,
             overload_pair: None,
             run: RunState::default(),
@@ -1193,6 +1206,7 @@ impl Default for StrictCheck {
             weak_comparisons: FxHashMap::default(),
             read_once: super::read_once::ReadOnce::default(),
             joint_types: super::joint_types::JointTypes::default(),
+            only_read: super::only_read::OnlyRead::default(),
             fresh: super::fresh_values::FreshValues::default(),
             pattern_values: super::pattern_values::PatternValues::default(),
             shared_parts: super::shared_parts::SharedParts::default(),
@@ -1279,6 +1293,7 @@ impl Checker<'_> {
             || Rc::ptr_eq(relation, &self.strict_check.cast_proof)
             || Rc::ptr_eq(relation, &self.strict_check.reading_relation)
             || Rc::ptr_eq(relation, &self.strict_check.reading_members_relation)
+            || Rc::ptr_eq(relation, &self.strict_check.only_read_relation)
         {
             Strictness::Strict
         } else {
@@ -1295,6 +1310,7 @@ impl Checker<'_> {
             || Rc::ptr_eq(relation, &self.strict_check.cast_proof)
             || Rc::ptr_eq(relation, &self.strict_check.reading_relation)
             || Rc::ptr_eq(relation, &self.strict_check.reading_members_relation)
+            || Rc::ptr_eq(relation, &self.strict_check.only_read_relation)
         {
             Some(RelationKind::Assignable)
         } else if Rc::ptr_eq(relation, &self.strict_check.comparable) {
@@ -1320,6 +1336,7 @@ impl Checker<'_> {
                 PlacesHeld::All => &self.strict_check.assignable,
                 PlacesHeld::Indexes => &self.strict_check.reading_members_relation,
                 PlacesHeld::None => &self.strict_check.reading_relation,
+                PlacesHeld::NoneWritten => &self.strict_check.only_read_relation,
             },
             (Strictness::Strict, RelationKind::Comparable) => &self.strict_check.comparable,
             _ => self.relation_of(kind),
@@ -1542,7 +1559,8 @@ impl Checker<'_> {
     /// whose failure holds only as deep as it was met). Its relations
     /// resolve no members the pin's have not
     /// ([`Checker::hook_unresolved_members`]). A run of what a value holds
-    /// now ([`RunOf::Reading`]) relates no place back, and one of
+    /// now ([`RunOf::Reading`]), or at a place that writes none of it
+    /// ([`RunOf::OnlyRead`]), relates no place back but an empty array's there, and one of
     /// [`RunOf::ReadingMembers`] an index signature's alone.
     pub(super) fn relate_back(
         &mut self,
@@ -1557,6 +1575,7 @@ impl Checker<'_> {
             PlacesHeld::All => true,
             PlacesHeld::Indexes => row == INDEX_VARIANCE,
             PlacesHeld::None => false,
+            PlacesHeld::NoneWritten => self.is_empty_array_seen_as_another(held, view),
         };
         if held == view || !is_held {
             return Ternary::TRUE;
@@ -1594,6 +1613,26 @@ impl Checker<'_> {
             .run
             .merge_scoped(before, related != Ternary::FALSE);
         related
+    }
+
+    /// Whether `held` is of an empty array literal's type and `view` of an array's: such
+    /// a type is of an array of anything, so another place may have put there what
+    /// `view`'s reader does not take (`const o = { a: [] }`, given to a function that
+    /// writes `o.a`, I-3538).
+    pub(super) fn is_empty_array_seen_as_another(&mut self, held: TypeId, view: TypeId) -> bool {
+        self.union_members(held)
+            .into_iter()
+            .any(|member| self.is_empty_array_literal_type(member))
+            && self
+                .union_members(view)
+                .into_iter()
+                .any(|member| self.is_array_or_tuple_type(member))
+    }
+
+    /// Whether the running relation is of a place that writes nothing of the
+    /// value ([`RunOf::OnlyRead`]).
+    pub(super) fn is_only_read(&self) -> bool {
+        self.strict_check.places_held == PlacesHeld::NoneWritten
     }
 
     /// Whether a relation of a relater of `strictness` fails at once: a
@@ -1646,13 +1685,18 @@ impl Checker<'_> {
     ) -> StrictRun {
         let cast = match of {
             RunOf::Cast(value) => Some(value),
-            RunOf::Plain | RunOf::CastProof | RunOf::Reading | RunOf::ReadingMembers => None,
+            RunOf::Plain
+            | RunOf::CastProof
+            | RunOf::Reading
+            | RunOf::ReadingMembers
+            | RunOf::OnlyRead => None,
         };
         let proving_cast = matches!(of, RunOf::CastProof);
         let places_held = match of {
             RunOf::Plain | RunOf::Cast(_) | RunOf::CastProof => PlacesHeld::All,
             RunOf::ReadingMembers => PlacesHeld::Indexes,
             RunOf::Reading => PlacesHeld::None,
+            RunOf::OnlyRead => PlacesHeld::NoneWritten,
         };
         let saved_run = std::mem::take(&mut self.strict_check.run);
         let saved_cast = std::mem::replace(&mut self.strict_check.cast_value, cast);
@@ -1818,6 +1862,7 @@ impl Checker<'_> {
                 PlacesHeld::All => StrictCache::Assignable,
                 PlacesHeld::Indexes => StrictCache::ReadingMembers,
                 PlacesHeld::None => StrictCache::Reading,
+                PlacesHeld::NoneWritten => StrictCache::OnlyRead,
             }),
             RelationKind::Comparable => Some(StrictCache::Comparable),
             _ => None,
@@ -2010,7 +2055,7 @@ impl Checker<'_> {
                                 side.source,
                                 side.target,
                                 RelationKind::Assignable,
-                                None,
+                                RunOf::Plain,
                                 (side.error_node, Node::NIL, Some(side.head_message)),
                                 None,
                             );
@@ -2056,6 +2101,9 @@ impl Checker<'_> {
     /// sites, D-931), a site is deferred once more at most, and run where
     /// it is met after that.
     pub(super) fn defers_nested(&mut self, node: Node) -> bool {
+        if self.strict_check.only_read.walking {
+            return true;
+        }
         self.strict_check.running > 0
             && (!self.strict_check.deciding || self.strict_check.redeferred.insert(node))
     }
@@ -2375,7 +2423,7 @@ impl Checker<'_> {
             let saved_unhooked = c.strict_check.unhooked;
             c.strict_check.unhooked |= unheld;
             let place = (error_node, expr, head_message);
-            let outcome = c.strict_check_at(source, target, kind, cast, place, output);
+            let outcome = c.strict_check_at(source, target, kind, cast.into(), place, output);
             c.strict_check.unhooked = saved_unhooked;
             outcome
         })
@@ -2423,7 +2471,7 @@ impl Checker<'_> {
         outcome
     }
 
-    /// The strict check of `kind`, oriented as a cast's by `cast`, of a
+    /// The strict check of `kind`, for `of`, of a
     /// relation from `source` to `target` that the pin's holds, reported
     /// at `place`'s error node by its head message, elaborated in its value
     /// where it has one (as `checkTypeRelatedToAndOptionallyElaborate`
@@ -2434,7 +2482,7 @@ impl Checker<'_> {
         source: TypeId,
         target: TypeId,
         kind: RelationKind,
-        cast: Option<CastValue>,
+        of: RunOf,
         place: (Node, Node, Option<&'static Message>),
         output: Option<&mut Vec<Diagnostic>>,
     ) -> Outcome {
@@ -2450,7 +2498,7 @@ impl Checker<'_> {
             })
             .then_some((source, target));
         let saved = std::mem::replace(&mut self.strict_check.interface_heritage, heritage);
-        let outcome = self.strict_check_runs(source, target, kind, cast, place, output);
+        let outcome = self.strict_check_runs(source, target, kind, of, place, output);
         self.strict_check.interface_heritage = saved;
         outcome
     }
@@ -2463,19 +2511,20 @@ impl Checker<'_> {
         source: TypeId,
         target: TypeId,
         kind: RelationKind,
-        cast: Option<CastValue>,
+        of: RunOf,
         (error_node, expr, head_message): (Node, Node, Option<&'static Message>),
         output: Option<&mut Vec<Diagnostic>>,
     ) -> Outcome {
         // Unreported first, as most hold: a reported run writes out the
         // types of each level it fails at.
+        let is_cast = matches!(of, RunOf::Cast(_));
         let stated = source;
         let mut source = source;
-        let mut run = self.run_strict(source, target, kind, cast.into(), None, None, None);
+        let mut run = self.run_strict(source, target, kind, of, None, None, None);
         // (The pin's type may leave out a value of the site's for another's
         // of the same shape, `values_apart`.)
         let mut apart = None;
-        if kind == RelationKind::Assignable && cast.is_none() && !run.undecided {
+        if kind == RelationKind::Assignable && !is_cast && !run.undecided {
             apart = match self.site_type_apart(stated) {
                 Err(Undecided) => return Outcome::Undecided,
                 Ok(apart) => apart,
@@ -2488,7 +2537,7 @@ impl Checker<'_> {
                 self.strict_check.held_source = Some(apart);
             }
             source = apart;
-            run = self.run_strict(source, target, kind, cast.into(), None, None, None);
+            run = self.run_strict(source, target, kind, of, None, None, None);
         }
         if run.related {
             return Outcome::Held;
@@ -2506,7 +2555,7 @@ impl Checker<'_> {
         // parts of it that a call makes (`fresh_values`). The pair is asked
         // again with them, and its own failure by a hook is then the site's.
         let mut sure = None;
-        if kind == RelationKind::Assignable && cast.is_none() && fired.row != RELATION_DEPTH {
+        if kind == RelationKind::Assignable && !is_cast && fired.row != RELATION_DEPTH {
             let mut again = match self.fresh_site_sources(stated) {
                 Err(Undecided) => return Outcome::Undecided,
                 Ok(fresh) => fresh,
@@ -2526,7 +2575,7 @@ impl Checker<'_> {
             let is_asked = !again.is_empty();
             for again in again {
                 let around = std::mem::replace(&mut self.strict_check.sure, sure.clone());
-                let run = self.run_strict(again, target, kind, cast.into(), None, None, None);
+                let run = self.run_strict(again, target, kind, of, None, None, None);
                 self.strict_check.sure = around;
                 if run.related {
                     return Outcome::Held;
@@ -2550,7 +2599,7 @@ impl Checker<'_> {
             && self.type_to_string_exported(source) != self.type_to_string_exported(stated)
         {
             let around = std::mem::replace(&mut self.strict_check.sure, sure.clone());
-            let run = self.run_strict(stated, target, kind, cast.into(), None, None, None);
+            let run = self.run_strict(stated, target, kind, of, None, None, None);
             self.strict_check.sure = around;
             if let Some(again) = run.fired.filter(|again| again.row != RELATION_DEPTH) {
                 source = stated;
@@ -2560,7 +2609,7 @@ impl Checker<'_> {
         let around = std::mem::replace(&mut self.strict_check.sure, sure);
         let outcome = self.report_strict_failure(
             (source, target),
-            (kind, cast),
+            (kind, of),
             (error_node, expr, head_message),
             &fired,
             output,
@@ -2574,7 +2623,7 @@ impl Checker<'_> {
     fn report_strict_failure(
         &mut self,
         (source, target): (TypeId, TypeId),
-        (kind, cast): (RelationKind, Option<CastValue>),
+        (kind, of): (RelationKind, RunOf),
         (error_node, expr, head_message): (Node, Node, Option<&'static Message>),
         fired: &Fired,
         output: Option<&mut Vec<Diagnostic>>,
@@ -2603,7 +2652,7 @@ impl Checker<'_> {
             let mut elaborated = Vec::new();
             let relation = self.relater_relation(kind, Strictness::Strict).clone();
             let saved = std::mem::replace(&mut self.strict_check.elaborating, true);
-            let run_elaborated = self.run_strict_by(cast.into(), |c| {
+            let run_elaborated = self.run_strict_by(of, |c| {
                 c.elaborating_quietly(|c| {
                     c.elaborate_error(
                         expr,
@@ -2638,7 +2687,7 @@ impl Checker<'_> {
             source,
             target,
             kind,
-            cast.into(),
+            of,
             Some(error_node),
             head_message,
             Some(&mut reported),
@@ -2838,7 +2887,7 @@ impl Checker<'_> {
                 prop_type,
                 base_prop_type,
                 RelationKind::Assignable,
-                None,
+                RunOf::Plain,
                 (or_else_node(member.name(self.ast), member), Node::NIL, None),
                 Some(&mut diags),
             ) {
@@ -2867,7 +2916,7 @@ impl Checker<'_> {
                 type_with_this,
                 base_with_this,
                 RelationKind::Assignable,
-                None,
+                RunOf::Plain,
                 (
                     or_else_node(node.name(self.ast), node),
                     Node::NIL,
@@ -2909,7 +2958,7 @@ impl Checker<'_> {
             site.source_type,
             site.value_type,
             RelationKind::Assignable,
-            None,
+            RunOf::Plain,
             (site.error_node, Node::NIL, None),
             Some(&mut reported),
         );
@@ -3262,12 +3311,13 @@ impl Checker<'_> {
                 // is the call's own array.)
                 source = self.map_type(source, &mut |c, t| c.create_array_literal_type(t));
             }
+            let is_alone = matches!(hold, ValueHold::Here | ValueHold::Below);
             let decided = match self.decided_hold(source, target, hold, &values) {
                 Ok(decided) => decided,
                 Err(Undecided) => return Outcome::Undecided,
             };
             let outcome = self.at_held_site(decided.site(values), |c| {
-                c.strict_check_pair(node, args, pair, decided.source, decided.target)
+                c.strict_check_pair((node, args), pair, is_alone, decided.source, decided.target)
             });
             if outcome != Outcome::Held {
                 return outcome;
@@ -3516,7 +3566,7 @@ impl Checker<'_> {
                 source,
                 target,
                 RelationKind::Assignable,
-                None,
+                RunOf::Plain,
                 (value, Node::NIL, None),
                 Some(&mut unreported),
             )
@@ -3637,12 +3687,14 @@ impl Checker<'_> {
     }
 
     /// The strict check of the relation `pair` of the call `node` of the
-    /// arguments `args`, from `source` to `target`.
+    /// arguments `args`, from `source` to `target`, the parameter's own type
+    /// where `is_alone`: no assignment's place holds the value too. A parameter
+    /// that its function only reads takes it as such (`only_read`).
     fn strict_check_pair(
         &mut self,
-        node: Node,
-        args: &[Node],
+        (node, args): (Node, &[Node]),
         pair: ApplicablePair,
+        is_alone: bool,
         source: TypeId,
         target: TypeId,
     ) -> Outcome {
@@ -3669,6 +3721,15 @@ impl Checker<'_> {
                 Ok(Some(_)) => {}
             }
         }
+        let is_of_depth = run.fired.is_some_and(|fired| fired.row == RELATION_DEPTH);
+        let of = if !is_alone || is_of_depth {
+            RunOf::Plain
+        } else {
+            match self.run_of_argument(node, pair.place) {
+                Err(Undecided) => return Outcome::Undecided,
+                Ok(of) => of,
+            }
+        };
         let error_node = self.pair_error_node(node, args, pair);
         if Some(error_node) == self.strict_check.applicability_node {
             return Outcome::Held;
@@ -3684,7 +3745,7 @@ impl Checker<'_> {
             source,
             target,
             RelationKind::Assignable,
-            None,
+            of,
             (error_node, expr, Some(pair.head)),
             None,
         )
@@ -3780,7 +3841,7 @@ impl Checker<'_> {
                 type_argument,
                 target,
                 RelationKind::Assignable,
-                None,
+                RunOf::Plain,
                 (
                     written,
                     Node::NIL,

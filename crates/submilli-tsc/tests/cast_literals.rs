@@ -300,7 +300,7 @@ function main(): string { return g("q"); }
         ),
         // Double lie.
         (
-            r#"function f(p: { fs: (string | null)[] }): string { return p.fs.map((x) => (x ?? "-").toUpperCase()).join(); }
+            r#"function f(p: { fs: (string | null)[] }): string { p.fs.push(null); return p.fs.map((x) => (x ?? "-").toUpperCase()).join(); }
 function main(): string { return f({ fs: [1] as unknown as string[] }); }
 "#,
             vec![("TS2322", "fs", ARRAY_INVARIANCE)],
@@ -319,7 +319,7 @@ function main(): string { return f({ a: 1, b: 2 } as { a: number }); }
         ),
         // Member left out record.
         (
-            r#"function f(r: Record<string, number | null>): string { let s = 0; for (const k of Object.keys(r)) { s += r[k] ?? 0; } return s.toFixed(1); }
+            r#"function f(r: Record<string, number | null>): string { r["c"] = null; let s = 0; for (const k of Object.keys(r)) { s += r[k] ?? 0; } return s.toFixed(1); }
 type T = { a: number };
 function main(): string { return f({ a: 1, b: "x" } as T); }
 "#,
@@ -586,7 +586,7 @@ fn a_cast_in_a_method_under_a_cast_is_told_in_any_order() {
 type M0 = { w: K[]; n: H | { g(): { w: K[] } } }; type M1 = { w: K[]; n: H };
 class C0 { g() { return ({ w: ["a"], n: new C1() } as M0); } }
 class C1 { g() { return ({ w: ["a"], n: new C0() } as M1); } }
-function take(q: H): number { return q.g().w.length; }
+function take(q: H): number { return q.g().w.push("c"); }
 "#;
     let of_the_second = ("TS2345", "new C1()", ARRAY_INVARIANCE);
     for (calls, errors) in [
@@ -659,8 +659,8 @@ fn each(count: usize, between: &str, part: impl Fn(usize) -> String) -> String {
 }
 
 const HEAD: &str = r#"type T = { v: "a" | "b" };
-function f(p: { v: string }): void {}
-function all(p: { v: string }[]): void {}
+function f(p: { v: string }): void { p.v = "c"; }
+function all(p: { v: string }[]): void { for (const q of p) { q.v = "c"; } }
 "#;
 
 /// An object literal of `count` members under a cast to a type of them.
@@ -669,7 +669,7 @@ fn members(count: usize) -> String {
     let seen = each(count, "; ", |at| format!("m{at}: string"));
     let written = each(count, ", ", |at| format!(r#"m{at}: "a""#));
     format!(
-        "type M = {{ {named} }};\nfunction g(p: {{ {seen} }}): void {{}}\ng({{ {written} }} as M);\n"
+        "type M = {{ {named} }};\nlet kept: unknown;\nfunction g(p: {{ {seen} }}): void {{ kept = p; }}\ng({{ {written} }} as M);\n"
     )
 }
 
@@ -680,7 +680,7 @@ fn union(count: usize) -> String {
     let (named, seen) = (union(r#""a" | "b""#), union("string"));
     let written = each(count, ", ", |at| format!(r#"{{ k: "k{at}", v: "a" }}"#));
     format!(
-        "type M = {named};\ntype N = {seen};\nfunction g(p: N[]): void {{}}\ng([{written}] as M[]);\n"
+        "type M = {named};\ntype N = {seen};\nlet kept: unknown;\nfunction g(p: N[]): void {{ kept = p; }}\ng([{written}] as M[]);\n"
     )
 }
 
@@ -693,7 +693,7 @@ fn nested(count: usize) -> String {
     format!(
         r#"type C = {{ p: C | null; v: ("a" | "b")[] }};
 type D = {{ p: C | null; v: string[] }};
-function g(p: D): void {{}}
+function g(p: D): void {{ p.v.push("c"); }}
 g({value} as C);
 "#
     )
@@ -741,7 +741,7 @@ fn past_its_limits_a_cast_has_the_type_it_names() {
         let written = format!(r#"{}"a"{}"#, "[".repeat(depth), "]".repeat(depth));
         let of = |element: &str| format!("({element}){}", "[]".repeat(depth));
         format!(
-            "function g(p: {}): void {{}}\ng({written} as {});\n",
+            "let kept: unknown;\nfunction g(p: {}): void {{ kept = p; }}\ng({written} as {});\n",
             of("string"),
             of(r#""a" | "b""#)
         )

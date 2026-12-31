@@ -256,6 +256,8 @@ mod match_arrays;
 mod member_variance;
 mod named_types;
 mod object_assign;
+mod only_read;
+mod only_read_walk;
 mod overloads;
 mod pattern_values;
 mod primitive_views;

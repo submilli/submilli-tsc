@@ -22738,3 +22738,77 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Ours: `!`: the callee's `MissingValueError` comes at its read, before the arguments.
 - To do: for a callee that may be missing and arguments with an effect, hold the read, run the arguments, then assert the value.
 - Owner: INT-484.
+
+## I-3536 — What a function only reads is still refused where the walk does not know the callee or the way back
+
+- Programs, each refused by row `array-invariance`, `writable-member-invariance`, `readonly-member-view` or `index-variance`, and each sound:
+  - a callee that is a method, a function of a literal or a constructor: `new Shower().show(p)`, `o.show(p)`, `new Box(p)`,
+    and a function read off a namespace import (`import * as b from "./b"; b.show(p)`; `show(p)` of a named import is accepted);
+  - a value put into an instance of a class of the program's that only reads it (D-1925);
+  - a parameter that its function gives back, or a part of it, where the caller only reads that: `function at(p: Wide) { return p.at; } at(s).n`;
+  - an object part given to a callback that a parameter holds: `function each(p: Wide, f: (at: { n: number | null }) => void) { f(p.at); }`;
+  - a list of objects that a call makes and gives a function that writes the list alone: `fill(copy(p.xs))` of an `xs: { n: number | null }[]`;
+  - an argument that is an assignment's value: `f((q = s))`.
+- TypeScript: accepted. Ours: the row's error, as before PRF-367 (D-1924 to D-1926). The repair the message gives (a `readonly` parameter) is right.
+- Of INT-159's programs about 33 met these rows at a function of their own, which is what PRF-367 is of.
+- Fix: a method that no class overrides is known as a function is; the ways back of a function told by parameter, as `sure_functions.rs` tells what it makes.
+- Owner: INT-159, which measures whether a program that ran has one.
+- Status: open.
+
+## I-3537 — A `Readonly<T>` is given back as the `T` it is of, and written
+
+- Program: `function id<T>(x: Readonly<T>): T { return x; } const s: { n: number } = { n: 1 }; id<{ n: number | null }>(s).n = null;` leaves a `null` in `s.n`.
+- TypeScript: accepted. Ours: accepted, with no error of a row, at the review base of PRF-367 too, which found it (the call `id<At>(p)` in a function that only
+  reads `p` is a way out there, D-1925).
+- Cause: `Readonly<T>` relates to `T` by TypeScript's rule for a homomorphic mapped type, before row `readonly-member-view` (O-22) sees a member.
+- Fix: O-22 at that rule: a mapped type that adds `readonly` over a type parameter does not relate to the parameter, where the target may be written.
+- Owner: PRF-388.
+- Status: open.
+
+## I-3538 — An object's empty array is given to a function that writes it, and to one that reads it at another type
+
+- Program: `function w(p: { readonly a: (number | string)[] }): void { p.a.push("w"); } function r(p: { readonly a: readonly number[] }): number { return p.a.length; }
+  function main(): void { const o = { a: [] }; w(o); r(o); }`: `r` finds a `string` in a `readonly number[]`.
+- TypeScript: accepted. Ours: accepted, with no error of a row, at the review base of PRF-367 too, whose generated programs found it. Where `r`'s parameter is a
+  `number[]` that it only reads, the error stays (`is_empty_array_seen_as_another`).
+- Cause: `o.a` is of TypeScript's `never[]`, which the rows relate to any array (I-766 has it of an assignment's value alone).
+- Fix: a member of that type is held by the object: row `array-invariance` relates it as an aliased one, and the `const` has the type that its reads ask for (D-1871).
+- Owner: PRF-388.
+- Status: open.
+
+## I-3539 — A copy of a `const` is of the type that its literal had before a write through an index signature
+
+- Program: `function put(p: Record<string, string | number>): void { p.a = "s"; } function read(p: { readonly a: number }): string { return p.a.toFixed(1); }
+  function main(): string { const o = { a: 1 }; put(o); return read({ ...o }); }`: `read` finds a `string`, and throws.
+- TypeScript: accepted. Ours: accepted, with no error of a row, at the review base of PRF-367 too, whose generated programs found it (`jgen`, seed 9).
+- Cause: the type that serves the reads of `o` (D-1871) is asked of a copy by the members that its place lists, `View::Copied`, and an index signature's view adds
+  none that a write changes.
+- Fix: a copy's member is of the type that the index signature of another view writes there.
+- Owner: PRF-388.
+- Status: open.
+
+## I-3540 — A member that `in` finds past the type of a value is written at `unknown`
+
+- Program: `type V = { v: number }; function w(c: V): void { if ("at" in c) { const a = c.at; if (typeof a === "object" && a !== null && "n" in a) { a.n = null; } } }
+  function main(): string { const s: { v: number; at: { n: number } } = { v: 1, at: { n: 1 } }; w(s); return s.at.n.toFixed(1); }`: `s.at.n` is `null` at
+  the type `number`, and `main` throws.
+- TypeScript: accepted. Ours: accepted, with no error of a row, at the review base of PRF-367 too, whose review found it.
+- Cause: the narrowing by `in` gives the member the type `unknown`, which takes any value where it is written, though the value's own type has it narrower.
+  Row `narrowed-view-member-write` (O-195) is of a value of a class; this is of any object.
+- Fix: a write through a member that `in` found is an error (a `Proposed` row first, the operator's), or such a member is read-only there.
+- Owner: PRF-388.
+- Status: open.
+
+## I-3541 — A function that gives out a copy of what it reads is refused
+
+- Program: `type At = { n: number | null }; function f(p: { v: number; at: At }): At { return { ...p.at, n: 1 }; } function main(s: { v: number; at: { n: number } }): void { f(s); }`:
+  TS2345 with row `writable-member-invariance`, as at the review base of PRF-367. The copy is no view of `s.at`, so nothing is unsound.
+- TypeScript: accepted.
+- Cause: a copy holds the members' own values, and its type may list less than it holds, so `only_read_walk` follows it as the value is followed. That each member it lists is a
+  primitive does not tell that it holds no object. Programs that must stay refused, each accepted by a design that PRF-367 tried: a type parameter by its constraint
+  (`function f<T extends { v: number }>(p: T): T { return { ...p }; }`, given a `{ v: number; at: { n: number } }` at `f<Wide>` and written at `.at.n`: no cast), a local of a written
+  type (`const q: { v: number } = p; return { ...q };`), a function given the parameter by a narrower type, a parameter with a default or assigned (`q = p`), an array of the
+  function's own that something wider is put into (`const m = [...p.vs]; m.push(p.full); return { ...m[0]! };`).
+- Fix: tell the type of what is copied from the parameter's own declared type by the path to it (members, elements), not from the type of an expression.
+- Owner: PRF-389.
+- Status: open.

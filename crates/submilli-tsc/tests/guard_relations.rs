@@ -378,7 +378,7 @@ fn a_type_parameter_that_a_value_gives_is_held_to_the_profiles_relation() {
 
 /// Rows whose cells may be `null`, and what reads them.
 const ROWS: &str = "type Cell = string | null;
-function show(row: Cell[]): string { return row.join(); }
+function show(row: Cell[]): string { row.push(null); return row.join(); }
 function isFull(row: Cell[]): row is string[] { return row.every((c) => c !== null); }
 ";
 

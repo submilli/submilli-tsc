@@ -1594,7 +1594,7 @@ impl Checker<'_> {
 
     /// The initializer of the variable `symbol`, declared by `bound`, where
     /// nothing assigns it another value.
-    fn initial_value(&mut self, symbol: SymbolId, bound: Node) -> Option<Node> {
+    pub(super) fn initial_value(&mut self, symbol: SymbolId, bound: Node) -> Option<Node> {
         let ast = self.ast;
         if bound.name(ast).kind(ast) != SyntaxKind::Identifier
             || !(is_var_const(ast, bound) || self.is_never_assigned(symbol))

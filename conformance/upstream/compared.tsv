@@ -277,9 +277,9 @@ typescript/types/stringLiteral/stringLiteralCheckedInIf02.ts	11	12
 typescript/types/stringLiteral/stringLiteralMatchedInSwitch01.ts	7	8
 typescript/types/stringLiteral/stringLiteralTypesAndParenthesizedExpressions01.ts	8	10
 typescript/types/stringLiteral/stringLiteralTypesAndTuples01.ts	17	19
-typescript/types/stringLiteral/stringLiteralTypesAsTags01.ts	16	22
-typescript/types/stringLiteral/stringLiteralTypesAsTags02.ts	15	21
-typescript/types/stringLiteral/stringLiteralTypesAsTags03.ts	15	21
+typescript/types/stringLiteral/stringLiteralTypesAsTags01.ts	20	22
+typescript/types/stringLiteral/stringLiteralTypesAsTags02.ts	19	21
+typescript/types/stringLiteral/stringLiteralTypesAsTags03.ts	19	21
 typescript/types/stringLiteral/stringLiteralTypesInUnionTypes02.ts	24	26
 typescript/types/stringLiteral/stringLiteralTypesInUnionTypes04.ts	36	38
 typescript/types/stringLiteral/stringLiteralTypesOverloads04.ts	7	8
@@ -346,4 +346,4 @@ typescript/written/numericSeparators.ts	0	13
 typescript/written/typeofBigint.ts	60	68
 typescript/written/undefinedExactOptionalProperties.ts	10	13
 typescript/written/undefinedSemantics.ts	69	85
-all	25292	28241
+all	25304	28241
