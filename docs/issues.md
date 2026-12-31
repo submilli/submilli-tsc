@@ -21715,7 +21715,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `const a = Array(3).fill(0)`; `[9].concat(Array(2).fill(0))`; `b ? Array(3).fill(0) : []`; `Array(3).fill(0, 1)`
   and `Array(3).fill(0).fill(1)`. At the base each was TS2348 with the rewrite `new`, whose program type checks.
 - Cause: the operator approved O-592 for `new Array(n)`, and `hook_filled_array` runs from `resolve_new_expression` alone.
-- Owner: PRF-321, once the operator answers row `filled-array-call` (`Proposed`).
+- Fix: row `filled-array-call` (O-885), approved by the operator (D-1800).
+- Owner: PRF-321.
 - Status: open.
 
 ## I-3057 — A long run of compound assignments to one variable checks in about cubic time
