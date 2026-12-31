@@ -22443,8 +22443,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Our tree: a type of no name that holds itself is a synthesized alias (`type%u1`, D-1857), as a utility applied inside its own argument is
   (`Partial%u1`, I-621, D-776). The fix of I-621 (SUB-2640) leaves out the keys of the prelude's utilities alone.
 - Proposed fix (a runtime change): leave out each alias whose key is a synthesized one (`%u`), whatever its name.
-- Upstream issue: to file (this session has no Linear access). Records: row `synthesized-type-alias-private-type` (§12). The parity case
-  (the second program as a package, with a script that reads `st.me().me().n`) and its ledger entry wait for the issue's id.
+- Upstream issue: SUB-2913. Records: row `synthesized-type-alias-private-type` (§12). The parity case
+  (the second program as a package, with a script that reads `st.me().me().n`) and its ledger entry are INT-479's (D-1944).
 
 ## I-3361 — A type of no name that holds itself through a generic signature is refused, and one that grows by its own generic method meets the depth limit
 
