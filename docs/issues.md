@@ -22811,4 +22811,47 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   function's own that something wider is put into (`const m = [...p.vs]; m.push(p.full); return { ...m[0]! };`).
 - Fix: tell the type of what is copied from the parameter's own declared type by the path to it (members, elements), not from the type of an expression.
 - Owner: PRF-389.
+
+## I-3626 — A union that holds `{}`, at a union with `object`, names another row than `empty-object-type`
+
+- Program (PRF-398, 2026-12-31; the review base gives the same): `function k(u: { a: number } | {}): void { const x: string[] | object = u; }`; since
+  PRF-398 also `const x: string[] | object = c ? {} : e` of an `e: {}`, whose literal is no longer what fails.
+- TypeScript: accepted. Ours: refused, rightly, but the error says "Type '{}' is not assignable to type 'string[]'" and names row
+  `nominal-method-interfaces`, with its hint (write the literal where the interface is expected) in place of O-26's.
+- Cause: `each_type_related_to_type` first relates each member of the source to the target's member at its index (`eachTypeRelatedToType`'s fast path),
+  and the first hook to fire there names the row.
+- To do: what fires in that first try is no cause where the relation to the whole union follows.
+- Owner: INT-159.
+- Status: open.
+
+## I-3627 — An object literal of no member whose type TypeScript widened on the way is refused at `object`
+
+- Programs (PRF-398's probes, 2026-12-31; the review base gives the same): of an `id<T>(t: T): T`, `const o: object = id({})`;
+  `const o: object[] = [1].map(() => ({}))`; `const r: () => { q: object } = () => ({ q: {} })`; `const r: () => object[] = () => [{}]`;
+  `const v = {}; const o: object = v`; each at `string | object` too. And `let x; x = {}; const o: string | object = x`, accepted at `object`, where the
+  read has the literal's fresh type: not taken at a union, as a closure's `x = 5` leaves that type at the read (rows `captured-reassignment`, O-127).
+- Also (PRF-398's review): a callback of no written return type that gives another value too, `run((n) => n > 3 ? "a" : {})` of a
+  `run(f: (n: number) => string | object)`, or by two `return`s; and what D-1955 leaves out, a literal below an assignment or a spread, or beside one in a
+  union: `const o: { q: string | object } = { q: (w = {}) }`, `[...[{}]]`, `[(w = 5), {}]`.
+- TypeScript: accepted. JavaScript: an object.
+- Ours: TS2322, row `empty-object-type`: the type is the widened `{}`, which a place declared by it may hold a primitive at (`let z = f(); z = 5`), and the
+  literal is not written in the site's value.
+- To do: tell the value as rows O-20 and O-21 do (`profile/fresh_values.rs`, `sure_functions.rs`), or a `const` that nothing else writes.
+- Owner: INT-159.
+- Status: open.
+
+## I-3628 — A number is accepted at `object` where TypeScript gives it a literal's fresh type
+
+- Programs (PRF-398's reviews, 2026-12-31; accepted at the review base too), each a number at run time:
+  - `const h: { n?: {} } = { n: 5 }; const o: { q: object } = { q: h.n ??= {} };`
+  - `const s: { q?: {} } = { q: 5 }; const o: { q: object } = { q: {}, ...s };`
+  - `let ys: {}[] = []; const o: { q: readonly object[] } = { q: (ys = [{}]) }; ys[0] = 5;`
+  - in a function, `let x; const g = () => { x = 5; }; x = {}; g(); const o: object = x;`
+- TypeScript: accepted. JavaScript: `typeof` is `"number"`.
+- Ours: accepted, against row `empty-object-type` (O-26): D-907 exempts the fresh type, and TypeScript's union keeps the literal's fresh type for the `{}`
+  beside it, reads a variable of no written type with it, and the other holder of an assigned literal writes through it.
+- With `({} satisfies string | object)` for such a literal the base refused the program for the `satisfies` alone (TS1360, wrongly); since PRF-398 it is
+  accepted as without it.
+- To do: at `object` ask what D-1955 asks at a union (`is_told_from_others`), and for the last program that the read is of the literal.
+- Owner: PRF-403.
 - Status: open.

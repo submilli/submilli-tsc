@@ -16,7 +16,7 @@ mod common;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use submilli_front_end::{PackageDeclaration, ScriptRequest};
+use submilli_front_end::{PackageDeclaration, ScriptRequest, Type, ValueKind};
 use submilli_tsc::diagnostic::Diagnostic;
 
 const NOMINAL_ENUMS: &str = "nominal-enums";
@@ -295,6 +295,255 @@ fn an_object_literal_and_a_type_of_members_at_object_are_accepted() {
     ] {
         accepted(body);
     }
+}
+
+/// Unions that have `object`, one of each shape the pin relates its own way:
+/// a nullable `object`, two and more members, an array, a function and an
+/// object type beside it.
+const UNIONS_WITH_OBJECT: [&str; 8] = [
+    "object | null",
+    "string | object",
+    "number | object | null",
+    "string | Uint8Array | object | null",
+    "string[] | object",
+    "(() => void) | object",
+    "{ a: number } | object",
+    "boolean | object | undefined",
+];
+
+/// The places a value goes to at the type `T`, with the value `V`.
+const PLACES: [&str; 13] = [
+    "const x: T = V;\n",
+    "function send(b: T): void {}\nsend(V);\n",
+    "function f(): void {\n  let x: T;\n  x = V;\n}\n",
+    "function r(): T {\n  return V;\n}\n",
+    "const r = (): T => (V);\n",
+    "const x: { b: T } = { b: V };\n",
+    "const x: { b: T } | string = { b: V };\n",
+    "const x: { a: { b: T } | null } | string = { a: { b: V } };\n",
+    "const x: (T)[] = [V];\n",
+    "const x: [T, number] | string = [V, 1];\n",
+    "function send(...b: (T)[]): void {}\nsend(V);\n",
+    "class K {\n  f: T = V;\n}\n",
+    "const x: Record<string, T> = { k: V };\n",
+];
+
+fn placed(place: &str, union: &str, value: &str) -> String {
+    place.replace('T', union).replace('V', value)
+}
+
+#[test]
+fn an_object_literal_at_a_union_with_object_is_accepted() {
+    // The pin relates a fresh literal's regular type to a union's members
+    // (`typeRelatedToSomeType`), and it is an object's as well (D-1955).
+    for union in UNIONS_WITH_OBJECT {
+        for place in PLACES {
+            accepted(&placed(place, union, "{}"));
+        }
+    }
+    for value in ["({})", "({} satisfies {})", "{ ...e }", "c ? {} : {}"] {
+        for place in PLACES {
+            let place = placed(place, "string | object", value);
+            accepted(&format!(
+                "const e: {{}} = 5;\nconst c: boolean = Math.random() > 2;\n{place}"
+            ));
+        }
+    }
+    // A function whose every return is one, at `object` too.
+    for ret in ["object", "string | object", "string[] | object | null"] {
+        for function in [
+            "() => ({})",
+            "() => { return {}; }",
+            "function () { return {}; }",
+        ] {
+            accepted(&format!("const r: () => {ret} = {function};\n"));
+        }
+    }
+}
+
+#[test]
+fn a_value_of_an_empty_object_type_at_a_union_with_object_is_rejected() {
+    let reads_empty = |source: &str| {
+        let (ours, pin) = both(source);
+        assert_eq!(seen(source, &pin), [], "pin: {source}");
+        let ours = seen(source, &ours);
+        assert!(!ours.is_empty(), "{source}");
+        for (_, _, row) in ours {
+            assert_eq!(row, Some(EMPTY_OBJECT_TYPE), "{source}");
+        }
+    };
+    for union in UNIONS_WITH_OBJECT {
+        for place in PLACES {
+            let place = placed(place, union, "e");
+            reads_empty(&format!("const e: {{}} = 5;\n{place}"));
+        }
+    }
+    // A primitive that a literal's own type would hide: a variable, a
+    // parameter or an element widened from one, a branch beside one, a
+    // function assigned another.
+    for source in [
+        "let v = {};\nv = 7;\nconst o: string | object = v;\n",
+        "let v = {};\nv = 7;\nconst o: { q: string | object } | null = { q: v };\n",
+        "function d(p = {}): string | object {\n  return p;\n}\nd(5);\n",
+        "const e: {} = 5;\nconst c: boolean = Math.random() > 2;\nconst o: string | object = c ? {} : e;\n",
+        "const e: {} = 0;\nconst o: string | object = e && {};\n",
+        "const a = [];\na.push({});\nconst b: {}[] = a;\nb.push(5);\nconst o: boolean | object = a[1]!;\n",
+        "const src: { a?: {} } = { a: 5 };\nconst { a = {} } = src;\nconst o: string | object = a;\n",
+        "let f = () => ({});\nf = () => 5;\nconst r: () => string | object = f;\n",
+        "let z = {};\nz = 5;\nconst c: boolean = Math.random() > 2;\nconst r: () => string | object = () => c ? z : {};\n",
+        "const o: (boolean | object)[] = [{}, 5 as {}];\n",
+    ] {
+        reads_empty(source);
+    }
+}
+
+/// What the programs of the next two tests hold: a number at `{}`, in a
+/// variable, a member and an array.
+const HELD: &str = "const e: {} = 5;\nlet w: {} = 1;\nconst h: { n?: {}; l?: {}[] } = { n: 5, l: [5] };\nconst s: { q?: {} } = { q: 5 };\nlet y: { q: {} } = { q: 1 };\nlet ys: {}[] = [];\nconst c: boolean = Math.random() > 2;\nconst k: string = \"q\";\n";
+
+#[test]
+fn a_primitive_that_a_literal_gives_its_type_is_rejected() {
+    // TypeScript's union keeps one of two types of the same members, and so a
+    // literal's for the `{}` beside it; a variable of no written type is read
+    // with the literal's; and an assignment's target may write through the
+    // literal (D-1955). In each program the read is a number.
+    for source in [
+        // A logical assignment's target keeps its own value.
+        "const o: { q: string | object } = { q: (h.n ??= {}) };\n",
+        "const o: { q: string | object } = { q: (w ||= {}) };\n",
+        "const o: { q: string | object } = { q: (w = e || {}) };\n",
+        "const o: (string | object)[] = [(w = h.n ?? {}), {}];\n",
+        "const o: { q: string | object } = { q: c ? {} : (w ||= {}) };\n",
+        // A site within the value, checked first, sees no assignment.
+        "const o: (string | object)[] = [({} satisfies string | object), (w ||= {})];\n",
+        // A spread gives what is there beside the literal.
+        "const o: (string | object)[] = [...(h.l ?? [{}])];\n",
+        "const o: (string | object)[] = [{}, ...(h.l ?? [])];\n",
+        "const o: { q: string | object } | null = { q: {}, ...s };\n",
+        "const o: { p: { q: string | object } } | null = { p: { q: {}, ...s } };\n",
+        "const o: ({ q: string | object } | null)[] = [{ q: {}, ...s }, { q: {} }];\n",
+        // What the variable holds after the call.
+        "function m(): boolean | object {\n  let x;\n  const g = (): boolean => {\n    x = 5;\n    return true;\n  };\n  const o: boolean | object = (x = {}) && g() && x;\n  return o;\n}\n",
+        // The other holder writes a number: `y.q = 5`, `ys[0] = 5`.
+        "const o: { readonly q: string | object } | null = c ? (y = { q: {} }) : null;\n",
+        "const o: { p: { readonly q: string | object } } = { p: (y = { q: {} }) };\n",
+        "const o: { p: readonly (string | object)[] } = { p: (ys = [{}]) };\n",
+    ] {
+        let source = format!("{HELD}{source}");
+        let (ours, pin) = both(&source);
+        assert_eq!(seen(&source, &pin), [], "pin: {source}");
+        let rows: Vec<_> = seen(&source, &ours)
+            .into_iter()
+            .map(|seen| seen.2)
+            .collect();
+        assert_eq!(rows, [Some(EMPTY_OBJECT_TYPE)], "{source}");
+    }
+}
+
+#[test]
+fn a_literal_beside_an_assignment_or_a_spread_is_accepted() {
+    // The neighbours: what the assignment or the spread gives is no part of
+    // what the literal is one of.
+    for source in [
+        "const o: { q: string | object } | null = { ...s, q: {} };\n",
+        "const o: ({ q: string | object } | null)[] = [{ ...s, q: {} }, { ...s, q: {} }];\n",
+        "const o: { p: {}; q: string | object } | null = { p: (w = 5), q: {} };\n",
+        "const o: { p: {}[]; q: (string | object)[] } | null = { p: [...ys], q: [{}] };\n",
+        "const o: { q: string | object } | null = { q: c ? {} : { a: 1 } };\n",
+        "let o: { q: string | object } | null = null;\no = { q: {} };\n",
+        "let o: string | object = 1 > 2 ? \"\" : \"a\";\no = {};\n",
+    ] {
+        accepted(&format!("{HELD}{source}"));
+    }
+}
+
+#[test]
+fn many_literals_at_unions_with_object_are_told_in_linear_time() {
+    // Each literal asks what is above it: a spread below each of many
+    // nested unions, and many properties before a spread's last.
+    let nested = |levels: usize| {
+        let mut value = String::from("[...ys]");
+        let mut ty = String::from("(string | object)[]");
+        for _ in 0..levels {
+            value = format!("[{{}}, {value}]");
+            ty = format!("(object | {ty})[]");
+        }
+        format!("const ys: object[] = [];\nconst o: {ty} = {value};\n")
+    };
+    let wide = |count: usize| {
+        let mut source = String::from(
+            "const s: { z?: number } = {};\nconst o: Record<string, unknown> & { q: string | object } = { ...s, q: {}",
+        );
+        for index in 0..count {
+            write!(source, ", p{index}: {{}}").unwrap();
+        }
+        source.push_str(" };\n");
+        source
+    };
+    for (source, is_refused) in [(nested(100), true), (wide(4_000), false)] {
+        let started = Instant::now();
+        let (ours, _) = both(&source);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        // (The arrays above a spread are refused, D-1955.)
+        for (_, _, row) in seen(&source, &ours) {
+            assert_eq!((row, is_refused), (Some(EMPTY_OBJECT_TYPE), true));
+        }
+    }
+}
+
+#[test]
+fn an_object_literal_is_a_body_of_a_union_with_object() {
+    // The body `submilli:http` takes since SUB-2902, of today's
+    // declarations with that type.
+    let [prelude, host, mut stdlib] = common::runtime_groups();
+    let http = stdlib
+        .iter_mut()
+        .find(|package| package.package_name == "submilli:http")
+        .unwrap();
+    let Some(post) = http.values.get_mut("post") else {
+        panic!("`submilli:http` has a `post`");
+    };
+    let ValueKind::Function { params, .. } = &mut post.kind else {
+        panic!("`post` is a function");
+    };
+    params[1].ty = Type::Union(vec![
+        Type::String,
+        Type::Uint8Array,
+        Type::NonPrimitive,
+        Type::Null,
+        Type::Undefined,
+    ]);
+    let prelude: Vec<&PackageDeclaration> = prelude.iter().collect();
+    let host: Vec<&PackageDeclaration> = host.iter().collect();
+    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+    let request = ScriptRequest {
+        stdlib: &stdlib,
+        ..ScriptRequest::new(&prelude, &host)
+    };
+    let errors = |value: &str| {
+        let source = format!(
+            "import {{ post }} from \"submilli:http\";\nconst e: {{}} = 5;\npost(\"https://a.test/\", {value});\n"
+        );
+        let found = submilli_tsc::oracle::check_submilli(&source, &request)
+            .unwrap()
+            .expect("no syntax error");
+        seen(&source, &found)
+    };
+    for value in ["{}", "{ a: 1 }", "[]", "\"a\"", "null"] {
+        assert_eq!(errors(value), [], "{value}");
+    }
+    assert_eq!(
+        errors("e"),
+        [(
+            "TS2345".to_string(),
+            "e".to_string(),
+            Some(EMPTY_OBJECT_TYPE)
+        )]
+    );
 }
 
 // ---------------------------------------------------------------------

@@ -90,6 +90,22 @@ const MEMBER_FLAGS: SymbolFlags = SymbolFlags::PROPERTY
     .union(SymbolFlags::METHOD)
     .union(SymbolFlags::ACCESSOR);
 
+/// How far up its spine a node's values are told from the others there
+/// ([`Checker::is_told_within`]).
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ToldWithin {
+    /// Within this node, at least.
+    Node(Node),
+    /// Not within this one, the nearest that may give a literal's type to
+    /// another value.
+    Not(Node),
+}
+
+/// The flags of an object literal's type that the pin has not widened: its
+/// fresh type, or its regular type.
+pub(super) const UNWIDENED_LITERAL: ObjectFlags =
+    ObjectFlags::OBJECT_LITERAL.union(ObjectFlags::CONTAINS_OBJECT_OR_ARRAY_LITERAL);
+
 /// How a site's value is held besides at the site (D-933, I-766).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ValueHold {
@@ -524,6 +540,166 @@ impl Checker<'_> {
         found
     }
 
+    /// Whether no value that the site's value gives but the object literal
+    /// `literal`, written there, may have the literal's type: no node above it
+    /// within the site's value gives it to another
+    /// ([`Checker::gives_type_to_another`]).
+    pub(super) fn is_told_from_others(&mut self, literal: Node) -> bool {
+        let ast = self.ast;
+        let (pos, end) = (literal.pos(ast), literal.end(ast));
+        let value = self
+            .strict_check
+            .written
+            .iter()
+            .map(|&(value, _)| value)
+            .find(|value| value.pos(ast) <= pos && end <= value.end(ast));
+        value.is_some_and(|value| self.is_told_within(literal, value))
+    }
+
+    /// [`Checker::is_told_from_others`] within `value`, on whose spine
+    /// `literal` is. The walk up goes no further, as the spine is noted below
+    /// a site's value alone ([`Checker::spine_facts`]): what each node it
+    /// meets is told within is kept, and the walk of a site around this one
+    /// goes on from there.
+    fn is_told_within(&mut self, literal: Node, value: Node) -> bool {
+        let ast = self.ast;
+        let (start, end) = (value.pos(ast), value.end(ast));
+        let is_within = |node: Node| start <= node.pos(ast) && node.end(ast) <= end;
+        let mut path = Vec::new();
+        let mut current = literal;
+        let told = loop {
+            match self.strict_check.told_within.get(&current) {
+                Some(&ToldWithin::Not(mixing)) => {
+                    break if is_within(mixing) {
+                        ToldWithin::Not(mixing)
+                    } else {
+                        // (It may be above `value`: a kept node is always
+                        // above the one it is kept for, so a walk ends.)
+                        ToldWithin::Node(current)
+                    };
+                }
+                Some(&ToldWithin::Node(above)) if above != current => {
+                    path.push(current);
+                    current = above;
+                    continue;
+                }
+                _ => {}
+            }
+            if current == value {
+                break ToldWithin::Node(value);
+            }
+            let Some(parent) = self.spine_parent(current) else {
+                break ToldWithin::Node(current);
+            };
+            if !is_within(parent) {
+                break ToldWithin::Node(current);
+            }
+            path.push(current);
+            if self.gives_type_to_another(parent, current) {
+                break ToldWithin::Not(parent);
+            }
+            current = parent;
+        };
+        let is_told = matches!(told, ToldWithin::Node(_));
+        for visited in path {
+            self.strict_check.told_within.insert(visited, told);
+        }
+        is_told
+    }
+
+    /// Whether `parent` may give the type of a literal at or below `node`, its
+    /// part on the spine, to another value. TypeScript keeps one of two types
+    /// of the same members, and so the literal's for a `{}` beside it:
+    ///
+    /// - an assignment: its target is read with the type, or written through,
+    ///   and a logical one's keeps its own value (`h.n ??= {}`);
+    /// - a spread: what it gives is beside what another part does;
+    /// - an object literal where a spread or a computed name after `node` may
+    ///   replace its value (`{ q: {}, ...s }` of an `s: { q?: {} }`);
+    /// - a union of values (a conditional, a logical operator, an array
+    ///   literal, the computed names of an object literal) with one of these
+    ///   below it. Without one its operands are told apart (`values_apart`).
+    fn gives_type_to_another(&mut self, parent: Node, node: Node) -> bool {
+        let ast = self.ast;
+        match parent.kind(ast) {
+            SyntaxKind::SpreadElement | SyntaxKind::SpreadAssignment => true,
+            SyntaxKind::BinaryExpression => {
+                self.is_aliasing_assignment(parent)
+                    || parent.operator_token(ast).kind(ast) != SyntaxKind::CommaToken
+                        && self.strict_check.mixed.contains(&parent)
+            }
+            SyntaxKind::ConditionalExpression | SyntaxKind::ArrayLiteralExpression => {
+                self.strict_check.mixed.contains(&parent)
+            }
+            SyntaxKind::ObjectLiteralExpression => {
+                self.last_override(parent)
+                    .is_some_and(|last| node.pos(ast) < last)
+                    || is_computed_property_name(ast, node.name(ast))
+                        && self.strict_check.mixed.contains(&parent)
+            }
+            _ => false,
+        }
+    }
+
+    /// The start of the last spread or property of a computed name of the
+    /// object literal `literal`, looked for once.
+    fn last_override(&mut self, literal: Node) -> Option<i32> {
+        if let Some(&known) = self.strict_check.last_overrides.get(&literal) {
+            return known;
+        }
+        let ast = self.ast;
+        let last = literal
+            .properties(ast)
+            .iter()
+            .filter(|property| {
+                property.kind(ast) == SyntaxKind::SpreadAssignment
+                    || is_computed_property_name(ast, property.name(ast))
+            })
+            .map(|property| property.pos(ast))
+            .last();
+        self.strict_check.last_overrides.insert(literal, last);
+        last
+    }
+
+    /// Whether a value at or below `node` may have the type of a literal that
+    /// it is not ([`Checker::gives_type_to_another`]): an assignment's; a
+    /// spread's in an array literal; that of an object literal's part before
+    /// a spread or a computed name; what a spread there gives, but where it
+    /// reads a value (`{ ...r, q: {} }`), which has a type of its own.
+    fn is_mixing(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        match node.kind(ast) {
+            SyntaxKind::SpreadElement => true,
+            SyntaxKind::SpreadAssignment => !matches!(
+                skip_parentheses(ast, node.expression(ast)).kind(ast),
+                SyntaxKind::Identifier
+                    | SyntaxKind::ThisKeyword
+                    | SyntaxKind::PropertyAccessExpression
+                    | SyntaxKind::ElementAccessExpression
+                    | SyntaxKind::CallExpression
+            ),
+            SyntaxKind::ObjectLiteralExpression => {
+                let first = node.properties(ast).iter().next();
+                self.last_override(node)
+                    .zip(first)
+                    .is_some_and(|(last, first)| first.pos(ast) < last)
+            }
+            _ => self.is_aliasing_assignment(node),
+        }
+    }
+
+    /// Notes `node` ([`Checker::is_mixing`]), met on a spine, on each node
+    /// above it there, up to one that has another noted: each is noted once.
+    fn note_mixing(&mut self, node: Node) {
+        let mut current = Some(node);
+        while let Some(at) = current {
+            if !self.strict_check.mixed.insert(at) {
+                return;
+            }
+            current = self.spine_parent(at);
+        }
+    }
+
     /// The type of the array literal a site's value is (through
     /// parentheses), held at the site alone where an assignment's value is
     /// below it (I-809, `StrictCheck::below`); none where the value is no
@@ -691,9 +867,7 @@ impl Checker<'_> {
     fn is_literal_value_type(&mut self, source: TypeId) -> bool {
         !self.strict_check.aliased
             && (self.strict_check.held_source == Some(source) || !self.is_below_assignment(source))
-            && self.ty(source).object_flags.contains(
-                ObjectFlags::OBJECT_LITERAL | ObjectFlags::CONTAINS_OBJECT_OR_ARRAY_LITERAL,
-            )
+            && self.ty(source).object_flags.contains(UNWIDENED_LITERAL)
             && self
                 .object_literal_of(source)
                 .is_some_and(|literal| self.is_written_literal(literal))
@@ -842,6 +1016,9 @@ impl Checker<'_> {
                     entry.inner.push(node);
                 }
                 continue;
+            }
+            if self.is_mixing(node) {
+                self.note_mixing(node);
             }
             match node.kind(ast) {
                 SyntaxKind::ParenthesizedExpression

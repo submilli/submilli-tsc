@@ -133,7 +133,7 @@
 
 use super::iterable_members::Redeclared;
 use super::literal_members::Read;
-use super::member_variance::{INDEX_VARIANCE, SpineEntry, ValueHold};
+use super::member_variance::{INDEX_VARIANCE, SpineEntry, UNWIDENED_LITERAL, ValueHold};
 use super::pattern_values::is_in_a_pattern;
 use super::shared_parts::Sharing;
 use super::shared_type_parameters::SHARED_TYPE_PARAMETER_ASSIGNMENT;
@@ -558,6 +558,15 @@ pub struct StrictCheck {
     /// ([`Checker::nearest_assignment`]), none for one of no assignment
     /// above it on its spine.
     pub(super) nearest_assignments: FxHashMap<Node, Option<Node>>,
+    /// How far up each literal met, and each node a walk up from one met, is
+    /// told from the other values there ([`Checker::is_told_within`]).
+    pub(super) told_within: FxHashMap<Node, super::member_variance::ToldWithin>,
+    /// The nodes of the spines met at or below which a value may have the
+    /// type of a literal that it is not ([`Checker::note_mixing`]).
+    pub(super) mixed: FxHashSet<Node>,
+    /// The start of the last spread or computed name of each object literal
+    /// met ([`Checker::last_override`]).
+    pub(super) last_overrides: FxHashMap<Node, Option<i32>>,
     /// While a strict error is elaborated in its value (I-783): the pin's
     /// elaboration checks the value's parts again, for their types in the
     /// target's context; a site those checks meet that the program's
@@ -1153,6 +1162,9 @@ impl Default for StrictCheck {
             flowing: false,
             below: false,
             nearest_assignments: FxHashMap::default(),
+            told_within: FxHashMap::default(),
+            mixed: FxHashSet::default(),
+            last_overrides: FxHashMap::default(),
             elaborating: false,
             program_sites: FxHashSet::default(),
             elaboration_sites: FxHashSet::default(),
@@ -4069,7 +4081,8 @@ impl Checker<'_> {
     /// a type parameter whose constraint is one), which a primitive may
     /// hold, is not assignable to `object`. An object literal's own fresh
     /// type (`s in {}`, `const o: object = {}`) is the type of an object,
-    /// which holds no primitive (D-907).
+    /// which holds no primitive (D-907), at a union too
+    /// ([`Checker::is_object_literals_own_type`]).
     pub(crate) fn hook_simple_relation(
         &mut self,
         strictness: Strictness,
@@ -4093,10 +4106,7 @@ impl Checker<'_> {
             NOMINAL_ENUMS
         } else if s.intersects(TypeFlags::OBJECT)
             && t.intersects(TypeFlags::NON_PRIMITIVE)
-            && !self
-                .ty(source)
-                .object_flags
-                .intersects(ObjectFlags::FRESH_LITERAL)
+            && !self.is_object_literals_own_type(source)
         {
             // The pin's simple relation resolves no member. Resolving the
             // source's members while a resolution is in progress may
@@ -4131,6 +4141,33 @@ impl Checker<'_> {
             report_errors,
         );
         true
+    }
+
+    /// Whether `source` is the own type of an object literal, an object's
+    /// (O-26, D-907, D-1955):
+    ///
+    /// - its fresh type;
+    /// - the type the pin has not widened but no longer marks fresh, as it
+    ///   relates the regular type of a literal, and of each literal in it, to
+    ///   a union's members: where the literal is written in the site's value,
+    ///   and no other value there may have its type
+    ///   ([`Checker::is_told_from_others`]);
+    /// - the widened type of what a function whose every return is a literal
+    ///   gives, held at the site alone ([`Checker::enter_held_return`]).
+    ///
+    /// (The pairs of a written or held literal are held by keys of their own,
+    /// [`Checker::oriented_key`].)
+    fn is_object_literals_own_type(&mut self, source: TypeId) -> bool {
+        let flags = self.ty(source).object_flags;
+        if flags.intersects(ObjectFlags::FRESH_LITERAL) {
+            return true;
+        }
+        if !flags.contains(UNWIDENED_LITERAL) {
+            return self.is_of_held_source(source);
+        }
+        self.object_literal_of(source).is_some_and(|literal| {
+            self.is_written_literal(literal) && self.is_told_from_others(literal)
+        })
     }
 
     /// Whether the emptiness of the object type `source` (O-26) would
