@@ -22308,20 +22308,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Owner: HRD-002.
 - Status: open.
 
-## I-3418 — A part that two targets of a pattern take, or a target and the assignment's own value, is related as one of the target alone
-
-- Program: `let a: (string | number)[] = []; let b: string[] = []; ({ x: a, x: b } = { x: ["a"] }); a.push(1); b.map((s) => s.toUpperCase())`; and
-  `const c = ({ x: a } = { x: ["a"] }); a.push(1); c.x.map(…)`, as an argument, a chain (`({ x: c } = { x: a } = …)`), a loop's pattern and a `const` of
-  the literal too.
-- TypeScript: accepted; JavaScript: `TypeError: s.toUpperCase is not a function`. Ours: accepted, the same `TypeError`, at the base of PRF-368 too: an
-  unsound acceptance of rows `array-invariance` (O-20) and `writable-member-invariance` (O-21). `takes_each_value` (`profile/pattern_values.rs`) relates
-  each value that a target may take as an assignment of it alone.
-- A literal under a cast keeps the type that the cast names there (D-1885), so none of it is accepted, nor the sound neighbours: `({ x: a } = { x: ["a"] as K[] });`
-  as a statement, `[a, b] = [["a"] as K[], ["b"] as K[]];`, `for (a of [{ v: "a" } as T])`. What tells the one from the other tells both.
-- Found by PRF-368's behavior review.
-- Owner: PRF-372.
-- Status: open.
-
 ## I-3419 — A site with two casts, one of which is needed for what it is of and one for the type it names, is refused
 
 - Program: `type O = { w: number; v?: string }; function g(p: { q: { v?: string }; k: string[] }): string { p.k.push("z"); return (p.q.v ?? "-") + p.k.join(); }
@@ -22377,14 +22363,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   By reading, the inference of each method's return type from the next one's, not the rows' question.
 - Found by PRF-368's rust review (first fix check).
 - Owner: HRD-002.
-- Status: open.
-
-## I-3425 — Two marks of the strict relation's keys have one hash
-
-- `BELOW_ASSIGNMENT` and `PIN_SIGNATURES` (`profile/relations.rs`) are both `0x3f84_d5b5_b547_0917`: of a pair with a generic key, one related under the one mark
-  answers for the other, and one under both has the key of one under neither. Keys that are plain have a bit for each.
-- Found by reading, in PRF-368's rust review; no program is known that has a wrong result. The repair is another constant.
-- Owner: PRF-372, which works on the same runs.
 - Status: open.
 
 ## I-3356 — A function type of a `this` parameter has no form in the contract
@@ -22630,3 +22608,84 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   holds no namespace, and the edit is right.
 - Fix: `hints/repairs/values.rs`' `optional_unset` asks `namespace_rules` whether the receiver is one's alias.
 - Owner: INT-492 (with `delete` on, no error has the edit).
+
+## I-3506 — A rest's target takes the members of an assignment's value at their own types alone
+
+- Program: `let r: { y: string[] } = { y: [] }; let s: { y: (string | number)[] } = { y: [] }; ({ ...r } = (s = { y: ["a"] })); s.y.push(1);
+  r.y.map((x) => x.toUpperCase());`.
+- TypeScript: accepted; JavaScript: `TypeError: x.toUpperCase is not a function`. Ours: accepted, before PRF-372 too: an unsound acceptance of rows
+  `array-invariance` (O-20) and `writable-member-invariance` (O-21). `parts_taken` (`profile/pattern_values.rs`) leaves a rest out, whose value is a new
+  object; its members are those of `s`. With the assignment within the value (`{ y: (s = ["a"]) }`) it is refused.
+- So is what another pattern of a chain takes beside a rest: `({ p: { y: b } } = { p: { ...r } } = { p: (s = { y: ["a"] }) }); s.y.push(1);` leaves a number in
+  `b: string[]`.
+- Found by PRF-372's search, and the chain by its review.
+- Owner: PRF-384.
+- Status: open.
+
+## I-3507 — A held value beside a literal of its type, in what a loop goes over, is taken for the literal's
+
+- Program: `let a: { v: string | number } = { v: 1 }; const k = { v: "a" }; for ({ p: a } of [{ p: { v: "a" } }, { p: k }]) a.v = 1; k.v.toUpperCase();`.
+- TypeScript: accepted; JavaScript: `TypeError: k.v.toUpperCase is not a function`. Ours: accepted, before PRF-372 too: an unsound acceptance of row
+  `writable-member-invariance` (O-21), and `array-invariance` (O-20) alike. TypeScript's type of the elements is the literal's fresh one, which the site relates;
+  each value that the target may take is asked of only where that fails. Where two targets take the part, each is (D-1913), and both are refused.
+- The conditional `({ x: a } = { x: w ? k : ["b"] })` is refused.
+- Found by PRF-372's search.
+- Owner: PRF-384.
+- Status: open.
+
+## I-3508 — Two targets of one part, over more than some hundred values it may be, have the row's error
+
+- Program: `for ({ x: a, x: b } of [{ x: ["q"] }, …]) {}` of 2,000 elements, and `({ x: a, x: b } = w ? { x: ["q"] } : …)` of 1,000 ways, `a` and `b` both
+  `(string | number)[]`.
+- TypeScript: accepted. Ours: TS2322 of row `array-invariance`; accepted before PRF-372, and with 1,000 elements or 300 ways. The values of one target are followed to
+  256 (`WAYS`, `pattern_values.rs`), and past them what a loop's whole array makes is built in 4,096 steps (`STEPS`, `fresh_values.rs`), and a conditional's not at all.
+  With one target both are accepted.
+- Owner: HRD-002.
+- Status: open.
+
+## I-3509 — A chain of patterns, or an argument, of one wider type is refused at the outer place
+
+- Program: `let a: (string | number)[] = []; let c: (string | number)[] = []; ({ x: a } = { x: c } = { x: ["a"] });`; `f({ x: a } = { x: ["a"] })` of an
+  `f(p: { x: (string | number)[] })`; `[{ y: a }] = [(s = { y: ["a"] })]` of an `s: { y: (string | number)[] }`.
+- TypeScript: accepted, and every place has one type. Ours: TS2322 of row `array-invariance` at the outer place, before PRF-372 too, and at the inner one since:
+  the value of a pattern's assignment is held at TypeScript's type for it, for what the outer place is does not reach it.
+- `const f = () => ({ x: a } = { x: ["a"] }); f();` is refused too, since PRF-372, as `() => (a = ["a"])` is before it: what the calls do with the value is not asked.
+- So is `const h: () => void = (() => () => ({ x: a } = { x: ["a"] }))() satisfies () => void;`: the way through the call to the function that it gives is not followed
+  (`keeps_own_type`, `profile/shared_parts.rs`), so the `satisfies`, or an assignment there (`h = s = (…)()`), is taken to leave the function its own type. Without it, or without the call, it is accepted.
+- So are a default beside a shorthand target, `({ s = () => ({ x: a } = { x: ["a"] }) } = v)` of an `s: () => void` and `({ u = ({ x: a } = { x: ["a"] }) } = v)` of a `u: unknown`
+  (`({ s: s = … } = v)` is accepted), and an element read at an index of a member or a call, `({ x: a } = { x: ["a"] }).x[o.i]`: an accessor or a function may write the element
+  first (`runs_no_code`).
+- Owner: INT-159 (fixed there if one of its programs has it).
+- Status: open.
+
+## I-3510 — An empty array that a target and the value of its assignment hold is read at a narrower type
+
+- Program: `let o: (string | number)[] = []; const c = ({ x: o } = { x: [] }); const p: string[] = c.x; o.push(1); p.map((x) => x.toUpperCase());`, and with no
+  pattern `const c = (o = []); const p: string[] = c;`.
+- TypeScript: accepted; JavaScript: `TypeError: x.toUpperCase is not a function`. Ours: accepted, before PRF-372 too: an unsound acceptance of row
+  `array-invariance` (O-20). TypeScript's type of the empty literal is `never[]`, which any array type takes; I-766 refuses only a declared place that the assignment
+  is written at.
+- Found by PRF-372's review.
+- Owner: PRF-384.
+- Status: open.
+
+## I-3511 — What a pattern's assignment gives of another assignment's value is not held at that one's place
+
+- Program: `let s: { x: (string | number)[]; n: number } = { x: [], n: 0 }; let n = 0; const d = ({ n } = (s = { x: ["a"], n: 1 })); s.x.push(1);
+  d.x.map((x) => x.toUpperCase());`.
+- TypeScript: accepted; JavaScript: `TypeError: x.toUpperCase is not a function`. Ours: accepted, before PRF-372 too: an unsound acceptance of rows
+  `array-invariance` (O-20) and `writable-member-invariance` (O-21). With no pattern, `const d = (s = …)` is refused: the site of `s` asks whether its own
+  assignment's value is used, and there it is the pattern's.
+- Found by PRF-372's review.
+- Owner: PRF-384.
+- Status: open.
+
+## I-3512 — A generic type whose symbol has no declaration panics where its fit for a primitive is asked
+
+- Program: `let b: string[] = []; let o: { q: { x: string[] } } = { q: { x: [] } }; let a: string[] | undefined; function mk() { return { x: ["a"] }; }
+  for ({ [mk()]: b = (o = zz), ...o.q = (a ?? []) } of [...([])!, { get [Symbol.iterator]() { return null } }, {  }]) {}` (`zz` is not declared).
+- TypeScript: its errors (TS2304 among them). Ours: an internal error, before PRF-372 too: `declarations[0]` of an empty list in `get_object_type_instantiation`
+  (`instantiation/types.rs`), from `primitive_fit` (`profile.rs`), which `get_type_with_facts` asks of the rest's target.
+- Found by PRF-372's review, by generated programs with errors.
+- Owner: HRD-001.
+- Status: open.

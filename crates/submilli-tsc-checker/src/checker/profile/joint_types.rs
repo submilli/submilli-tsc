@@ -115,7 +115,7 @@ enum Held {
 
 /// A part of a value: the member of a name, or any element.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-enum Part {
+pub(super) enum Part {
     Member(Name),
     Element,
 }
@@ -262,6 +262,23 @@ impl Checker<'_> {
         Ok(last)
     }
 
+    /// The types to ask of a value of the pin's type `own` that is held at each of
+    /// `places`, not all of which `own` serves: the one that it does not, where that is
+    /// one, then one of the members of each. A choice, which nothing proves.
+    pub(super) fn types_for(&mut self, own: TypeId, places: &[TypeId]) -> Vec<TypeId> {
+        let views: Vec<View> = places.iter().copied().map(View::Alone).collect();
+        let Some(failed) = self.failed_views(own, &views) else {
+            return Vec::new();
+        };
+        let mut found = match failed.whole.as_slice() {
+            &[only] => vec![only],
+            _ => Vec::new(),
+        };
+        found.extend(self.joint_of(own, &failed, &mut { STEPS }, DEPTH));
+        found.retain(|&joint| self.keeps_readonly(own, joint, &mut { STEPS }, DEPTH));
+        found
+    }
+
     /// See [`Checker::joint_type`].
     fn find_joint_type(&mut self, variable: Node) -> Option<TypeId> {
         let own = self.get_type_of_symbol(variable.symbol(self.ast));
@@ -392,7 +409,7 @@ impl Checker<'_> {
 
     /// The type at which a place of the type `ty` holds the part `path` of its
     /// value, where each value on the way is of one object type.
-    fn type_of_the_part(&mut self, ty: TypeId, path: &[Part]) -> Option<TypeId> {
+    pub(super) fn type_of_the_part(&mut self, ty: TypeId, path: &[Part]) -> Option<TypeId> {
         path.iter().try_fold(ty, |ty, part| {
             let object = self.only_object(ty)?;
             // (Which of a tuple's elements it is, the path does not say.)
@@ -794,7 +811,7 @@ impl Checker<'_> {
 
     /// The type of the part `part` of a value of `ty`, where it has one: of a
     /// member that it does not list, its index signature's.
-    fn part_type(&mut self, ty: TypeId, part: &Part) -> Option<TypeId> {
+    pub(super) fn part_type(&mut self, ty: TypeId, part: &Part) -> Option<TypeId> {
         let found = match part {
             Part::Member(name) => {
                 let property = self.get_property_of_type(ty, name);
@@ -815,7 +832,7 @@ impl Checker<'_> {
 
     /// Whether the rows relate a value of the type `source`, which other places
     /// hold too, to `target`.
-    fn is_held_as(&mut self, source: TypeId, target: TypeId) -> bool {
+    pub(super) fn is_held_as(&mut self, source: TypeId, target: TypeId) -> bool {
         source == target || {
             let saved = self.enter_value_hold(true, false, false);
             let related = self.is_strictly_related(source, target);
@@ -972,7 +989,7 @@ impl Checker<'_> {
     /// other places hold, as the rows have it, where the pin gives the value the
     /// type `own`, and tells no less of it than `own` does
     /// ([`Checker::is_told_as`]).
-    fn is_seen_as(&mut self, source: TypeId, own: TypeId, target: TypeId) -> bool {
+    pub(super) fn is_seen_as(&mut self, source: TypeId, own: TypeId, target: TypeId) -> bool {
         self.is_held_as(source, target)
             && self.is_told_as(source, own, target, (&mut { STEPS }, DEPTH))
     }

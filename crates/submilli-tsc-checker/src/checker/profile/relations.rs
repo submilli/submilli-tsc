@@ -135,6 +135,7 @@ use super::iterable_members::Redeclared;
 use super::literal_members::Read;
 use super::member_variance::{INDEX_VARIANCE, SpineEntry, ValueHold};
 use super::pattern_values::is_in_a_pattern;
+use super::shared_parts::Sharing;
 use super::shared_type_parameters::SHARED_TYPE_PARAMETER_ASSIGNMENT;
 use crate::diagnostics::Message;
 use crate::prelude::*;
@@ -241,7 +242,7 @@ const UNHOOKED: OrientationMark = OrientationMark {
 /// a run where it is not, nor the other way.
 const PIN_SIGNATURES: OrientationMark = OrientationMark {
     state: 1 << 24,
-    hash: 0x3f84_d5b5_b547_0917,
+    hash: 0x9216_d5d9_8979_fb1b,
 };
 
 /// A pair related inside the relation of a pair to a generic target's
@@ -593,9 +594,6 @@ pub struct StrictCheck {
     /// begins within another; the pairs are held by keys of their own
     /// (`oriented_key`).
     pub(super) names_casts: bool,
-    /// The value whose part, or itself, a pattern's target takes, while it is
-    /// related there ([`Checker::strict_check_part_taken`]).
-    pub(super) part_taken: Option<Node>,
     /// The reference whose type before its tests is asked
     /// (`before_tests`, row `narrowed-reference-own-type`).
     pub(super) before_tests: Option<Node>,
@@ -770,6 +768,8 @@ pub struct StrictCheck {
     pub(super) fresh: super::fresh_values::FreshValues,
     /// The parts of values that patterns take (`pattern_values`).
     pub(super) pattern_values: super::pattern_values::PatternValues,
+    /// Who else holds what the targets of patterns take (`shared_parts`).
+    pub(super) shared_parts: super::shared_parts::SharedParts,
     /// The names `profile::read_once` was asked of.
     pub(super) read_once: super::read_once::ReadOnce,
     /// The types that `profile::joint_types` found.
@@ -1148,7 +1148,6 @@ impl Default for StrictCheck {
             in_fresh_instance: false,
             trusts_guards: false,
             names_casts: false,
-            part_taken: None,
             before_tests: None,
             tested_types: FxHashMap::default(),
             held_source: None,
@@ -1196,6 +1195,7 @@ impl Default for StrictCheck {
             joint_types: super::joint_types::JointTypes::default(),
             fresh: super::fresh_values::FreshValues::default(),
             pattern_values: super::pattern_values::PatternValues::default(),
+            shared_parts: super::shared_parts::SharedParts::default(),
             functions: super::sure_functions::SureFunctions::default(),
             apart: super::values_apart::ValuesApart::default(),
             unnamed_members: FxHashMap::default(),
@@ -2128,6 +2128,9 @@ impl Checker<'_> {
             .then_some(CastValue::Source);
         if kind == RelationKind::Assignable {
             self.note_assignment_target(error_node, target);
+            if expr == error_node {
+                self.note_pattern_target(error_node, target);
+            }
         }
         let values = [if expr.is_some() { expr } else { error_node }];
         let outcome = self.strict_check_site(
@@ -2255,8 +2258,18 @@ impl Checker<'_> {
         if !takes_a_part {
             return self.strict_check_held_at(pair, kind, cast, place, output, values);
         }
+        // (A part that another place holds is related by its own type first, then
+        // by the type at which all that hold it do.)
+        let known = match self.sharing_of(error_node) {
+            Sharing::Alone => None,
+            Sharing::Used | Sharing::Contested if !self.strict_check.deciding => {
+                return Outcome::Undecided;
+            }
+            Sharing::Used | Sharing::Contested => Some(ValueHold::Aliased),
+        };
         let mut errors = Vec::new();
-        match self.strict_check_held_at(pair, kind, cast, place, Some(&mut errors), values) {
+        let by = (kind, cast);
+        match self.strict_check_held_by(pair, by, place, Some(&mut errors), values, known) {
             Outcome::Held => {}
             Outcome::Undecided => return Outcome::Undecided,
             Outcome::Reported => match self.takes_each_value(pair.1, error_node) {
@@ -2276,9 +2289,7 @@ impl Checker<'_> {
 
     /// The strict check of an assignability from `source` to `target`, those of
     /// `value` or a part of it, which a pattern's target or a loop's variable
-    /// takes, held besides at the site as `hold` says. (Another target may take it
-    /// too, and so does the value of the pattern's assignment, of which nothing is
-    /// asked: a cast there has the type it names, D-1885.)
+    /// takes, held besides at the site as `hold` says.
     pub(super) fn strict_check_part_taken(
         &mut self,
         pair: (TypeId, TypeId),
@@ -2286,17 +2297,14 @@ impl Checker<'_> {
         output: Option<&mut Vec<Diagnostic>>,
         (value, hold): (Node, ValueHold),
     ) -> Outcome {
-        let around = self.strict_check.part_taken.replace(value);
-        let outcome = self.strict_check_held_by(
+        self.strict_check_held_by(
             pair,
             (RelationKind::Assignable, None),
             (error_node, Node::NIL, head_message),
             output,
             &[value],
             Some(hold),
-        );
-        self.strict_check.part_taken = around;
-        outcome
+        )
     }
 
     /// [`Checker::strict_check_at`] of a relation whose source is the
@@ -5344,5 +5352,37 @@ impl Checker<'_> {
         };
         self.fire(row, message, FiredArgs::Texts(args.clone()), report_errors);
         Some((message, args))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A generic key's mark is its hash alone, so two marks of one hash give a pair
+    /// of one run the answer of another (I-3425).
+    #[test]
+    fn no_two_orientation_marks_have_one_hash() {
+        let marks = [
+            OrientationMark::of_set(0),
+            KNOWN_FUNCTION,
+            VALUE_AT_SOURCE,
+            VALUE_AT_TARGET,
+            ALIASED_VALUE,
+            FLOWING_VALUE,
+            BELOW_ASSIGNMENT,
+            UNHOOKED,
+            PIN_SIGNATURES,
+            IN_FRESH_INSTANCE,
+            HELD_SOURCE,
+            WROTE_EMPTY_ARRAY,
+            TRUSTED_GUARDS,
+            NAMED_CASTS,
+        ];
+        // The low half: a set's number changes the high one.
+        let mut low: Vec<u64> = marks.iter().map(|mark| mark.hash & 0xffff_ffff).collect();
+        low.sort_unstable();
+        low.dedup();
+        assert_eq!(low.len(), marks.len());
     }
 }

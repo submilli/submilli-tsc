@@ -498,8 +498,8 @@ function main(): string { const gs: number[] = [1]; f({ fs: [2] as number[], gs 
     }
 }
 
-/// A part that a pattern's target or a loop's variable takes: another target may
-/// take it, and the assignment's own value has it (D-1885).
+/// A part that a pattern's target or a loop's variable takes, where another target
+/// takes it, or the assignment's own value has it (D-1913, D-1915).
 #[test]
 fn a_part_that_a_target_takes_is_refused_under_a_cast() {
     let types = r#"type K = "a" | "b"; type T = { v: K }; type W = { v: string };

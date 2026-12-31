@@ -346,12 +346,7 @@ impl Checker<'_> {
             if tests == Tests::Both && !narrowed {
                 break;
             }
-            let built = if self.strict_check.part_taken == Some(value) {
-                vec![self.site_built(value, own, tests, false).0]
-            } else {
-                self.by_its_casts(|c, casts| c.site_built(value, own, tests, casts))
-            };
-            for built in built {
+            for built in self.by_its_casts(|c, casts| c.site_built(value, own, tests, casts)) {
                 narrowed |= built.narrowed;
                 if (built.narrowed || built.joint || built.held && (built.called || below))
                     && !sources.contains(&built.ty)

@@ -264,6 +264,7 @@ mod read_once;
 mod record_makers;
 mod record_uses;
 mod relations;
+mod shared_parts;
 mod shared_type_parameters;
 mod stability;
 mod stated_types;

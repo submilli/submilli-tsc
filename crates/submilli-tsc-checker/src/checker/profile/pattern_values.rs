@@ -60,13 +60,13 @@ const STEPS: usize = 4096;
 
 /// A value that a pattern or a target may take.
 #[derive(Clone, Debug)]
-struct Taken {
-    value: Node,
+pub(super) struct Taken {
+    pub(super) value: Node,
     /// How many of its first elements a rest's pattern leaves out.
     skipped: usize,
     /// The part of the value that it takes, where that is not written: none
     /// where it takes the value itself.
-    unwritten: Vec<Step>,
+    pub(super) unwritten: Vec<Step>,
 }
 
 impl Taken {
@@ -141,7 +141,7 @@ impl Length {
 
 /// How a pattern's part takes its value of the pattern's.
 #[derive(Clone, Debug)]
-enum Step {
+pub(super) enum Step {
     /// The element at this position.
     Element(usize),
     /// Each element from this position on, as a new array.
@@ -155,24 +155,24 @@ enum Step {
 }
 
 /// A target or a pattern around it, from the target out.
-struct Level {
+pub(super) struct Level {
     node: Node,
     /// What it takes besides a part of the pattern around it: the value of its
     /// assignment, its default or its loop.
-    own: Option<Own>,
+    pub(super) own: Option<Own>,
     /// The part of the pattern around it that it is.
-    part: Option<Node>,
+    pub(super) part: Option<Node>,
 }
 
 #[derive(Clone, Copy)]
-enum Own {
+pub(super) enum Own {
     Value(Node),
     ElementsOf(Node),
 }
 
 /// Which values a target's are asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Wanted {
+pub(super) enum Wanted {
     /// Those that something else holds by an assignment written in the value.
     Assigned,
     /// Every one.
@@ -237,10 +237,13 @@ impl Checker<'_> {
                 continue;
             }
             let ty = self.type_of_part(part);
-            let outcome =
-                self.relate_held(part.value, (ty, target), true, place, output.as_deref_mut());
-            if outcome != Outcome::Held {
-                return outcome;
+            let assigned = self.part_assigned(part, ty, target);
+            for pair in [Some((ty, target)), assigned].into_iter().flatten() {
+                let outcome =
+                    self.relate_held(part.value, pair, true, place, output.as_deref_mut());
+                if outcome != Outcome::Held {
+                    return outcome;
+                }
             }
         }
         pending.reverse();
@@ -263,10 +266,36 @@ impl Checker<'_> {
         Outcome::Held
     }
 
+    /// The pair to relate besides of `taken`, a part of the type `ty` of an
+    /// assignment's value, which the assignment's place holds too: the part's type
+    /// there and `target`, in the order that TypeScript relates them.
+    fn part_assigned(
+        &mut self,
+        taken: &Taken,
+        ty: TypeId,
+        target: TypeId,
+    ) -> Option<(TypeId, TypeId)> {
+        let ValueHold::Assigned(place) = self.value_hold(&[taken.value]) else {
+            return None;
+        };
+        let whole = self.type_of_value(taken.value);
+        let place = self.members_of_a_value(place, whole);
+        let part = self.part_of_type(place, &taken.unwritten);
+        if part.is_nil() || self.is_all_primitive(ty) {
+            return None;
+        }
+        let part = self.members_of_a_value(part, ty);
+        let target = self.members_of_a_value(target, ty);
+        [(part, target), (target, part)]
+            .into_iter()
+            .find(|&(source, target)| self.is_type_assignable_to(source, target))
+    }
+
     /// Where a hook made the relation of a part's type to `target`, that of the
     /// target `error_node`, fail: whether each value that it may take is
     /// assignable to `target`, as the value of an assignment of its own is; not
-    /// known until the files are checked.
+    /// known until the files are checked. One that another place holds too is at
+    /// a type that serves all of them ([`super::shared_parts`]).
     pub(super) fn takes_each_value(
         &mut self,
         target: TypeId,
@@ -278,8 +307,7 @@ impl Checker<'_> {
         let Some(parts) = self.parts_taken(error_node, Wanted::All) else {
             return Ok(false);
         };
-        // (Another part's type is the pin's, as the one that failed.)
-        if parts.is_empty() || parts.iter().any(|part| !part.unwritten.is_empty()) {
+        if parts.is_empty() {
             return Ok(false);
         }
         let has_default = has_default(self.ast, error_node);
@@ -287,6 +315,12 @@ impl Checker<'_> {
         for part in parts.iter() {
             if part.skipped > 0 {
                 return Ok(false);
+            }
+            if !part.unwritten.is_empty() {
+                if !self.takes_the_part(target, error_node, part)? {
+                    return Ok(false);
+                }
+                continue;
             }
             let mut pending = vec![part.value];
             while let Some(value) = pending.pop() {
@@ -312,10 +346,16 @@ impl Checker<'_> {
                 if !self.is_type_assignable_to(ty, target) {
                     return Ok(false);
                 }
+                let Some(place) = self.place_of_all((ty, target), error_node, (value, &[]))? else {
+                    return Ok(false);
+                };
+                if place == ty {
+                    continue;
+                }
                 let hold = self.value_hold(&[value]);
                 let mut errors = Vec::new();
                 let outcome = self.strict_check_part_taken(
-                    (ty, target),
+                    (ty, place),
                     (error_node, None),
                     Some(&mut errors),
                     (value, hold),
@@ -328,6 +368,66 @@ impl Checker<'_> {
             }
         }
         Ok(true)
+    }
+
+    /// [`Checker::takes_each_value`] of `taken`, a part that is not written: by the
+    /// type of it that the value makes, where nothing else holds it
+    /// (`({ x: a } = make())`). It is a member, or one of what a loop goes over: of an
+    /// array that is made, one element may be another too (`new Array(2).fill({ v: "a" })`),
+    /// which matters where two targets take them.
+    fn takes_the_part(
+        &mut self,
+        target: TypeId,
+        error_node: Node,
+        taken: &Taken,
+    ) -> Result<bool, Undecided> {
+        let is_alone = taken
+            .unwritten
+            .iter()
+            .enumerate()
+            .all(|(at, step)| match step {
+                Step::Member(name) => name.is_some(),
+                Step::Each => at == 0 && is_looped_over(self.ast, taken.value),
+                Step::Element(_) | Step::Rest(_) | Step::Others => false,
+            });
+        if !is_alone || self.value_hold(&[taken.value]) != ValueHold::Here {
+            return Ok(false);
+        }
+        let facts = if has_default(self.ast, error_node) {
+            TypeFacts::NE_UNDEFINED
+        } else {
+            TypeFacts::ALL
+        };
+        let ty = self.type_of_part(taken);
+        if ty.is_nil() {
+            return Ok(false);
+        }
+        let ty = self.get_type_with_facts(ty, facts);
+        // (The value gives none: a default on the way does, whose own site relates it.)
+        if self.ty(ty).flags.intersects(TypeFlags::NEVER) {
+            return Ok(true);
+        }
+        if !self.is_type_assignable_to(ty, target) {
+            return Ok(false);
+        }
+        let of = (taken.value, taken.unwritten.as_slice());
+        let Some(place) = self.place_of_all((ty, target), error_node, of)? else {
+            return Ok(false);
+        };
+        if place == ty {
+            return Ok(true);
+        }
+        let made = self.literal_as_named(taken.value);
+        let site = self.enter_no_site();
+        let related = made.into_iter().any(|whole| {
+            let part = self.part_of_type(whole, &taken.unwritten);
+            part.is_some() && {
+                let part = self.get_type_with_facts(part, facts);
+                self.is_strictly_related(part, place)
+            }
+        });
+        self.leave_no_site(site);
+        Ok(related)
     }
 
     /// Whether `value` is none of those that `wanted` asks for.
@@ -501,10 +601,22 @@ impl Checker<'_> {
 
     /// The type of the part that `taken` is of its value; nil where the value
     /// has none.
-    fn type_of_part(&mut self, taken: &Taken) -> TypeId {
-        let mut ty = self.type_of_value(taken.value);
-        for step in &taken.unwritten {
+    pub(super) fn type_of_part(&mut self, taken: &Taken) -> TypeId {
+        let ty = self.type_of_value(taken.value);
+        self.part_of_type(ty, &taken.unwritten)
+    }
+
+    /// The type of the part that `steps` lead to of a value of the type `whole`; nil
+    /// where it has none, `never` where the steps end at an `undefined` or a `null`, for
+    /// which a pattern takes its default or throws.
+    fn part_of_type(&mut self, whole: TypeId, steps: &[Step]) -> TypeId {
+        let mut ty = whole;
+        for step in steps {
             if ty.is_nil() {
+                break;
+            }
+            ty = self.get_type_with_facts(ty, TypeFacts::NE_UNDEFINED_OR_NULL);
+            if self.ty(ty).flags.intersects(TypeFlags::NEVER) {
                 break;
             }
             ty = match step {
@@ -564,10 +676,27 @@ impl Checker<'_> {
         self.get_type_of_property_or_index_signature_of_type(ty, name)
     }
 
+    /// [`Checker::values_taken`], none where `target` takes what no other place
+    /// holds, a rest.
+    fn parts_taken(&mut self, target: Node, wanted: Wanted) -> Option<Rc<[Taken]>> {
+        let is_a_rest = level_of(self.ast, target)
+            .and_then(|level| level.part)
+            .is_some_and(|part| {
+                matches!(
+                    part.kind(self.ast),
+                    SyntaxKind::SpreadElement | SyntaxKind::SpreadAssignment
+                )
+            });
+        if is_a_rest {
+            return None;
+        }
+        self.values_taken(target, wanted)
+    }
+
     /// The values that `target` may take, where it is one of an assignment's
     /// pattern, or a `for…of`'s variable, of those that `wanted` asks for; none
-    /// where it is neither, or takes what no other place holds, a rest.
-    fn parts_taken(&mut self, target: Node, wanted: Wanted) -> Option<Rc<[Taken]>> {
+    /// where it is neither. A rest's are those whose parts it takes.
+    pub(super) fn values_taken(&mut self, target: Node, wanted: Wanted) -> Option<Rc<[Taken]>> {
         let ast = self.ast;
         let deciding = self.strict_check.deciding;
         let mut levels = Vec::new();
@@ -597,14 +726,6 @@ impl Checker<'_> {
             if let Some(level) = levels.last_mut() {
                 level.part = None;
             }
-        }
-        if let Some(part) = levels.first().and_then(|level| level.part)
-            && matches!(
-                part.kind(ast),
-                SyntaxKind::SpreadElement | SyntaxKind::SpreadAssignment
-            )
-        {
-            return None;
         }
         for level in levels.iter().rev() {
             let mut values = match level.part {
@@ -646,7 +767,7 @@ impl Checker<'_> {
     }
 
     /// The position of `element` in its array pattern.
-    fn position_of(&mut self, element: Node) -> usize {
+    pub(super) fn position_of(&mut self, element: Node) -> usize {
         if let Some(&position) = self.strict_check.pattern_values.positions.get(&element) {
             return position;
         }
@@ -894,7 +1015,7 @@ impl Checker<'_> {
 
     /// The position of the first spread of the array literal `literal`, or its
     /// length.
-    fn listed_elements(&mut self, literal: Node) -> usize {
+    pub(super) fn listed_elements(&mut self, literal: Node) -> usize {
         if let Some(&listed) = self.strict_check.pattern_values.listed.get(&literal) {
             return listed;
         }
@@ -1013,6 +1134,24 @@ fn value_written(ast: &Ast, property: Node) -> Option<Node> {
     }
 }
 
+/// Whether `value` is what a `for…of` goes over.
+fn is_looped_over(ast: &Ast, value: Node) -> bool {
+    let mut at = value;
+    let mut parent = at.parent(ast);
+    while parent.is_some()
+        && matches!(
+            parent.kind(ast),
+            SyntaxKind::ParenthesizedExpression | SyntaxKind::SatisfiesExpression
+        )
+    {
+        at = parent;
+        parent = at.parent(ast);
+    }
+    parent.is_some()
+        && parent.kind(ast) == SyntaxKind::ForOfStatement
+        && parent.expression(ast) == at
+}
+
 /// Whether `target`, one that a pattern gives a part, has a default beside it.
 fn has_default(ast: &Ast, target: Node) -> bool {
     let parent = target.parent(ast);
@@ -1033,7 +1172,7 @@ fn has_default(ast: &Ast, target: Node) -> bool {
 
 /// `node`, a target or a pattern, with the value it takes and the part of a
 /// pattern that it is; none where it is neither one's.
-fn level_of(ast: &Ast, node: Node) -> Option<Level> {
+pub(super) fn level_of(ast: &Ast, node: Node) -> Option<Level> {
     let mut outer = node;
     let mut parent = node.parent(ast);
     let mut own = None;
@@ -1093,7 +1232,7 @@ fn index_named(text: &str) -> Option<usize> {
     (index.to_string() == text).then_some(index)
 }
 
-fn is_pattern(ast: &Ast, node: Node) -> bool {
+pub(super) fn is_pattern(ast: &Ast, node: Node) -> bool {
     matches!(
         node.kind(ast),
         SyntaxKind::ArrayLiteralExpression | SyntaxKind::ObjectLiteralExpression
