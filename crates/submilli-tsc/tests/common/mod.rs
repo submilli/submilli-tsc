@@ -9,6 +9,8 @@ use submilli_front_end::{
 };
 use submilli_tsc::{FeaturedFrontEnd, Features};
 
+pub mod rows;
+
 /// The runtime's prelude, host and standard-library declarations at the
 /// contract pin (`declarations/`, kept equal to upstream's by the parity
 /// harness), which upstream's callers pass to inference with their own.

@@ -314,11 +314,11 @@ impl Checker<'_> {
                 }
                 let hold = self.value_hold(&[value]);
                 let mut errors = Vec::new();
-                let outcome = self.strict_check_held_as(
+                let outcome = self.strict_check_part_taken(
                     (ty, target),
                     (error_node, None),
                     Some(&mut errors),
-                    (&[value], hold),
+                    (value, hold),
                 );
                 match outcome {
                     Outcome::Held => {}
@@ -496,7 +496,7 @@ impl Checker<'_> {
         } else {
             self.value_hold(&[value])
         };
-        self.strict_check_held_as((ty, slot), place, output, (&[value], hold))
+        self.strict_check_part_taken((ty, slot), place, output, (value, hold))
     }
 
     /// The type of the part that `taken` is of its value; nil where the value

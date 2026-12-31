@@ -23,10 +23,11 @@
 //! iterator of entries ([`MAKES_ENTRIES`]), whose tuples are made there; the
 //! variable that one expression alone reads ([`super::read_once`]); the `const`
 //! of a literal that several read, at the type they agree on, which has no mark
-//! ([`super::joint_types`]); and a member, an element or the spread of any of
-//! these (I-878, D-1234). Any other part has the type the pin gives it, widened,
-//! which has no mark either: another name read twice, an assignment's value, a
-//! member's of either.
+//! ([`super::joint_types`]); a member, an element or the spread of any of
+//! these (I-878, D-1234); and a cast of any, at a type that tells it
+//! ([`super::cast_values`], D-1882). Any other part has the type the pin gives
+//! it, widened, which has no mark either: another name read twice, an
+//! assignment's value, a member's of either.
 //!
 //! A type is built only where a site's check is deciding (the source file's
 //! check ends): each expression it reads was checked by then.
@@ -61,8 +62,8 @@ use super::literal_members::Read;
 use super::member_variance::ARRAY;
 use super::relations::{SignatureHooks, Undecided};
 use super::written_values::{
-    constructed_array, has_plain_name, holds_itself, is_value, made_elsewhere, member_name,
-    past_transparent, reads_literals_alone,
+    cast_value, constructed_array, has_plain_name, holds_itself, is_value, made_elsewhere,
+    member_name, past_transparent, reads_literals_alone,
 };
 use crate::prelude::*;
 
@@ -158,8 +159,9 @@ const READS_ONLY: [&str; 3] = ["Boolean", "Number", "String"];
 /// What the questions of a program found.
 #[derive(Default)]
 pub(super) struct FreshValues {
-    /// By value: its built type.
-    types: FxHashMap<Asked, Built>,
+    /// By value: its built type, and whether a cast was met there
+    /// ([`Walk::cast`]).
+    types: FxHashMap<Asked, (Built, bool)>,
     /// By value the check kept no type of: the pin's
     /// ([`Checker::type_of_value`]).
     checked: FxHashMap<Node, TypeId>,
@@ -168,13 +170,13 @@ pub(super) struct FreshValues {
     keeping: Option<usize>,
     /// By an instance of a function's signature, what it is seen through
     /// further and how, [`Seen::below`] aside: the function's built result
-    /// ([`Checker::fresh_result`]).
-    results: FxHashMap<(SignatureId, Rc<[MapperId]>, Seen), Option<Built>>,
+    /// ([`Checker::fresh_result`]), and whether a cast was met there.
+    results: FxHashMap<(SignatureId, Rc<[MapperId]>, Seen), (Option<Built>, bool)>,
     /// The built types of object literals that may hold members the type does
     /// not list, where that is asked ([`Seen::listed`]).
     unlisted: FxHashMap<TypeId, Unlisted>,
     /// The values whose type is being built.
-    building: FxHashSet<Node>,
+    pub(super) building: FxHashSet<Node>,
     /// By object literal: whether a function of it holds it
     /// ([`holds_itself`]).
     held_by_itself: FxHashMap<Node, bool>,
@@ -206,6 +208,11 @@ struct Seen {
     /// all of them hold its literal at ([`super::joint_types`]): in the site's
     /// own value, not in what a function followed returns.
     joint: bool,
+    /// Whether a cast is taken for what it is of, where its type tells that
+    /// ([`super::cast_values`]), else at the type it names. A site asks both:
+    /// neither type is related to all that the other is, as one that lists an
+    /// optional member more is to a type of such members alone.
+    casts: bool,
 }
 
 /// Which type a walk gives a reference that a test narrowed
@@ -278,8 +285,11 @@ struct Walk {
     /// Whether a value was not followed: by the bounds, or as its own part.
     /// What a value around it is then depends on where the walk began.
     cut: bool,
-    /// The types of the values around one not followed, for this walk.
-    met: FxHashMap<Asked, Built>,
+    /// Whether a cast was met ([`Seen::casts`]).
+    cast: bool,
+    /// The types of the values around one not followed, for this walk, and
+    /// whether a cast was met there.
+    met: FxHashMap<Asked, (Built, bool)>,
     /// The values past the depth, each to be followed from there first.
     deferred: Vec<Asked>,
     mappers: Rc<[MapperId]>,
@@ -302,8 +312,10 @@ impl Checker<'_> {
     /// types name no node (an array's, I-822); none in an aliased run (an
     /// assignment holds the value too). After it, where that is another, the
     /// type with each reference in it at the type it had before its tests
-    /// (row `narrowed-reference-own-type`), and with each at both: the value is
-    /// of all, and a target takes it that takes one.
+    /// (row `narrowed-reference-own-type`), and with each at both. Where the value
+    /// has a cast, each of these takes it first for what it is of
+    /// ([`Seen::casts`]), whose error is of the part that fails, then at the type
+    /// it names. The value is of all, and a target takes it that takes one.
     pub(super) fn fresh_site_sources(&mut self, source: TypeId) -> Result<Vec<TypeId>, Undecided> {
         let ast = self.ast;
         let check = &self.strict_check;
@@ -334,15 +346,35 @@ impl Checker<'_> {
             if tests == Tests::Both && !narrowed {
                 break;
             }
-            let built = self.site_built(value, own, tests);
-            narrowed |= built.narrowed;
-            if (built.narrowed || built.joint || built.held && (built.called || below))
-                && !sources.contains(&built.ty)
-            {
-                sources.push(built.ty);
+            let built = if self.strict_check.part_taken == Some(value) {
+                vec![self.site_built(value, own, tests, false).0]
+            } else {
+                self.by_its_casts(|c, casts| c.site_built(value, own, tests, casts))
+            };
+            for built in built {
+                narrowed |= built.narrowed;
+                if (built.narrowed || built.joint || built.held && (built.called || below))
+                    && !sources.contains(&built.ty)
+                {
+                    sources.push(built.ty);
+                }
             }
         }
         Ok(sources)
+    }
+
+    /// What `build` gives of a value with a cast, first where each cast is taken
+    /// for what it is of ([`Seen::casts`]), then where each is at the type that
+    /// it names; the latter alone, which it is asked for first, where it tells
+    /// that it met none, or while each has that type
+    /// (`StrictCheck::names_casts`).
+    fn by_its_casts<R>(&mut self, build: impl Fn(&mut Self, bool) -> (R, bool)) -> Vec<R> {
+        let (named, cast) = build(self, false);
+        if cast && !self.strict_check.names_casts {
+            vec![build(self, true).0, named]
+        } else {
+            vec![named]
+        }
     }
 
     /// Whether `own`, the type of the running site's value, is the one the
@@ -357,20 +389,22 @@ impl Checker<'_> {
     /// The type of the running site's `value`, of its own type `own`, as
     /// [`Checker::fresh_type`] builds it.
     pub(super) fn value_as_made(&mut self, value: Node, own: TypeId) -> TypeId {
-        self.site_built(value, own, Tests::After).ty
+        self.site_built(value, own, Tests::After, false).0.ty
     }
 
     /// The type of the running site's `value`, of its own type `own`, each
-    /// reference in it at the type that `tests` says.
-    fn site_built(&mut self, value: Node, own: TypeId, tests: Tests) -> Built {
+    /// reference in it at the type that `tests` says, and each cast for what it
+    /// is of where `casts`; and whether it has a cast.
+    fn site_built(&mut self, value: Node, own: TypeId, tests: Tests, casts: bool) -> (Built, bool) {
         let below = self.strict_check.below;
         self.followed(|c, walk| {
             walk.seen.below = below;
             walk.seen.tests = tests;
+            walk.seen.casts = casts;
             walk.seen.joint = true;
             let built = c.fresh_type(value, Some(own), walk);
             walk.seen = Seen::default();
-            built
+            (built, walk.cast)
         })
     }
 
@@ -462,16 +496,26 @@ impl Checker<'_> {
 
     /// The type of `initializer`, that of a variable declared with a written
     /// type or read by its name: each part of it that is made there held by the
-    /// variable alone. None where none is.
-    pub(super) fn literal_as_named(&mut self, initializer: Node) -> Option<TypeId> {
-        let built = self.followed(|c, walk| {
-            walk.seen.listed = true;
-            walk.seen.joint = true;
-            let built = c.fresh_type(initializer, None, walk);
-            walk.seen = Seen::default();
-            built
-        });
-        built.held.then_some(built.ty)
+    /// variable alone, with each cast there taken for what it is of
+    /// ([`Seen::casts`]), and where it has one, with each at the type that it
+    /// names. None where no part is.
+    pub(super) fn literal_as_named(&mut self, initializer: Node) -> Vec<TypeId> {
+        let named = |c: &mut Self, casts| {
+            c.followed(|c, walk| {
+                walk.seen.listed = true;
+                walk.seen.casts = casts;
+                walk.seen.joint = true;
+                let built = c.fresh_type(initializer, None, walk);
+                walk.seen = Seen::default();
+                (built, walk.cast)
+            })
+        };
+        let built = self.by_its_casts(named);
+        built
+            .into_iter()
+            .filter(|built| built.held)
+            .map(|built| built.ty)
+            .collect()
     }
 
     /// Whether `part`, a call or a name, may be one whose value
@@ -518,24 +562,29 @@ impl Checker<'_> {
         if !self.returns_a_made_value(declaration) || !self.returns_its_own(declaration, true) {
             return None;
         }
-        self.return_built(declaration, source, Tests::After)
+        self.by_its_casts(|c, casts| c.return_built(declaration, source, Tests::After, casts))
+            .into_iter()
+            .flatten()
+            .next()
     }
 
     /// [`Checker::fresh_return`] of the function `declaration`, each reference
-    /// in what it returns at the type that `tests` says.
+    /// in what it returns at the type that `tests` says, and each cast for what
+    /// it is of where `casts`; and whether it has a cast.
     fn return_built(
         &mut self,
         declaration: Node,
         source: SignatureId,
         tests: Tests,
-    ) -> Option<TypeId> {
+        casts: bool,
+    ) -> (Option<TypeId>, bool) {
         self.followed(|c, walk| {
             walk.seen.tests = tests;
+            walk.seen.casts = casts;
             let built = c.fresh_result(declaration, source, walk);
             walk.seen = Seen::default();
-            built
+            (built.map(|built| built.ty), walk.cast)
         })
-        .map(|built| built.ty)
     }
 
     /// Before the relation of `source_return`, the return type of the
@@ -578,34 +627,39 @@ impl Checker<'_> {
         if !trusted {
             return pins;
         }
-        let Some(fresh) = self.fresh_return(source) else {
+        let declaration = self.declared_as(source);
+        if !self.returns_a_made_value(declaration) {
             return pins;
-        };
-        let (related, by_hook) = self.relate_return(hooks, source, (fresh, target_return), compare);
-        if related != Ternary::FALSE {
-            return FreshReturn::Held(related);
         }
-        // (Row `narrowed-reference-own-type`, as `fresh_site_sources`.)
-        let mut asked = fresh;
-        for tests in [Tests::Before, Tests::Both] {
-            let built = self.return_built(self.declared_as(source), source, tests);
+        // (Row `narrowed-reference-own-type` and a cast, as
+        // `fresh_site_sources`.)
+        let mut asked: Vec<TypeId> = Vec::new();
+        let mut failed = None;
+        for tests in [Tests::After, Tests::Before, Tests::Both] {
+            let known = asked.len();
+            let built =
+                self.by_its_casts(|c, casts| c.return_built(declaration, source, tests, casts));
+            for built in built.into_iter().flatten() {
+                if asked.contains(&built) {
+                    continue;
+                }
+                asked.push(built);
+                let returns = (built, target_return);
+                let (related, by_hook) = self.relate_return(hooks, source, returns, compare);
+                if related != Ternary::FALSE {
+                    return FreshReturn::Held(related);
+                }
+                if by_hook && tests == Tests::After {
+                    failed = failed.or(Some(built));
+                }
+            }
             // (Where no name is of another type before its tests, none is of
             // two.)
-            let Some(built) = built.filter(|&built| built != asked && built != fresh) else {
+            if asked.len() == known {
                 break;
-            };
-            asked = built;
-            let returns = (built, target_return);
-            let (related, _) = self.relate_return(hooks, source, returns, compare);
-            if related != Ternary::FALSE {
-                return FreshReturn::Held(related);
             }
         }
-        if by_hook {
-            FreshReturn::Related(fresh)
-        } else {
-            pins
-        }
+        failed.map_or(pins, FreshReturn::Related)
     }
 
     /// Whether `source_return`, a return type of the signature `source`, is
@@ -642,15 +696,17 @@ impl Checker<'_> {
             ..walk.seen
         };
         let instance = (signature, Rc::clone(&walk.mappers), seen);
-        if let Some(&built) = self.strict_check.fresh.results.get(&instance) {
+        if let Some(&(built, cast)) = self.strict_check.fresh.results.get(&instance) {
+            walk.cast |= cast;
             return built;
         }
-        let around = std::mem::replace(&mut walk.cut, false);
+        let around = walk.enter();
         let built = self.build_result(declaration, signature, walk);
         if !walk.cut {
-            self.strict_check.fresh.results.insert(instance, built);
+            let found = (built, walk.cast);
+            self.strict_check.fresh.results.insert(instance, found);
         }
-        walk.cut |= around;
+        walk.leave(around);
         built
     }
 
@@ -828,11 +884,13 @@ impl Checker<'_> {
         }
         let plain = walk.mappers.is_empty();
         let asked = (value, walk.seen);
-        if plain && let Some(&built) = self.strict_check.fresh.types.get(&asked) {
+        if plain && let Some(&(built, cast)) = self.strict_check.fresh.types.get(&asked) {
+            walk.cast |= cast;
             return built;
         }
-        if plain && let Some(&built) = walk.met.get(&asked) {
+        if plain && let Some(&(built, cast)) = walk.met.get(&asked) {
             walk.cut = true;
+            walk.cast |= cast;
             return built;
         }
         let taken = walk.take();
@@ -846,7 +904,7 @@ impl Checker<'_> {
             walk.cut = true;
             return self.elsewhere(ty, &walk.mappers);
         }
-        let around = std::mem::replace(&mut walk.cut, false);
+        let around = walk.enter();
         let built = match value.kind(ast) {
             SyntaxKind::ConditionalExpression => {
                 let ways = [value.when_true(ast), value.when_false(ast)];
@@ -894,6 +952,11 @@ impl Checker<'_> {
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
                 self.fresh_part(value, walk)
             }
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+                if let Some(made) = cast_value(ast, value) =>
+            {
+                self.fresh_cast(value, made, known, walk)
+            }
             // (An `as const` literal's own type is the assertion's.)
             SyntaxKind::AsExpression if is_const_assertion(ast, value) => {
                 let literal = past_transparent(ast, value.expression(ast));
@@ -932,12 +995,47 @@ impl Checker<'_> {
         walk.give_back(taken);
         self.strict_check.fresh.building.remove(&value);
         if plain && walk.cut {
-            walk.met.insert(asked, built);
+            walk.met.insert(asked, (built, walk.cast));
         } else if plain {
-            self.strict_check.fresh.types.insert(asked, built);
+            let found = (built, walk.cast);
+            self.strict_check.fresh.types.insert(asked, found);
         }
-        walk.cut |= around;
+        walk.leave(around);
         built
+    }
+
+    /// What the cast `cast`, of the pin's type `known`, is of: `value`, as it
+    /// is made there, where the type that the cast names tells it
+    /// ([`Checker::is_told_by_its_cast`], D-1882). TypeScript marks no literal
+    /// under a cast fresh, so its type lists its members ([`Seen::listed`]).
+    fn fresh_cast(
+        &mut self,
+        cast: Node,
+        value: Node,
+        known: Option<TypeId>,
+        walk: &mut Walk,
+    ) -> Option<Built> {
+        walk.cast = true;
+        if !walk.seen.casts {
+            return None;
+        }
+        let seen = walk.see(Seen {
+            listed: true,
+            joint: false,
+            ..walk.seen
+        });
+        let made = self.fresh_type(value, None, walk);
+        walk.seen = seen;
+        if !made.held {
+            return None;
+        }
+        let named = known.unwrap_or_else(|| self.type_of_value(cast));
+        let named = self.elsewhere(named, &walk.mappers).ty;
+        // (The pin's type of the cast does not tell what it is of.)
+        self.is_told_by_its_cast(made.ty, named).then_some(Built {
+            called: true,
+            ..made
+        })
     }
 
     /// The type of a value that is of both the object types `stated` and
@@ -2324,6 +2422,7 @@ impl Walk {
             steps: STEPS,
             depth: DEPTH,
             cut: false,
+            cast: false,
             met: FxHashMap::default(),
             deferred: Vec::new(),
             mappers: Rc::from([]),
@@ -2335,6 +2434,7 @@ impl Walk {
     /// depth that are to be followed first, each once by `tried`.
     fn again(&mut self, tried: &mut FxHashSet<Asked>) -> Vec<Asked> {
         self.cut = false;
+        self.cast = false;
         self.met.clear();
         std::mem::take(&mut self.deferred)
             .into_iter()
@@ -2345,6 +2445,21 @@ impl Walk {
     /// The values from here on are reached as `seen` says: how they were.
     fn see(&mut self, seen: Seen) -> Seen {
         std::mem::replace(&mut self.seen, seen)
+    }
+
+    /// A value begins, whose own `cut` and `cast` are told apart from those of
+    /// what is around it: these.
+    fn enter(&mut self) -> (bool, bool) {
+        (
+            std::mem::take(&mut self.cut),
+            std::mem::take(&mut self.cast),
+        )
+    }
+
+    /// The value ends that began with `around` ([`Walk::enter`]).
+    fn leave(&mut self, (cut, cast): (bool, bool)) {
+        self.cut |= cut;
+        self.cast |= cast;
     }
 
     /// Whether one more value may be followed, which it then counts.

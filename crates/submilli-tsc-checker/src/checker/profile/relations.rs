@@ -276,6 +276,15 @@ const TRUSTED_GUARDS: OrientationMark = OrientationMark {
     hash: 0x7137_449f_428a_2f98,
 };
 
+/// A pair related while each cast that a function returns has the type it names
+/// (`StrictCheck::names_casts`). No other pair has both bits: those of a cast's
+/// orientation are comparabilities, held in a cache of their own, and only an
+/// assignability has an assignment's value below it.
+const NAMED_CASTS: OrientationMark = OrientationMark {
+    state: VALUE_AT_SOURCE.state | BELOW_ASSIGNMENT.state,
+    hash: 0xc97c_50dd_3f84_d5b5,
+};
+
 /// Which relation a relater runs: the pin's, or the strict check's, whose
 /// hooks may turn a relation false.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -351,6 +360,7 @@ pub(super) struct SavedSite {
     pin_signatures: bool,
     in_fresh_instance: bool,
     trusts_guards: bool,
+    names_casts: bool,
     held_source: Option<TypeId>,
     sure: Option<super::sure_functions::Sure>,
     known_function: Option<TypeId>,
@@ -577,6 +587,15 @@ pub struct StrictCheck {
     /// the union's guard; the pairs are held by keys of their own
     /// (`oriented_key`).
     pub(super) trusts_guards: bool,
+    /// While it is asked whether a cast's type tells what it is of
+    /// (`cast_values`, D-1882), or a generic type's variances are measured: a
+    /// cast that a function returns has the type it names, so no such question
+    /// begins within another; the pairs are held by keys of their own
+    /// (`oriented_key`).
+    pub(super) names_casts: bool,
+    /// The value whose part, or itself, a pattern's target takes, while it is
+    /// related there ([`Checker::strict_check_part_taken`]).
+    pub(super) part_taken: Option<Node>,
     /// The reference whose type before its tests is asked
     /// (`before_tests`, row `narrowed-reference-own-type`).
     pub(super) before_tests: Option<Node>,
@@ -1128,6 +1147,8 @@ impl Default for StrictCheck {
             pin_signatures: false,
             in_fresh_instance: false,
             trusts_guards: false,
+            names_casts: false,
+            part_taken: None,
             before_tests: None,
             tested_types: FxHashMap::default(),
             held_source: None,
@@ -1449,6 +1470,11 @@ impl Checker<'_> {
         };
         let key = if self.strict_check.trusts_guards {
             Self::marked_key(key, TRUSTED_GUARDS)
+        } else {
+            key
+        };
+        let key = if self.strict_check.names_casts {
+            Self::marked_key(key, NAMED_CASTS)
         } else {
             key
         };
@@ -2247,23 +2273,29 @@ impl Checker<'_> {
         self.strict_check_parts_taken(pair.1, (error_node, head_message), output)
     }
 
-    /// The strict check of an assignability from `source` to `target`, of the
-    /// expressions `values`, held besides at the site as `hold` says.
-    pub(super) fn strict_check_held_as(
+    /// The strict check of an assignability from `source` to `target`, those of
+    /// `value` or a part of it, which a pattern's target or a loop's variable
+    /// takes, held besides at the site as `hold` says. (Another target may take it
+    /// too, and so does the value of the pattern's assignment, of which nothing is
+    /// asked: a cast there has the type it names, D-1885.)
+    pub(super) fn strict_check_part_taken(
         &mut self,
         pair: (TypeId, TypeId),
         (error_node, head_message): (Node, Option<&'static Message>),
         output: Option<&mut Vec<Diagnostic>>,
-        (values, hold): (&[Node], ValueHold),
+        (value, hold): (Node, ValueHold),
     ) -> Outcome {
-        self.strict_check_held_by(
+        let around = self.strict_check.part_taken.replace(value);
+        let outcome = self.strict_check_held_by(
             pair,
             (RelationKind::Assignable, None),
             (error_node, Node::NIL, head_message),
             output,
-            values,
+            &[value],
             Some(hold),
-        )
+        );
+        self.strict_check.part_taken = around;
+        outcome
     }
 
     /// [`Checker::strict_check_at`] of a relation whose source is the
@@ -5020,6 +5052,7 @@ impl Checker<'_> {
         // (The measure is the program's, kept for every run: its marker
         // relations run as no site's, every hook on and no value held.)
         let saved_site = self.enter_no_site();
+        self.strict_check.names_casts = true;
         let saved_reliability = self.reliability_flags;
         let mut variances = Vec::with_capacity(type_parameters.len());
         let mut row = None;
@@ -5101,6 +5134,7 @@ impl Checker<'_> {
             pin_signatures: std::mem::take(&mut check.pin_signatures),
             in_fresh_instance: std::mem::take(&mut check.in_fresh_instance),
             trusts_guards: std::mem::take(&mut check.trusts_guards),
+            names_casts: std::mem::take(&mut check.names_casts),
             held_source: check.held_source.take(),
             sure: check.sure.take(),
             known_function: check.known_function.take(),
@@ -5119,6 +5153,7 @@ impl Checker<'_> {
         check.pin_signatures = saved.pin_signatures;
         check.in_fresh_instance = saved.in_fresh_instance;
         check.trusts_guards = saved.trusts_guards;
+        check.names_casts = saved.names_casts;
         check.held_source = saved.held_source;
         check.sure = saved.sure;
         check.known_function = saved.known_function;

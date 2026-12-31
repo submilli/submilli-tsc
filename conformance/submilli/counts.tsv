@@ -54,7 +54,7 @@ not-a-script	.tsbuildinfo	1
 not-a-script	.tsx	350
 not-text		1
 option-mismatch		3341
-pass		1685
+pass		1686
 relax	named-iterator-protocol	3
 relax	typed-multi-catch	1
 strict	any-ban	199
@@ -77,7 +77,7 @@ strict	method-slot-write	1
 strict	new-target-function	1
 strict	no-function-type	1
 strict	nominal-classes	9
-strict	optional-member-width	4
+strict	optional-member-width	3
 strict	readonly-member-view	7
 strict	required-initializer	50
 strict	rest-and-overrides	2
@@ -156,7 +156,7 @@ row	nominal-enums	12
 row	nominal-method-interfaces	7
 row	not-lowered	659
 row	object-type-truthiness	1
-row	optional-member-width	36
+row	optional-member-width	35
 row	overload-type-parameter-erasure	3
 row	prototype-mutation	35
 row	readonly-member-view	35
@@ -189,4 +189,4 @@ row	update-write-soundness	5
 row	user-predicates	25
 row	var	4159
 row	void-position	6
-row	writable-member-invariance	165
+row	writable-member-invariance	164

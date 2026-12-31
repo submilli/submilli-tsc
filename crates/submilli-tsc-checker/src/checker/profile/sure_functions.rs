@@ -40,7 +40,7 @@ use super::written_types::WrittenNames;
 use super::written_values::{
     given_members, gives_its_returns, holds_itself, is_made, is_plain_data, is_typed_by_its_place,
     is_value, member_name, past_transparent, read_of, returned_values, returns_as_written,
-    values_of_returns, ways_out,
+    values_of_returns, ways_out, ways_out_past_casts,
 };
 use crate::prelude::*;
 
@@ -442,7 +442,7 @@ impl Checker<'_> {
         let ast = self.ast;
         let found = self.values_returned(declaration).iter().any(|&value| {
             let mut ways = Vec::new();
-            ways_out(ast, value, &mut ways);
+            ways_out_past_casts(ast, value, &mut ways);
             ways.into_iter().any(|way| {
                 way.kind(ast) == SyntaxKind::ObjectLiteralExpression && holds_itself(ast, way)
             })

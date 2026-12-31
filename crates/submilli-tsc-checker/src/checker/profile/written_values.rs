@@ -44,6 +44,38 @@ pub(super) fn past_transparent(ast: &Ast, node: Node) -> Node {
     at
 }
 
+/// The value of `node` past its parentheses, `satisfies` and `!`: the same
+/// value, though a `!` drops `undefined` and `null` of its type.
+pub(super) fn past_non_null(ast: &Ast, node: Node) -> Node {
+    let mut at = past_transparent(ast, node);
+    while at.is_some() && at.kind(ast) == SyntaxKind::NonNullExpression {
+        at = past_transparent(ast, at.expression(ast));
+    }
+    at
+}
+
+/// What the cast `node` is of, where it is one that names a type (`x as T`,
+/// `<T>x`): the same value, at that type. None of an `as const`.
+pub(super) fn cast_value(ast: &Ast, node: Node) -> Option<Node> {
+    (is_assertion_expression(ast, node) && !is_const_assertion(ast, node))
+        .then(|| node.expression(ast))
+}
+
+/// [`ways_out`], and those of what each cast there is of.
+pub(super) fn ways_out_past_casts(ast: &Ast, node: Node, ways: &mut Vec<Node>) {
+    let mut pending = vec![node];
+    while let Some(node) = pending.pop() {
+        let mut found = Vec::new();
+        ways_out(ast, node, &mut found);
+        for way in found {
+            match cast_value(ast, way) {
+                Some(value) => pending.push(value),
+                None => ways.push(way),
+            }
+        }
+    }
+}
+
 /// Adds the values that `node` may be, one way out each, to `ways`: past
 /// parentheses, a comma, a conditional's branches and a logical operator's
 /// operands.
@@ -155,16 +187,25 @@ fn read_ways(ast: &Ast, node: Node) -> Vec<Node> {
     found
 }
 
-/// Whether `node`, one way out of a value, is written as one made there, or
-/// as a part of one.
+/// Whether `node`, one way out of a value, is written as one made there, as a
+/// part of one, or as a cast of either.
 pub(super) fn is_made(ast: &Ast, node: Node) -> bool {
-    let read = read_of(ast, node);
-    matches!(
-        read.kind(ast),
-        SyntaxKind::ObjectLiteralExpression
-            | SyntaxKind::ArrayLiteralExpression
-            | SyntaxKind::CallExpression
-    ) || constructed_array(ast, read).is_some()
+    let mut pending = vec![node];
+    while let Some(node) = pending.pop() {
+        let read = read_of(ast, node);
+        if let Some(value) = cast_value(ast, read) {
+            ways_out(ast, value, &mut pending);
+        } else if matches!(
+            read.kind(ast),
+            SyntaxKind::ObjectLiteralExpression
+                | SyntaxKind::ArrayLiteralExpression
+                | SyntaxKind::CallExpression
+        ) || constructed_array(ast, read).is_some()
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// The name `Array` that `node` is a `new` or a call of, where it is one, in
@@ -189,8 +230,9 @@ pub(super) fn constructed_array(ast: &Ast, node: Node) -> Option<Node> {
 
 /// The calls, the names and the constructed arrays whose values are parts of
 /// `value`, or that it reads a part of, and the literals written there that
-/// it reads a part of or spreads; and the spreads of an array literal, whose
-/// elements may be made as they are given (a `Map`'s entries).
+/// it reads a part of or spreads; the casts, whose types do not tell what they
+/// are of; and the spreads of an array literal, whose elements may be made as
+/// they are given (a `Map`'s entries).
 pub(super) fn made_elsewhere(ast: &Ast, value: Node) -> Vec<Node> {
     let mut found = Vec::new();
     let mut pending = vec![value];
@@ -204,7 +246,7 @@ pub(super) fn made_elsewhere(ast: &Ast, value: Node) -> Vec<Node> {
                 SyntaxKind::NewExpression if constructed_array(ast, read).is_some() => {
                     found.push(read);
                 }
-                _ if read != way => found.push(read),
+                _ if read != way || cast_value(ast, way).is_some() => found.push(read),
                 SyntaxKind::ArrayLiteralExpression => {
                     pending.extend(way.elements(ast).iter().map(|element| {
                         if element.kind(ast) == SyntaxKind::SpreadElement {

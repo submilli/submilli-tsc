@@ -22261,19 +22261,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Owner: INT-480.
 - Status: open.
 
-## I-3386 — A cast of a literal is held elsewhere for the rows of the strict check
-
-- Program: `type K = "a" | "b"; function f(p: { fs: string[] }): string { p.fs.push("z"); return p.fs.join(); } f({ fs: ["a"] as K[] });`, and a
-  `const` that holds the literal (`const o = { fs: ["a"] as K[] }; f(o)`), one or more reads; `w ? (["a"] as K[]) : []` too.
-- TypeScript: accepted. JavaScript: `a,z`. Ours: TS2322 of row `array-invariance` at `fs` (TS2345 at `o`), since a cast's value is told by the
-  type that it names alone (`fresh_type` takes `as const` only).
-- Nothing holds the array but the site, so the rows' reason is not there. What a repair has to settle: a cast may name a type that the literal's
-  parts do not have (`[x] as K[]` of a `string`), and a member that its type leaves out (`{ a: 1, b: 2 } as { a: number }`, which rows O-33 and O-47
-  must still see); an array of primitives has neither question.
-- Found by PRF-365's run over INT-159's programs: five of those still refused have it (`fields: ["…"] as ("…" | "…")[]`).
-- Owner: PRF-368.
-- Status: open.
-
 ## I-3387 — Two casts and a `??` between the pages of two searches do not lower
 
 - Programs (PRF-365's run over INT-159's programs, which the rows refused first; seven of them): `interface Page<T> { items: T[]; capped: boolean }`,
@@ -22301,13 +22288,103 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Owner: HRD-002, with the other growths.
 - Status: open.
 
-## I-3390 — A member read or written through `!` keeps the errors of a value held elsewhere
+## I-3416 — A `const` of a cast to a union, and a function under a cast, keep the errors of a value held elsewhere
 
-- Program (PRF-365's behavior review, second fix check): `type P = { x: number; t?: string }; function f(p: P): string { p.t = "k"; return p.t; } const o = { x: 1 };
-  f(o) + f(o!) + o!.x`; `o!.v = "b"` between two calls too.
-- TypeScript: accepted; JavaScript: `kk1`. Ours: TS2345 of row `optional-member-width` (`writable-member-invariance` for the write), as before PRF-365: `held_by`
-  (`profile/joint_types.rs`) reads a member of the name itself, in parentheses or not, and takes one through `!` for a read of the whole value.
-- Owner: PRF-368.
+- Program: `type A = { k: "a"; fs: ("p" | "q")[] }; type B = { k: "b"; n: number }; function f(p: { k: string; fs: string[] } | B): number { return 1; }
+  const o = { k: "a", fs: ["p"] } as A | B; f(o) + f(o)`; and a literal that holds a function which makes the value, under a cast of the function
+  (`f({ mk: (() => ["p"]) as () => ("p" | "q")[] })` of an `mk: () => string[]`).
+- TypeScript: accepted, and nothing else holds the values. Ours: TS2345 and TS2322 of rows `writable-member-invariance` and `array-invariance`,
+  as before PRF-368. The type that serves a `const`'s reads (`joint_types.rs`) is not looked for where its own is a union, cast or declared; and
+  `sure_functions.rs` tells a function by its declaration only where the value surely is that function, which it does not ask past a cast.
+- Read once, the first is accepted.
+- Owner: INT-159 (fixed there if one of its programs has it).
+- Status: open.
+
+## I-3417 — A cast of a literal past a limit of the rows' walks keeps the errors of a value held elsewhere
+
+- Program: an array of some 1,400 casts (`[["a"] as K[], …]`) at a wider mutable array, or a cast to a union of 300 object types, at a site of the rows.
+- TypeScript: accepted. Ours: the row's error, as before PRF-368: the walk of a site's values ends at 4,096 (`STEPS`, `fresh_values.rs`), of which
+  a cast takes more than a plain literal, and the compared parts of a cast at 16,384 (`cast_values.rs`, D-1882). A union of 150 is accepted.
+- Owner: HRD-002.
+- Status: open.
+
+## I-3418 — A part that two targets of a pattern take, or a target and the assignment's own value, is related as one of the target alone
+
+- Program: `let a: (string | number)[] = []; let b: string[] = []; ({ x: a, x: b } = { x: ["a"] }); a.push(1); b.map((s) => s.toUpperCase())`; and
+  `const c = ({ x: a } = { x: ["a"] }); a.push(1); c.x.map(…)`, as an argument, a chain (`({ x: c } = { x: a } = …)`), a loop's pattern and a `const` of
+  the literal too.
+- TypeScript: accepted; JavaScript: `TypeError: s.toUpperCase is not a function`. Ours: accepted, the same `TypeError`, at the base of PRF-368 too: an
+  unsound acceptance of rows `array-invariance` (O-20) and `writable-member-invariance` (O-21). `takes_each_value` (`profile/pattern_values.rs`) relates
+  each value that a target may take as an assignment of it alone.
+- A literal under a cast keeps the type that the cast names there (D-1885), so none of it is accepted, nor the sound neighbours: `({ x: a } = { x: ["a"] as K[] });`
+  as a statement, `[a, b] = [["a"] as K[], ["b"] as K[]];`, `for (a of [{ v: "a" } as T])`. What tells the one from the other tells both.
+- Found by PRF-368's behavior review.
+- Owner: PRF-372.
+- Status: open.
+
+## I-3419 — A site with two casts, one of which is needed for what it is of and one for the type it names, is refused
+
+- Program: `type O = { w: number; v?: string }; function g(p: { q: { v?: string }; k: string[] }): string { p.k.push("z"); return (p.q.v ?? "-") + p.k.join(); }
+  g({ q: { w: 1 } as O, k: ["a"] as ("a" | "b")[] })`; and `{ w: 1 } as { w: number; v?: "a" | "b" }` at a `{ v?: string }`.
+- TypeScript: accepted; JavaScript: `-a,z`. Ours: TS2322 of row `array-invariance` at `k`, as before PRF-368. A site tries its casts all for what they are of, then all
+  at the types they name (`by_its_casts`, D-1882); TypeScript's check of a type of optional members alone takes `O` and not `{ w: number }`.
+- Owner: INT-159 (fixed there if one of its programs has it).
+- Status: open.
+
+## I-3420 — An accessor of an object literal is related as a member that the literal alone holds
+
+- Program: `let k: "a" | "b" = "a"; function f(p: { v: string }): void { p.v = "z"; } f({ get v() { return k; }, set v(x: "a" | "b") { k = x; } });`
+- TypeScript: accepted; JavaScript: `k` is `"z"`. Ours: no error of row `writable-member-invariance`, before PRF-368 too; the program is refused all the same, as no
+  accessor of a literal lowers (feature `object-accessors`, O-62). A literal under a cast has the row's error (D-1882).
+- Owner: EXT-001, which lowers them: the literal's type then holds no accessor's member at the site alone.
+- Status: open.
+
+## I-3421 — Many casts to one union of many object types take time of their product
+
+- Program: `type U = { k: "k0"; v: ("a" | "b")[] } | …` of n members, and n calls `f({ k: "ki", v: ["a"] } as U);` of an `f(p: { k: string; v: string[] })`.
+- TypeScript: accepted. Ours: accepted, in 0.30 s, 1.07 s and 4.0 s at n = 200, 400 and 800, where the base refuses each in 0.05 s, 0.14 s and 0.45 s:
+  `tells_each_part` (`profile/cast_values.rs`) relates the literal to each member until one takes it. Its limit of 16,384 steps bounds each cast.
+  The member of the literal's discriminant is the one to ask first.
+- Found by PRF-368's rust review.
+- Owner: HRD-002, with the other growths.
+- Status: open.
+
+## I-3422 — A cast that a method returns, under another cast, keeps the type it names
+
+- Program: `type K = "a" | "b"; type Q = { w: string[] }; type H = { g(): Q }; type M = { w: K[]; n: H }; class D { g() { return { w: ["a"] as K[] }; } }
+  class C { g() { return ({ w: ["a"], n: new D() } as M); } } function take(q: H): number { return q.g().w.length; } take(new C())`.
+- TypeScript: accepted. Ours: TS2345 of row `array-invariance` at `new C()`, as before PRF-368; `take(new D())`, and `C` without its cast, are accepted.
+  While it is asked whether a cast's type tells its value, a cast that a function returns has the type it names (`StrictCheck::names_casts`, D-1882), so
+  that no question begins within another: a chain of classes would nest them without bound.
+- Owner: INT-159 (a list of questions, as `joint_types.rs` has, if one of its programs has it).
+- Status: open.
+
+## I-3423 — A cast in a literal given to an interface that declares a method keeps the row's error
+
+- Program: `interface Box { v: string[]; m(): string; } function h(p: Box): string { p.v.push("z"); return p.v.join() + p.m(); }
+  h({ v: ["a"] as ("a" | "b")[], m: () => "b" })`.
+- TypeScript: accepted; JavaScript: `a,zb`. Ours: TS2322 of row `array-invariance` at `v`, as before PRF-368; so is a call's result in the cast's place
+  (`v: mk()`). With `m: () => string` for the method it is accepted.
+- Found by PRF-368's behavior review (first fix check).
+- Owner: INT-159 (fixed there if one of its programs has it).
+- Status: open.
+
+## I-3424 — The return types of a chain of classes, each inferred from the next one's, overflow a stack of 16 MiB
+
+- Program: `type Q = { w: string[] }; type H = { g(): Q }; type M = { w: ("a" | "b")[]; n: H };`, 2,500 classes
+  `class C0 { g() { return ({ w: ["a"], n: { g: () => new C1().g() } } as M); } }`, each of the next, and a call given a `new C0()`.
+- TypeScript: accepted. Ours: the stack overflows at 16 MiB, before PRF-368 too; at 32 MiB, and on the compile thread's 1 GiB, the check ends with one TS2345.
+  By reading, the inference of each method's return type from the next one's, not the rows' question.
+- Found by PRF-368's rust review (first fix check).
+- Owner: HRD-002.
+- Status: open.
+
+## I-3425 — Two marks of the strict relation's keys have one hash
+
+- `BELOW_ASSIGNMENT` and `PIN_SIGNATURES` (`profile/relations.rs`) are both `0x3f84_d5b5_b547_0917`: of a pair with a generic key, one related under the one mark
+  answers for the other, and one under both has the key of one under neither. Keys that are plain have a bit for each.
+- Found by reading, in PRF-368's rust review; no program is known that has a wrong result. The repair is another constant.
+- Owner: PRF-372, which works on the same runs.
 - Status: open.
 
 ## I-3356 — A function type of a `this` parameter has no form in the contract

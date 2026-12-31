@@ -226,6 +226,7 @@ pub(crate) use absorbed::JoinedWays;
 pub(crate) use brand_members::BrandReads;
 mod case_truth;
 mod case_writes;
+mod cast_values;
 mod context_places;
 mod empty_object_route;
 mod equal_objects;

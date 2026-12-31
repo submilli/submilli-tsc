@@ -64,7 +64,7 @@
 )]
 
 use super::relations::RunOf;
-use super::written_values::{is_value, past_transparent, ways_out};
+use super::written_values::{is_value, past_non_null, ways_out_past_casts};
 use crate::prelude::*;
 
 /// Most reads that the views of one `const` are of, and most members of the
@@ -162,7 +162,8 @@ struct Failed {
 
 impl Checker<'_> {
     /// The variable whose value the identifier `name` surely is, where it is a
-    /// `const` of one literal, or of one on each way out (a conditional's).
+    /// `const` of one literal, or of one on each way out (a conditional's), at
+    /// a type that a cast names or at its own.
     fn literal_const(&mut self, name: Node) -> Option<Node> {
         let mut names = self.written_names();
         let symbol = self.sure_value(name, &mut names)?;
@@ -186,7 +187,7 @@ impl Checker<'_> {
                     return false;
                 }
                 let mut ways = Vec::new();
-                ways_out(ast, variable.initializer(ast), &mut ways);
+                ways_out_past_casts(ast, variable.initializer(ast), &mut ways);
                 !ways.is_empty()
                     && ways.iter().all(|way| {
                         matches!(
@@ -478,9 +479,15 @@ impl Checker<'_> {
     /// test of one of its names then narrows the others.
     fn taken_apart(&mut self, name: Node, own: TypeId) -> Option<Vec<View>> {
         let ast = self.ast;
-        let declaration = name.parent(ast);
+        let mut declaration = name.parent(ast);
+        while matches!(
+            declaration.kind(ast),
+            SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression
+        ) {
+            declaration = declaration.parent(ast);
+        }
         if declaration.kind(ast) != SyntaxKind::VariableDeclaration
-            || declaration.initializer(ast) != name
+            || past_non_null(ast, declaration.initializer(ast)) != name
             || declaration.type_(ast).is_some()
         {
             return None;
@@ -559,7 +566,7 @@ impl Checker<'_> {
             let parent = at.parent(ast);
             match parent.kind(ast) {
                 SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-                    if past_transparent(ast, at) == value && parent.expression(ast) == at =>
+                    if past_non_null(ast, at) == value && parent.expression(ast) == at =>
                 {
                     return Held::By(self.part_read(parent));
                 }
@@ -817,7 +824,7 @@ impl Checker<'_> {
         }
     }
 
-    fn is_strictly_related(&mut self, source: TypeId, target: TypeId) -> bool {
+    pub(super) fn is_strictly_related(&mut self, source: TypeId, target: TypeId) -> bool {
         self.run_strict(
             source,
             target,
@@ -884,7 +891,7 @@ impl Checker<'_> {
 
     /// Whether the program writes `readonly` for the member `property`, where a
     /// literal's `as const` is no type's word for it.
-    fn is_said_readonly(&mut self, property: SymbolId) -> bool {
+    pub(super) fn is_said_readonly(&mut self, property: SymbolId) -> bool {
         self.is_readonly_symbol(property) && !self.is_readonly_by_assertion(property)
     }
 
@@ -951,7 +958,7 @@ impl Checker<'_> {
     }
 
     /// The members of `ty`, or `ty`, that are objects.
-    fn objects_of(&mut self, ty: TypeId) -> Vec<TypeId> {
+    pub(super) fn objects_of(&mut self, ty: TypeId) -> Vec<TypeId> {
         let mut members = self.union_members(ty);
         members.retain(|&member| {
             self.ty(member)
@@ -1080,7 +1087,8 @@ impl Checker<'_> {
         }
         // (As the initializer of a variable declared with the type.)
         self.literal_as_named(variable.initializer(self.ast))
-            .is_some_and(|made| self.is_strictly_related(made, joint))
+            .into_iter()
+            .any(|made| self.is_strictly_related(made, joint))
     }
 
     /// Whether the elements or the members of `joint`, the type of a `const` of the pin's type
