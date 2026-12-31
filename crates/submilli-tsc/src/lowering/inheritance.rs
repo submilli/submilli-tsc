@@ -969,6 +969,14 @@ impl<'l> Lowerer<'l, '_> {
         {
             return Err(stop);
         }
+        // (The base's own `name`, where the static is of a class above it.)
+        if super::class_own_names::is_own_of_every_class(member.name())
+            && let Some(base) = self.current_base()
+            && base.mangled_name != member.owner.mangled_name
+            && let Some(own) = self.own_name_of(member, base)
+        {
+            return self.own_name_value(node, own, None).map(Some);
+        }
         // A static accessor's property: its getter's call, run on the
         // class the static member runs on (`this`), that class's copy of
         // it where it has one (`static_copies`). One of no getter reads

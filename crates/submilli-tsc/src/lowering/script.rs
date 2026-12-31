@@ -440,6 +440,10 @@ pub(super) struct Lowerer<'l, 'a> {
     /// checker's type of the application.
     pub(super) synthesized: Vec<super::declarations::Synthesized>,
     pub(super) synthesized_by_type: FxHashMap<TypeId, usize>,
+    /// Those that name a type parameter a generic signature writes by a name
+    /// of its own, by the names written there (`put_synthesized_aside`).
+    pub(super) synthesized_by_names:
+        FxHashMap<super::declarations::WrittenNames, FxHashMap<TypeId, usize>>,
     /// The names a declaration that renames the type parameters it lifts
     /// writes them by, while it is built (`declarations`).
     pub(super) renamed_type_parameters: FxHashMap<TypeId, String>,
@@ -1402,6 +1406,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             rooted_elsewhere: 0,
             synthesized: Vec::new(),
             synthesized_by_type: FxHashMap::default(),
+            synthesized_by_names: FxHashMap::default(),
             renamed_type_parameters: FxHashMap::default(),
             instance_mapping: Vec::new(),
             instance_mapper: None,
@@ -2343,7 +2348,7 @@ impl Lowerer<'_, '_> {
                 // refusal of its own (INT-026).
                 } else if value_ty == Type::Error {
                     match self.lower_type(declared) {
-                        Ok(Some(ty)) => ty,
+                        Ok(Some(ty)) => self.in_scope_or_error(declared, ty),
                         Ok(None) => Type::Error,
                         Err(exceeded) => {
                             let span = self.span(initializer)?;
@@ -2351,7 +2356,7 @@ impl Lowerer<'_, '_> {
                         }
                     }
                 } else {
-                    self.lower_annotated_type_at(declared, declaration, Some(initializer))?
+                    self.lower_inferred_type_at(declared, declaration, initializer)?
                 };
                 (ty, value)
             }

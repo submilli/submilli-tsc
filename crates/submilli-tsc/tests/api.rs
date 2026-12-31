@@ -74,24 +74,6 @@ fn span_at(file: FileId, source: &str, needle: &str, len: usize) -> Span {
     Span::new(file, start, start + u32::try_from(len).unwrap()).unwrap()
 }
 
-fn not_lowered(span: Span, kind: &str) -> Diagnostic {
-    error(
-        span,
-        &format!(
-            "this compiler cannot lower {} `{kind}` to the runtime's typed AST yet",
-            if kind.starts_with(['A', 'E', 'I', 'O', 'U']) {
-                "an"
-            } else {
-                "a"
-            }
-        ),
-        &[
-            "the program type checks, but it cannot be compiled to run until the lowering supports this construct",
-        ],
-        Vec::new(),
-    )
-}
-
 /// [`runtime`] keyed by package name, as `infer_package` takes it.
 fn runtime_by_name() -> BTreeMap<String, PackageDeclaration> {
     runtime()
@@ -202,24 +184,35 @@ fn a_script_checks_through_infer_against_stub_declarations() {
 fn a_construct_the_lowering_cannot_express_is_an_error_naming_it() {
     // Outside the first lowering's subset (D-154): `tests/lowering.rs` has
     // the subset's own tests.
-    let source = "debugger;\nfunction f(): void {}\ndebugger ;\n";
+    let source = "import.meta;\nfunction f(): void {}\nimport.meta ;\n";
     let checked = check_script(source, FILE).unwrap();
+    let mut second = span_of(FILE, source, "import.meta ;");
+    second.end -= 2;
     no_panic(&checked.diagnostics);
+    let found: Vec<(Span, &str)> = checked
+        .diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic.span, diagnostic.message.as_str()))
+        .collect();
+    let message = "this compiler cannot lower `import.meta` to the runtime's typed AST yet";
     assert_eq!(
-        checked.diagnostics,
+        found,
         [
-            not_lowered(span_of(FILE, source, "debugger;"), "DebuggerStatement"),
-            not_lowered(span_of(FILE, source, "debugger ;"), "DebuggerStatement"),
+            (span_of(FILE, source, "import.meta"), message),
+            (second, message)
         ]
     );
+    assert!(checked.diagnostics.iter().all(|diagnostic| {
+        diagnostic.severity == submilli_front_end::Severity::Error && diagnostic.notes.len() == 1
+    }));
     // The tree is whole (INT-026): each refused statement is a placeholder,
     // and the function that lowers is in it.
     let typed_ast = checked.typed_ast;
     assert_eq!(
         placeholders(&typed_ast),
         [
-            span_of(FILE, source, "debugger;"),
-            span_of(FILE, source, "debugger ;")
+            span_of(FILE, source, "import.meta;"),
+            span_of(FILE, source, "import.meta ;")
         ]
     );
     assert_eq!(typed_ast.top_level_statements.len(), 2);

@@ -505,12 +505,9 @@ fn many_brands_and_comparisons_are_checked_in_linear_time() {
 fn a_wide_brand_is_taken_apart_once() {
     // A brand of `width` phantom members, related to an object type and
     // to itself at 500 sites: taken apart once (`brand_parts`), so the
-    // time grows with the width as the brand's own type does. (The type
-    // check alone, as `submilli-tsc check` runs it: the lowering of so
-    // wide an intersection at each use costs more than the check, at the
-    // base too.)
-    let dir = std::env::temp_dir().join(format!("primitive-views-wide-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    // time grows with the width as the brand's own type does. (The type check
+    // alone: the lowering of so wide an intersection at each use costs more than
+    // the check.)
     let time = |width: usize| {
         let members: Vec<String> = (0..width).map(|i| format!("{{ __b{i}: 1 }}")).collect();
         let mut source = format!("type Wide = string & {};\n", members.join(" & "));
@@ -519,28 +516,19 @@ fn a_wide_brand_is_taken_apart_once() {
             source.push_str("  {\n    const o: { __b0: 1 } = u;\n    const v: Wide = u;\n  }\n");
         }
         source.push_str("}\n");
-        let path = dir.join(format!("wide{width}.ts"));
-        std::fs::write(&path, source).unwrap();
-        let run = || {
-            let started = Instant::now();
-            let output = std::process::Command::new(env!("CARGO_BIN_EXE_submilli-tsc"))
-                .arg("check")
-                .arg(&path)
-                .output()
-                .unwrap();
-            (started.elapsed(), output)
-        };
-        // (A first run of a freshly built binary pays the system's launch
-        // checks.)
-        let _ = run();
-        let (elapsed, output) = run();
-        let text = String::from_utf8_lossy(&output.stdout);
-        assert_eq!(text.matches("error[TS2322]").count(), 500, "{text}");
+        let started = Instant::now();
+        let diagnostics = common::check_alone(&source);
+        let elapsed = started.elapsed();
+        let errors = diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code.to_string() == "TS2322");
+        assert_eq!(errors.count(), 500);
         elapsed
     };
+    // (A first check reads the runtime's declarations.)
+    let _ = common::check_alone("");
     let small = time(1_000);
     let large = time(2_000);
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(
         large < small * 4 + Duration::from_millis(100),
         "{small:?} {large:?}"

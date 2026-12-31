@@ -10,7 +10,8 @@
 //! phase made, not even the diagnostics reported before it: the result is
 //! one `CompilerFailure` with the stage that ran (`Parse` for the load,
 //! `Infer` for the check and the caller's rendering), which the command line
-//! renders as one diagnostic (`STC0001`, `STC0002`, `docs/diagnostics.md`).
+//! renders as one diagnostic (`STC0001`, `STC0002`, `docs/diagnostics.md`),
+//! after those of the phases that ended.
 //!
 //! A panic is not caught here. It ends the thread that compiles, whose join
 //! is the backstop of the command line; the API's compile thread holds the

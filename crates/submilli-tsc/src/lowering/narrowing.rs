@@ -516,6 +516,10 @@ impl Lowerer<'_, '_> {
         }
         let mut kind = read;
         loop {
+            // (So is an element by a key an error covers, I-668.)
+            if let TypedExprKind::IndexAccess { index, .. } = kind {
+                super::calls::covered_view(&self.expression(*index)?.ty)?;
+            }
             let Some(id) = receiver_of(kind) else {
                 return Ok(());
             };

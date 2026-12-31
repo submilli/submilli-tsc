@@ -44,8 +44,8 @@
 //!   (`"length" | "0"`, INT-061, D-391) picks the read by its value, as
 //!   `xs[k]` reads it (`keyed`, D-270): `patterns`' `literal_chain`.
 
-use submilli_front_end::typed_ast::{Intrinsic, TypedExprKind};
-use submilli_front_end::{BinOp, ExprId, Ident, Type};
+use submilli_front_end::typed_ast::{Intrinsic, TypedExprKind, TypeofTagKind};
+use submilli_front_end::{BinOp, ExprId, Ident, ObjectField, Type};
 
 use super::dispatch::{Group, Reading, Site, Tag, Use};
 use super::elements::Indexing;
@@ -54,6 +54,48 @@ use super::patterns::{Declared, Held, PatternElement, Read};
 use super::script::{Lowerer, Step};
 use crate::absent_member_rules::LiteralMiss;
 use crate::prelude::{AccessFlags, Node, ObjectFlags, SyntaxKind, TypeData, TypeFlags, TypeId};
+
+/// The members that JavaScript's values have and the prelude does not declare:
+/// a function's, a string's, a byte array's, a regular expression's, its
+/// match's, an error's and an iterator's.
+const UNDECLARED_MEMBERS: &[&str] = &[
+    "name",
+    "length",
+    "prototype",
+    "arguments",
+    "caller",
+    "apply",
+    "bind",
+    "call",
+    "anchor",
+    "big",
+    "blink",
+    "bold",
+    "fixed",
+    "fontcolor",
+    "fontsize",
+    "italics",
+    "link",
+    "small",
+    "strike",
+    "sub",
+    "sup",
+    "toLocaleLowerCase",
+    "toLocaleUpperCase",
+    "buffer",
+    "byteOffset",
+    "hasIndices",
+    "unicodeSets",
+    "compile",
+    "index",
+    "input",
+    "groups",
+    "indices",
+    "stack",
+    "drop",
+    "take",
+    "toArray",
+];
 
 /// A key a pattern reads an element by, which `o[k]`'s route reads.
 #[derive(Clone, Copy)]
@@ -227,6 +269,8 @@ impl<'l> Lowerer<'l, '_> {
         // whose members are read by name off the instance or through the
         // part that declares each, `dispatch`, I-473, I-476: by the chain
         // of their names too.)
+        // (So is a union with a type parameter, `T | I`, whose values the
+        // tree reads by a key in no one way, I-601.)
         // (So is a generic intersection with a class's instance, which the
         // tree holds as the class's instance, `T & Set<number>`, as its
         // element `m[k]` is: the validator reads a class's instance by name
@@ -234,7 +278,8 @@ impl<'l> Lowerer<'l, '_> {
         if (!self.is_generic_element_type(held.checked)
             || self.class_this_types.contains_key(&held.checked)
             || self.holds_class_this_type(held.checked)
-            || matches!(held.ty.peel(), Type::ClassRef { .. }))
+            || matches!(held.ty.peel(), Type::ClassRef { .. })
+            || self.is_type_parameter_union(held.checked))
             && let Some(read) = self.member_key_read(at, held, key, key_type, defaulted)?
         {
             return Ok(read);
@@ -826,7 +871,7 @@ impl<'l> Lowerer<'l, '_> {
         // names too.
         let class_instance =
             is_class_instance(&held.ty) || self.holds_class_this_type(held.checked);
-        if !by_index && !class_instance {
+        if !by_index && !class_instance && !self.is_type_parameter_union(held.checked) {
             return Ok(None);
         }
         // The key's values: the literals that name a member, and the rest
@@ -1060,6 +1105,9 @@ impl<'l> Lowerer<'l, '_> {
             return self.numeric_read(at, held, &name, defaulted);
         }
         let Some(groups) = groups else {
+            if defaulted && let Some(read) = self.unknown_property_read(at, held, &ident)? {
+                return Ok(read);
+            }
             return Err(self.refuse_unread(at, held, &name));
         };
         let groups = self.methods_by_name(groups, &name);
@@ -1288,6 +1336,195 @@ impl<'l> Lowerer<'l, '_> {
                     .get_property_of_type_exported(apparent, &crate::sources::port_text(name))
                     .is_nil()
             })
+    }
+
+    /// The read of the defaulted property `ident` that the type of `held`, an
+    /// object, does not have, for the element `at` of a parameter's nested
+    /// pattern, which TypeScript accepts where the parameter's own default
+    /// has no such property (`{ q: { u, t = 0 } } = { q: { u: 2 } }`, I-2786):
+    /// JavaScript reads the property of the value all the same, so the value
+    /// is read at the type of the name it binds, or finds nothing.
+    ///
+    /// A primitive, an array, a function or a byte array may be the value too
+    /// (a `string` is of `{}`, an array of `{ length: number }`): none but a
+    /// function that `Object.assign` gave one has a property that its own type
+    /// does not name, so it finds nothing there.
+    /// `None` for a name that one of them has (`length`), whose value the tree
+    /// reads in no one way, for a pattern nested there, or a value of another
+    /// type (INT-460).
+    fn unknown_property_read(
+        &mut self,
+        at: Node,
+        held: &Held,
+        ident: &Ident,
+    ) -> Step<Option<Read>> {
+        let ast = self.ast;
+        let Type::Object {
+            fields,
+            index: None,
+            more_indexes,
+        } = held.ty.peel()
+        else {
+            return Ok(None);
+        };
+        if at.kind(ast) != SyntaxKind::BindingElement
+            || at.name(ast).kind(ast) != SyntaxKind::Identifier
+            || !more_indexes.is_empty()
+            || self.is_member_of_no_object(&ident.name)
+        {
+            return Ok(None);
+        }
+        // (A name's own type, its default's: the property has none.)
+        self.checker.begin_query();
+        let symbol = self.checker.get_symbol_of_declaration(at);
+        let element = self.checker.get_type_of_symbol(symbol);
+        let undefined = self.checker.undefined_type;
+        let checked = self.checker.get_union_type(&[element, undefined]);
+        let ty = self.lower_type_at(checked, at)?;
+        // (An error's type, TypeScript's TS2339 of an arrow function: the
+        // error covers the read.)
+        if !ty.holds_undefined() {
+            return Ok(None);
+        }
+        let mut fields = fields.clone();
+        fields.insert(
+            ident.name.clone(),
+            ObjectField {
+                ty: ty.clone(),
+                optional: true,
+                readonly: false,
+                method: false,
+            },
+        );
+        let view = Type::Object {
+            fields,
+            index: None,
+            more_indexes: Vec::new(),
+        };
+        self.externals.fields.insert(ident.name.clone());
+        let kind = self.read_of_object_alone(at, held, &ident.name, &ty, |lowerer| {
+            let span = lowerer.span(at)?;
+            let value = lowerer.below(at, 2, |lowerer| lowerer.read_pattern_value(at, held))?;
+            let receiver = lowerer.below(at, 1, |lowerer| {
+                lowerer.push_expr(
+                    TypedExprKind::Cast {
+                        value,
+                        target_ty: view.clone(),
+                        check: None,
+                    },
+                    span,
+                    view.clone(),
+                )
+            })?;
+            Ok(TypedExprKind::FieldAccess {
+                private_name: None,
+                receiver,
+                name: ident.clone(),
+            })
+        })?;
+        Ok(Some(Read { kind, ty, checked }))
+    }
+
+    /// Whether a primitive, an array, a function or a byte array has a member
+    /// `name`, or an element (a numeric name); a regular expression's match is
+    /// an array of members of its own. So has any value the members of
+    /// JavaScript that the prelude does not declare: the runtime's value lacks
+    /// them, and the read would find nothing.
+    fn is_member_of_no_object(&mut self, name: &str) -> bool {
+        if crate::prelude::is_numeric_literal_name(name) || UNDECLARED_MEMBERS.contains(&name) {
+            return true;
+        }
+        let mut types = vec![
+            self.checker.string_type,
+            self.checker.number_type,
+            self.checker.boolean_type,
+            self.checker.bigint_type,
+            self.checker.global_function_type,
+            self.checker.global_array_type,
+        ];
+        types.extend(self.byte_array_type());
+        let key = crate::sources::port_text(name);
+        types.into_iter().any(|ty| {
+            let apparent = self.checker.get_apparent_type_exported(ty);
+            self.checker
+                .get_property_of_type_exported(apparent, &key)
+                .is_some()
+        })
+    }
+
+    /// What `read` gives of the value `held` where it is an object but an
+    /// array or a byte array, or a function with a property `name`, and
+    /// `undefined` where it is any other value, of the type `ty`: `typeof v ===
+    /// "object" ? Array.isArray(v) ? undefined : v instanceof Uint8Array ?
+    /// undefined : <read> : typeof v === "function" ? "<name>" in v ? <read> :
+    /// undefined : undefined`, unpushed, its parts below the current level, the
+    /// read's node three.
+    fn read_of_object_alone(
+        &mut self,
+        at: Node,
+        held: &Held,
+        name: &str,
+        ty: &Type,
+        read: impl Fn(&mut Self) -> Step<TypedExprKind>,
+    ) -> Step<TypedExprKind> {
+        let span = self.span(at)?;
+        let absent =
+            |lowerer: &mut Self| lowerer.push_expr(TypedExprKind::Undefined, span, Type::Undefined);
+        let of_object = self.below(at, 3, |lowerer| {
+            let value = lowerer.below(at, 1, |lowerer| lowerer.read_pattern_value(at, held))?;
+            let test = TypedExprKind::InstanceOf {
+                value,
+                class: Type::Uint8Array,
+            };
+            let cond = lowerer.push_expr(test, span, Type::Boolean)?;
+            let then_ = absent(lowerer)?;
+            let read = read(lowerer)?;
+            let else_ = lowerer.push_expr(read, span, ty.clone())?;
+            Ok(TypedExprKind::Ternary { cond, then_, else_ })
+        })?;
+        let of_no_array = self.below(at, 2, |lowerer| {
+            let (call, value) = lowerer.below(at, 1, |lowerer| {
+                let call = lowerer.is_array_call(at, span)?;
+                Ok((call, lowerer.read_pattern_value(at, held)?))
+            })?;
+            let cond = lowerer.push_expr(call.of(value, span), span, Type::Boolean)?;
+            let then_ = absent(lowerer)?;
+            let else_ = lowerer.push_expr(of_object, span, ty.clone())?;
+            Ok(TypedExprKind::Ternary { cond, then_, else_ })
+        })?;
+        let of_property = self.below(at, 3, |lowerer| {
+            let (key, value) = lowerer.below(at, 1, |lowerer| {
+                let key = TypedExprKind::String(name.to_string());
+                let key = lowerer.push_expr(key, span, Type::String)?;
+                Ok((key, lowerer.read_pattern_value(at, held)?))
+            })?;
+            let test = TypedExprKind::Binary {
+                op: BinOp::In,
+                lhs: key,
+                rhs: value,
+            };
+            let cond = lowerer.push_expr(test, span, Type::Boolean)?;
+            let read = read(lowerer)?;
+            let then_ = lowerer.push_expr(read, span, ty.clone())?;
+            let else_ = absent(lowerer)?;
+            Ok(TypedExprKind::Ternary { cond, then_, else_ })
+        })?;
+        let is_kind = |lowerer: &mut Self, tag| {
+            let value = lowerer.below(at, 1, |lowerer| lowerer.read_pattern_value(at, held))?;
+            lowerer.push_expr(TypedExprKind::TypeofTag { value, tag }, span, Type::Boolean)
+        };
+        let of_function = self.below(at, 2, |lowerer| {
+            let cond = is_kind(lowerer, TypeofTagKind::Function)?;
+            let then_ = lowerer.push_expr(of_property, span, ty.clone())?;
+            let else_ = absent(lowerer)?;
+            Ok(TypedExprKind::Ternary { cond, then_, else_ })
+        })?;
+        self.below(at, 1, |lowerer| {
+            let cond = is_kind(lowerer, TypeofTagKind::Object)?;
+            let then_ = lowerer.push_expr(of_no_array, span, ty.clone())?;
+            let else_ = lowerer.push_expr(of_function, span, ty.clone())?;
+            Ok(TypedExprKind::Ternary { cond, then_, else_ })
+        })
     }
 
     /// How TypeScript reads the defaulted property `name` of `held`: as

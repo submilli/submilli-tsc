@@ -6,31 +6,30 @@
 //!
 //! `check` makes one program of the given source files, which import each
 //! other by relative paths and the runtime's packages by name (Submilli's
-//! module resolution, I-053), checks it in `submilli` mode with the
-//! runtime's declarations, as the API checks a script
-//! (`submilli_tsc::command_line`, D-129), and prints its
-//! diagnostics: the options are `submilli` mode's (`strict`, every file a
-//! module, the library not checked), the library is the global scope
-//! rendered from the runtime's prelude, host and standard-library
-//! declarations (no `lib.*.d.ts`, D-025), and beside the pin's diagnostics
-//! come the errors of Submilli's rules: STC0027 for the names only the
-//! checker may use, STC0033 for an export of a forgiven prelude import.
+//! module resolution, I-053), and compiles it as a package whose root module is
+//! the first of them, as the API does (`submilli_tsc::command_line`, D-1780),
+//! but for the result, which it drops: it prints the diagnostics. The options are
+//! `submilli` mode's (`strict`, every file a module, the library not checked), the
+//! library is the global scope rendered from the runtime's prelude, host and
+//! standard-library declarations (no `lib.*.d.ts`, D-025), and beside the pin's
+//! diagnostics come the errors of Submilli's rules and those of the lowering
+//! (STC0025, a construct that the compiler does not lower yet).
 //! There is no configuration file.
 //!
 //! The output is one of the renderers of `docs/diagnostics.md`
 //! ("Renderers", DIA-001): by default the text renderer (rustc style,
 //! `submilli_tsc::diagnostic::text`); `--json` the versioned JSON
 //! (`submilli_tsc::diagnostic::json`, schema 1); `--pin` the pin's
-//! `--pretty false` form (`file(line,col): error TS1234: message`, Go
-//! `diagnosticwriter.WriteFormatDiagnostic`) of the pin's diagnostics, then
+//! `--pretty false` form (`file(line,col): error TS1234: message`,
+//! `submilli_tsc::diagnostic::pin`) of the pin's diagnostics, then
 //! each STC error as `file(line,col): error STC0027: message` with a
 //! `help:` line per help.
 //!
 //! The check runs through the per-program boundary (`submilli_tsc::boundary`).
 //! A program that fails there, at a compiler limit or an internal error,
-//! prints one diagnostic instead of its diagnostics: `STC0002` for a limit,
-//! `STC0001` for an internal error, with the message and help of the
-//! runtime's `CompileError::into_diagnostics` (`docs/diagnostics.md`).
+//! prints the diagnostics found before it, if any, then one of its own:
+//! `STC0002` for a limit, `STC0001` for an internal error, with the message and
+//! help of the runtime's `CompileError::into_diagnostics` (`docs/diagnostics.md`).
 //!
 //! Exit status: 0 when no diagnostic is an error, 1 when one is (a limit
 //! included), 2 for a command line it cannot read (a path of the library
@@ -56,26 +55,19 @@
     clippy::exit
 )]
 
-use std::cell::RefCell;
 use std::io::Write as _;
 use std::process::ExitCode;
-use std::rc::Rc;
 
 use submilli_front_end::{FileId, Span};
 use submilli_tsc::boundary::ProgramFailure;
 use submilli_tsc::command_line::{self, Checked};
-use submilli_tsc::diagnostic::{self, SourceTable, Stc};
-use submilli_tsc::frontend::diagnosticwriter::{
-    FormattingOptions, Writer, write_format_diagnostics_to,
-};
+use submilli_tsc::diagnostic::{self, Diagnostic, SourceTable};
 use submilli_tsc::frontend::tspath::{
     ComparePathsOptions, convert_to_relative_path, normalize_path,
 };
 use submilli_tsc::frontend::vfs::os_current_dir;
 use submilli_tsc::frontend::vfs::osvfs::osvfs_fs;
-use submilli_tsc::prelude::Diagnostic;
-use submilli_tsc::program::{self, Program};
-use submilli_tsc::scanner_util::text_bytes;
+use submilli_tsc::program;
 use submilli_tsc_core::failure::CompilerFailure;
 use submilli_tsc_core::hashing::KeyedState;
 
@@ -212,68 +204,25 @@ fn run_check(check: &Check) -> Result<Report, String> {
     };
     // The host's file system caches hash under keys of its own (D-080).
     let host_keys = KeyedState::from_entropy().map_err(|err| err.to_string())?;
-    let format_options = FormattingOptions {
-        new_line: "\n".to_string(),
-        compare_paths_options,
-    };
-    let checked = command_line::check(
-        check.paths.clone(),
-        &current_directory,
-        fs,
-        &host_keys,
-        |program, diagnostics, checked| {
-            render_diagnostics(program, diagnostics, checked, check.format, &format_options)
-        },
-    );
+    let checked = command_line::check(check.paths.clone(), &current_directory, fs, &host_keys);
     Ok(match checked {
-        Ok(report) => report,
-        Err(failure) => render_failure(&failure, check.format, &format_options),
+        Ok(checked) => render_checked(&checked, check.format, &compare_paths_options),
+        Err(failure) => render_failure(&failure, check.format, &compare_paths_options),
     })
 }
 
-/// The output of a check that completed with the pin's `diagnostics` and
-/// the structured ones `checked`.
-fn render_diagnostics(
-    program: &Program,
-    diagnostics: &[Diagnostic],
-    checked: &Checked,
-    format: Format,
-    format_options: &FormattingOptions,
-) -> Report {
+/// The output of the check of a program that was loaded.
+fn render_checked(checked: &Checked, format: Format, paths: &ComparePathsOptions) -> Report {
     let mut sources = SourceTable::new();
     for file in &checked.files {
-        sources.add(
-            file.file,
-            relative(&file.name, format_options),
-            file.text.as_str(),
-        );
+        sources.add(file.file, relative(&file.name, paths), file.text.as_str());
     }
-    let output = match format {
-        Format::Text => diagnostic::text::render(&checked.diagnostics, &sources).into_bytes(),
-        Format::Json => diagnostic::json::render(&checked.diagnostics, &sources).into_bytes(),
-        Format::Pin => {
-            let buffer = Rc::new(RefCell::new(Vec::<u8>::new()));
-            let writer: Writer = buffer.clone();
-            write_format_diagnostics_to(program.ast(), &writer, diagnostics, format_options);
-            drop(writer);
-            let text = buffer.take();
-            // The writer keeps the port form (`scanner_util::UNIT_MARKER`).
-            let mut output = match String::from_utf8(text) {
-                Ok(text) => text_bytes(&text).into_owned(),
-                Err(err) => err.into_bytes(),
-            };
-            output.extend_from_slice(
-                diagnostic::pin::render_stc(&checked.diagnostics, &sources, |file| {
-                    checked.file(file).map(|checked| checked.name.as_str())
-                })
-                .as_bytes(),
-            );
-            output
-        }
-    };
+    let name = |file| checked.file(file).map(|checked| checked.name.as_str());
     Report {
-        output,
-        status: if diagnostic::has_errors(&checked.diagnostics) {
+        output: render(&checked.diagnostics, &sources, format, name),
+        status: if checked.is_internal_failure {
+            EXIT_INTERNAL
+        } else if diagnostic::has_errors(&checked.diagnostics) {
             EXIT_ERRORS
         } else {
             0
@@ -281,45 +230,31 @@ fn render_diagnostics(
     }
 }
 
-/// `file_name` as the output names it: relative to the current directory.
-fn relative(file_name: &str, format_options: &FormattingOptions) -> String {
-    convert_to_relative_path(file_name, &format_options.compare_paths_options)
+/// `diagnostics` in `format`; `name` is the program's name of a file.
+fn render<'n>(
+    diagnostics: &[Diagnostic],
+    sources: &SourceTable<'_>,
+    format: Format,
+    name: impl Fn(FileId) -> Option<&'n str>,
+) -> Vec<u8> {
+    match format {
+        Format::Text => diagnostic::text::render(diagnostics, sources),
+        Format::Json => diagnostic::json::render(diagnostics, sources),
+        Format::Pin => diagnostic::pin::render(diagnostics, sources, name),
+    }
+    .into_bytes()
 }
 
-/// The output of a program that failed at its boundary: one diagnostic, as
-/// the runtime's `CompileError::into_diagnostics` makes it. A limit is
-/// `STC0002` with the limit's message and help and exits 1, as a source error
-/// the author can fix; an internal error is `STC0001` with the failure's text
-/// and the runtime's help, and exits 3 (an unavailable compiler too, without
-/// the help). The location is the failure's span, or none.
-fn render_failure(
-    failure: &ProgramFailure,
-    format: Format,
-    format_options: &FormattingOptions,
-) -> Report {
-    let (code, message, help, status) = match &failure.failure {
-        CompilerFailure::Limit { message, help, .. } => (
-            Stc::CompilerLimit,
-            message.clone(),
-            help.clone(),
-            EXIT_ERRORS,
-        ),
-        CompilerFailure::Internal { .. } => (
-            Stc::InternalFailure,
-            failure.failure.to_string(),
-            vec!["report this compiler error with the source program".to_string()],
-            EXIT_INTERNAL,
-        ),
-        // Said of a compiler that did not run, as `into_diagnostics` says it:
-        // the failure's text and no help. The command line's boundary makes
-        // none (it latches limits and internal errors only).
-        CompilerFailure::Unavailable { .. } => (
-            Stc::InternalFailure,
-            failure.failure.to_string(),
-            Vec::new(),
-            EXIT_INTERNAL,
-        ),
-    };
+/// `file_name` as the output names it: relative to the current directory.
+fn relative(file_name: &str, paths: &ComparePathsOptions) -> String {
+    convert_to_relative_path(file_name, paths)
+}
+
+/// The output of a program that failed before it was loaded: the one diagnostic
+/// of its failure (`command_line::failure_diagnostic`), at the failure's place,
+/// or at none. A limit exits 1, as a source error the author can fix; an
+/// internal error 3.
+fn render_failure(failure: &ProgramFailure, format: Format, paths: &ComparePathsOptions) -> Report {
     let mut sources = SourceTable::new();
     // The failing file is the one file of the output.
     let file = FileId(0);
@@ -327,7 +262,7 @@ fn render_failure(
         Some(location) => {
             sources.add(
                 file,
-                relative(&location.file_name, format_options),
+                relative(&location.file_name, paths),
                 location.text.as_str(),
             );
             Span::new(file, location.byte_start, location.byte_end)
@@ -335,41 +270,35 @@ fn render_failure(
         }
         None => Span::at(FileId::COMPILER),
     };
-    let diagnostic = diagnostic::Diagnostic::stc(code, span, message).with_notes(help);
-    let diagnostics = [diagnostic];
-    let output = match format {
-        Format::Text => diagnostic::text::render(&diagnostics, &sources),
-        Format::Json => diagnostic::json::render(&diagnostics, &sources),
-        Format::Pin => diagnostic::pin::render_stc(&diagnostics, &sources, |_| None),
+    let diagnostic = Diagnostic {
+        span,
+        ..command_line::failure_diagnostic(&failure.failure)
     };
     Report {
-        output: output.into_bytes(),
-        status,
+        output: render(&[diagnostic], &sources, format, |_| None),
+        status: match failure.failure {
+            CompilerFailure::Limit { .. } => EXIT_ERRORS,
+            CompilerFailure::Internal { .. } | CompilerFailure::Unavailable { .. } => EXIT_INTERNAL,
+        },
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        EXIT_ERRORS, EXIT_INTERNAL, Format, FormattingOptions, ProgramFailure, parse_args,
-        render_failure,
-    };
+    use super::{EXIT_ERRORS, EXIT_INTERNAL, Format, ProgramFailure, parse_args, render_failure};
     use submilli_tsc::boundary::FailureLocation;
     use submilli_tsc::frontend::tspath::ComparePathsOptions;
     use submilli_tsc_core::failure::{CompilerFailure, CompilerStage};
 
-    fn format_options() -> FormattingOptions {
-        FormattingOptions {
-            new_line: "\n".to_string(),
-            compare_paths_options: ComparePathsOptions {
-                current_directory: "/work".to_string(),
-                use_case_sensitive_file_names: true,
-            },
+    fn paths() -> ComparePathsOptions {
+        ComparePathsOptions {
+            current_directory: "/work".to_string(),
+            use_case_sensitive_file_names: true,
         }
     }
 
     fn rendered(failure: &ProgramFailure, format: Format) -> (String, u8) {
-        let report = render_failure(failure, format, &format_options());
+        let report = render_failure(failure, format, &paths());
         (
             String::from_utf8(report.output).unwrap_or_default(),
             report.status,

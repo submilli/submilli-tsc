@@ -1243,37 +1243,24 @@ fn nested_generic_targets_failing_in_an_alternative_are_checked_in_bounded_time(
     // own (`in_fresh_instance`), the outermost pair's decides: one pin
     // relation per site, not one per level (about 10 ms a site at this
     // depth). Against the same nest held at the second alternative alone,
-    // which relates no generic type. (The type check alone, as
-    // `submilli-tsc check` runs it: the lowering of so deep a nest costs
-    // more than the check, at the base too.)
+    // which relates no generic type. (The type check alone: the lowering of so deep
+    // a nest costs more than the check.)
     let nest = |target: &str| -> String {
         (0..40)
             .map(|site| nested_shared_at(90, &format!("s{site}_"), target))
             .collect()
     };
-    let dir = std::env::temp_dir().join(format!("signature-hooks-nest-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let time = |name: &str, source: &str| {
-        let path = dir.join(name);
-        std::fs::write(&path, source).unwrap();
+    let time = |source: &str| {
         let started = Instant::now();
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_submilli-tsc"))
-            .arg("check")
-            .arg(&path)
-            .output()
-            .unwrap();
+        let diagnostics = common::check_alone(source);
         let elapsed = started.elapsed();
-        assert!(output.status.success(), "{output:?}");
-        assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+        assert_eq!(diagnostics, []);
         elapsed
     };
-    let plain = nest("((p: unknown) => unknown)");
-    // (A first run of a freshly built binary pays the system's launch
-    // checks.)
-    let _ = time("plain.ts", &plain);
-    let plain = time("plain.ts", &plain);
-    let failing = time("failing.ts", &nest("typeof a1 | ((p: unknown) => unknown)"));
-    let _ = std::fs::remove_dir_all(&dir);
+    // (A first check reads the runtime's declarations.)
+    let _ = time("");
+    let plain = time(&nest("((p: unknown) => unknown)"));
+    let failing = time(&nest("typeof a1 | ((p: unknown) => unknown)"));
     assert!(
         failing < plain * 2 + Duration::from_millis(50),
         "{plain:?} {failing:?}"

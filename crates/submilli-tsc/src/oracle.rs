@@ -246,6 +246,56 @@ fn check_submilli_here(
     Ok(Some(diagnostics))
 }
 
+/// The checker's own diagnostics of `source`, a script of `request` (of no test
+/// owner), in `submilli` mode, structured and with their hints: the product's
+/// check without the rules after it and without the lowering, for the tests that
+/// hold the lowering to them, or that time the checker alone.
+///
+/// # Errors
+///
+/// An internal failure for a request of a test owner, and the program's
+/// failure: an internal failure or a limit.
+pub fn check_alone(
+    source: &str,
+    request: &ScriptRequest<'_>,
+) -> Result<Vec<crate::diagnostic::Diagnostic>, CompileError> {
+    crate::compile_thread::run("submilli-tsc-oracle", || check_alone_here(source, request))
+        .unwrap_or_else(|failure| Err(failure.into()))
+}
+
+fn check_alone_here(
+    source: &str,
+    request: &ScriptRequest<'_>,
+) -> Result<Vec<crate::diagnostic::Diagnostic>, CompileError> {
+    let file = FileId(0);
+    let (tree, _) = SyntaxTree::parse(source, file)?;
+    tree.validate_source(source, file)
+        .map_err(|error| error.into_compiler_failure(CompilerStage::Infer))?;
+    let options = crate::front_end::submilli_options();
+    with_script_program(&tree, file, request, options, |modules, script, options| {
+        let checked =
+            crate::boundary::check_program_with_checker(options, |program, pool, reported| {
+                let files = Files::of(program, modules, CompilerStage::Infer)?;
+                let mut projected = files.project_all(reported)?;
+                pool.checker().settle_typed_facts();
+                crate::hints::attach(
+                    program,
+                    pool,
+                    &files,
+                    script.scope,
+                    script.resolution,
+                    reported,
+                    &mut projected,
+                )?;
+                crate::hints::drop_repeats(program, pool, &files, &mut projected)?;
+                crate::hints::repair(program, pool, &files, &mut projected)?;
+                Ok::<_, CompilerFailure>(projected)
+            })
+            .map_err(|failure| crate::front_end::located(failure, modules))?;
+        Ok(checked?)
+    })
+}
+
 /// The syntax errors of `source`, structured (`diagnostic`): the pin's
 /// parser's, with their codes, which [`crate::TscFrontEnd`]'s parse reports
 /// projected. The harness of upstream's suites names them (INT-156).

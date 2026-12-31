@@ -7,9 +7,8 @@
 //! static it inherits), each with
 //! one type error injected at a random place. Every one comes back as its
 //! whole tree (the front end validates it) with no panic, no failure and
-//! no hang, and with the checker's diagnostics alone: those of
-//! `submilli-tsc check`, which runs no lowering (I-052), and none of the
-//! lowering's.
+//! no hang, and with the checker's diagnostics alone (`common::check_alone`),
+//! and none of the lowering's.
 //!
 //! The gate runs `SCRIPTS` scripts from `SEED`; a longer run takes its
 //! count and seed from the environment:
@@ -21,10 +20,7 @@
 
 mod common;
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::PathBuf;
-use std::process::Command;
 
 use submilli_front_end::{FileId, Severity};
 
@@ -585,35 +581,19 @@ fn env_number(name: &str) -> Option<u64> {
         .and_then(|value| value.parse().ok())
 }
 
-/// The checker's diagnostics of each file of `dir`, as
-/// `submilli-tsc check --json` gives them: (message, start, end).
-fn checker_diagnostics(
-    dir: &PathBuf,
-    files: &[String],
-) -> BTreeMap<String, Vec<(String, u64, u64)>> {
-    let mut by_file: BTreeMap<String, Vec<(String, u64, u64)>> = BTreeMap::new();
-    for chunk in files.chunks(500) {
-        let mut args = vec!["check".to_string(), "--json".to_string()];
-        args.extend(chunk.iter().cloned());
-        let output = Command::new(env!("CARGO_BIN_EXE_submilli-tsc"))
-            .args(&args)
-            .current_dir(dir)
-            .output()
-            .unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        for diagnostic in json["diagnostics"].as_array().unwrap() {
-            let span = &diagnostic["span"];
-            by_file
-                .entry(span["file"].as_str().unwrap().to_string())
-                .or_default()
-                .push((
-                    diagnostic["message"].as_str().unwrap().to_string(),
-                    span["start"].as_u64().unwrap(),
-                    span["end"].as_u64().unwrap(),
-                ));
-        }
-    }
-    by_file
+/// The checker's own diagnostics of `source`: (message, start, end).
+fn checker_diagnostics(source: &str) -> Vec<(String, u64, u64)> {
+    common::check_alone(source)
+        .into_iter()
+        .map(|diagnostic| {
+            let span = diagnostic.span;
+            (
+                diagnostic.message,
+                u64::from(span.start),
+                u64::from(span.end),
+            )
+        })
+        .collect()
 }
 
 #[test]
@@ -643,24 +623,16 @@ fn random_scripts_with_an_error_come_back_whole_with_the_checkers_diagnostics() 
     let count =
         env_number("LOWERING_ERRORS_FUZZ").map_or(SCRIPTS, |count| usize::try_from(count).unwrap());
     let seed = env_number("LOWERING_ERRORS_SEED").unwrap_or(SEED);
-    let dir = std::env::temp_dir().join(format!("submilli-tsc-fuzz-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
     let scripts: Vec<(String, String, Fault)> = (0..count)
         .map(|index| {
             let (text, fault, _) = script(seed, index);
-            (format!("s{index}.ts"), text, fault)
+            (format!("s{index}"), text, fault)
         })
         .collect();
-    for (name, text, _) in &scripts {
-        std::fs::write(dir.join(name), text).unwrap();
-    }
-    let names: Vec<String> = scripts.iter().map(|(name, ..)| name.clone()).collect();
-    let oracle = checker_diagnostics(&dir, &names);
     let mut failures = Vec::new();
     let mut with_errors = 0;
     for (name, text, fault) in &scripts {
-        let expected = oracle.get(name).cloned().unwrap_or_default();
+        let expected = checker_diagnostics(text);
         let checked = match common::check_script(text, FileId(0)) {
             Ok(checked) => checked,
             Err(error) => {
@@ -691,9 +663,6 @@ fn random_scripts_with_an_error_come_back_whole_with_the_checkers_diagnostics() 
                 "{name} ({fault:?}): {found:#?}\nthe checker's: {expected:#?}\n{text}"
             ));
         }
-    }
-    if failures.is_empty() {
-        let _ = std::fs::remove_dir_all(&dir);
     }
     assert!(
         failures.is_empty(),

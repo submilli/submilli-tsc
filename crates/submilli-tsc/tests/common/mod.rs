@@ -159,6 +159,20 @@ pub fn check_script_with(
         })
 }
 
+/// The checker's own diagnostics of the script `source`, with their hints, by
+/// no rule after the check and no lowering (`oracle::check_alone`).
+pub fn check_alone(source: &str) -> Vec<submilli_tsc::diagnostic::Diagnostic> {
+    let [prelude, host, stdlib] = runtime_groups();
+    let prelude: Vec<&PackageDeclaration> = prelude.iter().collect();
+    let host: Vec<&PackageDeclaration> = host.iter().collect();
+    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+    let request = submilli_front_end::ScriptRequest {
+        stdlib: &stdlib,
+        ..submilli_front_end::ScriptRequest::new(&prelude, &host)
+    };
+    submilli_tsc::oracle::check_alone(source, &request).expect("a program the check ends of")
+}
+
 /// [`check_script`]'s tree and every diagnostic: the whole tree of a script
 /// with errors too (INT-026), and an empty tree where the check has none
 /// (a syntax error, a limit), with the error's diagnostics.

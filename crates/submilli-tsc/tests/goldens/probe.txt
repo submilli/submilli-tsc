@@ -405,3 +405,33 @@ help: assert it is not `undefined` (checked: a `TypeError` at run time where it 
 help: use a fallback where it is `undefined` (replace `fallback` with the value): `(users.find(x => x.id === 1) ?? fallback)`
    |
 help: or store it in a `const` and check that first: `const value = users.find(x => x.id === 1); if (value !== undefined) { … }`
+
+error[STC0044]: Array literal holes are excluded from this language profile.
+  --> probe.ts:13:15
+   |
+12 | const r: string = users.find(x => x.id === 1).name;
+13 | const x = [1, , 3];
+   |               ^
+14 | 
+   |
+help: write `undefined` explicitly, or build the array
+   |
+help: write the element: `undefined,`
+   |
+rule: `array-holes` (docs/divergences.md)
+
+error[STC0062]: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile.
+ --> probe.ts:8:5
+  |
+7 | greet(users[0]);
+8 | let total: number;
+  |     ^^^^^
+9 | const s = "abc".toUppercase();
+  |
+help: initialize it, `let total: number = <value>;`, or declare a type that holds `undefined`, `let total: number | undefined;`
+  |
+help: give it the initial value `0`: ` = 0`
+  |
+help: or declare that it may hold no value: each read then handles `undefined`: ` | undefined`
+  |
+rule: `required-initializer` (docs/divergences.md)

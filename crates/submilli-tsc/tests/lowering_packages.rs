@@ -5936,8 +5936,9 @@ fn another_packages_private_static_by_a_key_of_several_names_is_refused() {
 fn an_inherited_static_name_or_length_is_not_listed() {
     // JavaScript gives each class its own `name` and `length` (`Sub.name`
     // is "Sub"), which a base's static of the name does not reach: not
-    // listed, and a consumer's use through `Sub` is a planned refusal
-    // naming I-661 (INT-098); through `Base` it lowers.
+    // listed. A consumer reads `Sub`'s own name (I-661, D-1781), and a call
+    // of a static method of the name through `Sub`, which JavaScript throws
+    // for, is refused; through `Base` it lowers.
     let package = [(
         "lib",
         "export class Base {\n  static name: string = \"b\";\n  static length(): number { return 7; }\n  static tag: string = \"t\";\n}\nexport class Sub extends Base {}\n",
@@ -5954,16 +5955,17 @@ fn an_inherited_static_name_or_length_is_not_listed() {
     );
     for (read, construct) in [
         (
-            "Sub.name",
-            "the static `Base.name` through `Sub`, a package's class that inherits it",
-        ),
-        (
             "`${Sub.length()}`",
             "the static `Base.length` through `Sub`, a package's class that inherits it",
         ),
         (
             "`${Mine.length()}`",
             "the static `Base.length` through `Sub`, a package's class that inherits it",
+        ),
+        // (Its own name is the package's to say, `export { Foo as Bar }`.)
+        (
+            "Sub.name",
+            "the static `Base.name` through `Sub`, a package's class that inherits it",
         ),
     ] {
         let helps = script_helps(
@@ -5978,7 +5980,7 @@ fn an_inherited_static_name_or_length_is_not_listed() {
                 && helps[0]
                     .1
                     .iter()
-                    .any(|help| help.contains("(I-661, INT-098)")),
+                    .any(|help| help.contains("(I-661, INT-462)")),
             "{helps:?}"
         );
     }

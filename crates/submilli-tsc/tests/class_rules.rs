@@ -400,7 +400,7 @@ fn a_setter_alone_over_a_getter_of_a_class_rendered_as_an_interface_is_rejected(
     }
     // `lastIndex` is an instance's own data property, which no accessor of
     // a class hides (row `regexp-last-index-accessor`): the lowering's
-    // planned refusal alone (owner INT-098).
+    // planned refusal alone (owner INT-460).
     let found = messages(
         "class R extends RegExp {\n  set lastIndex(v: number) {}\n}\nfunction main(): number { return 0; }",
     );

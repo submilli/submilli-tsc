@@ -3765,11 +3765,20 @@ impl Lowerer<'_, '_> {
                 _ => {
                     let signature = lowerer.checker.get_signature_from_declaration(member);
                     let ret = lowerer.checker.get_return_type_of_signature(signature);
-                    lowerer.lower_annotated_type_at(
+                    match lowerer.lower_annotated_type_at(
                         ret,
                         member,
                         super::script::return_site(ast, member),
-                    )?
+                    ) {
+                        Ok(ret) => ret,
+                        // The entry's build took the type, which is an
+                        // error's now: of a result that leads to itself
+                        // (TS7023), the checker's answer after the error is
+                        // another than the one inside it (I-2310). The class
+                        // keeps its place in a tree with errors.
+                        Err(Stop::Refused | Stop::Covered) if lowerer.has_errors() => Type::Error,
+                        Err(stop) => return Err(stop),
+                    }
                 }
             };
             lowerer.collect_shapes(&return_type);
@@ -4368,8 +4377,11 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(stop) = self.refuse_dependency_static(node, member, subclass) {
             return Err(stop);
         }
-        // (A dependency's class is defined before the tree runs.)
-        if !self.is_script_entry(subclass) {
+        // (A dependency's class is defined before the tree runs; a class's
+        // own `name` is no read of the static, `class_own_names`.)
+        if !self.is_script_entry(subclass)
+            || super::class_own_names::is_own_of_every_class(member.name())
+        {
             return Ok(());
         }
         let class = &member.owner.mangled_name;
@@ -4469,6 +4481,14 @@ impl<'l> Lowerer<'l, '_> {
                     Ok((read, expected))
                 }),
             };
+        }
+        if super::class_own_names::is_own_of_every_class(member.name()) {
+            if let Some(own) = self.own_name_read(node, member) {
+                return own;
+            }
+            if let Some(thrown) = self.own_name_thrown(node, member) {
+                return thrown;
+            }
         }
         let class = member.owner.name.clone();
         match member.kind {
@@ -5836,6 +5856,9 @@ impl<'l> Lowerer<'l, '_> {
                 Some(self.lower_method_call(node, left, &method))
             }
             ClassMemberKind::StaticMethod(_, sig) => {
+                if let Some(thrown) = self.own_name_thrown(node, member) {
+                    return Some(thrown);
+                }
                 // (Of a method a copy's `this` reached below the checker's,
                 // at parameters the call's arguments were checked at, its
                 // result viewed at the call's type, `static_copies`.)
@@ -6343,8 +6366,10 @@ pub(super) enum StaticWritten {
     /// TypeError(message)` after the value (a base's field written through
     /// `super` on a class with an accessor of the name of its own, or a
     /// copy's write of a static the running class redeclares as a getter
-    /// alone, I-352).
-    Throws { message: String },
+    /// alone, I-352). A write of a class's own `name` or `length` uses the
+    /// class of the instance type `used` before it throws
+    /// (`class_own_names`).
+    Throws { message: String, used: Option<Type> },
 }
 
 impl<'l> Lowerer<'l, '_> {
@@ -6583,6 +6608,10 @@ impl<'l> Lowerer<'l, '_> {
         {
             return Err(stop);
         }
+        if let Some(message) = self.own_name_write(member, through_super) {
+            let used = self.class_named_before(node, named)?;
+            return Ok(Some(StaticWritten::Throws { message, used }));
+        }
         // (Of a static a copy's `this` reached below the checker's, at the
         // type the written value was checked at, `static_copies`.)
         self.redeclared_static(node, member, super::static_copies::StaticUse::Write)?;
@@ -6601,6 +6630,7 @@ impl<'l> Lowerer<'l, '_> {
                             message: format!(
                                 "Cannot set property {property} of class {owner} which has only a getter"
                             ),
+                            used: None,
                         }));
                     }
                     let construct = format!(
@@ -6645,6 +6675,7 @@ impl<'l> Lowerer<'l, '_> {
                     {
                         return Ok(Some(StaticWritten::Throws {
                             message: format!("Cannot redefine property: {field}"),
+                            used: None,
                         }));
                     }
                     // Below an accessor of no getter, the class's own
@@ -6794,7 +6825,9 @@ impl<'l> Lowerer<'l, '_> {
             }
             // (The value is held: JavaScript evaluates it before the write
             // throws.)
-            StaticWritten::Throws { message } => self.throw_type_error(target, message),
+            StaticWritten::Throws { message, used } => {
+                self.throw_error_after(target, "TypeError", message, used)
+            }
             StaticWritten::Setter { mangled } => {
                 let at = self.span(target)?;
                 self.enter(target)?;

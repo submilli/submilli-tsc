@@ -2547,7 +2547,10 @@ impl<'l> Lowerer<'l, '_> {
         };
         for subclass in subclasses {
             for name in &names {
-                if self.declares_static(subclass, name) {
+                // (Each class has its own `name` and `length`.)
+                if super::class_own_names::is_own_of_every_class(name)
+                    || self.declares_static(subclass, name)
+                {
                     return false;
                 }
             }

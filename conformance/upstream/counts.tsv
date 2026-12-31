@@ -50,7 +50,8 @@ reason	dropped type-query-order	2
 reason	dropped unknown-condition	2
 reason	owner EXT-001	32
 reason	owner INT-047	1
-reason	owner INT-098	26
+reason	owner INT-460	10
+reason	owner INT-461	16
 reason	row absent-globals	3
 reason	row accessor-half-redefinition	4
 reason	row and-falsy-operand	4

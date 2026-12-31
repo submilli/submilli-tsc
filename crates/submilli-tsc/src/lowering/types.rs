@@ -227,6 +227,43 @@ impl Lowerer<'_, '_> {
         self.lower_annotated_type_at(t, node, None)
     }
 
+    /// The type `t` of the value `node`, as [`lower_type_at`](Self::lower_type_at)
+    /// lowers it. One that names a type parameter out of scope there is the
+    /// error's: the checker gives a call that fits no signature the type of its
+    /// candidate, where a default is written by another of the callee's type
+    /// parameters (`f<number>("a")` of an `f<T, U = T>`, I-2126) and an
+    /// argument's own type parameter stays (`pipe(id)`, I-2095).
+    pub(super) fn lower_value_type_at(&mut self, t: TypeId, node: Node) -> Step<Type> {
+        let lowered = self.lower_annotated_type_at(t, node, None)?;
+        Ok(self.in_scope_or_error(t, lowered))
+    }
+
+    /// The type `t` of the variable or the pattern `declaration`, inferred
+    /// from its initializer `initializer`, where it is located, as
+    /// [`lower_value_type_at`](Self::lower_value_type_at) lowers an expression's.
+    pub(super) fn lower_inferred_type_at(
+        &mut self,
+        t: TypeId,
+        declaration: Node,
+        initializer: Node,
+    ) -> Step<Type> {
+        let lowered = self.lower_annotated_type_at(t, declaration, Some(initializer))?;
+        Ok(self.in_scope_or_error(t, lowered))
+    }
+
+    /// `lowered`, the type `t` of a value where the lowering is, or the
+    /// error's where it names a type parameter out of scope there beside an
+    /// error.
+    pub(super) fn in_scope_or_error(&mut self, t: TypeId, lowered: Type) -> Type {
+        if self.covering().has_errors()
+            && self.checker.could_contain_type_variables(t)
+            && !self.names_type_parameters_in_scope(&lowered)
+        {
+            return Type::Error;
+        }
+        lowered
+    }
+
     /// [`lower_type_at`](Self::lower_type_at) of the type of the
     /// declaration `node`, located (its refusal or its type limit) at
     /// `annotation` when it has one, where the type is written, at `node`

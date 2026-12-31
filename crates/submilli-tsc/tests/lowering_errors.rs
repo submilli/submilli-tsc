@@ -10,11 +10,6 @@
 
 mod common;
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use common::{check_script, placeholders, runtime_note};
 use submilli_front_end::typed_ast::TypedStmtKind;
 use submilli_front_end::{Diagnostic, FileId, Severity, Span};
@@ -1008,86 +1003,13 @@ const BESIDE: &[(&str, &str)] = &[
     // error's placeholder; `o.a += 1` since INT-034.)
 ];
 
-/// A new directory with `files` (name, text).
-fn project(files: &[(String, &str)]) -> PathBuf {
-    static MADE: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "submilli-tsc-errors-{}-{}",
-        std::process::id(),
-        MADE.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    for (name, text) in files {
-        std::fs::write(dir.join(name), text).unwrap();
-    }
-    dir
-}
-
-/// The checker's diagnostics of each case by its file name, as
-/// `submilli-tsc check --json` gives them (no lowering, I-052), with each
-/// one's code.
-fn checker_diagnostics(
-    cases: &[(&str, &str, &[&str])],
-) -> BTreeMap<String, Vec<(String, Compared)>> {
-    let files: Vec<(String, &str)> = cases
+/// The checker's own diagnostics of `source` (`common::check_alone`), each with
+/// its code.
+fn checker_diagnostics(source: &str) -> Vec<(String, Compared)> {
+    common::check_alone(source)
         .iter()
-        .map(|(name, source, _)| (format!("{name}.ts"), *source))
-        .collect();
-    let dir = project(&files);
-    let mut args = vec!["check".to_string(), "--json".to_string()];
-    args.extend(files.iter().map(|(name, _)| name.clone()));
-    let output = Command::new(env!("CARGO_BIN_EXE_submilli-tsc"))
-        .args(&args)
-        .current_dir(&dir)
-        .output()
-        .unwrap();
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    // The texts of a list of objects (the chain's `message`, the help's
-    // `text`, schema 1), as the projection writes them into `help`.
-    let strings = |value: &serde_json::Value, field: &str| -> Vec<String> {
-        value
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|entry| entry[field].as_str().unwrap().to_string())
-            .collect()
-    };
-    let range = |span: &serde_json::Value| {
-        (
-            span["start"].as_u64().unwrap(),
-            span["end"].as_u64().unwrap(),
-        )
-    };
-    let mut by_file: BTreeMap<String, Vec<(String, Compared)>> = BTreeMap::new();
-    for diagnostic in json["diagnostics"].as_array().unwrap() {
-        let file = diagnostic["span"]["file"].as_str().unwrap().to_string();
-        let mut help = strings(&diagnostic["chain"], "message");
-        help.extend(strings(&diagnostic["help"], "text"));
-        let notes = diagnostic["related"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|related| {
-                (
-                    range(&related["span"]),
-                    related["message"].as_str().unwrap().to_string(),
-                )
-            })
-            .collect();
-        by_file.entry(file).or_default().push((
-            diagnostic["code"].as_str().unwrap().to_string(),
-            (
-                diagnostic["severity"].as_str().unwrap().to_string(),
-                range(&diagnostic["span"]),
-                diagnostic["message"].as_str().unwrap().to_string(),
-                help,
-                notes,
-            ),
-        ));
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-    by_file
+        .map(|diagnostic| (diagnostic.code.to_string(), compared(&diagnostic.project())))
+        .collect()
 }
 
 fn compared(diagnostic: &Diagnostic) -> Compared {
@@ -1122,13 +1044,9 @@ fn span_of(source: &str, needle: &str) -> Span {
 
 #[test]
 fn each_construct_with_an_error_keeps_the_checkers_diagnostics_and_adds_none() {
-    let oracle = checker_diagnostics(CASES);
     let mut failures = Vec::new();
     for (name, source, at) in CASES {
-        let Some(expected) = oracle.get(&format!("{name}.ts")) else {
-            failures.push(format!("{name}: the checker reports no error"));
-            continue;
-        };
+        let expected = checker_diagnostics(source);
         // Every diagnostic is the pin's, an error among them.
         if !expected.iter().all(|(code, _)| code.starts_with("TS"))
             || !expected

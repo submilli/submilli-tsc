@@ -671,7 +671,10 @@ fn a_member_of_an_object_rest_target_is_the_patterns_any() {
 
 #[test]
 fn a_function_body_walked_after_a_covered_result_is_reported_once() {
-    for (body, construct) in [("class C {}", "class C {}"), ("debugger;", "debugger;")] {
+    for (body, construct) in [
+        ("class C {}", "class C {}"),
+        ("import.meta;", "import.meta"),
+    ] {
         let source = format!(
             "const f = (x) => x;\nfunction g() {{\n  {body}\n  return f(1);\n}}\ng();\nfunction main(): void {{}}\n"
         );

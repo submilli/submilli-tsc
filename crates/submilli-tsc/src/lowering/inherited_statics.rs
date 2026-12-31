@@ -253,8 +253,11 @@ impl<'l> Lowerer<'l, '_> {
                 // (Each name at the nearest class that has it. JavaScript
                 // gives each class its own `name` and `length`, which an
                 // inherited static of either name does not reach through
-                // the subclass: I-661.)
-                if own.contains(name) || is_own_of_every_class(name) || !decided.insert(name) {
+                // the subclass: `class_own_names`.)
+                if own.contains(name)
+                    || super::class_own_names::is_own_of_every_class(name)
+                    || !decided.insert(name)
+                {
                     continue;
                 }
                 let Some(member) = self.own_static(owner, name) else {
@@ -680,12 +683,4 @@ fn half_of<'t>(halves: &[&'t StaticAccessorSig], is_getter: bool) -> Option<&'t 
         .iter()
         .copied()
         .find(|half| matches!(half.accessor, AccessorSig::Getter { .. }) == is_getter)
-}
-
-/// Whether JavaScript gives every class an own property `name` (its
-/// `name` and `length`, a function's), which a static of the name a base
-/// declares does not reach through a subclass (I-661): such a static is
-/// not listed.
-pub(super) fn is_own_of_every_class(name: &str) -> bool {
-    matches!(name, "name" | "length")
 }

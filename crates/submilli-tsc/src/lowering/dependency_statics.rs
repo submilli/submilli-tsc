@@ -33,6 +33,10 @@
 //!   compiled does not export. The package's Wasm has a function or a
 //!   global of the class's for it.
 //!
+//! A static `name` or `length`, of a script's class too, that the class a use
+//! names does not declare is refused where the class's own property is not
+//! read in its place (`class_own_names`, INT-462).
+//!
 //! A class of the runtime's packages (`submilli:`) is no dependency's here:
 //! its statics read no `this`.
 
@@ -57,6 +61,7 @@
 use rustc_hash::FxHashSet;
 use submilli_front_end::{TypeKind, TypeSymbol, mangle};
 
+use super::class_own_names::is_own_of_every_class;
 use super::classes::{ClassMember, ClassMemberKind, skip_parentheses_and_assertions};
 use super::script::{Lowerer, Step, Stop};
 use super::static_copies::Half;
@@ -68,6 +73,9 @@ use crate::prelude::{Node, SyntaxKind};
 struct Use {
     reads: bool,
     writes: bool,
+    /// Whether it is through `super` in a static member, which reaches the
+    /// base's static and not that of the class the member runs on.
+    through_super: bool,
 }
 
 impl Use {
@@ -77,20 +85,31 @@ impl Use {
         Self {
             reads: !writes || super::inheritance::is_read_target(ast, node),
             writes,
+            through_super: is_through_super(ast, node),
         }
     }
 
     /// The call of an accessor's half.
-    fn of_half(half: Half) -> Self {
+    fn of_half(ast: &crate::ast::Ast, node: Node, half: Half) -> Self {
         Self {
             reads: half != Half::Setter,
             writes: half == Half::Setter,
+            through_super: is_through_super(ast, node),
         }
     }
 }
 
-/// Why a static of a dependency's class is not lowered where a class below
-/// its own reaches it.
+/// Whether `node` is an access through `super` (`super.s`, `super["s"]`).
+fn is_through_super(ast: &crate::ast::Ast, node: Node) -> bool {
+    matches!(
+        node.kind(ast),
+        SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+    ) && skip_parentheses_and_assertions(ast, node.expression(ast)).kind(ast)
+        == SyntaxKind::SuperKeyword
+}
+
+/// Why a static of a dependency's class, or a `name` or `length` of any
+/// class, is not lowered where a class below its own reaches it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Crossing {
     /// Its method, or the half of its accessor the use calls, reads `this`.
@@ -102,7 +121,7 @@ enum Crossing {
     /// its package's declaration does not say.
     Redeclared,
     /// JavaScript gives each class its own property of the name (`name`,
-    /// `length`), which is not the static (I-661).
+    /// `length`), which is not the static (`class_own_names`).
     OwnOfEveryClass,
 }
 
@@ -152,26 +171,33 @@ impl<'l> Lowerer<'l, '_> {
 
     /// Why the use `used` of the static `member`, as the class `through`
     /// reaches it (`resolved_static`), is not lowered; `None` where it is:
-    /// `member` is no dependency's, or is `through`'s own, or gives
-    /// JavaScript's result on `through` (module documentation).
+    /// `member` is `through`'s own, or is no dependency's and not a `name` or
+    /// `length`, or gives JavaScript's result on `through` (module
+    /// documentation).
     fn crossing(
         &mut self,
         used: Use,
         member: ClassMember<'l>,
         through: &'l TypeSymbol,
     ) -> Option<Crossing> {
-        if through.mangled_name == member.owner.mangled_name
-            || !self.is_dependency_class(member.owner)
-        {
+        if through.mangled_name == member.owner.mangled_name {
             return None;
         }
-        // (A field of the name through a class of the tree alone is read as
-        // a script's is, I-661.)
-        if super::inherited_statics::is_own_of_every_class(member.name())
-            && (!matches!(member.kind, ClassMemberKind::StaticField(..))
-                || self.package_class_between(through, member.owner).is_some())
-        {
-            return Some(Crossing::OwnOfEveryClass);
+        if is_own_of_every_class(member.name()) && !mangle::is_builtin(&member.owner.mangled_name) {
+            // (Of the base's own static, through `super`, as any static.)
+            let of_base = used.through_super
+                && self
+                    .current_base()
+                    .is_some_and(|base| base.mangled_name == member.owner.mangled_name);
+            if !of_base {
+                // (A copy's use of `this` throws where it runs.)
+                let throws = !used.through_super && self.throws_own_name(member, through);
+                return (!throws && self.is_own_name_crossing(used, member, through))
+                    .then_some(Crossing::OwnOfEveryClass);
+            }
+        }
+        if !self.is_dependency_class(member.owner) {
+            return None;
         }
         if self.is_redeclared_between(through, member) {
             return Some(Crossing::Redeclared);
@@ -201,8 +227,9 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The refusal of the use at `node` of the static `member` of a
-    /// dependency's class, as the class `through` reaches it
-    /// (`resolved_static`), where it has no lowering ([`Self::crossing`]).
+    /// dependency's class, or a `name` or `length` of any class, as the class
+    /// `through` reaches it (`resolved_static`), where it has no lowering
+    /// ([`Self::crossing`]).
     pub(super) fn refuse_dependency_static(
         &mut self,
         node: Node,
@@ -224,7 +251,7 @@ impl<'l> Lowerer<'l, '_> {
         member: ClassMember<'l>,
         through: &'l TypeSymbol,
     ) -> Option<Stop> {
-        self.refuse_crossing(node, Use::of_half(half), member, through)
+        self.refuse_crossing(node, Use::of_half(self.ast, node, half), member, through)
     }
 
     /// The refusal at `node` of the use `used` of `member` through
@@ -245,8 +272,12 @@ impl<'l> Lowerer<'l, '_> {
                 "the static `{owner}.{name}` through `{}`, a package's class that inherits it",
                 subclass.name
             ),
-            None => format!(
+            None if self.is_dependency_class(member.owner) => format!(
                 "the static `{owner}.{name}` of a package's class, run on `{}`",
+                through.name
+            ),
+            None => format!(
+                "the static `{owner}.{name}` through `{}`, which has its own `{name}`",
                 through.name
             ),
         };
@@ -268,11 +299,33 @@ impl<'l> Lowerer<'l, '_> {
                 class = subclass.unwrap_or(through).name
             ),
             Crossing::OwnOfEveryClass => format!(
-                "JavaScript gives each class its own `name` and `length`, so `{}`'s is not `{owner}`'s static, which the lowering does not model yet (I-661, INT-098): read the static through `{owner}`",
+                "JavaScript gives each class its own `name` and `length`, so `{}`'s is not `{owner}`'s static, which TypeScript types it as (I-661, INT-462): use the static through `{owner}`, or give it another name",
                 subclass.unwrap_or(through).name
             ),
         };
         Some(self.refuse_with_note(node, &construct, note))
+    }
+
+    /// Whether the use `used` of the static `member`, a `name` or a
+    /// `length`, is of the own property JavaScript gives the class it is
+    /// reached through (`through`; of a read through `super`, the base of
+    /// the running class), which `class_own_names` has no value for.
+    fn is_own_name_crossing(
+        &mut self,
+        used: Use,
+        member: ClassMember<'l>,
+        through: &'l TypeSymbol,
+    ) -> bool {
+        // (A write throws, `own_name_write`.)
+        if !used.reads {
+            return false;
+        }
+        if used.through_super {
+            return self
+                .current_base()
+                .is_none_or(|base| self.own_name_of(member, base).is_none());
+        }
+        self.own_name_of(member, through).is_none()
     }
 
     /// The refusal at `node` of the static method `C.m` of a dependency's
@@ -318,7 +371,7 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// Of the reference `node` (`Sub.s`, `Mine["s"]`, `super.s`), the static
-    /// of a dependency's class it names, as the class it is named through
+    /// of a dependency's class, or the `name` or `length` of any, it names, as the class it is named through
     /// reaches it, and that class: one of the tree by its name or as a
     /// static's `this` or `super` (whose receiver is the class it runs on),
     /// or a dependency's subclass by its name.
@@ -336,7 +389,10 @@ impl<'l> Lowerer<'l, '_> {
         }
         let symbol = self.expression_facts(node)?.symbol?;
         let member = self.class_member(symbol)?;
-        if !member.is_static() || !self.is_dependency_class(member.owner) {
+        // (A `name` or a `length` of any class, `class_own_names`.)
+        if !member.is_static()
+            || !self.is_dependency_class(member.owner) && !is_own_of_every_class(member.name())
+        {
             return None;
         }
         let left = node.expression(ast);

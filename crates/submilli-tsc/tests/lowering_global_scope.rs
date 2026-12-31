@@ -61,13 +61,6 @@ fn lowered_writing(source: &str, writes: &[&str]) -> TypedAst {
     typed_ast
 }
 
-/// The diagnostics of `source`, which writes through a union at each of
-/// `writes` (row `union-member-write`'s error, STC0075, PRF-021, D-935),
-/// but those errors.
-fn refused_writing(source: &str, writes: &[&str]) -> Vec<Diagnostic> {
-    common::typecheck_writing_through_unions(source, FILE, writes).1
-}
-
 /// The diagnostics of `source`, which must not compile: an error among
 /// them, with the whole tree (INT-026).
 fn refused(source: &str) -> Vec<Diagnostic> {
@@ -617,36 +610,33 @@ fn a_key_of_several_names_off_a_type_parameters_value_beside_its_bounds_class_re
     ] {
         lowered(body);
     }
-    // Its write is a planned refusal (I-597, owner INT-098), not an
-    // internal failure; it writes through the union `T | D` (PRF-021,
-    // D-935: row `union-member-write`'s error beside it).
+    // Its write lowers too, by each name (I-597), beside the error of row
+    // `union-member-write` alone (PRF-021, D-935): it writes through the
+    // union `T | D`.
     let source = "class D {\n  size = 1;\n  g = 2;\n}\nfunction g<T extends D>(m: T | D, k: \"size\" | \"g\"): number {\n  m[k] = 7;\n  return m.g;\n}\n";
-    let expected = not_lowered(source, "m[k]", "the element `m[k]` of a union of types");
-    assert_eq!(refused_writing(source, &["m[k]"]), [expected], "{source}");
+    lowered_writing(source, &["m[k]"]);
     // A type parameter of another bound beside a class keeps the union a
     // generic receiver (the guard's other edge), whose class's values the
-    // tree reads by name in no way: refused (`lower_generic_receiver`), not
-    // an internal failure; beside an interface it is read by name.
-    let source = "function g<T extends { size: number; has: number }>(m: T | Set<string>, k: \"size\" | \"has\"): string {\n  return typeof m[k];\n}\n";
-    let expected = not_lowered(source, "m[k]", "the element `m[k]` of a union of types");
-    assert_eq!(refused(source), [expected], "{source}");
-    // So is its write (`lower_written_generic_element`'s guard, a script
-    // class's instance beside the type parameter, whose element the
-    // validator reads in no way): by `=`, a compound assignment and a
-    // destructuring assignment's targets (I-600; an internal failure at
-    // the base). (PRF-021, D-935: each writes through the union `T | D`,
-    // row `union-member-write`'s error beside it.)
+    // tree reads by name in no way: each name's member is read by the
+    // dispatch, as `m.size` is (I-600, parity 1452).
+    lowered(
+        "function g<T extends { size: number; has: number }>(m: T | Set<string>, k: \"size\" | \"has\"): string {\n  return typeof m[k];\n}\n",
+    );
+    // So is its write, by `=`, a compound assignment and a destructuring
+    // assignment's targets, beside row `union-member-write`'s error alone
+    // (PRF-021, D-935: each writes through the union `T | D`).
     for write in [
         "m[k] = 5;",
         "m[k] += 5;",
         "({ a: m[k] } = o);",
         "[m[k]] = [1];",
     ] {
-        let source = format!(
-            "class D {{\n  a = 1;\n  b = 2;\n}}\nfunction f<T extends {{ a: number; b: number }}>(m: T | D, k: \"a\" | \"b\", o: {{ a: number }}): void {{\n  {write}\n}}\n"
+        lowered_writing(
+            &format!(
+                "class D {{\n  a = 1;\n  b = 2;\n}}\nfunction f<T extends {{ a: number; b: number }}>(m: T | D, k: \"a\" | \"b\", o: {{ a: number }}): void {{\n  {write}\n}}\n"
+            ),
+            &["m[k]"],
         );
-        let expected = not_lowered(&source, "m[k]", "the element `m[k]` of a union of types");
-        assert_eq!(refused_writing(&source, &["m[k]"]), [expected], "{source}");
     }
     // A lone type parameter of that bound writes by the key's name.
     lowered(
@@ -655,23 +645,24 @@ fn a_key_of_several_names_off_a_type_parameters_value_beside_its_bounds_class_re
     lowered(
         "interface S {\n  size: number;\n  has(x: string): boolean;\n}\nfunction g<T extends { size: number; has: number }>(m: T | S, k: \"size\" | \"has\"): string {\n  return typeof m[k];\n}\n",
     );
-    // A pattern's computed key takes the same criterion
-    // (`reads_generic_element_by_name`): refused in a declaration and in a
-    // destructuring assignment, as the element is, not an internal failure;
-    // and the union of two type parameters of object bounds, read by name,
-    // lowers (with a lone one; the union's run is I-601's).
-    let refusal = "a computed key of the type `\"has\" | \"size\"` in a pattern of a value of the type `T | Set<string>`";
-    for (source, at) in [
+    // A pattern's computed key reads each name so too; the name of a method
+    // of the class beside it keeps the method as a value: refused in a
+    // declaration and in a destructuring assignment (EXT-001), as by its
+    // name; and the union of two type parameters of object bounds lowers
+    // (I-601), with a lone one.
+    for (source, at, construct) in [
         (
             "function g<T extends { size: number; has: number }>(m: T | Set<string>, k: \"size\" | \"has\"): string {\n  const { [k]: v } = m;\n  return typeof v;\n}\n",
-            "[k]",
+            "[k]: v",
+            "a `BindingElement`",
         ),
         (
             "function g<T extends { size: number; has: number }>(m: T | Set<string>, k: \"size\" | \"has\"): string {\n  let v: unknown;\n  ({ [k]: v } = m);\n  return typeof v;\n}\n",
-            "[k]",
+            "[k]: v",
+            "a `PropertyAssignment`",
         ),
     ] {
-        let expected = not_lowered(source, at, refusal);
+        let expected = not_lowered(source, at, construct);
         assert_eq!(refused(source), [expected], "{source}");
     }
     for parameters in [
@@ -899,13 +890,13 @@ fn a_write_by_a_key_of_several_names_off_a_type_parameter_bounded_by_a_built_in_
             &["r[k]", "r[k]"],
         );
     }
-    // A type parameter beside a script class of another bound reads no
-    // field so (the other edge): refused, I-600; it writes through the
-    // union `T | D` (PRF-021, D-935: row `union-member-write`'s error
-    // beside it).
-    let source = "class D {\n  a = 1;\n  b = 2;\n}\nfunction f<T extends { a: number; b: number }>(m: T | D, k: \"a\" | \"b\"): void {\n  m[k] = 5;\n}\n";
-    let expected = not_lowered(source, "m[k]", "the element `m[k]` of a union of types");
-    assert_eq!(refused_writing(source, &["m[k]"]), [expected], "{source}");
+    // A type parameter beside a script class of another bound reads and
+    // writes each name's field by the dispatch (I-600), beside row
+    // `union-member-write`'s error alone (PRF-021, D-935).
+    lowered_writing(
+        "class D {\n  a = 1;\n  b = 2;\n}\nfunction f<T extends { a: number; b: number }>(m: T | D, k: \"a\" | \"b\"): void {\n  m[k] = 5;\n}\n",
+        &["m[k]"],
+    );
 }
 
 #[test]

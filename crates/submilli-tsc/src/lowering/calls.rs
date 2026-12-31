@@ -2447,13 +2447,14 @@ impl<'l> Lowerer<'l, '_> {
         let ty = self.lower_type_at(class, receiver)?;
         // A value the tree types as that instance already (a union of the
         // class and its `this`, `B | this`, is the class's instance) is
-        // read as it is: no cast to its own type.
-        if self
-            .typed_ast
-            .try_expr(value)
-            .is_ok_and(|expression| expression.ty == ty)
+        // read as it is: no cast to its own type. So is one it types as an
+        // instance of one class that extends it (a `this` narrowed to `(this
+        // & X) | (this & Y)`, the class's own instance, whose base declares
+        // the member, I-605).
+        if let Ok(expression) = self.typed_ast.try_expr(value)
+            && (expression.ty == ty || (!checked && matches!(expression.ty, Type::ClassRef { .. })))
         {
-            return Ok((value, ty));
+            return Ok((value, expression.ty.clone()));
         }
         let span = self.span(receiver)?;
         let cast = self.push_expr(

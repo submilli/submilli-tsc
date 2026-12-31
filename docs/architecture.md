@@ -765,6 +765,8 @@ rejects malformed ones with an internal failure that names them (INT-133,
 D-752): two declarations under one mangled name, a name of the package
 being compiled, or a reference of the wrong kind. The command line checks with the same global scope (`command_line`,
 INT-011, D-129): its library files in memory over the file system it reads.
+What follows the load is the API's (`front_end::LoadedCompile`, INT-098,
+D-1780): the check, the rules, the hints and the lowering, whose tree it drops.
 No product crate holds a `lib.*.d.ts` (D-128); `pin` mode's are test data the
 dev harness reads from the pinned checkout (`frontend::bundled`, built only
 with `test-support`).

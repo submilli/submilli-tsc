@@ -2,37 +2,38 @@
 //! one program of the given files, checked in `submilli` mode with the
 //! runtime's declarations, as the API checks a script (INT-011, D-129).
 //!
-//! What it shares with the API (`compile`, `front_end`): `submilli` mode's
-//! options (`front_end::submilli_options`); the global scope rendered from
+//! The files are modules that import each other, as a package's modules do
+//! (D-149): the program is checked and lowered as the package whose root
+//! module is the first path named, by the core of the API's check
+//! (`front_end::LoadedCompile`, I-052, D-1780), so `check` reports what the API
+//! reports: the pin's diagnostics and their hints, the syntax gate and the rules
+//! of the profile, and the lowering's own errors (STC0025), and rejects what the
+//! runtime cannot compile. The tree is dropped.
+//!
+//! What it shares with the API besides: `submilli` mode's options
+//! (`front_end::submilli_options`); the global scope rendered from
 //! the runtime's prelude, host and standard-library declarations, checked
 //! against the type limits first (`global_scope::RuntimeDeclarations`,
 //! `typechecker::infer::check_declaration_types`), whose files the program
-//! reads from memory under `global_scope::LIBRARY_DIRECTORY`; the pin's
-//! diagnostics through the per-program boundary; and, when no file has a
-//! syntactic diagnostic, the names only the checker may use (STC0027,
-//! `unavailable`) and the exports of a forgiven prelude import (STC0033,
-//! `bindings`); the profile hooks of `submilli` mode (the
-//! checker's `profile`); and Submilli's module resolution (`modules`, I-053): a
+//! reads from memory under `global_scope::LIBRARY_DIRECTORY`; the per-program
+//! boundary; and Submilli's module resolution (`modules`, I-053): a
 //! relative import names a module by `ModulePath`, a bare one a package of
 //! the runtime's declarations, and nothing else is read (no `node_modules`,
 //! no JSON, no other extension, no directory index). What is its own: the
 //! program's files are the file system's (the roots the caller names and
-//! the `.ts` files they import, each the module of its path), and every one
-//! of them is checked for STC0027 and STC0033, as the pin checks every one
-//! of them, unless a program diagnostic made the pin skip its semantic
-//! phase. Its files are modules that import each other, as a package's
-//! modules do, so a script's rule (STC0032) is not its (D-149).
-//! The
-//! lowering is not run: `check` is a type check, and until INT-098 the
-//! lowering rejects most constructs (STC0025, `lowering`; I-052).
+//! the `.ts` files they import, each the module of its path). A program
+//! diagnostic (a root it cannot read) makes the pin skip its semantic phase, and
+//! then nothing follows it, as nothing follows a syntax error. A program that
+//! holds a declaration file of the caller's, which no Submilli source is, is
+//! checked by the pin and the rules and is not lowered: what the file declares
+//! is in no module.
 //!
 //! The diagnostics are structured (`diagnostic`, DIA-001), projected
 //! through `sources::Files` as the API projects them, so a span is a byte
 //! offset of its file's text as its author wrote it (I-054); the runtime's
 //! declaration files have ids too, after the caller's, so a related
 //! location there keeps its path (D-823). The caller renders them
-//! ([`Checked`]); the pin's own diagnostics come with them, for the pin's
-//! form.
+//! ([`Checked`]).
 
 #![deny(
     clippy::unwrap_used,
@@ -58,40 +59,45 @@ use std::time::SystemTime;
 use submilli_tsc_core::failure::{CompilerFailure, CompilerStage};
 use submilli_tsc_core::hashing::KeyedState;
 
-use submilli_front_end::FileId;
+use submilli_front_end::{FileId, ModulePath, PackageSurface, Span, mangle};
 
+use crate::ast::source_file_info;
 use crate::boundary::{self, ProgramFailure};
-use crate::checker::ToldValues;
+use crate::diagnostic::{Diagnostic, Stc};
+use crate::features::Features;
+use crate::front_end::{LoadedCompile, Stopped};
 use crate::frontend::compiler::{ProgramInput, ProgramOptions, new_cached_fs_compiler_host};
 use crate::frontend::diagnosticwriter::FileLike;
+use crate::frontend::tspath::get_normalized_absolute_path;
 use crate::frontend::vfs::{Entries, FileInfo, Fs, FsError};
 use crate::global_scope::{GlobalScope, LIBRARY_DIRECTORY, RuntimeDeclarations, is_library_file};
-use crate::lowering::ValueTellings;
+use crate::lowering::Unit;
 use crate::memory_fs::MemoryFs;
-use crate::modules::{Modules, Resolution};
+use crate::modules::{ModuleTable, Modules, Resolution};
 use crate::prelude::CompilerOptions;
-use crate::prelude::{Diagnostic, Node};
+use crate::prelude::Node;
 use crate::program::{self, CheckerPool, Program};
-use crate::sources::{Files, SourceModule, text_at_byte_offsets};
+use crate::sources::{Files, SourceModule, literal_text, text_at_byte_offsets};
 use submilli_tsc_core::budget::Budget;
 use submilli_tsc_core::options::Profile;
 
 /// The scheme of the library's paths: no path of the file system has it.
 const LIBRARY_SCHEME: &str = "submilli:";
 
-/// The diagnostics of a check, structured (`crate::diagnostic`): the pin's,
-/// sorted and deduplicated, with the STC0027 errors among them (each before
-/// the first of the pin's errors that follows from it, I-038), then the
-/// STC0033 errors by file name and position; and the caller's files they
-/// locate. Spans are byte offsets of each file's text as its author wrote
-/// it (I-054).
+/// The diagnostics of a check, structured (`crate::diagnostic`), in the API's
+/// order, and the files they locate. Spans are byte offsets of each file's text
+/// as its author wrote it (I-054).
 #[derive(Clone, Debug)]
 pub struct Checked {
-    pub diagnostics: Vec<crate::diagnostic::Diagnostic>,
+    /// The program's diagnostics; those before its failure and the failure's own
+    /// ([`failure_diagnostic`]) where it has one.
+    pub diagnostics: Vec<Diagnostic>,
     /// The program's files but the library's, in the program's order, then
     /// the library's (the runtime's declarations, where a related location
     /// may point): each file's id is its index.
     pub files: Vec<CheckedFile>,
+    /// Whether the compiler failed: an internal error, not a limit.
+    pub is_internal_failure: bool,
 }
 
 /// A file of a check: its id in the spans, its name as the program has it
@@ -116,179 +122,170 @@ impl Checked {
 }
 
 /// Checks the program of `paths` (relative to `current_directory` or
-/// absolute) on `fs` and gives `render` the pin's diagnostics, sorted and
-/// deduplicated, and the check's structured diagnostics ([`Checked`]).
-/// The host's file system caches hash under `host_keys` (D-080).
+/// absolute) on `fs`, whose first is its root module. The host's file system
+/// caches hash under `host_keys` (D-080).
 ///
 /// # Errors
 ///
-/// The program's one failure, or the failure of the runtime's declarations
-/// (which the facade's tests rule out).
-pub fn check<R>(
+/// The failure of a program that is not loaded, or of the runtime's declarations
+/// (which the facade's tests rule out). A failure after the load is
+/// [`Checked`]'s.
+pub fn check(
     paths: Vec<String>,
     current_directory: &str,
     fs: Rc<dyn Fs>,
     host_keys: &KeyedState,
-    render: impl FnOnce(&Program, &[Diagnostic], &Checked) -> R,
-) -> Result<R, ProgramFailure> {
-    check_with_budget(
-        paths,
-        current_directory,
-        fs,
-        host_keys,
-        Budget::new(),
-        render,
-    )
-}
-
-/// [`check`] with `budget`, whose limits may be lower than the product's.
-///
-/// # Errors
-///
-/// As [`check`]'s.
-pub(crate) fn check_with_budget<R>(
-    paths: Vec<String>,
-    current_directory: &str,
-    fs: Rc<dyn Fs>,
-    host_keys: &KeyedState,
-    budget: Budget,
-    render: impl FnOnce(&Program, &[Diagnostic], &Checked) -> R,
-) -> Result<R, ProgramFailure> {
+) -> Result<Checked, ProgramFailure> {
     let runtime = RuntimeDeclarations::read().map_err(unlocated)?;
     let scope = runtime_scope(&runtime).map_err(unlocated)?;
+    let first = paths
+        .first()
+        .map(|path| get_normalized_absolute_path(path, current_directory));
     let options = program_options(paths, current_directory, fs, &scope, host_keys);
-    let program = boundary::load_program_with_budget(options, budget)?;
-    let loaded = program.ast().budget().spent_so_far();
-    let mut told_values = ValueTellings::default();
-    let mut render = render;
-    // As `front_end`'s: a check that guessed what a write by a key puts into the
-    // value of an `Object.assign` is followed by one that is told (D-1686).
-    loop {
-        let pool = CheckerPool::new(&program).with_told_values(told_values.told());
-        match check_once(&program, pool, &scope, render)? {
-            Round::Done(rendered) => return Ok(rendered),
-            Round::TellAgain(told, unused) => {
-                told_values.tell(told);
-                program.ast().budget().return_to(&loaded);
-                render = unused;
-            }
+    let program = boundary::load_program(options)?;
+    let roots = caller_files(&program);
+    let files = files_of(&program, &roots).map_err(unlocated)?;
+    let checked = check_files(&program, &roots, &files, first.as_deref(), &scope);
+    let (diagnostics, is_internal_failure) = match checked {
+        Ok(diagnostics) => (diagnostics, false),
+        Err(Stopped { failure, before }) => {
+            let mut diagnostics = before;
+            diagnostics.push(failure_diagnostic(&failure));
+            let is_limit = matches!(failure, CompilerFailure::Limit { .. });
+            (diagnostics, !is_limit)
         }
-    }
+    };
+    Ok(Checked {
+        diagnostics,
+        files,
+        is_internal_failure,
+    })
 }
 
-/// What a check of the program ends with.
-enum Round<R, F> {
-    Done(R),
-    /// What the next check is given of the values of `Object.assign`, and what is to
-    /// render that one.
-    TellAgain(ToldValues, F),
-}
-
-/// One check of `program`, by the checker that `pool` makes.
-fn check_once<'p, R, F: FnOnce(&Program, &[Diagnostic], &Checked) -> R>(
-    program: &'p Program,
-    pool: CheckerPool<'p>,
+/// The diagnostics of the loaded `program` of the caller's files `roots`, which
+/// `files` begins with. `first` is the path of its root module.
+fn check_files(
+    program: &Program,
+    roots: &[Node],
+    files: &[CheckedFile],
+    first: Option<&str>,
     scope: &GlobalScope<'_>,
-    render: F,
-) -> Result<Round<R, F>, ProgramFailure> {
-    let checked = boundary::check_loaded_with_pool(program, pool, |program, pool, diagnostics| {
-        let ast = program.ast();
-        let roots: Vec<Node> = caller_files(program);
-        let library = program::source_files(program)
-            .into_iter()
-            .filter(|file| is_library_file(FileLike::Source(*file).file_name(ast)));
-        let files = roots
-            .iter()
-            .copied()
-            .chain(library)
-            .enumerate()
-            .map(|(index, root)| {
-                let file = FileLike::Source(root);
-                Ok(CheckedFile {
-                    file: FileId(u32::try_from(index).map_err(|_| too_many_files())?),
-                    name: file.file_name(ast).to_string(),
-                    text: text_at_byte_offsets(&file.text(ast)),
-                })
-            })
-            .collect::<Result<Vec<CheckedFile>, CompilerFailure>>()?;
-        let modules: Vec<SourceModule<'_>> = files
-            .iter()
-            .map(|file| SourceModule {
-                path: &file.name,
-                file: file.file,
-                text: &file.text,
-                edits: &[],
-            })
-            .collect();
-        // The rules check the caller's files; a diagnostic is located in
-        // any file, the library's too.
-        let callers = modules.get(..roots.len()).unwrap_or(&modules);
-        let sources = Files::of(program, callers, CompilerStage::Infer)?;
-        let mut reported =
-            Files::of(program, &modules, CompilerStage::Infer)?.project_all(diagnostics)?;
-        if !semantic_phase_skipped(program, &roots) {
-            // As `front_end::check`: the check is over (D-392), and the
-            // pin's diagnostics in the caller's files get their hints
-            // (DIA-002) before anything is added.
-            pool.checker().settle_typed_facts();
-            let has_errors = !diagnostics.is_empty();
-            if let Some(told) = pool.checker().values_for_another_check(has_errors) {
-                return Ok(Round::TellAgain(told, render));
-            }
-            // (The command line's modules are its files, D-139.)
-            let resolution = Resolution::new(Modules::Files, scope);
-            crate::hints::attach(
-                program,
-                pool,
-                &sources,
-                scope,
-                &resolution,
-                diagnostics,
-                &mut reported,
-            )?;
-            crate::hints::drop_repeats(program, pool, &sources, &mut reported)?;
-            // (A file's id is its index.)
-            let name = |file: FileId| {
-                usize::try_from(file.0)
-                    .ok()
-                    .and_then(|index| files.get(index))
-                    .map(|checked| checked.name.as_str())
-            };
-            // By file name, as the pin sorts its diagnostics, then by
-            // position: the order of those no error follows from.
-            let mut unavailable = crate::unavailable::check(program, pool, &sources, scope)?;
-            unavailable.sort_by(|(one, _), (other, _)| {
-                (name(one.span.file), one.span.start)
-                    .cmp(&(name(other.span.file), other.span.start))
-            });
-            crate::unavailable::relate(&mut reported, unavailable);
-            // Each file is the module of its path below its root (D-139).
-            let mut exports = roots
-                .iter()
-                .flat_map(|root| {
-                    let module = file_module(FileLike::Source(*root).file_name(ast));
-                    crate::bindings::forgiven_exports(ast, *root, module, scope.submilli_scope())
-                })
-                .map(|finding| finding.diagnostic(&sources))
-                .collect::<Result<Vec<_>, CompilerFailure>>()?;
-            // By file name, as the pin sorts its diagnostics, then by position.
-            exports.sort_by(|one, other| {
-                (name(one.span.file), one.span.start)
-                    .cmp(&(name(other.span.file), other.span.start))
-            });
-            reported.extend(exports);
-            crate::hints::repair(program, pool, &sources, &mut reported)?;
-        } else {
+) -> Result<Vec<Diagnostic>, Stopped> {
+    let located_in: Vec<SourceModule<'_>> = files
+        .iter()
+        .map(|file| SourceModule {
+            path: &file.name,
+            file: file.file,
+            text: &file.text,
+            edits: &[],
+        })
+        .collect();
+    let failed = |failure| crate::front_end::located(failure, &located_in);
+    let is_skipped = boundary::read_program(program, CompilerStage::Parse, |program| {
+        semantic_phase_skipped(program, roots)
+    })
+    .map_err(failed)?;
+    if is_skipped {
+        let pool = CheckerPool::new(program);
+        return boundary::check_loaded_with_pool(program, pool, |program, _, diagnostics| {
             // The parser's errors alone, as `front_end::parse` reports them.
-            crate::hints::attach_syntax(ast, &sources, diagnostics, &mut reported)?;
+            let sources = Files::of(program, &located_in, CompilerStage::Parse)?;
+            let mut reported = sources.project_all(diagnostics)?;
+            crate::hints::attach_syntax(program.ast(), &sources, diagnostics, &mut reported)?;
+            Ok::<_, CompilerFailure>(reported)
+        })
+        .map_err(failed)?
+        .map_err(Stopped::from);
+    }
+    // Each file is the module of its path below its root (D-139).
+    let mut table = ModuleTable::default();
+    let mut root_module = None;
+    let ast = program.ast();
+    for root in roots {
+        let file = FileLike::Source(*root);
+        if source_file_info(ast, *root).is_declaration_file {
+            continue;
         }
-        let checked = Checked {
-            diagnostics: reported,
-            files,
-        };
-        Ok(Round::Done(render(program, diagnostics, &checked)))
-    })?;
-    checked.map_err(unlocated)
+        let name = file.file_name(ast);
+        let module = ModulePath::from(literal_text(file_module(name)));
+        if root_module.is_none() || Some(name) == first {
+            root_module = Some(module.clone());
+        }
+        table.insert(module, name.to_string());
+    }
+    let has_declaration_file = roots
+        .iter()
+        .any(|root| source_file_info(ast, *root).is_declaration_file);
+    let root_module = root_module.unwrap_or_else(|| ModulePath::from(""));
+    let compile = LoadedCompile {
+        package_name: mangle::USER_PACKAGE,
+        // (The caller's files are the first.)
+        modules: located_in.get(..roots.len()).unwrap_or(&located_in),
+        located_in: &located_in,
+        scope,
+        resolution: &Resolution::new(Modules::Files, scope),
+        unit: Unit::Package {
+            table: &table,
+            root: &root_module,
+            surface: PackageSurface::Public,
+        },
+        is_lowered: !has_declaration_file,
+        features: Features::BUILT,
+    };
+    let (_, _, diagnostics) = compile.check(program)?;
+    Ok(diagnostics)
+}
+
+/// The caller's files `roots` of `program`, then the library's, each with its
+/// index as its id.
+fn files_of(program: &Program, roots: &[Node]) -> Result<Vec<CheckedFile>, CompilerFailure> {
+    let ast = program.ast();
+    let library = program::source_files(program)
+        .into_iter()
+        .filter(|file| is_library_file(FileLike::Source(*file).file_name(ast)));
+    roots
+        .iter()
+        .copied()
+        .chain(library)
+        .enumerate()
+        .map(|(index, root)| {
+            let file = FileLike::Source(root);
+            Ok(CheckedFile {
+                file: FileId(u32::try_from(index).map_err(|_| too_many_files())?),
+                name: file.file_name(ast).to_string(),
+                text: text_at_byte_offsets(&file.text(ast)),
+            })
+        })
+        .collect()
+}
+
+/// The one diagnostic of `failure`, as the runtime's
+/// `CompileError::into_diagnostics` makes it: a limit is `STC0002` with the
+/// limit's message and help; an internal error is `STC0001` with the failure's
+/// text and the runtime's help (an unavailable compiler, which the command
+/// line's boundary makes none of, without the help). It is at the failure's
+/// span, whose file is the caller's, or at none.
+#[must_use]
+pub fn failure_diagnostic(failure: &CompilerFailure) -> Diagnostic {
+    let (code, span, message, help) = match failure {
+        CompilerFailure::Limit {
+            span,
+            message,
+            help,
+            ..
+        } => (Stc::CompilerLimit, *span, message.clone(), help.clone()),
+        CompilerFailure::Internal { span, .. } => (
+            Stc::InternalFailure,
+            *span,
+            failure.to_string(),
+            vec!["report this compiler error with the source program".to_string()],
+        ),
+        CompilerFailure::Unavailable { .. } => {
+            (Stc::InternalFailure, None, failure.to_string(), Vec::new())
+        }
+    };
+    let span = span.unwrap_or(Span::at(FileId::COMPILER));
+    Diagnostic::stc(code, span, message).with_notes(help)
 }
 
 /// The failure of a program of more files than a file id counts.

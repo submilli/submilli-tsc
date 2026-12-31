@@ -81,8 +81,9 @@ impl Lowerer<'_, '_> {
                 let construct = super::classes::nested_class_construct(ast, statement);
                 Err(self.refuse(statement, &construct))
             }
-            // `;` runs nothing.
-            SyntaxKind::EmptyStatement => Ok(Vec::new()),
+            // `;` runs nothing, and `debugger` nothing with no debugger
+            // attached, which the runtime has none of.
+            SyntaxKind::EmptyStatement | SyntaxKind::DebuggerStatement => Ok(Vec::new()),
             SyntaxKind::IfStatement => one(self.lower_if(statement)?),
             // The loops (`loops`, INT-022).
             SyntaxKind::WhileStatement => one(self.lower_while(statement)?),
@@ -588,6 +589,7 @@ impl Lowerer<'_, '_> {
                 | SyntaxKind::TypeAliasDeclaration
                 | SyntaxKind::EnumDeclaration
                 | SyntaxKind::EmptyStatement
+                | SyntaxKind::DebuggerStatement
                 | SyntaxKind::BreakStatement
                 | SyntaxKind::ContinueStatement => {}
                 // A nested function (`closures`): its header, then its

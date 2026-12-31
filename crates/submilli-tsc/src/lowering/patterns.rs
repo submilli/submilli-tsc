@@ -262,14 +262,14 @@ impl Lowerer<'_, '_> {
             // Typed from a placeholder: where TypeScript's type has no
             // lowering, the value's (INT-026).
             None if value_ty == Type::Error => match self.lower_type(checked) {
-                Ok(Some(ty)) => ty,
+                Ok(Some(ty)) => self.in_scope_or_error(checked, ty),
                 Ok(None) => Type::Error,
                 Err(exceeded) => {
                     let span = self.span(initializer)?;
                     return Err(Stop::Failed(exceeded.into_failure(Some(span))));
                 }
             },
-            None => self.lower_annotated_type_at(checked, declaration, Some(initializer))?,
+            None => self.lower_inferred_type_at(checked, declaration, initializer)?,
         };
         let held = self.hold(declaration, value, ty, checked, into)?;
         self.note_unreached_held(initializer, &held);

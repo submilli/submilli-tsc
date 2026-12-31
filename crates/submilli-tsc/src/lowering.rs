@@ -108,6 +108,7 @@ mod calls;
 mod casts;
 mod chains;
 mod class_keys;
+mod class_own_names;
 mod class_writes;
 mod classes;
 mod closures;
@@ -231,6 +232,16 @@ pub(crate) enum Unit<'u> {
         /// its tests).
         surface: submilli_front_end::PackageSurface,
     },
+}
+
+impl<'u> Unit<'u> {
+    /// The modules of a package; none of a script.
+    pub(crate) fn modules(self) -> Option<&'u crate::modules::ModuleTable> {
+        match self {
+            Unit::Script => None,
+            Unit::Package { table, .. } => Some(table),
+        }
+    }
 }
 
 /// What [`lower`] gives.

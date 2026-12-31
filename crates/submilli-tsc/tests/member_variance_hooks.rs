@@ -3682,31 +3682,20 @@ fn a_nest_whose_functions_resolve_site_by_site_is_walked_in_linear_time() {
         }
         format!("({value}) satisfies object;\n")
     };
-    // (The type check alone, as `submilli-tsc check` runs it: the
-    // lowering's own limits stop a nest this deep, I-810.)
-    let dir = std::env::temp_dir().join(format!("member-variance-nest-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    // (The type check alone: the lowering's own limits stop a nest this deep,
+    // I-810.)
     let time = |resolving: bool| {
-        let path = dir.join(if resolving {
-            "resolving.ts"
-        } else {
-            "alike.ts"
-        });
-        std::fs::write(&path, nest(resolving)).unwrap();
+        let source = nest(resolving);
         let started = Instant::now();
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_submilli-tsc"))
-            .arg("check")
-            .arg(&path)
-            .output()
-            .unwrap();
+        let diagnostics = common::check_alone(&source);
         let elapsed = started.elapsed();
-        assert!(output.status.success(), "{output:?}");
-        assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+        assert_eq!(diagnostics, []);
         elapsed
     };
+    // (A first check reads the runtime's declarations.)
+    let _ = common::check_alone("");
     let alike = time(false);
     let resolving = time(true);
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(
         resolving < alike * 3 / 2 + Duration::from_millis(100),
         "{alike:?} {resolving:?}"

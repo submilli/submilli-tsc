@@ -346,7 +346,7 @@ impl<'l> Lowerer<'l, '_> {
         // `Narrowed` holds as its source (INT-080's review, round 1).
         let left = node.expression(self.ast);
         if property.is_none()
-            && !self.is_generic_element_receiver(left)
+            && (!self.is_generic_element_receiver(left) || self.is_union_with_type_parameter(left))
             && let Some(names) = self.member_key_names(node)?
         {
             return match self.access_narrowing(node)? {

@@ -1,25 +1,24 @@
 # The owner of each construct the lowering refuses (INT-028): the construct's class, the row of
 # docs/plan.md that lowers it or the profile row's owner that rejects it, and what it is.
-`…`	INT-098	a meta-property the lowering does not express: `import.meta`, `new.target` outside a class form
+`…`	EXT-001	a meta-property the runtime has no form of: `import.meta` (CD-019), `new.target` outside a class form
 `…` of the value `…` that is no class	EXT-001	row `class-forms`: `instanceof` of no class
-a `BinaryExpression`	INT-098	a brand check `#x in o` of a class the lowering does not build (INT-130 refuses it at its declaration)
+a `BinaryExpression`	INT-461	a brand check `#x in o` of a class the lowering does not build (INT-130 refuses it at its declaration)
 a `ClassDeclaration`	EXT-001	Cargo feature `nested-classes` (on in the run): a class that is a statement's body
 a `ConstructSignature`	EXT-001	Cargo feature `class-values` (on in the run; row `construct-signatures`, O-64)
 a `Constructor`	EXT-001	Cargo feature `overloads` (on in the run): a constructor of no body
-a `DebuggerStatement`	INT-098	`debugger`
-a `DeclareKeyword`	INT-098	a `declare` the lowering does not take, such as a function's of a body (the pin's TS1183)
+a `DeclareKeyword`	INT-461	a `declare` the lowering does not take, such as a function's of a body (the pin's TS1183)
 a `FunctionDeclaration`	EXT-001	Cargo features `overloads` and `async` (on in the run): an overload or an `async` function
 a `GetAccessor`	EXT-001	Cargo feature `object-accessors` (on in the run; row `object-literal-accessors`)
 a `HeritageClause`	EXT-001	row `class-forms`
 a `MethodDeclaration`	EXT-001	Cargo feature `async` (on in the run): an `async` method
-a `MethodSignature`	INT-098	a method signature the lowering does not express
+a `MethodSignature`	INT-461	a method signature the lowering does not express
 a `ModuleDeclaration`	EXT-001	Cargo feature `namespaces` (on in the run)
-a `PrivateIdentifier`	INT-098	a private name of a class the lowering does not build, or where TypeScript reports it (`(#x) in o`)
-a `PropertyAccessExpression`	INT-098	a member read the lowering does not express
+a `PrivateIdentifier`	INT-461	a private name of a class the lowering does not build, or where TypeScript reports it (`(#x) in o`)
+a `PropertyAccessExpression`	INT-460	a member read the lowering does not express
 a `PropertyDeclaration`	EXT-001	row `class-forms`
-a `PropertySignature`	INT-098	a property signature the lowering does not express
+a `PropertySignature`	INT-461	a property signature the lowering does not express
 a `SetAccessor`	EXT-001	Cargo feature `object-accessors` (on in the run; row `object-literal-accessors`)
-a `TypeAliasDeclaration`	INT-098	a type alias where the lowering does not lift it
+a `TypeAliasDeclaration`	INT-461	a type alias where the lowering does not lift it
 a `VariableDeclarationList`	EXT-001	Cargo feature `using` (on in the run): a `using` loop head
 a `VariableStatement`	EXT-001	Cargo feature `using` (on in the run): a `using` declaration (also a `let` or `const` that is a statement's body, the pin's TS1156)
 a `YieldExpression`	EXT-001	Cargo feature `generators` (on in the run)
@@ -27,25 +26,25 @@ a `…` of a value in the constructor of the class `…`	EXT-001	row `class-form
 a `…` of a value of type `…`	EXT-001	Cargo feature `class-values` (on in the run): a `new` of a class value
 a call of `…`, a member some values of a union hold by name as a generic method	INT-047	a member of a union held as a generic method (row `generic-value-conversions`, O-141, I-453)
 a call of a callee that is not a name	EXT-001	Cargo feature `tagged-templates` (on in the run): a tag that is not a name
-a call of a value of type `…`	INT-098	a call of a value the lowering does not express
+a call of a value of type `…`	INT-460	a call of a value the lowering does not express
 a class expression	EXT-001	Cargo feature `nested-classes` (on in the run; O-68)
 a function with properties	EXT-001	a property a declaration merged with the function gives (a namespace's: Cargo feature `namespaces`, on in the run); a written one is row `function-expando`'s error (PRF-013)
 a re-export of a module's namespace (`…`) from a package	EXT-001	`export * as ns from`: a module namespace object, which the contract has no form for (D-411)
-a rest parameter of the type `…`	INT-098	a rest parameter of an interface over an array (I-1974)
-a use of `…` before `…`, which it needs, is declared	INT-098	a use before a declaration it needs
-a value of the type `…` used as `…`	INT-098	a value used at a type the lowering does not convert
+a rest parameter of the type `…`	INT-460	a rest parameter of an interface over an array (I-1974)
+a use of `…` before `…`, which it needs, is declared	INT-460	a use before a declaration it needs
+a value of the type `…` used as `…`	INT-460	a value used at a type the lowering does not convert
 a value of the type `…`, which may hold a generic function, passed to a member of a union	INT-047	row `generic-value-conversions`
 an `AsteriskToken`	EXT-001	Cargo feature `generators` (on in the run)
 an `AsyncKeyword`	EXT-001	Cargo feature `async` (on in the run)
 an `AwaitExpression`	EXT-001	Cargo feature `async` (on in the run)
 an `AwaitKeyword`	EXT-001	Cargo feature `async` (on in the run)
 an `EnumDeclaration`	EXT-001	Cargo feature `enum-forms` (on in the run; row `enum-forms`, O-66)
-an `ExportDeclaration`	INT-098	a re-export with import attributes (I-1494)
-an `ExportKeyword`	INT-098	an `export` of a statement in a block, beside the pin's error (TS1184)
-an `Identifier`	INT-098	an empty `var` loop head (the pin's TS1123), the gate's `var` error beside it
-an `ImportDeclaration`	INT-098	an import with import attributes (I-1494)
-an `ImportKeyword`	INT-098	an `import` the pin rejects (TS1326, type arguments) beside its error
-an `InterfaceDeclaration`	INT-098	a `declare interface` of a package (I-1495)
+an `ExportDeclaration`	INT-462	a re-export with import attributes (I-1494)
+an `ExportKeyword`	INT-461	an `export` of a statement in a block, beside the pin's error (TS1184)
+an `Identifier`	INT-461	an empty `var` loop head (the pin's TS1123), the gate's `var` error beside it
+an `ImportDeclaration`	INT-462	an import with import attributes (I-1494)
+an `ImportKeyword`	INT-461	an `import` the pin rejects (TS1326, type arguments) beside its error
+an `InterfaceDeclaration`	INT-462	a `declare interface` of a package (I-1495)
 an index signature of the class `…`	EXT-001	row `class-forms`
 an instantiation expression of a value of type `…`	EXT-001	a class's value (row `class-values`), or a union of generic functions, of which the contract has no instantiation (CD-033)
 the base `…` of the class `…`, which names no class	EXT-001	row `class-forms`: a base that is no class declaration
@@ -53,40 +52,40 @@ the base `…` of the class `…`, which the global scope declares as no class	E
 the class `…` declared below the top level	EXT-001	Cargo feature `nested-classes` (on in the run; O-68)
 the class `…` read as a value	EXT-001	Cargo feature `class-values` (on in the run)
 the computed name `…` of a member of the class `…`	EXT-001	row `class-forms`: a computed member name that is no literal
-the element `…` of a class	INT-098	an element read of a class value
-the element `…` of a class's instance	INT-098	an element read of an instance
-the element `…` of a union of types	INT-098	an element read of a union the lowering does not express
+the element `…` of a class	INT-460	an element read of a class value
+the element `…` of a class's instance	INT-460	an element read of an instance
+the element `…` of a union of types	INT-460	an element read of a union the lowering does not express
 the enum `…` as a value	EXT-001	an enum's object read as a value (D-214, row `enum-forms`)
 the enum `…` declared as the body of a statement	EXT-001	an enum declared as the body of a statement (D-214, row `enum-forms`)
 the enum `…` of number and string members	EXT-001	Cargo feature `enum-forms` (on in the run; row `enum-forms`, O-66)
 the enum member `…` computed at run time	EXT-001	an enum member computed at run time (D-214, row `enum-forms`)
 the export of `…`, a module's namespace import, from a package	EXT-001	an exported `import * as ns`: a module namespace object, which the contract has no form for (D-411)
-the export of `…`, a name no module declares, from a package	INT-098	an export of `globalThis` under another name, beside its error (row `absent-globals`)
-the index signatures of the interface `…`	INT-098	several index signatures of an interface
-the member `…` of a base read through `…`	INT-098	a base's member read through `super`
-the member `…` of a union of types	INT-098	a member read of a union the lowering does not express
+the export of `…`, a name no module declares, from a package	INT-462	an export of `globalThis` under another name, beside its error (row `absent-globals`)
+the index signatures of the interface `…`	INT-461	several index signatures of an interface
+the member `…` of a base read through `…`	INT-460	a base's member read through `super`
+the member `…` of a union of types	INT-460	a member read of a union the lowering does not express
 the member `…` of a utility type over a type parameter	INT-430	a member no view of the utility names (I-2937)
-the member `…` of an instance of a class	INT-098	an instance member read the lowering does not express
-the member `…` of an object type	INT-098	a member read the lowering does not express, such as one of `any`
+the member `…` of an instance of a class	INT-460	an instance member read the lowering does not express
+the member `…` of an object type	INT-460	a member read the lowering does not express, such as one of `any`
 the member `…` that the class `…` does not declare, written	EXT-001	a member a `declare module` adds to a class (Cargo feature `namespaces`, on in the run; row `interface-merging`)
-the method `…` of a value of the type `…` read as a value	INT-098	a method of a value read as a value
+the method `…` of a value of the type `…` read as a value	INT-460	a method of a value read as a value
 the method `…` of the class `…` read as a value	EXT-001	Cargo feature `class-values` (on in the run)
-the method `…` read as a value	INT-098	a method read as a value
+the method `…` read as a value	INT-460	a method read as a value
 the namespace `…` read as a value	EXT-001	Cargo feature `namespaces` (on in the run)
 the overloads of `…` of the class `…`	EXT-001	Cargo feature `overloads` (on in the run)
 the overloads of `…` of the interface `…`	EXT-001	Cargo feature `overloads` (on in the run)
 the overloads of the call signature of the interface `…`	EXT-001	Cargo feature `overloads` (on in the run)
 the overloads of the constructor of the class `…`	EXT-001	Cargo feature `overloads` (on in the run)
 the private name `…` beside a member named by its text, of the class `…`	EXT-001	contract shape: a class keys its members by name (CD-028, D-744)
-the read of `…` in a pattern, of a value of the type `…`	INT-098	a pattern's read of a value the lowering does not express
-the reference to `…`	INT-098	a read of a name the lowering refuses with its declaration
-the spread of a value of type `…`	INT-098	a union whose members make one object type (I-1351)
-the static member `…` that no class declares, written as `…`	INT-098	a static member no class declares
-the static member that no class declares, written as `…`	INT-098	a static member no class declares
-the type `…`	INT-098	a type the lowering does not express: conditional, template and constructor types, `typeof` a class, and others
-the type `…` & `…`	INT-098	a type the lowering does not express
+the read of `…` in a pattern, of a value of the type `…`	INT-460	a pattern's read of a value the lowering does not express
+the reference to `…`	INT-461	a read of a name the lowering refuses with its declaration
+the spread of a value of type `…`	INT-460	a union whose members make one object type (I-1351)
+the static member `…` that no class declares, written as `…`	INT-460	a static member no class declares
+the static member that no class declares, written as `…`	INT-460	a static member no class declares
+the type `…`	INT-461	a type the lowering does not express: conditional, template and constructor types, `typeof` a class, and others
+the type `…` & `…`	INT-461	a type the lowering does not express
 the type `…`, of two variadic elements	EXT-001	a tuple of two variadic elements, or of an optional element after one (CD-034, rejected for now, D-728)
-the type `…`, of `any`	INT-098	a type refused beside the `any` an error leaves: nearly every one stays refused once the `any` is an `unknown`, for a part of its own (I-2306)
+the type `…`, of `any`	INT-461	a type refused beside the `any` an error leaves: nearly every one stays refused once the `any` is an `unknown`, for a part of its own (I-2306)
 the type `…`, of `symbol`	EXT-001	Cargo feature `symbols` (on in the run)
-the type argument `…` for `…`	INT-098	a type argument the lowering does not express
+the type argument `…` for `…`	INT-460	a type argument the lowering does not express
 the type of a tagged template's strings	EXT-001	row `tagged-templates`: `TemplateStringsArray` (D-341)

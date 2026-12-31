@@ -5,3 +5,10 @@ probe.ts(7,1): error TS2554: Expected 2 arguments, but got 1.
 probe.ts(9,17): error TS2551: Property 'toUppercase' does not exist on type '"abc"'. Did you mean 'toUpperCase'?
 probe.ts(11,3): error TS2339: Property 'add' does not exist on type 'Map<string, number>'.
 probe.ts(12,19): error TS2532: Object is possibly 'undefined'.
+probe.ts(8,5): error STC0062: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile.
+  help: initialize it, `let total: number = <value>;`, or declare a type that holds `undefined`, `let total: number | undefined;`
+  help: give it the initial value `0`: ` = 0`
+  help: or declare that it may hold no value: each read then handles `undefined`: ` | undefined`
+probe.ts(13,15): error STC0044: Array literal holes are excluded from this language profile.
+  help: write `undefined` explicitly, or build the array
+  help: write the element: `undefined,`

@@ -81,22 +81,13 @@ pub(super) fn checked_alone(source: &str) -> usize {
     .unwrap()
 }
 
-/// [`hints`] of the check alone (the command line's: no lowering, whose
-/// own work a timing of the hints should not count).
+/// [`hints`] of the check alone: no rule and no lowering, whose own work a
+/// timing of the hints should not count.
 pub(super) fn checked_hints(source: &str, code: &str) -> Vec<Vec<String>> {
-    let source = source.to_string();
-    let diagnostics = crate::compile_thread::run("dia002-check", move || {
-        let fs = crate::memory_fs::MemoryFs::new([("/main.ts".to_string(), source)]);
-        crate::command_line::check(
-            vec!["/main.ts".to_string()],
-            "/",
-            std::rc::Rc::new(fs),
-            &submilli_tsc_core::hashing::KeyedState::for_tests(),
-            |_, _, checked| checked.diagnostics.clone(),
-        )
-    })
-    .unwrap()
-    .unwrap();
+    let runtime = crate::global_scope::RuntimeDeclarations::read().unwrap();
+    let packages = runtime.packages();
+    let request = submilli_front_end::ScriptRequest::new(&packages, &[]);
+    let diagnostics = crate::oracle::check_alone(source, &request).unwrap();
     diagnostics
         .iter()
         .filter(|diagnostic| diagnostic.code.to_string() == code)

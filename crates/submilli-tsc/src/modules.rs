@@ -199,7 +199,8 @@ impl ModuleTable {
         (table, paths)
     }
 
-    fn insert(&mut self, module: ModulePath, path: String) {
+    /// Adds `module`, whose program path is `path`.
+    pub(crate) fn insert(&mut self, module: ModulePath, path: String) {
         let mut node = ROOT;
         for segment in module.as_str().split('/') {
             node = self.child_or_insert(node, segment);
@@ -494,7 +495,8 @@ impl Resolution {
         &self.modules
     }
 
-    /// The modules of an API compile, none for the command line's.
+    /// The modules of a package's compile by the API; none for a script's, a
+    /// test's or the command line's.
     pub(crate) fn table(&self) -> Option<&ModuleTable> {
         match &self.modules {
             Modules::Package(table) => Some(table),

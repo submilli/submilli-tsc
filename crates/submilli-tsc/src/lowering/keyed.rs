@@ -1718,8 +1718,58 @@ impl<'l> Lowerer<'l, '_> {
             return Ok(Some(names));
         }
         Ok((self.names_read_by_class(left, &names)
-            || self.names_read_beside_elements(left, &names, by_index))
+            || self.names_read_beside_elements(left, &names, by_index)
+            || self.names_read_beside_type_parameter(left, &names))
         .then_some(names))
+    }
+
+    /// Whether the receiver `left` is of a union with a type parameter (`T |
+    /// I`), whose values the tree reads by a key in no one way: a type
+    /// parameter's value may be any object, an array among them. (A generic
+    /// mapped type's or an intersection's values are plain objects, read
+    /// through a view, I-613.)
+    pub(super) fn is_union_with_type_parameter(&mut self, left: Node) -> bool {
+        let receiver = super::expressions::skip_parentheses(self.ast, left);
+        self.expression_facts(receiver)
+            .is_some_and(|facts| self.is_type_parameter_union(facts.ty))
+    }
+
+    /// [`Self::is_union_with_type_parameter`] of a value of the checker's
+    /// type `ty`.
+    pub(super) fn is_type_parameter_union(&self, ty: TypeId) -> bool {
+        let TypeData::Union(union) = &self.checker.ty(ty).data else {
+            return false;
+        };
+        union.union_or_intersection.types.iter().any(|&member| {
+            self.checker
+                .ty(member)
+                .flags
+                .intersects(crate::prelude::TypeFlags::TYPE_PARAMETER)
+        })
+    }
+
+    /// Whether the key's names `names` are names of members alone of a union
+    /// with a type parameter (`m[k]` of an `m: T | I`, `k: "size" | "has"`,
+    /// I-601; beside a built-in or a class, I-600, I-597), each read of it as
+    /// its property access reads it (`m.size`). As many lookups as the names.
+    fn names_read_beside_type_parameter(&mut self, left: Node, names: &KeyNames) -> bool {
+        names.elements.is_empty()
+            && self.is_union_with_type_parameter(left)
+            && names.members.iter().all(|(name, _)| {
+                self.member_groups(left, name, Use::Read)
+                    .is_some_and(|groups| {
+                        groups.iter().all(|group| {
+                            matches!(
+                                group.reading,
+                                Reading::Class(_)
+                                    | Reading::Field
+                                    | Reading::Interface(_)
+                                    | Reading::Part { .. }
+                                    | Reading::Absent
+                            )
+                        })
+                    })
+            })
     }
 
     /// Whether some value of the receiver `left` reads its elements by
@@ -2179,13 +2229,17 @@ impl<'l> Lowerer<'l, '_> {
         let ty = match ty {
             // (The one name's member's own read: in an optional chain the
             // access's recorded type holds the chain's `undefined`, which
-            // the chain's `Ternary` gives, not the read.)
-            None if self.is_read_at_constraint(left, &names) => match members.as_slice() {
-                [member] => member.ty.clone(),
-                // A defence: a key of a type parameter of one name names
-                // one member.
-                _ => return Err(self.refuse_kind(node)),
-            },
+            // the chain's `Ternary` gives, not the read. So is that of a
+            // read the flow walk narrows, a tuple's `length` of `1 | 2`,
+            // I-516.)
+            None | Some(Type::IndexedAccess { .. }) if self.is_read_at_constraint(left, &names) => {
+                match members.as_slice() {
+                    [member] => member.ty.clone(),
+                    // A defence: a key of a type parameter of one name names
+                    // one member.
+                    _ => return Err(self.refuse_kind(node)),
+                }
+            }
             ty => self.access_type(node, ty)?,
         };
         let site = Site {
@@ -2540,7 +2594,9 @@ impl<'l> Lowerer<'l, '_> {
         // program write such a key to values that write elements in two
         // ways (a `Uint8Array`'s `length`, a string's, is read-only).
         let one_way = self.writes_elements_one_way(node, left)?;
-        if !one_way && by_class.is_none() {
+        // (Beside row `union-member-write`'s error, which covers nothing,
+        // D-935: a member of every value of a `T | I`, by its name.)
+        if !one_way && by_class.is_none() && !self.names_read_beside_type_parameter(left, names) {
             return Err(self.refuse_union_element(node));
         }
         let receiver_ty = self

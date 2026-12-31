@@ -287,20 +287,27 @@ impl Lowerer<'_, '_> {
         names: &[String],
         step: impl FnOnce(&mut Self) -> R,
     ) -> R {
+        let names = parameters
+            .iter()
+            .zip(names)
+            .map(|(parameter, name)| {
+                let before = self
+                    .renamed_type_parameters
+                    .insert(*parameter, name.clone());
+                (*parameter, before)
+            })
+            .collect();
+        let mut written: super::declarations::WrittenNames = self
+            .renamed_type_parameters
+            .iter()
+            .map(|(parameter, name)| (*parameter, name.clone()))
+            .collect();
+        written.sort_unstable();
         let aside = PutAside {
             lowered_types: std::mem::take(&mut self.lowered_types),
             lowered_labels: std::mem::take(&mut self.lowered_labels),
-            synthesized_by_type: self.put_synthesized_aside(),
-            names: parameters
-                .iter()
-                .zip(names)
-                .map(|(parameter, name)| {
-                    let before = self
-                        .renamed_type_parameters
-                        .insert(*parameter, name.clone());
-                    (*parameter, before)
-                })
-                .collect(),
+            synthesized_by_type: self.put_synthesized_aside(&written),
+            names,
         };
         let result = step(self);
         for (parameter, before) in aside.names.into_iter().rev() {
@@ -315,7 +322,7 @@ impl Lowerer<'_, '_> {
         }
         self.lowered_types = aside.lowered_types;
         self.lowered_labels = aside.lowered_labels;
-        self.take_synthesized_back(aside.synthesized_by_type);
+        self.take_synthesized_back(written, aside.synthesized_by_type);
         result
     }
 
@@ -1516,15 +1523,21 @@ impl Lowerer<'_, '_> {
         argument: TypeId,
         lowered: &Type,
     ) -> Step<()> {
-        let names = submilli_front_end::type_size::free_type_vars(lowered);
-        if names.is_empty() {
-            return Ok(());
-        }
-        let in_scope = self.enclosing_type_parameters();
-        if names.iter().all(|name| in_scope.contains(name)) {
+        if self.names_type_parameters_in_scope(lowered) {
             return Ok(());
         }
         Err(self.refuse_type(node, argument))
+    }
+
+    /// Whether each type parameter `lowered` names is in scope where the
+    /// lowering is.
+    pub(super) fn names_type_parameters_in_scope(&mut self, lowered: &Type) -> bool {
+        let names = submilli_front_end::type_size::free_type_vars(lowered);
+        if names.is_empty() {
+            return true;
+        }
+        let in_scope = self.enclosing_type_parameters();
+        names.iter().all(|name| in_scope.contains(name))
     }
 
     /// The type arguments of the call `node` of a value of a function type

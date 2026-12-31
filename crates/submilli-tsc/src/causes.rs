@@ -168,7 +168,7 @@ fn detect_here(source: &str, request: &ScriptRequest<'_>) -> Result<Detected, Co
                     &files,
                     scope,
                     submilli_front_end::mangle::USER_PACKAGE,
-                    resolution,
+                    resolution.table(),
                     crate::features::Features::ALL,
                     &mut reported,
                 )?;

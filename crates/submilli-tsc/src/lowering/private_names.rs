@@ -198,7 +198,7 @@ impl<'l> Lowerer<'l, '_> {
     /// The call, of the type `ty`, of a closure of no parameter whose body
     /// throws a `TypeError` of `message`: the closure a level below the
     /// call, its body's `throw` (`throw_type_error`) two.
-    fn thrown_value(
+    pub(super) fn thrown_value(
         &mut self,
         node: Node,
         message: String,
@@ -274,7 +274,10 @@ impl<'l> Lowerer<'l, '_> {
         let member = self.private_member(node)?;
         if let Some(message) = self.private_static_elsewhere(node, &member, true) {
             return Ok(WriteRoute::Store(Written::Static(
-                super::classes::StaticWritten::Throws { message },
+                super::classes::StaticWritten::Throws {
+                    message,
+                    used: None,
+                },
             )));
         }
         if member.is_static() {

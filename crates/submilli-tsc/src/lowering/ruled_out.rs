@@ -2399,6 +2399,7 @@ fn function_ended_by(ast: &Ast, node: Node) -> Option<Node> {
                     !matches!(
                         statement.kind(ast),
                         SyntaxKind::EmptyStatement
+                            | SyntaxKind::DebuggerStatement
                             | SyntaxKind::EnumDeclaration
                             | SyntaxKind::FunctionDeclaration
                             | SyntaxKind::InterfaceDeclaration

@@ -2970,12 +2970,12 @@ impl Lowerer<'_, '_> {
         // (A conditional of a callee with a generic branch is of the union
         // of its branches' instances, `callees`.)
         if let Some(retyped) = self.retyped.get(&node).copied() {
-            return self.lower_type_at(retyped, node);
+            return self.lower_value_type_at(retyped, node);
         }
         let Some(facts) = self.expression_facts(node) else {
             return Err(self.refuse_kind(node));
         };
-        self.lower_type_at(facts.ty, node)
+        self.lower_value_type_at(facts.ty, node)
     }
 
     /// The value of the numeric literal `node`, from the literal type the

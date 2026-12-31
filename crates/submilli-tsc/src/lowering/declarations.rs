@@ -27,7 +27,7 @@
 //! A declaration the lowering cannot express is one STC0025 error at the
 //! declaration, and a type that names it is refused without an error of
 //! its own: an interface that extends another (CD-005, approved: INT-017), merged
-//! declarations but an interface's (an enum's, INT-072; a class merged with
+//! declarations but an interface's or an enum's (a class merged with
 //! an interface, the operator's rejection O-73), a member of no lowering, an enum of number and
 //! string members (row `enum-forms`) or of a member computed at run time.
 
@@ -176,8 +176,8 @@ enum Merged {
     /// A class merged with an interface: the operator's rejection (O-73,
     /// row `interface-merging`), reported at the interface.
     ClassWithInterface,
-    /// Any other merge: an enum's (owner INT-072), or one the pin rejects
-    /// (an interface beside an alias, TS2300), refused.
+    /// Any other merge: one the pin rejects (an interface beside an alias,
+    /// TS2300), refused.
     Other,
 }
 
@@ -1498,7 +1498,11 @@ pub(super) fn types_named(entry: &TypeSymbol) -> Vec<&Type> {
 /// what its members, its body and its type parameters' bounds refer to
 /// ([`types_named`]): one that names a refused declaration is refused after
 /// it. Iterative: a type nests as deep as its limits allow.
-fn script_types_named(script: &ScriptTypes, entry: &TypeSymbol) -> Vec<usize> {
+fn script_types_named(
+    script: &ScriptTypes,
+    script_type: &ScriptType,
+    entry: &TypeSymbol,
+) -> Vec<usize> {
     let mut named = Vec::new();
     // The interfaces a class implements and the class it extends, which
     // its declaration names: one whose base is refused is refused after it.
@@ -1516,6 +1520,14 @@ fn script_types_named(script: &ScriptTypes, entry: &TypeSymbol) -> Vec<usize> {
         );
     }
     let mut pending = types_named(entry);
+    // (A class's static accessors are no part of its entry, I-2310.)
+    for accessor in script_type
+        .static_accessors()
+        .into_iter()
+        .flat_map(|accessors| accessors.values())
+    {
+        pending.extend(accessor.getter.iter().chain(&accessor.setter));
+    }
     while let Some(ty) = pending.pop() {
         if let Type::InterfaceRef { mangled, .. }
         | Type::ClassRef { mangled, .. }
@@ -1736,6 +1748,28 @@ fn functions_run_early(
     reached
 }
 
+/// The symbol of a module of `modules` that the identifier `node` names.
+///
+/// A member name (`b` of `a.b`) that the check gave no symbol names
+/// nothing. Asking for it again would check every access below it, at each
+/// link of a chain on a name that is not found.
+fn named_top_level_symbol(
+    ast: &Ast,
+    checker: &mut Checker<'_>,
+    modules: &ModuleSet,
+    node: Node,
+) -> Option<SymbolId> {
+    let access = node.parent(ast);
+    if access.kind(ast) == SyntaxKind::PropertyAccessExpression
+        && access.name(ast) == node
+        && checker.get_resolved_symbol_or_nil(access).is_nil()
+    {
+        return None;
+    }
+    let symbol = modules.own_symbol(checker.get_symbol_at_location(node, true));
+    symbol.is_some().then_some(symbol)
+}
+
 /// The top-level class of a module of `modules` that the identifier
 /// `node` names.
 fn top_level_class(
@@ -1744,10 +1778,7 @@ fn top_level_class(
     modules: &ModuleSet,
     node: Node,
 ) -> Option<Node> {
-    let symbol = modules.own_symbol(checker.get_symbol_at_location(node, true));
-    if symbol.is_nil() {
-        return None;
-    }
+    let symbol = named_top_level_symbol(ast, checker, modules, node)?;
     checker
         .sym(symbol)
         .declarations
@@ -1767,10 +1798,7 @@ fn top_level_function(
     modules: &ModuleSet,
     node: Node,
 ) -> Option<Node> {
-    let symbol = modules.own_symbol(checker.get_symbol_at_location(node, true));
-    if symbol.is_nil() {
-        return None;
-    }
+    let symbol = named_top_level_symbol(ast, checker, modules, node)?;
     // The implementation of an overloaded function, which its signatures
     // before it share a symbol with.
     checker
@@ -2365,6 +2393,19 @@ impl Lowerer<'_, '_> {
                 *lowered = Err(Outside::ScriptDeclaration);
             }
         }
+        // An alias synthesized for an application that names one (`Required<R>`
+        // in the interface `R` extends) is no type of the tree either (I-2128):
+        // a type that refers to it is inside the application's own, whose
+        // lowering is forgotten above.
+        for alias in &mut self.synthesized {
+            if alias
+                .body
+                .as_ref()
+                .is_some_and(|body| names_one_of(body, &refused))
+            {
+                alias.body = None;
+            }
+        }
     }
 
     /// Refuses each built declaration that names a refused one, directly
@@ -2386,7 +2427,7 @@ impl Lowerer<'_, '_> {
             let Some(entry) = script_type.built() else {
                 continue;
             };
-            for named in script_types_named(script, entry) {
+            for named in script_types_named(script, script_type, entry) {
                 if let Some(slot) = named_by.get_mut(named) {
                     slot.push(index);
                 }
@@ -4130,6 +4171,11 @@ impl Lowerer<'_, '_> {
     }
 }
 
+/// The type parameters written by names of their own where a type is lowered
+/// (`renamed_type_parameters`), sorted: a synthesized alias that names one is
+/// of the types written so.
+pub(super) type WrittenNames = Vec<(TypeId, String)>;
+
 /// An alias the lowering synthesizes for a utility type applied inside
 /// its own argument's definition (`Partial<Tree>` in the `Tree` it maps,
 /// SUB-2154): tsc accepts the program, and the application is met again
@@ -4189,35 +4235,68 @@ impl Lowerer<'_, '_> {
     }
 
     /// The memo of synthesized aliases, put aside while a generic
-    /// signature's type parameters are written by names of its own: the
-    /// aliases that name no type parameter ([`Self::shared_synthesized`])
-    /// are left, so that a type has one alias in the signature and out of
-    /// it (a closure's own type and its result are compared, I-2125).
-    pub(super) fn put_synthesized_aside(&mut self) -> FxHashMap<TypeId, usize> {
-        let shared = self.shared_synthesized();
-        std::mem::replace(&mut self.synthesized_by_type, shared)
+    /// signature's type parameters are written by the names `written` of its
+    /// own: the aliases of no such name ([`Self::shared_synthesized`]) are
+    /// left, and those made before in a signature of the same names are
+    /// taken again, so that a type has one alias wherever it is written the
+    /// same (a closure's own type and its result are compared, I-2125).
+    pub(super) fn put_synthesized_aside(
+        &mut self,
+        written: &WrittenNames,
+    ) -> FxHashMap<TypeId, usize> {
+        let mut memo = self.shared_synthesized();
+        if let Some(before) = self.synthesized_by_names.remove(written) {
+            for (t, index) in before {
+                memo.entry(t).or_insert(index);
+            }
+        }
+        std::mem::replace(&mut self.synthesized_by_type, memo)
     }
 
     /// Takes back the memo `aside` ([`Self::put_synthesized_aside`]), with
-    /// the aliases made meanwhile that name no type parameter.
-    pub(super) fn take_synthesized_back(&mut self, aside: FxHashMap<TypeId, usize>) {
+    /// the aliases made meanwhile of no name of `written`, which keeps the
+    /// others.
+    pub(super) fn take_synthesized_back(
+        &mut self,
+        written: WrittenNames,
+        aside: FxHashMap<TypeId, usize>,
+    ) {
         let shared = self.shared_synthesized();
-        self.synthesized_by_type = aside;
+        let mut named = std::mem::replace(&mut self.synthesized_by_type, aside);
+        named.retain(|t, index| {
+            !shared.contains_key(t)
+                && self
+                    .synthesized
+                    .get(*index)
+                    .is_some_and(|alias| alias.body.is_some())
+        });
+        if !named.is_empty() {
+            self.synthesized_by_names.insert(written, named);
+        }
         for (t, index) in shared {
             self.synthesized_by_type.entry(t).or_insert(index);
         }
     }
 
-    /// The synthesized aliases of the memo that name no type parameter:
-    /// none while one is not complete, whose type parameters one that
-    /// refers to it would name too.
+    /// The synthesized aliases of the memo that name no type parameter of a
+    /// signature inside the place or around it: those not complete, each of
+    /// an application the place is inside, which names nothing the signature
+    /// binds (its body is known at the end of it, out of the signature,
+    /// I-779); where none is, the complete ones that name no type parameter
+    /// (one that refers to an alias not complete may name that one's too).
     fn shared_synthesized(&self) -> FxHashMap<TypeId, usize> {
-        if self.synthesized_by_type.values().any(|index| {
-            self.synthesized
-                .get(*index)
-                .is_none_or(|alias| alias.body.is_none())
-        }) {
-            return FxHashMap::default();
+        let incomplete: FxHashMap<TypeId, usize> = self
+            .synthesized_by_type
+            .iter()
+            .filter(|(_, index)| {
+                self.synthesized
+                    .get(**index)
+                    .is_none_or(|alias| alias.body.is_none())
+            })
+            .map(|(t, index)| (*t, *index))
+            .collect();
+        if !incomplete.is_empty() {
+            return incomplete;
         }
         self.synthesized_by_type
             .iter()

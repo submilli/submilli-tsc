@@ -418,6 +418,11 @@ impl<'l> Lowerer<'l, '_> {
                 let ClassMemberKind::StaticField(name, _) = member.kind else {
                     continue;
                 };
+                // (A class's own `name` and `length` are not writable: the
+                // write throws, `class_own_names`.)
+                if super::class_own_names::is_own_of_every_class(name) {
+                    continue;
+                }
                 for (through, ty, under) in self.written_own_properties(node, member) {
                     written
                         .entry(through.mangled_name.clone())
@@ -449,6 +454,11 @@ impl<'l> Lowerer<'l, '_> {
                 continue;
             };
             for (name, ty) in self.early_static_fields(entry) {
+                // (JavaScript reads the class's own `name` until then: the
+                // field's guard throws.)
+                if super::class_own_names::is_own_of_every_class(&name) {
+                    continue;
+                }
                 written
                     .entry(entry.mangled_name.clone())
                     .or_default()

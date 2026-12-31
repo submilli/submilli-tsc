@@ -55,7 +55,7 @@ use crate::global_scope::{GlobalScope, LIBRARY_DIRECTORY};
 use crate::hashing::KeyedState;
 use crate::lowering::{FollowedReads, Lowering, Retyping, Trials, Tried, UndefinedReads, Verdict};
 use crate::memory_fs::MemoryFs;
-use crate::modules::{Modules, Resolution};
+use crate::modules::{ModuleTable, Modules, Resolution};
 use crate::prelude::{CompilerOptions, Node, SyntaxKind, Tristate};
 use crate::program::{self, CheckerPool, Program};
 pub use crate::sources::SourceModule;
@@ -63,7 +63,6 @@ use crate::sources::{Edit, Files, before_edits, literal_text};
 use crate::syntax_tree::SyntaxTree;
 use crate::typescripts_errors::TypeScriptsErrors;
 use submilli_tsc_core::budget::Spent;
-use submilli_tsc_core::byte_text::{port_form_from_utf8, text_byte_offset};
 use submilli_tsc_core::options::{Profile, SubmilliScope};
 
 /// The program path of a script.
@@ -199,9 +198,7 @@ pub fn check(
 ) -> Result<Checked, CompileError> {
     let resolution = Resolution::new(importable, scope);
     // A package's modules lower together, a script, or a package's test
-    // script, alone. The command line's files are never lowered (I-052);
-    // were they, a program of several would be an internal failure, not a
-    // partial tree.
+    // script, alone.
     let unit = match (resolution.table(), root_module) {
         (Some(table), Some(root)) => crate::lowering::Unit::Package {
             table,
@@ -212,64 +209,44 @@ pub fn check(
     };
     let options = program_options(modules, Library::Declarations(scope), &resolution)?;
     let program = boundary::load_program(options).map_err(|failure| located(failure, modules))?;
-    let compile = CheckedCompile {
+    LoadedCompile {
         package_name,
         modules,
+        located_in: modules,
         scope,
         resolution: &resolution,
         unit,
+        is_lowered: true,
         features,
-    };
-    let budget = program.ast().budget();
-    let loaded = budget.spent_so_far();
-    let mut retyping = Retyping::default();
-    let mut ended = compile.check(&program, &loaded, &mut retyping)?;
-    if ended.reads_more {
-        budget.return_to(&loaded);
-        let errors = compile.typescripts_errors(&program)?;
-        if !errors.is_empty() {
-            budget.return_to(&loaded);
-            retyping.ask_beside(errors);
-            ended = compile.check(&program, &loaded, &mut retyping)?;
-        }
     }
-    let Ended {
-        checked: mut kept,
-        tried,
-        ..
-    } = ended;
-    if tried.is_empty() || kept.2.iter().any(crate::diagnostic::Diagnostic::is_error) {
-        return Ok(kept);
-    }
-    // The program compiles: what may be typed better is tried.
-    let mut trials = Trials::new(tried);
-    while let Some(reads) = trials.next_reads() {
-        budget.return_to(&loaded);
-        let mut retyping = retyping.trying(reads);
-        let ended = match compile.check(&program, &loaded, &mut retyping) {
-            Ok(ended) => ended,
-            // (A limit the wider types meet is no error of the program's.)
-            Err(CompileError {
-                fatal: Some(CompilerFailure::Limit { .. }),
-                ..
-            }) => return Ok(kept),
-            Err(failure) => return Err(failure),
-        };
-        let (_, declared, reported) = &ended.checked;
-        let tried = Tried::of(reported, declared.as_ref(), kept.1.as_ref());
-        match trials.judge(tried) {
-            Verdict::Taken => kept = ended.checked,
-            Verdict::Refused(errors) => {
-                kept.2.extend(errors);
-                return Ok(kept);
-            }
-            Verdict::AsItWas => {}
-        }
-    }
-    Ok(kept)
+    .check(&program)
+    .map_err(CompileError::from)
 }
 
-/// What one check of a compile's program gives ([`CheckedCompile::lower`]).
+/// Why a compile whose program is loaded has no result: its one failure, its
+/// span the caller's, and the diagnostics reported before it, structured.
+pub(crate) struct Stopped {
+    pub(crate) failure: CompilerFailure,
+    pub(crate) before: Vec<crate::diagnostic::Diagnostic>,
+}
+
+impl From<CompilerFailure> for Stopped {
+    fn from(failure: CompilerFailure) -> Self {
+        Self {
+            failure,
+            before: Vec::new(),
+        }
+    }
+}
+
+impl From<Stopped> for CompileError {
+    fn from(stopped: Stopped) -> Self {
+        CompileError::from(stopped.failure)
+            .with_prior_diagnostics(&crate::diagnostic::project_all(&stopped.before))
+    }
+}
+
+/// What one check of a compile's program gives ([`LoadedCompile::lower`]).
 enum Round {
     Done(Ended),
     /// The reads the next check types with `undefined`.
@@ -289,17 +266,82 @@ struct Ended {
     reads_more: bool,
 }
 
-/// A compile whose program is loaded, as [`check`] is given it.
-struct CheckedCompile<'c> {
-    package_name: &'c str,
-    modules: &'c [SourceModule<'c>],
-    scope: &'c GlobalScope<'c>,
-    resolution: &'c Resolution,
-    unit: crate::lowering::Unit<'c>,
-    features: Features,
+/// A compile whose program is loaded: [`check`]'s, or the command line's
+/// (`command_line`).
+pub(crate) struct LoadedCompile<'c> {
+    pub(crate) package_name: &'c str,
+    /// The caller's sources: what is checked by the rules and lowered.
+    pub(crate) modules: &'c [SourceModule<'c>],
+    /// The files that a diagnostic may be located in: `modules`, first, and
+    /// for the command line the library's.
+    pub(crate) located_in: &'c [SourceModule<'c>],
+    pub(crate) scope: &'c GlobalScope<'c>,
+    /// What the program's specifiers name, for the hints.
+    pub(crate) resolution: &'c Resolution,
+    pub(crate) unit: crate::lowering::Unit<'c>,
+    /// Whether the program has a typed AST: one with a declaration file of
+    /// the caller's, which only the command line takes, has none.
+    pub(crate) is_lowered: bool,
+    pub(crate) features: Features,
 }
 
-impl CheckedCompile<'_> {
+impl LoadedCompile<'_> {
+    /// The diagnostics of the program's check, with its typed AST and, of a
+    /// package, its declaration ([`check`]).
+    ///
+    /// # Errors
+    ///
+    /// The program's one failure, after the diagnostics before it.
+    pub(crate) fn check(&self, program: &Program) -> Result<Checked, Stopped> {
+        let budget = program.ast().budget();
+        let loaded = budget.spent_so_far();
+        let mut retyping = Retyping::default();
+        let mut ended = self.check_retyped(program, &loaded, &mut retyping)?;
+        if ended.reads_more {
+            budget.return_to(&loaded);
+            let errors = self.typescripts_errors(program)?;
+            if !errors.is_empty() {
+                budget.return_to(&loaded);
+                retyping.ask_beside(errors);
+                ended = self.check_retyped(program, &loaded, &mut retyping)?;
+            }
+        }
+        let Ended {
+            checked: mut kept,
+            tried,
+            ..
+        } = ended;
+        if tried.is_empty() || crate::diagnostic::has_errors(&kept.2) {
+            return Ok(kept);
+        }
+        // The program compiles: what may be typed better is tried.
+        let mut trials = Trials::new(tried);
+        while let Some(reads) = trials.next_reads() {
+            budget.return_to(&loaded);
+            let mut retyping = retyping.trying(reads);
+            let ended = match self.check_retyped(program, &loaded, &mut retyping) {
+                Ok(ended) => ended,
+                // (A limit the wider types meet is no error of the program's.)
+                Err(Stopped {
+                    failure: CompilerFailure::Limit { .. },
+                    ..
+                }) => return Ok(kept),
+                Err(stopped) => return Err(stopped),
+            };
+            let (_, declared, reported) = &ended.checked;
+            let tried = Tried::of(reported, declared.as_ref(), kept.1.as_ref());
+            match trials.judge(tried) {
+                Verdict::Taken => kept = ended.checked,
+                Verdict::Refused(errors) => {
+                    kept.2.extend(errors);
+                    return Ok(kept);
+                }
+                Verdict::AsItWas => {}
+            }
+        }
+        Ok(kept)
+    }
+
     /// Checks and lowers the program, with one check, and another for each
     /// round of reads that may hold a stored missing value by which TypeScript
     /// infers a type (row `missing-read-storage`, `lowering`'s `retyped`),
@@ -308,12 +350,12 @@ impl CheckedCompile<'_> {
     /// key puts into the value of an `Object.assign` is followed by one that is
     /// told (row `object-assign-record-source`, D-1686), before anything else is
     /// asked of it.
-    fn check(
+    fn check_retyped(
         &self,
         program: &Program,
         loaded: &Spent,
         retyping: &mut Retyping,
-    ) -> Result<Ended, CompileError> {
+    ) -> Result<Ended, Stopped> {
         loop {
             let pool = CheckerPool::with_undefined_reads(program, retyping.reads())
                 .with_told_values(retyping.told_values.told());
@@ -323,12 +365,11 @@ impl CheckedCompile<'_> {
                 })
                 // (A later check for its reads that fails loses none of the first's
                 // errors; those of a check that guessed may be none of the program's.)
-                .map_err(|failure| {
-                    located(failure, self.modules).with_prior_diagnostics(
-                        &crate::diagnostic::project_all(retyping.first_errors()),
-                    )
+                .map_err(|failure| Stopped {
+                    failure: located(failure, self.located_in),
+                    before: retyping.first_errors().to_vec(),
                 })?;
-            match checked.map_err(CompileError::from)?? {
+            match checked?? {
                 Round::Done(ended) => return Ok(ended),
                 Round::CheckAgain(reads) => {
                     retyping.add(reads);
@@ -345,7 +386,7 @@ impl CheckedCompile<'_> {
     /// The errors that TypeScript has of the program where its own check, which
     /// types a read by a key wider, may have none. (A limit that TypeScript's
     /// types alone meet is no error of the program's.)
-    fn typescripts_errors(&self, program: &Program) -> Result<TypeScriptsErrors, CompileError> {
+    fn typescripts_errors(&self, program: &Program) -> Result<TypeScriptsErrors, Stopped> {
         let pool = CheckerPool::with_typescripts_reads(program);
         let found = boundary::check_loaded_with_pool(program, pool, |program, pool, reported| {
             let files = Files::of(program, self.modules, CompilerStage::Infer)?;
@@ -353,12 +394,12 @@ impl CheckedCompile<'_> {
             TypeScriptsErrors::of(program, pool, &files, scope, resolution, reported)
         });
         match found {
-            Ok(found) => found.map_err(CompileError::from),
+            Ok(found) => found.map_err(Stopped::from),
             Err(ProgramFailure {
                 failure: CompilerFailure::Limit { .. },
                 ..
             }) => Ok(TypeScriptsErrors::default()),
-            Err(failure) => Err(located(failure, self.modules)),
+            Err(failure) => Err(located(failure, self.located_in).into()),
         }
     }
 
@@ -371,7 +412,7 @@ impl CheckedCompile<'_> {
         pool: &mut CheckerPool<'_>,
         diagnostics: &[crate::prelude::Diagnostic],
         retyping: &mut Retyping,
-    ) -> Result<Result<Round, CompileError>, CompilerFailure> {
+    ) -> Result<Result<Round, Stopped>, CompilerFailure> {
         let files = Files::of(program, self.modules, CompilerStage::Infer)?;
         // With a syntactic diagnostic anywhere, the pin's diagnostics are
         // the syntactic ones only: those of the caller's files are the
@@ -386,7 +427,11 @@ impl CheckedCompile<'_> {
             .collect();
         // (Each with its code: the lowering tells an argument's own
         // errors apart.)
-        let mut projected = files.project_all(&reported)?;
+        let mut projected = if self.located_in.len() > self.modules.len() {
+            Files::of(program, self.located_in, CompilerStage::Infer)?.project_all(&reported)?
+        } else {
+            files.project_all(&reported)?
+        };
         // A program TypeScript checked nothing of has no tree (D-235).
         if syntax_errors {
             let tree = TypedAst::with_package(self.package_name);
@@ -428,10 +473,19 @@ impl CheckedCompile<'_> {
             &files,
             self.scope,
             self.package_name,
-            self.resolution,
+            self.unit.modules(),
             self.features,
             &mut projected,
         )?;
+        if !self.is_lowered {
+            crate::hints::drop_repeats(program, pool, &files, &mut projected)?;
+            crate::hints::repair(program, pool, &files, &mut projected)?;
+            return Ok(Ok(Round::Done(Ended {
+                checked: (TypedAst::with_package(self.package_name), None, projected),
+                tried: FollowedReads::default(),
+                reads_more,
+            })));
+        }
         // Errors or not, the program is lowered (INT-026): what an
         // error covers adds no error of the lowering's. The syntax
         // gate's errors cover nothing: the lowering runs as without
@@ -481,8 +535,10 @@ impl CheckedCompile<'_> {
                 gate.recover(&mut diagnostics);
                 retyping.name_errors(&mut projected);
                 projected.extend(diagnostics);
-                Err(CompileError::from(failure)
-                    .with_prior_diagnostics(&crate::diagnostic::project_all(&projected)))
+                Err(Stopped {
+                    failure,
+                    before: projected,
+                })
             }
         })
     }
@@ -535,7 +591,7 @@ pub(crate) fn submilli_checks(
     files: &Files<'_>,
     scope: &GlobalScope<'_>,
     package_name: &str,
-    resolution: &Resolution,
+    package_modules: Option<&ModuleTable>,
     features: Features,
     reported: &mut Vec<crate::diagnostic::Diagnostic>,
 ) -> Result<(crate::gate::Gate, crate::feature_rules::Made), CompilerFailure> {
@@ -555,10 +611,10 @@ pub(crate) fn submilli_checks(
         package_name,
         &scope.type_only_packages(),
     )?);
-    if let Some(table) = resolution.table() {
+    if let Some(table) = package_modules {
         reported.extend(crate::modules::cycle(files, table)?);
     }
-    let compile = match resolution.table() {
+    let compile = match package_modules {
         Some(table) => Compile::Package(table),
         None => Compile::Script,
     };
@@ -665,7 +721,7 @@ pub(crate) fn submilli_checks(
         pool,
         files,
         &pin_errors,
-        resolution.table().is_none(),
+        package_modules.is_none(),
     )?);
     let shared = crate::generic_rules::check(program, pool, files)?;
     reported.extend(shared);
@@ -881,7 +937,7 @@ fn import_specifiers(ast: &Ast, root: Node) -> Vec<String> {
 /// A program failure as the caller's: its span, which names a file of the
 /// program's `Ast`, mapped to the caller's file id when the failure is
 /// located in one of `modules`, and dropped otherwise.
-pub(crate) fn located(failure: ProgramFailure, modules: &[SourceModule<'_>]) -> CompileError {
+pub(crate) fn located(failure: ProgramFailure, modules: &[SourceModule<'_>]) -> CompilerFailure {
     let ProgramFailure { failure, location } = failure;
     let span = location.and_then(|location| {
         let module = modules
@@ -889,12 +945,13 @@ pub(crate) fn located(failure: ProgramFailure, modules: &[SourceModule<'_>]) -> 
             .find(|module| module.path == location.file_name)?;
         // (Of a text made by edits, the caller's offset.)
         let caller = |offset: u32| {
-            let at = usize::try_from(byte_offset(module.text, offset)?).ok()?;
+            let at = usize::try_from(offset).ok()?;
             u32::try_from(before_edits(module.edits, at)).ok()
         };
-        Span::new(module.file, caller(location.start)?, caller(location.end)?).ok()
+        let (start, end) = (location.byte_start, location.byte_end);
+        Span::new(module.file, caller(start)?, caller(end)?).ok()
     });
-    CompileError::from(match failure {
+    match failure {
         CompilerFailure::Limit {
             stage,
             message,
@@ -914,27 +971,13 @@ pub(crate) fn located(failure: ProgramFailure, modules: &[SourceModule<'_>]) -> 
         // A failure of the program's work is never this one, which says the
         // compiler did not run (`compile_thread`); it has no span to map.
         unavailable @ CompilerFailure::Unavailable { .. } => unavailable,
-    })
-}
-
-/// The byte offset in `text` of the program's offset `offset`, which counts
-/// in the port form of `text`.
-fn byte_offset(text: &str, offset: u32) -> Option<u32> {
-    let port = port_form_from_utf8(text.to_string());
-    let offset = text_byte_offset(&port, i32::try_from(offset).ok()?);
-    u32::try_from(offset).ok()
+    }
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_program_offset_is_a_byte_offset_of_the_callers_text() {
-        assert_eq!(byte_offset("a\u{FDD0}b", 7), Some(4));
-        assert_eq!(byte_offset("a\u{FDD0}b", u32::MAX), None);
-    }
 
     #[test]
     fn a_failure_in_a_text_made_by_edits_is_located_in_the_callers() {
@@ -969,7 +1012,7 @@ mod tests {
                 text: String::new(),
             }),
         };
-        let Some(CompilerFailure::Limit { span, .. }) = located(failure, &[module]).fatal else {
+        let CompilerFailure::Limit { span, .. } = located(failure, &[module]) else {
             panic!("a limit");
         };
         assert_eq!(span, Span::new(FileId(2), 20, 21).ok());

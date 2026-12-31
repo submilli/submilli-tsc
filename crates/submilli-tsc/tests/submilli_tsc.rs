@@ -4,10 +4,10 @@
 //! does: the expected text is the pinned checker's `--noEmit --pretty false`
 //! output on the same files with `submilli` mode's options and library (the
 //! fork point's `tsgo` printed the same bytes with its own library, where
-//! that library does not matter), then the STC0027 errors; the JSON is the
-//! same diagnostics in the fields `check` documents. On a single file the
-//! diagnostics are the API's: each single-file test also runs
-//! `assert_api_agrees`.
+//! that library does not matter), then Submilli's own errors, of the rules
+//! and of the lowering (INT-098, D-1780); the JSON is the same diagnostics in
+//! the fields `check` documents. On a single file the diagnostics are the
+//! API's: each single-file test also runs `assert_api_agrees`.
 
 mod common;
 
@@ -16,6 +16,7 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use submilli_front_end::{FileId, Severity, Span};
+use submilli_tsc::{Feature, Features};
 
 /// The probe of `docs/diagnostics.md` ("Today's output, and the target").
 const PROBE: &str = r#"interface User { id: number; name: string; email?: string }
@@ -99,11 +100,9 @@ fn cli_range(span: &serde_json::Value, file: &str) -> Option<(u64, u64)> {
 
 /// Asserts that `submilli-tsc check --json <file>` in `dir` gives the
 /// diagnostics the API gives for the file's text as a script
-/// (`typecheck_to_typed_ast`), but for the lowering's STC0025, which the
-/// command line does not run (D-129), and the rule of a script (STC0032),
-/// as the command line's files are modules that import each other
-/// (D-149). The file must be ASCII, so that the
-/// pin's offsets are the API's byte offsets.
+/// (`typecheck_to_typed_ast`), but for the rule of a script (STC0032), as
+/// the command line's files are modules that import each other (D-149). The
+/// file must be ASCII, so that the pin's offsets are the API's byte offsets.
 fn assert_api_agrees(dir: &Path, file: &str) {
     let source = std::fs::read_to_string(dir.join(file)).expect("the file");
     assert!(source.is_ascii(), "{file}");
@@ -155,14 +154,14 @@ fn assert_api_agrees(dir: &Path, file: &str) {
     let script = FileId(0);
     let range =
         |span: Span| (span.file == script).then(|| (u64::from(span.start), u64::from(span.end)));
-    let (_, diagnostics) = common::typecheck_to_typed_ast(&source, script);
+    // (With the features of the build, as the command line has them.)
+    let diagnostics = match common::check_script_with(Features::BUILT, &source, script) {
+        Ok(checked) => checked.diagnostics,
+        Err(error) => error.into_diagnostics(script),
+    };
     let api: Vec<Compared> = diagnostics
         .iter()
-        .filter(|diagnostic| {
-            !diagnostic.message.starts_with(LOWERING_ERROR)
-                && !SCRIPT_RULES.contains(&diagnostic.message.as_str())
-                && !diagnostic.message.ends_with(GATE_ERROR)
-        })
+        .filter(|diagnostic| !SCRIPT_RULES.contains(&diagnostic.message.as_str()))
         .map(|diagnostic| {
             (
                 match diagnostic.severity {
@@ -190,12 +189,18 @@ fn assert_api_agrees(dir: &Path, file: &str) {
     );
 }
 
-/// The start of the lowering's STC0025 message (`lowering`).
-const LOWERING_ERROR: &str = "this compiler cannot lower ";
-
-/// The end of each message of the syntax gate (PRF-001), which the command
-/// line does not run (D-857).
-const GATE_ERROR: &str = " this language profile.";
+/// TypeScript's part of the output of `check --pin`: what is before the first
+/// of Submilli's own diagnostics.
+fn typescripts(stdout: &str) -> &str {
+    let mut at = 0;
+    for line in stdout.split_inclusive('\n') {
+        if line.contains(": error STC") || line.contains(": warning STC") {
+            break;
+        }
+        at += line.len();
+    }
+    &stdout[..at]
+}
 
 /// The messages of a script's rules (STC0032).
 const SCRIPT_RULES: [&str; 1] = ["`declare` is not allowed in a script"];
@@ -205,7 +210,10 @@ const SCRIPT_RULES: [&str; 1] = ["`declare` is not allowed in a script"];
 // related locations of the runtime's declarations show their excerpts.
 #[test]
 fn check_renders_the_probe_in_each_output() {
-    let dir = project(&[("probe.ts", PROBE)]);
+    // (Without the probe's `async` function, whose errors depend on the
+    // features of the build.)
+    let (probe, _) = PROBE.split_once("async").expect("the last line");
+    let dir = project(&[("probe.ts", probe)]);
     for (args, golden) in [
         (
             &["check", "probe.ts"][..],
@@ -225,7 +233,10 @@ fn check_renders_the_probe_in_each_output() {
         assert_eq!(text(&output.stderr), "", "{args:?}");
         assert_eq!(output.status.code(), Some(1), "{args:?}");
     }
-    assert_eq!(include_str!("goldens/probe.pin.txt"), PROBE_TEXT);
+    assert_eq!(
+        typescripts(include_str!("goldens/probe.pin.txt")),
+        PROBE_TEXT
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -233,7 +244,7 @@ fn check_renders_the_probe_in_each_output() {
 fn check_prints_the_probe_diagnostics_as_the_pin_does() {
     let dir = project(&[("probe.ts", PROBE)]);
     let output = run(&dir, &["check", "--pin", "probe.ts"]);
-    assert_eq!(text(&output.stdout), PROBE_TEXT);
+    assert_eq!(typescripts(&text(&output.stdout)), PROBE_TEXT);
     assert_eq!(text(&output.stderr), "");
     assert_eq!(output.status.code(), Some(1));
     assert_api_agrees(&dir, "probe.ts");
@@ -276,7 +287,7 @@ fn check_prints_json_with_the_spans_chain_and_related_locations() {
         json.contains("\"code\":\"TS2322\",\"severity\":\"error\",\"span\":{\"file\":\"chain.ts\",\"start\":39,\"end\":40},\"start\":{\"line\":1,\"column\":40},\"end\":{\"line\":1,\"column\":41},\"message\":\"Type 'string' is not assignable to type 'number'.\",\"chain\":[],\"related\":[{\"span\":{\"file\":\"chain.ts\",\"start\":16,\"end\":17},\"start\":{\"line\":1,\"column\":17},\"end\":{\"line\":1,\"column\":18},\"message\":\"The expected type comes from property 'b' which is declared here on type '{ b: number; }'\"}],\"help\":[{\"kind\":\"note\",\"text\":\"give a value of the type `number`, or declare the place to take `string` too\"}],\"rule\":null}"),
         "{json}"
     );
-    assert_eq!(json.matches("\"code\":").count(), 8, "{json}");
+    assert_eq!(json.matches("\"code\":\"TS").count(), 8, "{json}");
     assert_api_agrees(&dir, "probe.ts");
     assert_api_agrees(&dir, "chain.ts");
     let _ = std::fs::remove_dir_all(&dir);
@@ -289,7 +300,7 @@ fn check_prints_json_with_the_spans_chain_and_related_locations() {
 fn check_flattens_a_message_chain_in_json() {
     let dir = project(&[(
         "c.ts",
-        "declare let a: { x: { y: number } };\nlet b: { x: { y: string } } = a;\n",
+        "let a: { x: { y: number } } = { x: { y: 1 } };\nlet b: { x: { y: string } } = a;\n",
     )]);
     let output = run(&dir, &["check", "--pin", "c.ts"]);
     assert_eq!(
@@ -299,7 +310,7 @@ fn check_flattens_a_message_chain_in_json() {
     let output = run(&dir, &["check", "--json", "c.ts"]);
     assert_eq!(
         text(&output.stdout),
-        "{\"schema\":1,\"diagnostics\":[{\"code\":\"TS2322\",\"severity\":\"error\",\"span\":{\"file\":\"c.ts\",\"start\":41,\"end\":42},\"start\":{\"line\":2,\"column\":5},\"end\":{\"line\":2,\"column\":6},\"message\":\"Type '{ x: { y: number; }; }' is not assignable to type '{ x: { y: string; }; }'.\",\"chain\":[{\"depth\":1,\"message\":\"The types of 'x.y' are incompatible between these types.\"},{\"depth\":2,\"message\":\"Type 'number' is not assignable to type 'string'.\"}],\"related\":[],\"help\":[{\"kind\":\"field_diff\",\"missing\":[],\"extra\":[],\"mismatched\":[{\"name\":\"x\",\"expected\":\"{ y: string; }\",\"actual\":\"{ y: number; }\"}],\"text\":\"`x`: expected `{ y: string; }`, got `{ y: number; }`\"}],\"rule\":null}]}\n"
+        "{\"schema\":1,\"diagnostics\":[{\"code\":\"TS2322\",\"severity\":\"error\",\"span\":{\"file\":\"c.ts\",\"start\":51,\"end\":52},\"start\":{\"line\":2,\"column\":5},\"end\":{\"line\":2,\"column\":6},\"message\":\"Type '{ x: { y: number; }; }' is not assignable to type '{ x: { y: string; }; }'.\",\"chain\":[{\"depth\":1,\"message\":\"The types of 'x.y' are incompatible between these types.\"},{\"depth\":2,\"message\":\"Type 'number' is not assignable to type 'string'.\"}],\"related\":[],\"help\":[{\"kind\":\"field_diff\",\"missing\":[],\"extra\":[],\"mismatched\":[{\"name\":\"x\",\"expected\":\"{ y: string; }\",\"actual\":\"{ y: number; }\"}],\"text\":\"`x`: expected `{ y: string; }`, got `{ y: number; }`\"}],\"rule\":null}]}\n"
     );
     let output = run(&dir, &["check", "c.ts"]);
     assert_eq!(
@@ -309,7 +320,7 @@ fn check_flattens_a_message_chain_in_json() {
          \x20   Type 'number' is not assignable to type 'string'.\n\
          \x20--> c.ts:2:5\n\
          \x20 |\n\
-         1 | declare let a: { x: { y: number } };\n\
+         1 | let a: { x: { y: number } } = { x: { y: 1 } };\n\
          2 | let b: { x: { y: string } } = a;\n\
          \x20 |     ^\n\
          3 | \n\
@@ -440,6 +451,15 @@ fn check_pin_prints_the_stc_errors_by_file_and_position_after_the_pins() {
     )]);
     let output = run(&dir, &["check", "--pin", "a.ts"]);
     let help = "  help: the runtime has no such global; the type checker declares it for its own use only\n";
+    // (Where the build has no symbols, their feature's error is the one.)
+    let symbol = if Features::BUILT.has(Feature::Symbols) {
+        format!("a.ts(2,1): error STC0027: `Symbol` is not available in Submilli\n{help}")
+    } else {
+        "a.ts(2,1): error STC0019: Symbols and symbol index signatures are deferred in this language profile.\n  \
+         help: this build of the compiler has the Cargo feature `symbols` off: the runtime does not run symbols yet (`docs/divergences.md` §3)\n  \
+         help: use string keys; `iterator()` replaces `Symbol.iterator`\n"
+            .to_string()
+    };
     assert_eq!(
         text(&output.stdout),
         format!(
@@ -447,7 +467,7 @@ fn check_pin_prints_the_stc_errors_by_file_and_position_after_the_pins() {
              Type 'SymbolConstructor' has no call signatures.\n\
              a.ts(3,7): error TS2322: Type 'number' is not assignable to type 'string'.\n\
              a.ts(1,1): error STC0027: `globalThis` is not available in Submilli\n{help}\
-             a.ts(2,1): error STC0027: `Symbol` is not available in Submilli\n{help}"
+             {symbol}"
         )
     );
     assert_eq!(output.status.code(), Some(1));
@@ -483,6 +503,7 @@ fn check_prints_types_in_full_up_to_a_bound() {
         .as_array()
         .unwrap()
         .iter()
+        .filter(|d| d["code"] == "TS2322")
         .map(|d| d["message"].as_str().unwrap().len())
         .collect();
     assert_eq!(sizes.len(), 40);
@@ -652,7 +673,7 @@ fn check_keeps_typescript_expandos() {
     )]);
     let output = run(&dir, &["check", "--pin", "e.ts"]);
     let stdout = text(&output.stdout);
-    let codes: Vec<&str> = stdout
+    let codes: Vec<&str> = typescripts(&stdout)
         .lines()
         .filter_map(|line| line.split(": error ").nth(1))
         .filter_map(|rest| rest.split(':').next())
@@ -709,7 +730,7 @@ fn check_does_not_check_decorators() {
     )]);
     let output = run(&dir, &["check", "--pin", "a.ts"]);
     assert_eq!(
-        text(&output.stdout),
+        typescripts(&text(&output.stdout)),
         "a.ts(15,14): error TS2322: Type 'string' is not assignable to type 'number'.\n"
     );
     assert_eq!(output.status.code(), Some(1));
@@ -724,7 +745,7 @@ fn check_counts_a_decorator_where_no_modifier_may_stand() {
     let dir = project(&[("a.ts", "@dec export {};\n")]);
     let output = run(&dir, &["check", "--pin", "a.ts"]);
     assert_eq!(
-        text(&output.stdout),
+        typescripts(&text(&output.stdout)),
         "a.ts(1,1): error TS1193: An export declaration cannot have modifiers.\n"
     );
     assert_eq!(output.status.code(), Some(1));
@@ -798,7 +819,7 @@ fn check_runs_at_the_newest_language_level() {
     )]);
     let output = run(&dir, &["check", "--pin", "a.ts"]);
     assert_eq!(
-        text(&output.stdout),
+        typescripts(&text(&output.stdout)),
         "a.ts(6,24): error TS2583: Cannot find name 'Promise'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2015' or later.\n"
     );
     assert_eq!(output.status.code(), Some(1));
@@ -1325,7 +1346,11 @@ fn check_reads_namespace_and_type_only_imports_as_typescript() {
         text(&output.stdout),
         "a.ts(5,32): error TS1361: 'v' cannot be used as a value because it was imported using 'import type'.\n\
          a.ts(4,10): error STC0027: `Function` is not available in Submilli\n\
-         \x20 help: the runtime has no such global; the type checker declares it for its own use only\n"
+         \x20 help: the runtime has no such global; the type checker declares it for its own use only\n\
+         a.ts(6,1): error STC0025: this compiler cannot lower a `VariableStatement` to the runtime's typed AST yet\n\
+         \x20 help: even once the program's errors are fixed, it cannot be compiled to run until the lowering supports this construct\n\
+         b.ts(5,18): error STC0025: this compiler cannot lower the namespace `uuid` read as a value to the runtime's typed AST yet\n\
+         \x20 help: even once the program's errors are fixed, it cannot be compiled to run until the lowering supports this construct\n"
     );
     assert_eq!(output.status.code(), Some(1));
     assert_api_agrees(&dir, "b.ts");
@@ -1521,5 +1546,125 @@ fn check_bounds_the_reads_of_many_relative_misses() {
     let helped = stdout.matches("on disk: a module is named by").count();
     assert!(helped > 0 && helped < 2000, "{helped}");
     assert!(elapsed < std::time::Duration::from_secs(30), "{elapsed:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_shows_the_warning_of_a_directive_with_the_row_that_ends_it() {
+    // I-759: a directive hides no error (row `suppression-directives`): the
+    // error TypeScript's directive would hide, and the layer's warning at
+    // the directive, which says why.
+    let source = "// @ts-ignore\nexport const n: number = \"a\";\n";
+    let dir = project(&[("a.ts", source)]);
+    let output = run(&dir, &["check", "--pin", "a.ts"]);
+    assert_eq!(output.status.code(), Some(1));
+    let shown = text(&output.stdout);
+    assert!(shown.contains("a.ts(2,14): error TS2322: "), "{shown}");
+    assert!(shown.contains("a.ts(1,1): warning STC0022: "), "{shown}");
+    let output = run(&dir, &["check", "--json", "a.ts"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON output");
+    let warning = json["diagnostics"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .find(|diagnostic| diagnostic["code"] == "STC0022")
+        .expect("the warning");
+    assert_eq!(warning["severity"], "warning");
+    assert_eq!(warning["rule"], "suppression-directives", "{warning}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_runs_the_lowering_on_every_file() {
+    // I-052: a construct the lowering refuses is an error of the command
+    // line too, in the file that holds it, and a rule's of the layer; a
+    // program of neither is clean.
+    let files = [
+        (
+            "main.ts",
+            "import { f } from \"./part/a\";\nexport const r = f({ size: 1 });\n",
+        ),
+        (
+            "part/a.ts",
+            "export function f(m: { size: number } | Set<number>): number {\n  return m.size;\n}\nexport const meta = import.meta;\n",
+        ),
+    ];
+    let dir = project(&files);
+    let refusal = "part/a.ts(4,21): error STC0025: this compiler cannot lower `import.meta` to the runtime's typed AST yet\n";
+    // By the module that imports it, and named beside it.
+    for arguments in [
+        &["check", "--pin", "main.ts"][..],
+        &["check", "--pin", "main.ts", "part/a.ts"][..],
+        &["check", "--pin", "part/a.ts", "main.ts"][..],
+    ] {
+        let output = run(&dir, arguments);
+        assert_eq!(output.status.code(), Some(1), "{arguments:?}");
+        let shown = text(&output.stdout);
+        assert!(shown.starts_with(refusal), "{arguments:?}\n{shown}");
+        assert_eq!(shown.matches(": error ").count(), 1, "{shown}");
+    }
+    let clean = project(&[
+        files[0],
+        (
+            "part/a.ts",
+            "export function f(m: { size: number }): number { return m.size; }\n",
+        ),
+    ]);
+    let output = run(&clean, &["check", "--pin", "main.ts"]);
+    assert_eq!(
+        (output.status.code(), text(&output.stdout)),
+        (Some(0), String::new())
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_of_a_declaration_file_runs_the_rules_and_lowers_nothing() {
+    // A caller's declaration file is no module of a package the lowering
+    // takes: its program has the rules' errors and no refusal.
+    let dir = project(&[
+        ("types.d.ts", "declare const held: any;\n"),
+        (
+            "a.ts",
+            "export const meta = import.meta;\nlet late: number;\n",
+        ),
+    ]);
+    let output = run(&dir, &["check", "--pin", "types.d.ts", "a.ts"]);
+    let shown = text(&output.stdout);
+    assert!(!shown.contains("STC0025"), "{shown}");
+    assert!(shown.contains("STC0062"), "{shown}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_reports_a_limit_the_lowering_meets_as_an_error() {
+    // A type past the tree's limit stops the compile after the check: its
+    // error, at its place, with the errors of the check before it.
+    let source = format!(
+        "export const n: number = \"a\";\nexport const x: number{} = [];\n",
+        "[]".repeat(600)
+    );
+    let dir = project(&[("a.ts", &source)]);
+    let output = run(&dir, &["check", "--pin", "a.ts"]);
+    let shown = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{shown}");
+    assert!(shown.contains("a.ts(1,14): error TS2322: "), "{shown}");
+    assert!(
+        shown.contains(
+            "a.ts(2,17): error STC0002: type nesting exceeds the compiler limit of 512 levels\n"
+        ),
+        "{shown}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file alone is a package's module too, whose export of a package's
+/// namespace the lowering refuses, where the API's script has it (D-1780).
+#[test]
+fn check_compiles_a_file_alone_as_a_packages_module() {
+    let dir = project(&[("a.ts", "export * as url from \"submilli:url\";\n")]);
+    let output = run(&dir, &["check", "a.ts"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output.stdout).contains("STC0025"));
     let _ = std::fs::remove_dir_all(&dir);
 }

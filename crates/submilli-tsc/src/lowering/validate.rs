@@ -3444,13 +3444,17 @@ impl<'t> Validator<'t> {
                     }
                 } else if place == Place::Callee
                     && (matches!(viewed.ty.peel(), Type::InterfaceRef { .. })
-                        || is_union_with_interface_member(&viewed.ty))
+                        || is_union_with_interface_member(&viewed.ty)
+                        || is_intersection_with_interface_part(&viewed.ty)
+                            && matches!(target_ty, Type::Function { .. }))
                 {
                     // The view of a held field function of an interface
                     // with a call signature as that signature's function
                     // type, which a dispatched group's call calls with its
                     // receiver (`dispatch`'s `interface_signature_view`,
                     // CD-020 (b), I-271): with no check, a function type.
+                    // So is an intersection with such an interface, whose
+                    // call signature the call resolved to (I-2042).
                     // So is a union with such an interface member, viewed as
                     // its union signature's function type where the call
                     // passes a receiver (`callees`, I-350).
@@ -3635,6 +3639,21 @@ impl<'t> Validator<'t> {
                         || tested_otherwise
                     {
                         return Err(invalid("a cast that is no view of a held receiver"));
+                    }
+                } else if let TypedExprKind::LocalRef { ident, .. } = &viewed.kind
+                    && is_role(&ident.name, super::patterns::PATTERN_TEMPORARY)
+                    && matches!(target_ty, Type::Object { .. })
+                {
+                    // The view of a parameter's nested pattern's value with
+                    // the property its type has none of, read by the name of
+                    // a defaulted element (`pattern_reads`'
+                    // `unknown_property_read`, I-2786): with no check, the
+                    // object's own fields and that one, which may be absent.
+                    if check.is_some()
+                        || *target_ty != expression.ty
+                        || !adds_one_optional_field(&viewed.ty, target_ty)
+                    {
+                        return Err(invalid("a cast that is no view of a pattern's value"));
                     }
                 } else {
                     // The refinement of the value's own type, a type
@@ -8245,6 +8264,45 @@ pub(super) fn is_union_with_interface_member(ty: &Type) -> bool {
         }))
 }
 
+/// Whether `ty` is an intersection with an interface's part (`S & ((a:
+/// number) => string)` of an `S` with a call signature): a callee called
+/// through the interface's signature (`callees`' `lower_signature_view_call`,
+/// I-2042).
+fn is_intersection_with_interface_part(ty: &Type) -> bool {
+    matches!(ty.peel(), Type::Intersection(parts)
+        if parts.iter().any(|part| matches!(part.peel(), Type::InterfaceRef { .. })))
+}
+
+/// Whether `target` is the object type `ty` with one optional field more
+/// that holds `undefined`, both with no index signature.
+pub(super) fn adds_one_optional_field(ty: &Type, target: &Type) -> bool {
+    let (
+        Type::Object {
+            fields,
+            index: None,
+            more_indexes,
+        },
+        Type::Object {
+            fields: viewed,
+            index: None,
+            more_indexes: more_viewed,
+        },
+    ) = (ty.peel(), target)
+    else {
+        return false;
+    };
+    more_indexes.is_empty()
+        && more_viewed.is_empty()
+        && viewed.len() == fields.len().saturating_add(1)
+        && fields
+            .iter()
+            .all(|(name, field)| viewed.get(name) == Some(field))
+        && viewed
+            .iter()
+            .filter(|(name, _)| !fields.contains_key(*name))
+            .all(|(_, field)| field.optional && field.ty.holds_undefined())
+}
+
 /// How the tree reads an element of type `element` of a value of type
 /// `receiver`: as `elements::indexing` reads the value, and a class's
 /// instance by the key's name where the element is generic (`C[K]`). The
@@ -8811,6 +8869,7 @@ fn is_temporary(name: &str) -> bool {
         super::static_copies::REDECLARED_TEMPORARY,
         super::narrowed_this::OWN_TEMPORARY,
         super::private_names::BRAND_TEMPORARY,
+        super::class_own_names::OWN_NAME_TEMPORARY,
     ]
     .iter()
     .any(|role| is_role(name, role))

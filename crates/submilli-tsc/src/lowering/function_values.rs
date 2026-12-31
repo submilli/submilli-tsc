@@ -1225,6 +1225,19 @@ impl<'l> Lowerer<'l, '_> {
     /// `class` (`TypeError`, `ReferenceError`), at the walk's level, as
     /// [`Self::throw_type_error`] says.
     pub(super) fn throw_error(&mut self, node: Node, class: &str, message: String) -> Step<StmtId> {
+        self.throw_error_after(node, class, message, None)
+    }
+
+    /// [`Self::throw_error`] after a use of the class of the instance type
+    /// `used`, which throws where the class is not defined yet
+    /// (`class_own_names`): the message's own level, its parts below it.
+    pub(super) fn throw_error_after(
+        &mut self,
+        node: Node,
+        class: &str,
+        message: String,
+        mut used: Option<Type>,
+    ) -> Step<StmtId> {
         let span = self.span(node)?;
         // A defence: the prelude declares the error classes.
         let Some(class) = self.library.prelude_type(class) else {
@@ -1252,7 +1265,11 @@ impl<'l> Lowerer<'l, '_> {
             let mut args = Vec::with_capacity(count);
             for index in 0..count {
                 let arg = if index == 0 {
-                    lowerer.push_expr(TypedExprKind::String(message.clone()), span, Type::String)?
+                    let mut text = TypedExprKind::String(message.clone());
+                    if let Some(used) = used.take() {
+                        text = lowerer.after_class_use(node, used, text, &Type::String)?;
+                    }
+                    lowerer.push_expr(text, span, Type::String)?
                 } else {
                     lowerer.push_expr(TypedExprKind::Undefined, span, Type::Undefined)?
                 };

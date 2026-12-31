@@ -20627,3 +20627,114 @@ fn an_overloaded_functions_value_is_valid_and_each_defect_found() {
         not_plain
     );
 }
+
+#[test]
+fn the_view_of_a_property_a_parameters_default_lacks_is_valid_and_each_defect_found() {
+    // (INT-098, I-2786) `{ u, t = 0 }` of a `{ u: number }`: the value
+    // viewed with one optional field more, with no check.
+    let source = "function g({ q: { u, t = 0 } } = { q: { u: 2 } }): number { return u + t; }\nconst n = g();";
+    let no_view = "a cast that is no view of a pattern's value";
+    let view = |t: &TypedAst| {
+        expression_ids(
+            t,
+            |e| matches!(&e.kind, TypedExprKind::Cast { target_ty: Type::Object { fields, .. }, .. } if fields.contains_key("t")),
+        )[0]
+    };
+    // The object's own fields and the one, optional and of a type that
+    // holds `undefined`: another field of another type, or gone, two more,
+    // or none, is no such view.
+    let object = |fields: &[(&str, Type, bool)]| Type::Object {
+        fields: fields
+            .iter()
+            .map(|(name, ty, optional)| {
+                let field = submilli_front_end::ObjectField {
+                    ty: ty.clone(),
+                    optional: *optional,
+                    readonly: false,
+                    method: false,
+                };
+                ((*name).to_string(), field)
+            })
+            .collect(),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    let maybe = || Type::union(vec![Type::Number, Type::Undefined]);
+    let held = object(&[("u", Type::Number, false)]);
+    let adds = |target: &Type| super::validate::adds_one_optional_field(&held, target);
+    let own = ("u", Type::Number, false);
+    assert!(adds(&object(&[own.clone(), ("t", maybe(), true)])));
+    assert!(!adds(&object(&[own.clone(), ("t", maybe(), false)])));
+    assert!(!adds(&object(&[own.clone(), ("t", Type::Number, true)])));
+    assert!(!adds(&object(&[
+        ("u", Type::String, false),
+        ("t", maybe(), true)
+    ])));
+    assert!(!adds(&object(&[
+        ("t", maybe(), true),
+        ("w", maybe(), true)
+    ])));
+    assert!(!adds(&object(&[
+        own.clone(),
+        ("t", maybe(), true),
+        ("w", maybe(), true)
+    ])));
+    assert!(!adds(&object(&[own])));
+    assert!(!adds(&Type::Number));
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = view(t);
+            if let TypedExprKind::Cast { check, .. } = &mut t.try_expr_mut(id).unwrap().kind {
+                *check = Some(Box::new(Type::Number));
+            }
+        }),
+        no_view
+    );
+}
+
+#[test]
+fn the_view_of_an_intersection_with_an_interface_callee_is_its_function_type_alone() {
+    // (INT-098, I-2042) A callee of an `S & ((a: number) => string)`,
+    // called through the interface's signature.
+    let intersection = || {
+        Type::intersection(vec![
+            Type::InterfaceRef {
+                package: submilli_front_end::Package::prelude(),
+                name: "Date".to_string(),
+                mangled: submilli_front_end::mangle::prelude("Date"),
+                args: Vec::new(),
+            },
+            unary_function(Type::Number),
+        ])
+    };
+    let signature = || unary_function(Type::String);
+    // The view of a value of `ty`, called.
+    let viewed = |target: Type, check: Option<Box<Type>>| {
+        defect_of(|t| {
+            let value = parameter_of(t, intersection());
+            let callee = expr(
+                t,
+                TypedExprKind::Cast {
+                    value,
+                    target_ty: target.clone(),
+                    check,
+                },
+                target,
+            );
+            let argument = expr(t, TypedExprKind::Number(1.0), Type::Number);
+            expr(
+                t,
+                TypedExprKind::CallClosure {
+                    callee,
+                    receiver: None,
+                    args: vec![argument],
+                    type_args: Vec::new(),
+                },
+                Type::Number,
+            )
+        })
+    };
+    assert_eq!(viewed(signature(), None), "valid");
+    assert_ne!(viewed(signature(), Some(Box::new(Type::Number))), "valid");
+    assert_ne!(viewed(Type::Number, None), "valid");
+}
