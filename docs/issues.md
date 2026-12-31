@@ -9583,7 +9583,8 @@ said:
 - Fix: the default of a bodiless method lowered as a placeholder with no
   refusal (the fixed program drops it); find the site that refuses the
   unchecked literal (not `parameters::default_value`'s `lower_default`).
-- Owner: INT-461 (D-1783; INT-098 before).
+- Status: fixed by INT-461 (`parameters.rs` `default_value`): the default of a bodiless signature is a placeholder. Test:
+  `lowering_types_with_a_cause.rs`.
 
 ## I-557 — An element of a union of a tuple or an array and an object literal is refused (done)
 
@@ -11453,8 +11454,8 @@ said:
   at the receiver's narrowed type, `Node1 & { next: Node1; }`, refused as
   that intersection (STC0025 "the type `Node1 & { next: Node1; }`"). The
   base wrote no predicate of `this` and ran it (`true`).
-- Owner: INT-460 (D-1783; INT-098 before): the class's intersection in its own body, and a class's
-  intersection with an object type at a call.
+- Status: fixed by INT-461 (D-1857 lowers the intersection in the class's own body; a view of a class's `this` as the class
+  itself is none). Test: `crates/submilli-tsc-contract-parity/tests/lowering/1464_*`.
 
 ## I-650 — An export name holding `#` takes a class static's or a closure cache's mangled name
 
@@ -18172,7 +18173,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   time, and is refused as a `VariableStatement` or a `FunctionDeclaration`.)
 - Fix: take `declare` on an interface of a package (and on a type alias, which the same check,
   `only_exported`, refuses) as no modifier.
-- Owner: INT-462 (D-1783; INT-098 before).
+- Status: fixed by INT-461 (D-1862), for an interface and a type alias. Test: `lowering_package_modules.rs`.
 
 ## I-1524 — Sound programs that rows `array-invariance`, `writable-member-invariance` and `getter-narrowing` still refuse
 
@@ -20363,7 +20364,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   alone; or the lowering's form of such a type.
 - Status: closed. Fixed by PRF-217 (D-1525): only a member whose type may be inferred from the read is left out. A function
   whose own text returns itself (`const o = { b: (n: number) => o.b }`) names itself in TypeScript too, and is STC0025
-  with or without `Object.assign`. Left: I-2401, I-2403, I-2405.
+  with or without `Object.assign` (it lowers since INT-461, D-1857). Left: I-2401, I-2403, I-2405.
 
 ## I-2306 — The corpus's types of `any` that stay refused beside row `any-ban`'s error
 
@@ -20376,7 +20377,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `typeAliasFunctionTypeSharedSymbol` (`ReturnTypeOf<typeof Mixin>`), `declarationEmitShadowingInferNotRenamed` (a bound
   whose alias conditionals keep, D-1461).
 - TypeScript: accepts them. Each has the row's error, so none is accepted here.
-- Owner: INT-461 (D-1783; INT-098 before).
+- Status: closed by INT-461 (D-1855). A type refused for a part of its own beside an `any` keeps its error, as `lowering_forms_beside_an_error`
+  and its like hold, and its note names that part's row; `owners.tsv` classes it by the note.
 
 ## I-2307 — Refusals beside an error that INT-116 leaves
 
@@ -21919,8 +21921,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   return h("s")[0]; }`, called as `g("z")`.
 - JavaScript: `z`. Ours: "a closure is not of the type of its signature". With the alias at the top level (`L<A>`), or an arrow
   whose types come from the context, it runs.
-- Owner: INT-461.
-- Status: open.
+- Status: fixed by INT-461 (D-1857). Test: `crates/submilli-tsc-contract-parity/tests/lowering/1458_*`.
 
 ## I-3149 — Work that grows with the square of the source: the type parameters in scope beside an error, a lacking property's view
 
@@ -21951,8 +21952,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   2. `type D<X> = 1 extends 2 ? 1 : Pick<{ a: D<X>; x: X }, "a" | "x">; const e = <P,>(p: P): D<A> => null!;`: "a closure is not of the
      type of its signature";
   3. `const e = <P,>(p: { a: P }): { a: Readonly<A> } => null!;`: "a declaration's type has no shape".
-- Owner: INT-461.
-- Status: open.
+- Status: closed by INT-461 (D-1857): each lowers to a tree that the validator accepts. The back end then compiles the runtime test of the type
+  past its limit of 50,000 locals, a clean error: the open rest of I-2309, not this note's.
 
 ## I-3152 — A write by a class's name before the class is defined runs its right side first
 
@@ -22294,4 +22295,107 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepted; JavaScript: `kk1`. Ours: TS2345 of row `optional-member-width` (`writable-member-invariance` for the write), as before PRF-365: `held_by`
   (`profile/joint_types.rs`) reads a member of the name itself, in parentheses or not, and takes one through `!` for a read of the whole value.
 - Owner: PRF-368.
+- Status: open.
+
+## I-3356 — A function type of a `this` parameter has no form in the contract
+
+- Found by INT-461 (2026-12-31), in the corpus (7 cases) and as `const h: { f: typeof xs.flat } = { f: xs.flat }` of an `Item[]`: a built-in method
+  whose declaration has a `this` parameter, named as a type.
+- TypeScript: accepts it. Ours: STC0025, the note names row `this-outside-class` (O-60), which rejects a `this` parameter that a program writes.
+  `Type::Function` has no field for one, and the same method read as a value is refused too (row `class-values`, CD-020 (a)).
+- Owner: EXT-001, with the unbound methods.
+- Status: open.
+
+## I-3357 — A declared function's rest parameter of `never`, and `+` of two conditional types, are refused
+
+- Found by INT-461 (2026-12-31); its review base `9e6d59349` gives the same. Each type checks:
+  1. `function f(...args: never): number { return 1; }`: "a rest parameter of the type `never`". (A function type of one lowers, D-1860.) JavaScript
+     runs it. The body may read `args` as a `never`, of which the packed array is none.
+  2. `type A<S> = S extends "a" ? 1 : 0; type D<S> = S extends "b" ? 1 : 0; function g<S extends string>(s: S, a: A<S>, d: D<S>): number { return a + d; }`:
+     "the operator `+` on `A<S>` and `D<S>`". JavaScript's `g("a", 1, 0)` is `1`.
+- Owner: INT-460, whose classes of `owners.tsv` they are.
+- Status: open.
+
+## I-3358 — An object literal of many methods that return the object meets the limit of a type's size
+
+- Found by INT-461 (2026-12-31). Its review base `9e6d59349` refuses every such object (STC0025).
+- Program: `const o = { m0() { return o; }, …, m199() { return o; } };`. TypeScript accepts it. Ours: "type is larger than the compiler limit of
+  65536 parts" at the literal, a clean error; 160 methods compile and run, with 650 MB.
+- Cause: the literal's own type is not yet the type of `o` (the checker widens it), so it is outside the types that hold each other, and each of
+  its methods writes out the type of `o` once: the square of the methods (D-1857 writes the types inside by name).
+- Fix: write the literal at the type of its variable, or name the type of `o` in it too.
+- Owner: HRD-002, a type written out at each use.
+- Status: open.
+
+## I-3359 — A package's class, and an interface's index signature, lose the `this` type of their members
+
+- Found by the behavior review of INT-461 (2026-12-31); its review base `9e6d59349` gives the same.
+- Programs, of a package's `export class P { n = 1; me(): this { return this; } }`: a consumer's `class Q extends P { tag = "t"; }` with
+  `new Q().me().tag` is refused with "Property 'tag' does not exist on type 'P'"; a `link: this | null` read through a `T extends P` traps.
+  TypeScript accepts both. JavaScript's result is the subclass's.
+- The same of a written index signature: with a package's `export interface Reg { id: number; [key: string]: this | number | string }`, a
+  consumer's `m["a"] = plain` of an `interface Mine extends Reg { tag: string }` and a `plain: Reg` is accepted, where TypeScript has "Type 'Reg' is not
+  assignable to type 'string | number | Mine'"; a function of the package that gives `m["a"]` back then throws a `MissingValueError`.
+  A computed member beside it that writes no `this` (`[k]: number`) changes nothing of it; the review base refused that package for the member.
+- Cause: a declaration has no form for `this`, so the member is written as the class or the interface (CD-375, `Proposed`). A named member
+  of an interface, and one of a computed key, is refused in a package (D-1863).
+- Owner: INT-487.
+- Status: open.
+
+## I-3360 — Upstream note: `exported_signature_types` takes the alias of a type that holds itself for a private type
+
+- Programs (INT-461, 2026-12-31), each the module `lib` of a package: `export function itself() { return itself; }`;
+  `export const st = { n: 4, me() { return st; } };`; `export class K { #a = mk(1); g(): number { return this.#a.up().n; } }` over a
+  `function mk(n: number) { return { n, up: () => mk(n + 1) }; }` that is not exported.
+- TypeScript: accepts each, and a consumer's `st.me().me().n` is `4`. The back end (the contract pin, `submilli-engine` 0.6.8): rejects
+  the package, "exported global `st` uses private type `type` in its type annotation", with the help "`type` is declared in a block:
+  move it to the top level of this module and export it". The source has no such type.
+- Our tree: a type of no name that holds itself is a synthesized alias (`type%u1`, D-1857), as a utility applied inside its own argument is
+  (`Partial%u1`, I-621, D-776). The fix of I-621 (SUB-2640) leaves out the keys of the prelude's utilities alone.
+- Proposed fix (a runtime change): leave out each alias whose key is a synthesized one (`%u`), whatever its name.
+- Upstream issue: to file (this session has no Linear access). Records: row `synthesized-type-alias-private-type` (§12). The parity case
+  (the second program as a package, with a script that reads `st.me().me().n`) and its ledger entry wait for the issue's id.
+
+## I-3361 — A type of no name that holds itself through a generic signature is refused, and one that grows by its own generic method meets the depth limit
+
+- Found by the reviews of INT-461 (2026-12-31); its review base `9e6d59349` gives the same.
+- Programs: 1. `const b = { on: <K,>(key: K) => b, n: 1 };`; 2. `const users = { wrap: <T,>(data: T) => ({ data, next: posts }) }; const posts = {
+  wrap: <T,>(data: T) => ({ data, next: users }) };`; 3. `function f<T>(k: T) { return { k, f }; }`; 4. `function box<T>(v: T) { return { v,
+  set: <U,>(u: U) => box(u) }; }`; also `map: <U,>(f: (x: T) => U) => g(xs.map(f))`.
+  TypeScript accepts each, and Node runs it. Ours: STC0025 of the first three, with the repair (declare an interface); of the fourth "type
+  nesting exceeds the compiler limit of 512 levels". The class, or the declared interface, of these members lowers.
+- Cause: D-1857's alias names its type parameters by their names where it is made, and a generic signature writes them by others. Written so all
+  the same, the tree named an alias it did not declare, or passed the outer `T` for the signature's. Each `box<U>` is another type to the checker.
+- Owner: INT-488.
+- Status: open.
+
+## I-3362 — A string mapping in a package's declaration is read wider by its consumer
+
+- Found by the behavior review of INT-461 (2026-12-31).
+- Programs: a package's `export interface I { a: Uppercase<Lowercase<string>> }`, and `const x: Uppercase<Lowercase<string>> = i.a;` in a
+  script: "Type 'Uppercase<string>' is not assignable to type 'Uppercase<Lowercase<string>>'", where TypeScript accepts it (the review base
+  refuses the package). `export function lo(): Uppercase<string>` is read as `string`, at the base too.
+- Cause: the renderer of a `PackageDeclaration` (`global_scope/render.rs`, `declares_body`) does not name the prelude's alias for the
+  mapping's inner or whole reference, and writes what it is a part of.
+- Owner: INT-462.
+- Status: open.
+
+## I-3363 — Many types of no name that hold each other cost more than their source
+
+- Found by the rust review of INT-461 (2026-12-31). Its review base `9e6d59349` refuses each in at most 0.3 s.
+- Programs, each lowered: 80 objects of 80 methods `m0: () => o0, …` (6,400 methods): 63 s and 3 GB, where 40 of 40 take 5 s and 0.5 GB; 300 objects
+  `{ n0: 1, r: () => all }` in one array `all`: 10 s and 740 MB; 120 functions `function a0(k: { n0: 1 }) { return all; }` that one array `all`
+  holds: 7 s and 1.8 GB.
+- Cause: each such type is written out once with the others by name (D-1857), at each of its places in the tree, and I-3358's literal.
+- Owner: HRD-002, with I-3358.
+- Status: open.
+
+## I-3364 — A type refused for its size says no part of it
+
+- Found by the rust review of INT-461 (2026-12-31).
+- Program: two objects that hold each other through a spread and an `Object.assign` (52 of 1,500 generated): "type is larger than the compiler
+  limit of 65536 parts" at the declaration, where the review base refused the type by its text (STC0025). The program is refused either way, and
+  the limit's message gives no repair.
+- Fix: name the declaration, and say to declare an interface for the type.
+- Owner: HRD-002, with I-3358.
 - Status: open.

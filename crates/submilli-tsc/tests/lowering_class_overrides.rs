@@ -1203,3 +1203,43 @@ fn a_static_method_beside_an_instance_member_of_its_name_is_no_overload() {
         "class A {\n  static m(): number {\n    return 1;\n  }\n  m?(): number;\n}\nabstract class B {\n  abstract m(): number;\n  static m(): number {\n    return 2;\n  }\n}\nclass D extends B {\n  m(): number {\n    return 3;\n  }\n}\nfunction main(): number {\n  return A.m() + B.m() + new D().m();\n}\n",
     );
 }
+
+/// A member of another kind over a private one, or a private one over it, is
+/// the pin's error at the class (TS2415) and no refusal beside it: the fix
+/// leaves no member of one name. A public one keeps the pin's error of the
+/// kinds alone (INT-461).
+#[test]
+fn a_member_over_a_private_one_has_the_pins_error_alone() {
+    for (base, own, message) in [
+        (
+            "private pv: string = \"p\";",
+            "get pv(): string { return \"c\"; }",
+            "Class 'B' incorrectly extends base class 'A'.",
+        ),
+        (
+            "constructor(private pv: string) {}",
+            "get pv(): string { return \"c\"; }",
+            "Class 'B' incorrectly extends base class 'A'.",
+        ),
+        (
+            "pv: string = \"p\";",
+            "private get pv(): string { return \"c\"; }",
+            "Class 'B' incorrectly extends base class 'A'.",
+        ),
+        (
+            "readonly pv: string = \"p\";",
+            "get pv(): string { return \"c\"; }",
+            "'pv' is defined as a property in class 'A', but is overridden here in 'B' as an accessor.",
+        ),
+    ] {
+        let source = format!(
+            "class A {{ {base} }}\nclass B extends A {{ {own} }}\nfunction main(): number {{ return 0; }}"
+        );
+        let found: Vec<String> = common::typecheck_checked(&source, FILE)
+            .unwrap()
+            .into_iter()
+            .map(|diagnostic| diagnostic.message)
+            .collect();
+        assert_eq!(found, [message], "{source}");
+    }
+}

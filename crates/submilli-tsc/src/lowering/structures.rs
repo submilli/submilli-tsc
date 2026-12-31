@@ -18,7 +18,7 @@ use submilli_front_end::{
 };
 
 use super::script::Lowerer;
-use super::types::{Lowered, NotLowered, Outside, TypeLimit, Walk};
+use super::types::{Cause, Lowered, NotLowered, Outside, TypeLimit, Walk};
 use crate::prelude::{
     ElementFlags, IndexInfoId, MinArgumentCountFlags, ObjectFlags, SignatureId, SignatureKind,
     SymbolFlags, SymbolId, TypeData, TypeFlags, TypeId, TypePredicateId, TypePredicateKind,
@@ -89,7 +89,7 @@ impl Lowerer<'_, '_> {
     /// `true | false` to `boolean` and an enum's members to the enum.
     pub(super) fn lower_union_type(&mut self, t: TypeId, depth: u32, walk: &mut Walk) -> Lowered {
         let TypeData::Union(union) = &self.checker.ty(t).data else {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         };
         // A union the checker flattened from one that names an alias of a
         // union (`A | null`, and the `undefined` of an optional member
@@ -103,7 +103,7 @@ impl Lowerer<'_, '_> {
             return Ok(Type::union(members));
         }
         let TypeData::Union(union) = &self.checker.ty(t).data else {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         };
         // A unique symbol among the members is the internal file's (the
         // key of a collection's iteration protocol in `keyof string[]`):
@@ -123,7 +123,7 @@ impl Lowerer<'_, '_> {
             })
             .collect();
         if members.is_empty() {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Symbol).into());
         }
         let below = depth.saturating_add(1);
         let members = self.lower_types_within(&members, below, walk)?;
@@ -174,7 +174,7 @@ impl Lowerer<'_, '_> {
         walk: &mut Walk,
     ) -> Lowered {
         let TypeData::Intersection(intersection) = &self.checker.ty(t).data else {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         };
         let members = intersection.union_or_intersection.types.clone();
         let is_parameter = |lowerer: &Self, member: TypeId| {
@@ -449,7 +449,16 @@ impl Lowerer<'_, '_> {
         // arguments, wherever the value is (D-339): refused, as the type
         // was before INT-049 (INT-047).
         if self.calls_a_generic_member_implicitly(t) {
-            return Err(Outside::Unexpressed.into());
+            // (Of a class's value, its own cause.)
+            let constructs = self
+                .checker
+                .get_signatures_of_type(t, SignatureKind::CONSTRUCT);
+            let cause = if constructs.is_empty() {
+                Cause::ImplicitlyCalled
+            } else {
+                Cause::ClassValue
+            };
+            return Err(Outside::Unexpressed(cause).into());
         }
         let (object_flags, symbol) = {
             let ty = self.checker.ty(t);
@@ -471,7 +480,7 @@ impl Lowerer<'_, '_> {
         // A tuple's own target and an array that is still evolving are
         // no types of a value.
         if object_flags.intersects(ObjectFlags::TUPLE | ObjectFlags::EVOLVING_ARRAY) {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         }
         // A mapped type over a type parameter stays generic (CD-004).
         if self.checker.is_generic_mapped_type(t) {
@@ -513,7 +522,7 @@ impl Lowerer<'_, '_> {
     ) -> Lowered {
         let readonly = self.checker.is_readonly_array_type(t);
         let Some(element) = arguments.first().copied() else {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         };
         let below = if readonly {
             // The view is a node of its own above the array.
@@ -546,7 +555,7 @@ impl Lowerer<'_, '_> {
         let target = match &self.checker.ty(t).data {
             TypeData::TypeReference(reference) => reference.object.target,
             TypeData::Tuple(_) => t,
-            _ => return Err(Outside::Unexpressed.into()),
+            _ => return Err(Outside::Unexpressed(Cause::Unnamed).into()),
         };
         let (flags, readonly) = match &self.checker.ty(target).data {
             TypeData::Tuple(tuple) => (
@@ -557,7 +566,7 @@ impl Lowerer<'_, '_> {
                     .collect::<Vec<ElementFlags>>(),
                 tuple.readonly,
             ),
-            _ => return Err(Outside::Unexpressed.into()),
+            _ => return Err(Outside::Unexpressed(Cause::Unnamed).into()),
         };
         // TypeScript's normalized tuple (`createNormalizedTupleType`): its
         // optional elements end the fixed elements before a variadic one,
@@ -585,11 +594,11 @@ impl Lowerer<'_, '_> {
                 // A defence: the pin rejects a required element after an
                 // optional one (TS1257), and normalizes an optional one
                 // before a variadic and a required one to required.
-                return Err(Outside::Unexpressed.into());
+                return Err(Outside::Unexpressed(Cause::Unnamed).into());
             }
         }
         let Some(element_types) = arguments.get(..flags.len()) else {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         };
         let below = if readonly {
             self.charge_nodes(walk, 1)?;
@@ -696,7 +705,7 @@ impl Lowerer<'_, '_> {
             .get_signatures_of_type(t, SignatureKind::CONSTRUCT)
             .is_empty()
         {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::ClassValue).into());
         }
         let calls = self.checker.get_signatures_of_type(t, SignatureKind::CALL);
         let properties = self.checker.get_properties_of_type(t);
@@ -748,7 +757,7 @@ impl Lowerer<'_, '_> {
                 let members = self.lower_object_members(&properties, &indexes, below, walk)?;
                 Ok(Type::intersection(vec![function, members]))
             }
-            _ => Err(Outside::Unexpressed.into()),
+            _ => Err(Outside::Unexpressed(Cause::FunctionWithMembers).into()),
         }
     }
 
@@ -871,8 +880,11 @@ impl Lowerer<'_, '_> {
     ) -> Lowered {
         let parameters = {
             let data = self.checker.sig(signature);
-            if data.type_parameters.len() != generics.names.len() || data.this_parameter.is_some() {
-                return Err(Outside::Unexpressed.into());
+            if data.this_parameter.is_some() {
+                return Err(Outside::Unexpressed(Cause::ThisParameter).into());
+            }
+            if data.type_parameters.len() != generics.names.len() {
+                return Err(Outside::Unexpressed(Cause::Unnamed).into());
             }
             data.parameters.clone()
         };
@@ -914,7 +926,19 @@ impl Lowerer<'_, '_> {
                     fixed.extend(elements);
                     tail.map(RestParameter::Elements)
                 }
-                RestTuple::Unexpressed => return Err(Outside::Unexpressed.into()),
+                RestTuple::Unexpressed => return Err(Outside::Unexpressed(Cause::Unnamed).into()),
+                // (A rest of `never`, `(...args: never) => T`, takes no
+                // argument that any call has, as `never[]` takes no element:
+                // the contract writes a rest parameter as an array or a
+                // tuple.)
+                RestTuple::NotATuple
+                    if {
+                        let reduced = self.checker.get_reduced_type(declared);
+                        self.checker.ty(reduced).flags.intersects(TypeFlags::NEVER)
+                    } =>
+                {
+                    Some(RestParameter::Elements(declared))
+                }
                 RestTuple::NotATuple => Some(RestParameter::Array(declared)),
             };
         }
@@ -939,7 +963,7 @@ impl Lowerer<'_, '_> {
             })
             .and_then(|required| fixed.len().checked_sub(required))
         else {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         };
         let required = fixed.len().saturating_sub(optional);
         let below = depth.saturating_add(1);
@@ -962,7 +986,7 @@ impl Lowerer<'_, '_> {
                 if !matches!(lowered.peel(), Type::Array(_))
                     && !self.is_rest_slot_of(array, &lowered)
                 {
-                    return Err(Outside::Unexpressed.into());
+                    return Err(Outside::Unexpressed(Cause::Unnamed).into());
                 }
                 params.push(lowered);
             }
@@ -970,7 +994,7 @@ impl Lowerer<'_, '_> {
                 let lowered = self.lower_type_within(tuple, below, walk)?;
                 // A defence: the checker's tuple is the contract's.
                 if !matches!(lowered.peel(), Type::Tuple(_)) {
-                    return Err(Outside::Unexpressed.into());
+                    return Err(Outside::Unexpressed(Cause::Unnamed).into());
                 }
                 params.push(lowered);
             }
@@ -1073,7 +1097,9 @@ impl Lowerer<'_, '_> {
         let (kind, (subject, parameter_index), asserted) = match self.signature_predicate(signature)
         {
             SignaturePredicate::Absent => return Ok(None),
-            SignaturePredicate::Malformed => return Err(Outside::Unexpressed.into()),
+            SignaturePredicate::Malformed => {
+                return Err(Outside::Unexpressed(Cause::Unnamed).into());
+            }
             SignaturePredicate::OfParameter {
                 kind,
                 parameter_index,
@@ -1167,7 +1193,7 @@ impl Lowerer<'_, '_> {
         walk: &mut Walk,
     ) -> Lowered {
         let TypeData::TemplateLiteral(template) = &self.checker.ty(t).data else {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         };
         let parts = template
             .texts

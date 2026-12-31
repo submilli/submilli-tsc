@@ -1,0 +1,9 @@
+types: 2 of 157 tsc entries compared, 0 differ
+
+errors:
+line 7: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 12: ours: Type '{}' is not assignable to type 'object'. (tsc accepts)
+line 18: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 20: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 31: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 101: ours: The type 'any' is excluded from this language profile. (tsc accepts)

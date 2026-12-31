@@ -563,8 +563,6 @@ function f(x: U): void {}"#,
 #[test]
 fn a_mapped_type_an_infer_and_a_string_mapping_are_of_what_they_make() {
     for body in [
-        "type F<T> = Uppercase<T & string>;\n\
-         const v: F<S> = null!;",
         "type M<T> = { [N in keyof T]: T[N] };\n\
          interface Q { s: symbol }\n\
          null! as unknown as M<{ a: Q; b: symbol }>[];",
@@ -586,6 +584,8 @@ interface N { x: R<() => ((x: "a") => S)>; }"#,
         refused_as_once_fixed(body);
     }
     for body in [
+        "type F<T> = Uppercase<T & string>;\n\
+         const v: F<S> = null!;",
         "interface N { x: ReturnType<() => S>; }",
         "interface N { x: ReturnType<() => S[]>; }",
         r#"const n: ReturnType<() => ((x: "a") => S)> = null!;"#,
@@ -1923,12 +1923,10 @@ fn an_intersection_no_value_is_of_holds_no_part() {
 
 #[test]
 fn an_intersection_with_an_interface_of_its_this_type_is_no_error_of_its_own() {
-    // The interface is refused for its `this`, which is the intersection's
-    // own type in what is built.
-    refused_as_once_fixed(
-        "interface A { p?: this }\ntype X = A & { b?: S };\nfunction f(items: X[]) {}",
-    );
-    refused_as_once_fixed(
+    // An interface's `this` is the intersection's own type in what is built,
+    // which lowers since INT-461.
+    rooted_at_alias("interface A { p?: this }\ntype X = A & { b?: S };\nfunction f(items: X[]) {}");
+    rooted_at_alias(
         "interface A { a: string; getA: this[\"a\"] }\ntype X = (A & { b: S })[\"getA\"];",
     );
 }

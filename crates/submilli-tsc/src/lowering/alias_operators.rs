@@ -35,8 +35,7 @@
 //! literal keys is of the members they name; a conditional whose check
 //! is decided by an argument of nothing of the script is of the branch
 //! taken; an `infer` reaches by the check's parts it matches and the true
-//! branch names; an intrinsic string mapping of no string is refused for
-//! itself. A conditional decided by the alias is of both branches and of
+//! branch names. A conditional decided by the alias is of both branches and of
 //! the parts that decide it, an `any` branch of its own (I-536).
 //!
 //! INT-114 (I-549): the forms of a check and an extends type may decide the
@@ -170,20 +169,6 @@ impl Lowerer<'_, '_> {
         let body = skip_parenthesized_types(ast, declaration.type_(ast));
         let intrinsic = body.kind(ast) == SyntaxKind::IntrinsicKeyword;
         let parameters: Vec<Node> = declaration.type_parameters(ast).iter().collect();
-        // (A string mapping of an operand the lowering writes none of,
-        // `Uppercase<T & string>`: no lowering whatever its parts are.)
-        // (One of a type parameter of a body the use is out of is what the
-        // use's instance makes of its argument: of its arguments.)
-        if intrinsic && self.is_unlowered_string_mapping(node) {
-            let mapped = self.checker.get_type_from_type_node(node);
-            return if self.checker.could_contain_type_variables(mapped)
-                && !self.is_written_in_scope(node)
-            {
-                Parts::Built(arguments)
-            } else {
-                Parts::Refused
-            };
-        }
         // (A body that applies another alias to the parameters, `type F<T>
         // = H<T>`: that application, of these arguments, I-535.)
         if !intrinsic
@@ -942,23 +927,6 @@ impl Lowerer<'_, '_> {
         self.library
             .script()
             .is_some_and(|script| script.of_symbol(symbol).is_some())
-    }
-
-    /// Whether the application `node` of an intrinsic alias is a string
-    /// mapping of an operand the lowering writes none of (`named`'s
-    /// `lower_string_mapping`: of a string, a type variable or a `keyof`
-    /// alone): no lowering whatever its parts are.
-    fn is_unlowered_string_mapping(&mut self, node: Node) -> bool {
-        let ty = self.checker.get_type_from_type_node(node);
-        let TypeData::StringMapping(mapping) = &self.checker.ty(ty).data else {
-            return false;
-        };
-        let target = mapping.target;
-        !self
-            .checker
-            .ty(target)
-            .flags
-            .intersects(TypeFlags::STRING | TypeFlags::TYPE_VARIABLE | TypeFlags::INDEX)
     }
 
     /// The index of the type parameter of `parameters` that the type

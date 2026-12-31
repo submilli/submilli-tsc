@@ -57,6 +57,13 @@ fn not_lowered(source: &str, needle: &str, construct: &str) -> Diagnostic {
     }
 }
 
+/// `expected`, the STC0025 error of a type that holds a `symbol`, with the
+/// help of the feature `symbols` and the note of its row (INT-461).
+fn of_symbol(expected: Diagnostic) -> Diagnostic {
+    let expected = common::with_runtime_note(expected, "symbols", "symbols");
+    common::with_note(expected, common::OF_SYMBOL)
+}
+
 /// The STC0025 error of an object literal's accessor at the first
 /// `needle` of `source`, which the feature `object-accessors` lets through
 /// (every feature is on here) and the runtime does not run (D-859).
@@ -388,11 +395,11 @@ fn a_refused_type_declaration_is_the_one_error_of_the_types_that_name_it() {
     let source = format!("interface I {{\n  a: symbol;\n}}\n{names_it}");
     assert_eq!(
         refused(&source),
-        [common::with_runtime_note(
-            not_lowered(&source, "symbol", "the type `symbol`"),
-            "symbols",
-            "symbols"
-        )]
+        [of_symbol(not_lowered(
+            &source,
+            "symbol",
+            "the type `symbol`"
+        ))]
     );
     // A member of a written `any` is row `any-ban`'s error at the keyword
     // (PRF-015), which roots the declaration's type as the refusal did:
@@ -716,19 +723,21 @@ fn a_function_type_with_more_than_one_call_signature_is_refused() {
         let annotation = format!("{{ {members} }}");
         let source = format!("function f(g: {annotation}): number {{\n  return 1;\n}}\n");
         let mut expected = not_lowered(&source, &annotation, &format!("the type `{text}`"));
-        // Fields beside the signature: STC0054's repair of the interface.
-        if members.contains("p:") {
-            expected.notes.push((
-                expected.span,
-                "declare an interface of the fields with the function as a method beside them, or a function type of the call signature alone".to_string(),
-            ));
+        // Members beside the signature: STC0054's repair of the interface.
+        if !members.contains("new") {
+            expected
+                .notes
+                .push((expected.span, common::OF_FUNCTION_WITH_MEMBERS.to_string()));
         }
         // A construct signature the feature lets through notes the runtime.
         let expected = if members.contains("new") {
-            common::with_runtime_note(
-                expected,
-                "construct signatures and classes read as values",
-                "class-values",
+            common::with_note(
+                common::with_runtime_note(
+                    expected,
+                    "construct signatures and classes read as values",
+                    "class-values",
+                ),
+                common::OF_CLASS_VALUE,
             )
         } else {
             expected
@@ -1096,7 +1105,7 @@ fn each_construct_outside_the_subset_is_refused_at_its_guard() {
             "a `FunctionDeclaration`" => {
                 common::with_runtime_note(expected, "overload signatures", "overloads")
             }
-            "the type `symbol`" => common::with_runtime_note(expected, "symbols", "symbols"),
+            "the type `symbol`" => of_symbol(expected),
             _ => expected,
         };
         assert_eq!(diagnostics[0], expected, "{source}");
@@ -1187,15 +1196,11 @@ fn a_call_of_a_refused_function_is_no_second_error() {
     ] {
         assert_eq!(
             refused(source),
-            [common::with_runtime_note(
-                not_lowered(
-                    source,
-                    "symbol | undefined",
-                    "the type `symbol | undefined`"
-                ),
-                "symbols",
-                "symbols"
-            )],
+            [of_symbol(not_lowered(
+                source,
+                "symbol | undefined",
+                "the type `symbol | undefined`"
+            ))],
             "{source}"
         );
     }

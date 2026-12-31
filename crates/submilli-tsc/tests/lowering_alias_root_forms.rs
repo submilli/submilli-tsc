@@ -399,10 +399,9 @@ fn an_operators_parts_are_those_its_result_keeps() {
 }
 
 #[test]
-fn an_unlowered_string_mapping_is_refused_for_itself() {
-    refused_as_once_fixed(
-        "type G<T> = Uppercase<T & string>;\nfunction f(x: [S, G<symbol>]): void {}",
-    );
+fn a_string_mapping_of_a_type_parameters_intersection_is_the_alias_alone() {
+    // (`Uppercase<T & string>` lowers since INT-461.)
+    rooted_at_alias("type G<T> = Uppercase<T & string>;\nfunction f(x: [S, G<symbol>]): void {}");
 }
 
 // ---------------------------------------------------------------------
@@ -427,14 +426,15 @@ fn a_composite_in_a_generic_scope_is_told_by_its_parts() {
 }
 
 #[test]
-fn a_part_no_answer_tells_beside_the_alias_is_refused() {
+fn a_generic_string_mapping_beside_the_alias_is_the_alias_alone() {
+    // (`Uppercase<T & string>` lowers since INT-461.)
     for body in [
         "const g = <T>(t: T) => { const v: [S, Uppercase<T & string>] = null!; return t; };",
         "class G<T> { k: [S, Uppercase<T & string>] = null!; }",
         "interface G<T> { k: [S, Uppercase<T & string>] }",
         "type G<T> = [S, Uppercase<T & string>];",
     ] {
-        refused_as_once_fixed(body);
+        rooted_at_alias(body);
     }
 }
 
@@ -705,7 +705,7 @@ fn an_indexed_access_into_an_application_keeps_a_member_of_no_written_name() {
 fn a_forwarding_body_is_the_application_it_forwards_to() {
     // The forwarded application refused; a written argument of no
     // parameter; a parameter given no argument (its default).
-    refused_as_once_fixed(
+    rooted_at_alias(
         "type F<T extends string> = Uppercase<T>;\nfunction f(x: [S, F<string & { b: 1 }>]): void {}",
     );
     refused_as_once_fixed(

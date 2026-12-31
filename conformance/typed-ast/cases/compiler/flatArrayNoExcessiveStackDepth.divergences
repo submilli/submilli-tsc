@@ -1,4 +1,16 @@
-types: 14 of 39 tsc entries compared, 0 differ
+types: 18 of 39 tsc entries compared, 3 differ
+
+line 18: x
+  tsc:  FlatArray<Arr, any>
+  ours: Arr | (Arr extends readonly (infer InnerArr)[] ? InnerArr | (InnerArr extends readonly (infer InnerArr)[] ? InnerArr | type<InnerArr> : InnerArr) : Arr)
+
+line 19: x
+  tsc:  FlatArray<Arr, any>
+  ours: Arr | (Arr extends readonly (infer InnerArr)[] ? InnerArr | (InnerArr extends readonly (infer InnerArr)[] ? InnerArr | type<InnerArr> : InnerArr) : Arr)
+
+line 20: x
+  tsc:  FlatArray<Arr, any>
+  ours: Arr | (Arr extends readonly (infer InnerArr)[] ? InnerArr | (InnerArr extends readonly (infer InnerArr)[] ? InnerArr | type<InnerArr> : InnerArr) : Arr)
 
 errors:
 line 3: ours: `declare` is not allowed in a script (tsc accepts)

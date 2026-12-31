@@ -1,0 +1,16 @@
+types: 0 of 80 tsc entries compared, 0 differ
+
+errors:
+line 36: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 40: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 44: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 48: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 52: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 56: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 60: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 64: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 68: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 72: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 76: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 80: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 84: ours: The type 'any' is excluded from this language profile. (tsc accepts)

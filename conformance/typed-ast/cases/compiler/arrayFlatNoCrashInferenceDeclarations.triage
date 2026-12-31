@@ -1,0 +1,2 @@
+line 2 type: artifact tsc names the alias `FlatArray`, the tree writes it out, and names the conditional type that holds itself by an alias it adds (`type<InnerArr>`, D-1857)
+line 2 extra: row flat-static-type a `flat` whose element type is a type parameter's, which a caller may give an array (O-140, STC0089)

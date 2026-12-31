@@ -71,7 +71,7 @@ const CALLABLE_INTERFACE: &str =
     "Interfaces with a call signature and fields are excluded from this language profile.";
 
 /// The repair of an interface of a call signature and fields.
-pub(crate) const CALLABLE_INTERFACE_REPAIR: &str = "declare an interface of the fields with the function as a method beside them, or a function type of the call signature alone";
+const CALLABLE_INTERFACE_REPAIR: &str = "declare an interface of the fields with the function as a method beside them, or a function type of the call signature alone";
 
 /// A finding of the rules, in the file it was found in.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

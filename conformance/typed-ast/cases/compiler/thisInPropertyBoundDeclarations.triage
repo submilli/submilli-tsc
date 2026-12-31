@@ -1,1 +1,2 @@
 line 48, 50, 56, 58-59, 62-64 type: artifact the contract has no `this` type: the tree writes the class `this` stands for
+line 34, 35, 38, 39, 40 type: artifact a type that holds itself: tsc cuts it at `any` or prints a `typeof` query, the tree names it by an alias it adds (`type`, D-1857)

@@ -32,8 +32,8 @@
 //!   or of a call signature beside members, a `this` parameter: no
 //!   lowering whatever their parts are) is asked of its own type.
 //! - **Type parameters.** A type parameter whose declaration encloses the
-//!   use is asked of its own type, which has an answer there (`Uppercase<T
-//!   & string>` of the use's function's `T`), and nothing so asked is kept
+//!   use is asked of its own type, which has an answer there (`T & string`
+//!   of the use's function's `T`), and nothing so asked is kept
 //!   for another use; any other (of a generic function type, of an
 //!   instance's declaration, `infer U`) is no part of its own, and a
 //!   composite holding one is decided by its parts.
@@ -802,7 +802,11 @@ impl Lowerer<'_, '_> {
                 continue;
             }
             let refused = match self.interface_of_index_value(node) {
-                Some((interface, signature)) => self.refuse_index_signatures(&interface, signature),
+                Some((interface, signature)) => self.refuse_index_signatures(
+                    &interface,
+                    signature,
+                    Outside::Unexpressed(super::types::Cause::Unnamed),
+                ),
                 None => {
                     let t = self.checker.get_type_from_type_node(node);
                     self.refuse_written_type(node, node, t)
@@ -2539,7 +2543,9 @@ impl Lowerer<'_, '_> {
             | TypeFlags::BIG_INT
             | TypeFlags::BOOLEAN
             | TypeFlags::LITERAL
-            | TypeFlags::NEVER;
+            | TypeFlags::NEVER
+            // (`Uppercase<T & string>`: of any string its operand is.)
+            | TypeFlags::STRING_MAPPING;
         // (An enum's member is a literal; an enum of computed members is
         // not told.)
         if flags.intersects(lowered) && !flags.intersects(TypeFlags::ENUM) {
@@ -2756,6 +2762,12 @@ impl Lowerer<'_, '_> {
                 ) || node.type_arguments(ast).len() > 0
                 {
                     return Parts::Own;
+                }
+                // (Of the declaration itself, so that one met inside its own
+                // annotation, `const a: { r: typeof a }`, adds nothing.)
+                if name.kind(ast) == SyntaxKind::Identifier {
+                    let symbol = self.symbol_at(name);
+                    return self.declared_parts(symbol, None);
                 }
                 Parts::Made(vec![name])
             }
@@ -3080,24 +3092,6 @@ impl Lowerer<'_, '_> {
         }
         let file = crate::ast::get_source_file_of_node(ast, container);
         Some((container, file, container.pos(ast), container.end(ast)))
-    }
-
-    /// Whether the type node `node` is written in the scope the current
-    /// walk's use is in: inside the declaration of type parameters nearest
-    /// around `node`, or one of none.
-    pub(super) fn is_written_in_scope(&mut self, node: Node) -> bool {
-        let ast = self.ast;
-        let root = self.alias_causes.root;
-        let mut around = node.parent(ast);
-        while around.is_some() {
-            self.charge_alias_walk(1);
-            if !around.type_parameters(ast).is_empty() {
-                let scope = self.container_scope(around);
-                return self.encloses(scope, root);
-            }
-            around = around.parent(ast);
-        }
-        true
     }
 
     /// How many members, elements or children `parts_of` reads to find

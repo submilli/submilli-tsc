@@ -948,15 +948,11 @@ console.log(node().name + node({ parent: node(), name: \"q\" }).name);\n",
         );
     }
     // A mapped type, whose members' names ask for the template's. (Its type
-    // has itself in it, which the lowering does not reach yet.)
+    // has itself in it, which the tree names, INT-461.)
     let source = "function none(): { [K in \"a\"]: typeof all } | null { return null; }
 const all = Object.assign({ a: 1 as unknown }, none());
 console.log(all);\n";
-    let found = found(source);
-    assert!(
-        matches!(found.as_slice(), [one] if one.1 == "STC0025"),
-        "{found:#?}"
-    );
+    accepted(source);
 }
 
 #[test]
@@ -4473,12 +4469,9 @@ fn a_function_that_returns_a_read_that_holds_it_returns_an_object_for_itself() {
             "const v = o.read(\"z\");\nconsole.log(typeof v === \"number\" ? v : typeof v.f());",
         ));
     }
-    // Past the types that are read for it the type names itself.
-    let found = found(&program(4_200, "console.log(typeof o.read(\"z\"));"));
-    assert!(
-        found.iter().all(|one| one.1 == "STC0025") && !found.is_empty(),
-        "{found:#?}"
-    );
+    // Past the types that are read for it the type names itself, as the
+    // tree writes it (INT-461).
+    accepted(&program(4_200, "console.log(typeof o.read(\"z\"));"));
 }
 
 #[test]

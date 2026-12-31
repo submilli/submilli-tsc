@@ -76,6 +76,9 @@ pub(crate) struct ModuleSet {
     /// modules binds by name, by the import's alias symbol
     /// ([`Self::bind_imports`]).
     aliases: FxHashMap<SymbolId, SymbolId>,
+    /// The value each of `aliases` names, where its declaration is a type
+    /// beside an alias of a value ([`Self::own_value_symbol`]).
+    values: FxHashMap<SymbolId, SymbolId>,
     /// What the build exports: of a package compiled for its tests
     /// (`PackageSurface::WithTestModules`), its modules' statics too
     /// (upstream's `test_exports`); a script's is `Public`.
@@ -132,6 +135,7 @@ impl ModuleSet {
             by_file,
             root_module: None,
             aliases: FxHashMap::default(),
+            values: FxHashMap::default(),
             surface: PackageSurface::Public,
             has_reported_cycle: false,
         }
@@ -255,6 +259,7 @@ impl ModuleSet {
             by_file,
             root_module: Some(root_module.clone()),
             aliases: FxHashMap::default(),
+            values: FxHashMap::default(),
             surface,
             has_reported_cycle: false,
         }
@@ -316,6 +321,36 @@ impl ModuleSet {
             }
         }
         self.aliases = aliases;
+        self.bind_values(checker);
+    }
+
+    /// Records the value each alias of `aliases` names where the
+    /// declaration it resolves to is a type beside an alias of a value
+    /// ([`Self::own_value_symbol`]).
+    fn bind_values(&mut self, checker: &mut Checker<'_>) {
+        let mut values = FxHashMap::default();
+        for (alias, target) in &self.aliases {
+            let mut value = *target;
+            // (Each step resolves an alias to its end; one that ends at an
+            // alias once more is a type merged with it again. The pin gives
+            // a circular alias the unknown symbol; `seen` is a defence.)
+            let mut seen = FxHashSet::default();
+            while seen.insert(value) {
+                let flags = checker.sym(value).flags;
+                if !flags.intersects(SymbolFlags::ALIAS) || flags.intersects(SymbolFlags::VALUE) {
+                    break;
+                }
+                let next = checker.resolve_alias(value);
+                if next.is_nil() || next == checker.unknown_symbol {
+                    break;
+                }
+                value = next;
+            }
+            if value != *target {
+                values.insert(*alias, value);
+            }
+        }
+        self.values = values;
     }
 
     /// Records the declaration the alias `alias` resolves to where it is
@@ -341,6 +376,22 @@ impl ModuleSet {
         if own {
             aliases.insert(alias, target);
         }
+    }
+
+    /// The declaration's symbol of `symbol`, the name of a value, as
+    /// [`Self::own_symbol`] gives a type's: the name may be both, a type
+    /// imported beside a value of the module's own (`import type { A }`
+    /// beside `const A`), whose value is the module's, or a type exported
+    /// beside an alias of a value (`export type A` beside `export { A }` of
+    /// a `function A`), whose value the alias names.
+    pub(crate) fn own_value_symbol(&self, checker: &Checker<'_>, symbol: SymbolId) -> SymbolId {
+        if checker.sym(symbol).flags.intersects(SymbolFlags::VALUE) {
+            return symbol;
+        }
+        self.values
+            .get(&symbol)
+            .copied()
+            .unwrap_or_else(|| self.own_symbol(symbol))
     }
 
     /// Whether `symbol` is the symbol of a module of the package (its

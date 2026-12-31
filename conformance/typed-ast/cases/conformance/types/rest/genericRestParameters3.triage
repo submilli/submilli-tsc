@@ -1,0 +1,2 @@
+line 22, 25, 78, 79, 82, 83 extra: row rest-and-overrides a function type of a rest parameter held by a function of other declared parameters or no rest (O-35(b))
+line 81-83 type: artifact a rest parameter whose tuple ends in a spread of a union: the tree writes the union of the tuples, tsc one tuple of the union

@@ -2467,7 +2467,10 @@ fn a_class_of_the_global_scope_read_as_a_value_is_its_class_value_and_its_type_r
     let source = "const m = Map;\n";
     assert_eq!(
         refused(source),
-        [not_lowered(source, "Map", "the type `typeof Map`")]
+        [common::with_note(
+            not_lowered(source, "Map", "the type `typeof Map`"),
+            common::OF_CLASS_VALUE
+        )]
     );
     // A script's class read as a value is refused with no such note (row
     // `class-values`).
@@ -2492,10 +2495,13 @@ fn a_class_of_the_global_scope_read_as_a_value_is_its_class_value_and_its_type_r
     let source = "type M = typeof Map;\n";
     assert_eq!(
         refused(source),
-        [with_runtime_note(
-            not_lowered(source, "typeof Map", "the type `typeof Map`"),
-            "construct signatures and classes read as values",
-            "class-values"
+        [common::with_note(
+            with_runtime_note(
+                not_lowered(source, "typeof Map", "the type `typeof Map`"),
+                "construct signatures and classes read as values",
+                "class-values"
+            ),
+            common::OF_CLASS_VALUE
         )]
     );
     lowered("const m = new Map<string, number>();\nconst n: number = m.size;\n");
@@ -3959,10 +3965,13 @@ fn the_small_rules_of_calls_and_interfaces() {
     let diagnostics = refused(source);
     assert_eq!(
         diagnostics[0],
-        with_runtime_note(
-            not_lowered(source, "symbol", "the type `symbol`"),
-            "symbols",
-            "symbols"
+        common::with_note(
+            with_runtime_note(
+                not_lowered(source, "symbol", "the type `symbol`"),
+                "symbols",
+                "symbols"
+            ),
+            common::OF_SYMBOL
         )
     );
 }

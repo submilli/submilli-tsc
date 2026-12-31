@@ -1,0 +1,37 @@
+types: 10 of 40 tsc entries compared, 9 differ
+
+line 12: z0
+  tsc:  () => typeof z0
+  ours: () => type
+
+line 12: z0
+  tsc:  () => typeof z0
+  ours: () => type
+
+line 12: () => z0
+  tsc:  () => typeof z0
+  ours: () => () => type
+
+line 13: z1
+  tsc:  () => typeof z1
+  ours: () => type
+
+line 13: z1
+  tsc:  () => typeof z1
+  ours: () => type
+
+line 13: function () { return z1; }
+  tsc:  () => typeof z1
+  ours: () => () => type
+
+line 14: z2
+  tsc:  { f(): any; }
+  ours: { f: () => type }
+
+line 14: z2
+  tsc:  { f(): any; }
+  ours: { f: () => type }
+
+line 14: { f() { return z2;}}
+  tsc:  { f(): { f(): any; }; }
+  ours: { f: () => { f: () => type } }

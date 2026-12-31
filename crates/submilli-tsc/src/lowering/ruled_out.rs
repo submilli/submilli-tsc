@@ -2513,7 +2513,7 @@ fn names_of(
 /// and returns, each with whether it is the constraint of a type parameter: what a
 /// type predicate tells (`x is T`), and the constraint and the default of a type
 /// parameter (`<U extends T = T>`).
-fn types_of_signatures(checker: &mut Checker<'_>, ty: TypeId) -> Vec<(TypeId, bool)> {
+pub(super) fn types_of_signatures(checker: &mut Checker<'_>, ty: TypeId) -> Vec<(TypeId, bool)> {
     let mut types = Vec::new();
     for kind in [SignatureKind::CALL, SignatureKind::CONSTRUCT] {
         for &signature in checker.get_signatures_of_type(ty, kind).iter() {

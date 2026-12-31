@@ -1059,13 +1059,17 @@ fn a_type_declared_in_a_closure_is_lifted_and_one_in_a_refused_function_is_refus
     );
     assert!(!diagnostics.is_empty());
     assert!(typed_ast.types.is_empty(), "{:#?}", typed_ast.types);
-    // And one that an object literal's method declares, with the method.
+    // One that an object literal's method declares is lifted too (INT-461).
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(
         "function f(): number {\n  const o = {\n    m(): number {\n      type N = number;\n      const n: N = 1;\n      return n;\n    },\n  };\n  return 1;\n}\n",
         FILE,
     );
-    assert!(!diagnostics.is_empty());
-    assert!(typed_ast.types.is_empty(), "{:#?}", typed_ast.types);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    let names: Vec<&str> = typed_ast.types.iter().map(declaration_name).collect();
+    assert!(
+        matches!(names.as_slice(), [name] if name.starts_with("N%")),
+        "{names:?}"
+    );
 }
 
 #[test]

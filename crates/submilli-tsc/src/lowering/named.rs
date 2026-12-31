@@ -19,7 +19,7 @@ use submilli_front_end::{Package, Type, TypeKind, TypeSymbol, mangle};
 
 use super::declared::TypeDeclaration;
 use super::script::Lowerer;
-use super::types::{Lowered, NotLowered, Outside, Walk};
+use super::types::{Cause, Lowered, NotLowered, Outside, Walk};
 use crate::prelude::{
     LiteralValue, Node, ObjectFlags, SymbolId, SyntaxKind, TypeAlias, TypeData, TypeFlags, TypeId,
 };
@@ -245,10 +245,10 @@ impl<'l> Lowerer<'l, '_> {
         // alias of the script, and accepts any value at a utility type's
         // reference (`declarations`).
         if synthesized {
-            return match self.synthesized_reference(t, entry) {
+            return match self.synthesized_reference(t, entry, walk) {
                 Some(reference) => Ok(Some(reference)),
                 // A defence: the reference names the alias just made.
-                None => Err(Outside::Unexpressed.into()),
+                None => Err(Outside::Unexpressed(Cause::Unnamed).into()),
             };
         }
         let args = self.lower_label_arguments(
@@ -363,7 +363,7 @@ impl<'l> Lowerer<'l, '_> {
                     return self.lower_unaliased_type(t, depth, walk);
                 }
                 if walk.unrendered.contains(&alias.symbol) {
-                    return Err(Outside::Unexpressed.into());
+                    return Err(Outside::Unexpressed(Cause::Unnamed).into());
                 }
                 walk.unrendered.push(alias.symbol);
                 let body = self.lower_unaliased_type(t, depth, walk);
@@ -459,7 +459,8 @@ impl<'l> Lowerer<'l, '_> {
             Some(Err(limit @ NotLowered::Limit(_))) => return Err(limit),
         };
         // The alias is written out with its body here.
-        walk.labels.push(alias.symbol);
+        walk.labels
+            .push(super::types::Label::Declared(alias.symbol));
         Ok(Type::alias_ty(
             Package(package.to_string()),
             entry.name.clone(),
@@ -467,6 +468,55 @@ impl<'l> Lowerer<'l, '_> {
             args,
             Box::new(body),
         ))
+    }
+
+    /// The prelude's utility that the deferred conditional type `t` is the
+    /// body of, with the arguments it is applied to, where that body has no
+    /// form of its own: `Parameters` and `ReturnType`, whose declarations
+    /// name `any`. A script's alias of one (`type Args<F extends …> =
+    /// Parameters<F>`) is the checker's alias of the type in its place.
+    pub(super) fn utility_of_conditional(
+        &mut self,
+        t: TypeId,
+    ) -> Option<(&'l TypeSymbol, Vec<TypeId>)> {
+        let (node, mapper) = match &self.checker.ty(t).data {
+            TypeData::Conditional(conditional) => {
+                // A defence: the checker never holds a root borrowed across
+                // a query.
+                (conditional.root.try_borrow().ok()?.node, conditional.mapper)
+            }
+            _ => return None,
+        };
+        let declaration = node.parent(self.ast);
+        if declaration.is_nil() || declaration.kind(self.ast) != SyntaxKind::TypeAliasDeclaration {
+            return None;
+        }
+        let symbol = self.checker.get_symbol_of_declaration(declaration);
+        let TypeDeclaration::Declared(entry, package) = self.type_declaration(symbol) else {
+            return None;
+        };
+        if Utility::of(entry, package).is_none()
+            || !matches!(entry.name.as_str(), "Parameters" | "ReturnType")
+        {
+            return None;
+        }
+        let parameters = self
+            .checker
+            .type_alias_links
+            .try_get(symbol)?
+            .type_parameters
+            .clone();
+        let arguments = parameters
+            .iter()
+            .map(|parameter| {
+                if mapper.is_some() {
+                    self.checker.instantiate_type(*parameter, mapper)
+                } else {
+                    *parameter
+                }
+            })
+            .collect();
+        Some((entry, arguments))
     }
 
     /// `t`, an application of an alias to `arguments`, with each argument
@@ -1837,30 +1887,22 @@ impl<'l> Lowerer<'l, '_> {
         let (symbol, target) = {
             let ty = self.checker.ty(t);
             let TypeData::StringMapping(mapping) = &ty.data else {
-                return Err(Outside::Unexpressed.into());
+                return Err(Outside::Unexpressed(Cause::Unnamed).into());
             };
             (ty.symbol, mapping.target)
         };
         if symbol.is_nil() {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         }
         let name = self.ast.names.text(&self.checker.sym(symbol).name);
         let Some(name) = STRING_MAPPINGS.iter().find(|mapping| **mapping == name) else {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         };
-        let target_flags = self.checker.ty(target).flags;
         self.charge_nodes(walk, 1)?;
         let operand = self.lower_type_within(target, depth.saturating_add(1), walk)?;
-        if target_flags.intersects(TypeFlags::STRING) {
-            return Ok(Type::alias_ty(
-                Package::prelude(),
-                *name,
-                mangle::prelude(name),
-                vec![operand],
-                Box::new(Type::String),
-            ));
-        }
-        if target_flags.intersects(TypeFlags::TYPE_VARIABLE | TypeFlags::INDEX) {
+        // Over a type parameter, in any form (`S & string`,
+        // `Lowercase<S>`), the back end instantiates the application.
+        if self.checker.could_contain_type_variables(target) {
             return Ok(Type::alias_ref(
                 Package::prelude(),
                 *name,
@@ -1868,9 +1910,16 @@ impl<'l> Lowerer<'l, '_> {
                 vec![operand],
             ));
         }
-        // A mapping of a template's pattern, which upstream writes as a
-        // template of its own.
-        Err(Outside::Unexpressed.into())
+        // Over `string`, another mapping of it (`Uppercase<Lowercase<string>>`,
+        // a different set: "ß" lowercases to itself and uppercases to "SS") or
+        // a pattern (`` `${number}` ``), a set of strings the label names.
+        Ok(Type::alias_ty(
+            Package::prelude(),
+            *name,
+            mangle::prelude(name),
+            vec![operand],
+            Box::new(Type::String),
+        ))
     }
 
     /// An enum of the global scope, or one of its members: the contract's
@@ -1884,7 +1933,7 @@ impl<'l> Lowerer<'l, '_> {
             (ty.flags, ty.symbol)
         };
         if symbol.is_nil() {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         }
         // The enum's own type is a union of its members, or, of an enum
         // with a computed member, a type of its own; a member's is a
@@ -1904,7 +1953,7 @@ impl<'l> Lowerer<'l, '_> {
             return Ok(whole);
         }
         let TypeData::Literal(literal) = &self.checker.ty(t).data else {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         };
         let value = match literal.value.as_ref() {
             // The value the enum holds: TypeScript writes a member of `-0`
@@ -1916,17 +1965,17 @@ impl<'l> Lowerer<'l, '_> {
                 EnumValue::String(crate::sources::literal_text(text))
             }
             Some(LiteralValue::Bool(_) | LiteralValue::PseudoBigInt(_)) | None => {
-                return Err(Outside::Unexpressed.into());
+                return Err(Outside::Unexpressed(Cause::Unnamed).into());
             }
         };
         let TypeDeclaration::Declared(entry, _) = self.type_declaration(enum_symbol) else {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         };
         let members = match &entry.kind {
             TypeKind::NumberEnum { variants, .. } => variants.len(),
             TypeKind::StringEnum { variants, .. } => variants.len(),
             TypeKind::Interface { .. } | TypeKind::Alias { .. } | TypeKind::Class { .. } => {
-                return Err(Outside::Unexpressed.into());
+                return Err(Outside::Unexpressed(Cause::Unnamed).into());
             }
         };
         let name = literal_text(self.ast.names.text(&self.checker.sym(symbol).name));
@@ -1936,7 +1985,7 @@ impl<'l> Lowerer<'l, '_> {
     /// The enum that `symbol` declares in the global scope.
     fn enum_of(&mut self, symbol: SymbolId) -> Lowered {
         if symbol.is_nil() {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         }
         match self.type_declaration(symbol) {
             TypeDeclaration::Declared(entry, package) => match &entry.kind {
@@ -1951,12 +2000,12 @@ impl<'l> Lowerer<'l, '_> {
                     entry.mangled_name.clone(),
                 )),
                 TypeKind::Interface { .. } | TypeKind::Alias { .. } | TypeKind::Class { .. } => {
-                    Err(Outside::Unexpressed.into())
+                    Err(Outside::Unexpressed(Cause::Unnamed).into())
                 }
             },
             TypeDeclaration::Script => Err(Outside::ScriptDeclaration.into()),
             TypeDeclaration::View(_) | TypeDeclaration::Unrendered => {
-                Err(Outside::Unexpressed.into())
+                Err(Outside::Unexpressed(Cause::Unnamed).into())
             }
         }
     }
@@ -1978,7 +2027,7 @@ impl<'l> Lowerer<'l, '_> {
         walk: &mut Walk,
     ) -> Lowered {
         if symbol.is_nil() {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         }
         let (entry, package) = match self.type_declaration(symbol) {
             TypeDeclaration::Declared(entry, package) => (entry, package),
@@ -1999,7 +2048,7 @@ impl<'l> Lowerer<'l, '_> {
                 } else if self.library.circular(&name).is_some() {
                     Outside::Circular(symbol)
                 } else {
-                    Outside::Unexpressed
+                    Outside::Unexpressed(Cause::Unnamed)
                 }
                 .into());
             }
@@ -2015,16 +2064,16 @@ impl<'l> Lowerer<'l, '_> {
                 return self.lower_view_alias(entry, arguments, depth, walk);
             }
             TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. } => {
-                return Err(Outside::Unexpressed.into());
+                return Err(Outside::Unexpressed(Cause::Unnamed).into());
             }
         };
         // The checker's reference lists the type's own `this` type after
         // its type arguments.
         let Some(arguments) = arguments.get(..generics) else {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         };
         if !self.is_instance_of_declared(t, symbol) {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         }
         self.note_declaration(entry, symbol);
         let args = self.lower_types_within(arguments, depth.saturating_add(1), walk)?;
@@ -2059,7 +2108,7 @@ impl<'l> Lowerer<'l, '_> {
             }
             // A defence: these returned above.
             TypeKind::Alias { .. } | TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. } => {
-                return Err(Outside::Unexpressed.into());
+                return Err(Outside::Unexpressed(Cause::Unnamed).into());
             }
         })
     }
@@ -2092,10 +2141,10 @@ impl<'l> Lowerer<'l, '_> {
         walk: &mut Walk,
     ) -> Lowered {
         let TypeKind::Alias { generics, ty, .. } = &entry.kind else {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         };
         let Type::Readonly(viewed) = ty else {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         };
         // `Map` and `Set` are classes since SUB-489.
         let (Type::InterfaceRef {
@@ -2111,7 +2160,7 @@ impl<'l> Lowerer<'l, '_> {
             args: parameters,
         }) = &**viewed
         else {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         };
         let in_order = parameters.len() == generics.names.len()
             && parameters
@@ -2119,7 +2168,7 @@ impl<'l> Lowerer<'l, '_> {
                 .zip(&generics.names)
                 .all(|(parameter, name)| matches!(parameter, Type::TypeVar(var) if var == name));
         let Some(arguments) = arguments.get(..generics.names.len()).filter(|_| in_order) else {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         };
         // The label, the view and the collection are three nodes; the
         // arguments are written under the label and under the collection.
@@ -2154,15 +2203,15 @@ impl<'l> Lowerer<'l, '_> {
         walk: &mut Walk,
     ) -> Lowered {
         let Some(entry) = self.library.prelude_type(collection) else {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         };
         // `Map` and `Set` are classes since SUB-489.
         let (TypeKind::Interface { generics, .. } | TypeKind::Class { generics, .. }) = &entry.kind
         else {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         };
         let Some(arguments) = arguments.get(..generics.names.len()) else {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         };
         // The view and the collection are two nodes.
         self.charge_nodes(walk, 1)?;

@@ -2,23 +2,19 @@
 # docs/plan.md that lowers it or the profile row's owner that rejects it, and what it is.
 `…`	EXT-001	a meta-property the runtime has no form of: `import.meta` (CD-019), `new.target` outside a class form
 `…` of the value `…` that is no class	EXT-001	row `class-forms`: `instanceof` of no class
-a `BinaryExpression`	INT-461	a brand check `#x in o` of a class the lowering does not build (INT-130 refuses it at its declaration)
 a `ClassDeclaration`	EXT-001	Cargo feature `nested-classes` (on in the run): a class that is a statement's body
 a `ConstructSignature`	EXT-001	Cargo feature `class-values` (on in the run; row `construct-signatures`, O-64)
 a `Constructor`	EXT-001	Cargo feature `overloads` (on in the run): a constructor of no body
-a `DeclareKeyword`	INT-461	a `declare` the lowering does not take, such as a function's of a body (the pin's TS1183)
 a `FunctionDeclaration`	EXT-001	Cargo features `overloads` and `async` (on in the run): an overload or an `async` function
 a `GetAccessor`	EXT-001	Cargo feature `object-accessors` (on in the run; row `object-literal-accessors`)
 a `HeritageClause`	EXT-001	row `class-forms`
 a `MethodDeclaration`	EXT-001	Cargo feature `async` (on in the run): an `async` method
-a `MethodSignature`	INT-461	a method signature the lowering does not express
+a `MethodSignature`, of `symbol`	EXT-001	Cargo feature `symbols` (on in the run): a member keyed by a symbol
 a `ModuleDeclaration`	EXT-001	Cargo feature `namespaces` (on in the run)
-a `PrivateIdentifier`	INT-461	a private name of a class the lowering does not build, or where TypeScript reports it (`(#x) in o`)
 a `PropertyAccessExpression`	INT-460	a member read the lowering does not express
 a `PropertyDeclaration`	EXT-001	row `class-forms`
-a `PropertySignature`	INT-461	a property signature the lowering does not express
+a `PropertySignature`, of `symbol`	EXT-001	Cargo feature `symbols` (on in the run): a member keyed by a symbol
 a `SetAccessor`	EXT-001	Cargo feature `object-accessors` (on in the run; row `object-literal-accessors`)
-a `TypeAliasDeclaration`	INT-461	a type alias where the lowering does not lift it
 a `VariableDeclarationList`	EXT-001	Cargo feature `using` (on in the run): a `using` loop head
 a `VariableStatement`	EXT-001	Cargo feature `using` (on in the run): a `using` declaration (also a `let` or `const` that is a statement's body, the pin's TS1156)
 a `YieldExpression`	EXT-001	Cargo feature `generators` (on in the run)
@@ -40,11 +36,7 @@ an `AwaitExpression`	EXT-001	Cargo feature `async` (on in the run)
 an `AwaitKeyword`	EXT-001	Cargo feature `async` (on in the run)
 an `EnumDeclaration`	EXT-001	Cargo feature `enum-forms` (on in the run; row `enum-forms`, O-66)
 an `ExportDeclaration`	INT-462	a re-export with import attributes (I-1494)
-an `ExportKeyword`	INT-461	an `export` of a statement in a block, beside the pin's error (TS1184)
-an `Identifier`	INT-461	an empty `var` loop head (the pin's TS1123), the gate's `var` error beside it
 an `ImportDeclaration`	INT-462	an import with import attributes (I-1494)
-an `ImportKeyword`	INT-461	an `import` the pin rejects (TS1326, type arguments) beside its error
-an `InterfaceDeclaration`	INT-462	a `declare interface` of a package (I-1495)
 an index signature of the class `…`	EXT-001	row `class-forms`
 an instantiation expression of a value of type `…`	EXT-001	a class's value (row `class-values`), or a union of generic functions, of which the contract has no instantiation (CD-033)
 the base `…` of the class `…`, which names no class	EXT-001	row `class-forms`: a base that is no class declaration
@@ -61,7 +53,10 @@ the enum `…` of number and string members	EXT-001	Cargo feature `enum-forms` (
 the enum member `…` computed at run time	EXT-001	an enum member computed at run time (D-214, row `enum-forms`)
 the export of `…`, a module's namespace import, from a package	EXT-001	an exported `import * as ns`: a module namespace object, which the contract has no form for (D-411)
 the export of `…`, a name no module declares, from a package	INT-462	an export of `globalThis` under another name, beside its error (row `absent-globals`)
-the index signatures of the interface `…`	INT-461	several index signatures of an interface
+the index signatures of the interface `…`, of `any`	INT-386	an index signature that holds an `any` (row `any-ban`, O-04) that an error or a rejected declaration of the program reports elsewhere
+the index signatures of the interface `…`, of `symbol`	EXT-001	Cargo feature `symbols` (on in the run)
+the index signatures of the interface `…`, of a class's value	EXT-001	Cargo feature `class-values` (on in the run; row `construct-signatures`, O-64)
+the index signatures of the interface `…`, of a function with members	EXT-001	a call signature beside other members (row `function-expando`, O-84; a written interface is STC0054's)
 the member `…` of a base read through `…`	INT-460	a base's member read through `super`
 the member `…` of a union of types	INT-460	a member read of a union the lowering does not express
 the member `…` of a utility type over a type parameter	INT-430	a member no view of the utility names (I-2937)
@@ -78,14 +73,19 @@ the overloads of the call signature of the interface `…`	EXT-001	Cargo feature
 the overloads of the constructor of the class `…`	EXT-001	Cargo feature `overloads` (on in the run)
 the private name `…` beside a member named by its text, of the class `…`	EXT-001	contract shape: a class keys its members by name (CD-028, D-744)
 the read of `…` in a pattern, of a value of the type `…`	INT-460	a pattern's read of a value the lowering does not express
-the reference to `…`	INT-461	a read of a name the lowering refuses with its declaration
 the spread of a value of type `…`	INT-460	a union whose members make one object type (I-1351)
 the static member `…` that no class declares, written as `…`	INT-460	a static member no class declares
 the static member that no class declares, written as `…`	INT-460	a static member no class declares
-the type `…`	INT-461	a type the lowering does not express: conditional, template and constructor types, `typeof` a class, and others
-the type `…` & `…`	INT-461	a type the lowering does not express
-the type `…`, of two variadic elements	EXT-001	a tuple of two variadic elements, or of an optional element after one (CD-034, rejected for now, D-728)
-the type `…`, of `any`	INT-461	a type refused beside the `any` an error leaves: nearly every one stays refused once the `any` is an `unknown`, for a part of its own (I-2306)
+the type `…`, of `any`	INT-386	a type that holds an `any` (row `any-ban`, O-04) that an error or a rejected declaration of the program reports elsewhere
 the type `…`, of `symbol`	EXT-001	Cargo feature `symbols` (on in the run)
+the type `…`, of a `this` parameter	EXT-001	a function type's `this` parameter, which the contract has no form of (row `this-outside-class`, O-60, I-3356)
+the type `…`, of a class's value	EXT-001	Cargo feature `class-values` (on in the run; row `construct-signatures`, O-64)
+the type `…`, of a function with members	EXT-001	a call signature beside other members (row `function-expando`, O-84; a written interface is STC0054's)
+the type `…`, of a tuple of a rest element	EXT-001	a tuple of a rest element after a fixed one (row `tuple-rest`)
+the type `…`, of an `infer` name bound to an inner name	EXT-001	the constraint of an `infer` name that names a type variable bound inside the `extends` type (CD-163)
+the type `…`, of an interface's `this` in a package	INT-487	the `this` type of an interface in a package's declaration (CD-375, `Proposed`; D-1863)
+the type `…`, of several call signatures	EXT-001	Cargo feature `overloads` (on in the run; O-48)
+the type `…`, of two variadic elements	EXT-001	a tuple of two variadic elements, or of an optional element after one (CD-034, rejected for now, D-728)
+the type `…`, that holds itself through a generic function type	INT-488	a type of no name that holds itself through a generic signature (I-3361)
 the type argument `…` for `…`	INT-460	a type argument the lowering does not express
 the type of a tagged template's strings	EXT-001	row `tagged-templates`: `TemplateStringsArray` (D-341)

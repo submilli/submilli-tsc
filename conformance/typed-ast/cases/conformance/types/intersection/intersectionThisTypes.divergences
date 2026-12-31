@@ -1,0 +1,21 @@
+types: 34 of 72 tsc entries compared, 5 differ
+
+line 37: extended
+  tsc:  Label & { id: number; } & { tag: string; }
+  ours: { extend: <T_1>(arg0: T_1) => Label & { id: number } & { tag: string } & T_1; id: number; tag: string; title: string }
+
+line 37: label.extend({ id: 67 }).extend({ tag: "hello" })
+  tsc:  Label & { id: number; } & { tag: string; }
+  ours: { extend: <T_1>(arg0: T_1) => Label & { id: number } & { tag: string } & T_1; id: number; tag: string; title: string }
+
+line 37: label.extend({ id: 67 })
+  tsc:  Label & { id: number; }
+  ours: { extend: <T>(arg0: T) => Label & { id: number } & T; id: number; title: string }
+
+line 38: extended
+  tsc:  Label & { id: number; } & { tag: string; }
+  ours: { extend: <T_1>(arg0: T_1) => Label & { id: number } & { tag: string } & T_1; id: number; tag: string; title: string }
+
+line 39: extended
+  tsc:  Label & { id: number; } & { tag: string; }
+  ours: { extend: <T_1>(arg0: T_1) => Label & { id: number } & { tag: string } & T_1; id: number; tag: string; title: string }

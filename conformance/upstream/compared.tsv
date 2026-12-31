@@ -186,8 +186,7 @@ typescript/expressions/unaryOperators/voidOperator/voidOperatorWithStringType.ts
 typescript/externalModules/importsImplicitlyReadonly.ts	2	4
 typescript/externalModules/typeOnly/importClause_namedImports.ts	5	6
 typescript/externalModules/typeOnly/importSpecifiers1.ts	6	9
-typescript/externalModules/typeOnly/mergedWithLocalValue.ts	1	3
-typescript/externalModules/typeValueMerge1.ts	1	5
+typescript/externalModules/typeValueMerge1.ts	4	5
 typescript/functions/functionImplementationErrors.ts	10	15
 typescript/functions/functionNameConflicts.ts	2	3
 typescript/functions/parameterInitializersForwardReferencing.ts	19	21
@@ -226,20 +225,18 @@ typescript/types/contextualTypes/logicalAnd/contextuallyTypeLogicalAnd01.ts	2	8
 typescript/types/contextualTypes/logicalAnd/contextuallyTypeLogicalAnd02.ts	2	11
 typescript/types/contextualTypes/logicalAnd/contextuallyTypeLogicalAnd03.ts	2	7
 typescript/types/contextualTypes/partiallyAnnotatedFunction/partiallyAnnotatedFunctionWitoutTypeParameter.ts	7	9
-typescript/types/keyof/keyofAndIndexedAccess.ts	208	211
 typescript/types/keyof/keyofAndIndexedAccessErrors.ts	63	66
 typescript/types/literal/booleanLiteralTypes1.ts	87	91
 typescript/types/literal/literalTypeWidening.ts	114	118
 typescript/types/literal/literalTypesAndTypeAssertions.ts	9	15
 typescript/types/literal/numericLiteralTypes1.ts	161	167
 typescript/types/literal/numericLiteralTypes3.ts	149	158
-typescript/types/literal/stringLiteralsAssignedToStringMappings.ts	0	10
+typescript/types/literal/stringLiteralsAssignedToStringMappings.ts	2	10
 typescript/types/literal/stringLiteralsWithEqualityChecks01.ts	53	59
 typescript/types/literal/stringLiteralsWithEqualityChecks02.ts	53	59
 typescript/types/literal/stringLiteralsWithEqualityChecks03.ts	53	59
 typescript/types/literal/stringLiteralsWithEqualityChecks04.ts	53	59
 typescript/types/literal/stringLiteralsWithSwitchStatements02.ts	33	35
-typescript/types/literal/stringMappingOverPatternLiterals.ts	105	126
 typescript/types/mapped/mappedTypeRelationships.ts	212	226
 typescript/types/mapped/mappedTypes5.ts	56	60
 typescript/types/mapped/mappedTypes6.ts	65	69
@@ -266,7 +263,7 @@ typescript/types/primitives/void/invalidAssignmentsToVoid.ts	15	16
 typescript/types/primitives/void/invalidVoidAssignments.ts	24	27
 typescript/types/primitives/void/invalidVoidValues.ts	17	19
 typescript/types/specifyingTypes/typeQueries/circularTypeofWithVarOrFunc.ts	7	8
-typescript/types/specifyingTypes/typeQueries/recursiveTypesWithTypeof.ts	7	30
+typescript/types/specifyingTypes/typeQueries/recursiveTypesWithTypeof.ts	26	30
 typescript/types/spread/objectSpread.ts	170	172
 typescript/types/spread/objectSpreadNegative.ts	50	57
 typescript/types/spread/objectSpreadRepeatedNullCheckPerf.ts	238	239
@@ -349,4 +346,4 @@ typescript/written/numericSeparators.ts	0	13
 typescript/written/typeofBigint.ts	60	68
 typescript/written/undefinedExactOptionalProperties.ts	10	13
 typescript/written/undefinedSemantics.ts	69	85
-all	25236	28241
+all	25289	28241

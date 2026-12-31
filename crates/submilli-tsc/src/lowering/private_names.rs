@@ -338,16 +338,34 @@ impl<'l> Lowerer<'l, '_> {
     /// with whether the member is static; `None` where none does (the
     /// pin's error at the name covers it).
     fn declaring_class(&mut self, node: Node, name: &str) -> Option<(&'l TypeSymbol, bool)> {
+        let class = self.class_around(node)?;
+        let is_static = *self.private_names_of(class).get(name)?;
+        let entry = self.library.script()?.of_declaration(class)?.built()?;
+        Some((entry, is_static))
+    }
+
+    /// Whether the class whose body holds `node` declares the private name
+    /// `name`, whether or not it was built ([`Self::declaring_class`]).
+    fn declares_private_name(&mut self, node: Node, name: &str) -> bool {
+        self.class_around(node)
+            .is_some_and(|class| self.private_names_of(class).contains_key(name))
+    }
+
+    /// The class declaration around `node`.
+    fn class_around(&self, node: Node) -> Option<Node> {
         let ast = self.ast;
         let mut class = node.parent(ast);
         while class.is_some() && class.kind(ast) != SyntaxKind::ClassDeclaration {
             class = class.parent(ast);
         }
-        if !class.is_some() {
-            return None;
-        }
-        // (The class's private names, by name, gathered once.)
-        let declared = self.private_declarations.entry(class).or_insert_with(|| {
+        class.is_some().then_some(class)
+    }
+
+    /// The private names `class` declares, each with whether it is static,
+    /// gathered once.
+    fn private_names_of(&mut self, class: Node) -> &rustc_hash::FxHashMap<String, bool> {
+        let ast = self.ast;
+        self.private_declarations.entry(class).or_insert_with(|| {
             let mut declared = rustc_hash::FxHashMap::default();
             for member in class.members(ast).iter() {
                 if is_private_name_member(ast, member) {
@@ -360,10 +378,7 @@ impl<'l> Lowerer<'l, '_> {
                 }
             }
             declared
-        });
-        let is_static = *declared.get(name)?;
-        let entry = self.library.script()?.of_declaration(class)?.built()?;
-        Some((entry, is_static))
+        })
     }
 
     /// The brand check `node` (`#x in o`): of an instance's private name,
@@ -378,7 +393,13 @@ impl<'l> Lowerer<'l, '_> {
         let ast = self.ast;
         let name = crate::sources::literal_text(node.left(ast).text(ast));
         let Some((entry, is_static)) = self.declaring_class(node, &name) else {
-            return Err(self.refuse_kind(node));
+            // (A class the lowering refused, which the walk goes through for
+            // the refusals inside it: its error is the root.)
+            return Err(if self.declares_private_name(node, &name) {
+                self.refused_elsewhere()
+            } else {
+                self.refuse_kind(node)
+            });
         };
         let right = node.right(ast);
         // A value that may be primitive (the pin's TS2361, which covers the

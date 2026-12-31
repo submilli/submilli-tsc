@@ -21,7 +21,7 @@ use submilli_front_end::type_size::TypeTooLarge;
 use submilli_front_end::types::MappedModifier;
 
 use super::script::Lowerer;
-use super::types::{Lowered, NotLowered, Outside, Walk};
+use super::types::{Cause, Lowered, NotLowered, Outside, Walk};
 use super::validate::Binders;
 use crate::ast::{get_source_file_of_node, is_node_descendant_of};
 use crate::global_scope::type_variables;
@@ -43,13 +43,13 @@ impl Lowerer<'_, '_> {
     pub(super) fn lower_mapped_type(&mut self, t: TypeId, depth: u32, walk: &mut Walk) -> Lowered {
         let (declaration, mapper) = match &self.checker.ty(t).data {
             TypeData::Mapped(mapped) => (mapped.declaration(), mapped.object.mapper),
-            _ => return Err(Outside::Unexpressed.into()),
+            _ => return Err(Outside::Unexpressed(Cause::Unnamed).into()),
         };
         let ast = self.ast;
         let template_node = declaration.type_(ast);
         if template_node.is_nil() {
             // `{ [K in C] }`, of an error the checker reported.
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         }
         let parameter = self.checker.get_type_parameter_from_mapped_type(t);
         let key = self.binder_name(parameter);
@@ -95,12 +95,23 @@ impl Lowerer<'_, '_> {
         depth: u32,
         walk: &mut Walk,
     ) -> Lowered {
+        if let Some((alias, arguments)) = self.utility_of_conditional(t) {
+            let below = depth.saturating_add(1);
+            self.charge_nodes(walk, 1)?;
+            let arguments = self.lower_types_within(&arguments, below, walk)?;
+            return Ok(Type::alias_ref(
+                submilli_front_end::Package::prelude(),
+                alias.name.clone(),
+                alias.mangled_name.clone(),
+                arguments,
+            ));
+        }
         let (check, extends, mapper, parameters, node) = match &self.checker.ty(t).data {
             TypeData::Conditional(conditional) => {
                 // A defence: the checker never holds a root borrowed
                 // across a query.
                 let Ok(root) = conditional.root.try_borrow() else {
-                    return Err(Outside::Unexpressed.into());
+                    return Err(Outside::Unexpressed(Cause::Unnamed).into());
                 };
                 (
                     conditional.check_type,
@@ -110,7 +121,7 @@ impl Lowerer<'_, '_> {
                     root.node,
                 )
             }
-            _ => return Err(Outside::Unexpressed.into()),
+            _ => return Err(Outside::Unexpressed(Cause::Unnamed).into()),
         };
         let infers: Vec<String> = parameters
             .iter()
@@ -198,10 +209,18 @@ impl Lowerer<'_, '_> {
                 .lower_type_within(constraint, depth, walk)
                 .and_then(|lowered| {
                     if self.names_a_binder_within_extends(&lowered, parameters, node) {
-                        Err(Outside::Unexpressed.into())
+                        Err(Outside::Unexpressed(Cause::InferConstraint).into())
                     } else {
                         Ok(lowered)
                     }
+                })
+                // (A type parameter of a function type inside the `extends`
+                // type is not in scope at all.)
+                .map_err(|stopped| match stopped {
+                    NotLowered::Outside(Outside::Unexpressed(Cause::Unnamed)) => {
+                        Outside::Unexpressed(Cause::InferConstraint).into()
+                    }
+                    stopped => stopped,
                 });
             if may_leave_out {
                 self.charge_implied_constraint(walk.nodes().saturating_sub(nodes_before))?;
@@ -342,7 +361,7 @@ impl Lowerer<'_, '_> {
         // A defence: the checker has already reduced an intersection of
         // no common value to `never`.
         if matches!(intersection, Type::Error) {
-            return Err(Outside::Unexpressed.into());
+            return Err(Outside::Unexpressed(Cause::Unnamed).into());
         }
         Ok(intersection)
     }

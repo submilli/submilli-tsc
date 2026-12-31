@@ -157,6 +157,9 @@ impl<'l> Lowerer<'l, '_> {
             if self.is_of_circular_import(node, symbol) {
                 return super::script::Stop::Covered;
             }
+            if self.is_declared_by_a_rejected_form(symbol) {
+                return self.refused_elsewhere();
+            }
             if self.is_namespace_object(symbol) {
                 return self.refuse_namespace_object(node);
             }
@@ -1158,6 +1161,11 @@ impl<'l> Lowerer<'l, '_> {
         declared: &'l Type,
         recorded: Type,
     ) -> Step<Type> {
+        // (An alias the lowering made for a type met inside itself, in the type
+        // of a member of the script's own class.)
+        if self.names_synthesized_alias(declared) {
+            return Ok(recorded);
+        }
         match self.library.kept(declared) {
             Kept::AsChecked => Ok(recorded),
             Kept::AsDeclared(refined) => Ok(kept_form(refined)),

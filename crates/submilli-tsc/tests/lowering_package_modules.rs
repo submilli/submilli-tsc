@@ -343,6 +343,72 @@ fn a_consumer_imports_the_types_a_package_exports_under_any_text() {
 }
 
 #[test]
+fn a_packages_declare_of_a_type_is_the_type() {
+    // I-1495 (INT-461, D-1862): `declare` says nothing of a type.
+    let package = lowered(&[(
+        "lib",
+        "export declare interface I { field: string }\nexport declare type T = { i: I };\ndeclare interface Own { n: number }\nexport function own(o: Own): number { return o.n; }\n",
+    )])
+    .declaration;
+    let found = check_script(
+        "import type { I, T } from \"@acme/p\";\nconst i: I = { field: \"a\" };\nconst t: T = { i };\nconsole.log(t.i.field);\n",
+        &[&package],
+    )
+    .unwrap()
+    .diagnostics;
+    assert!(found.is_empty(), "{found:#?}");
+    // One of a value names nothing that exists at run time.
+    let found = messages(check_package(
+        "@acme/p",
+        &[("lib", "export declare function f(): number;\n")],
+        &[],
+        None,
+    ));
+    assert_eq!(found, [not_lowered("a `FunctionDeclaration`")]);
+}
+
+/// The `this` type of a member of a package's interface is refused (D-1863,
+/// INT-487): the declaration would say the interface, where a consumer's
+/// interface that extends it holds the member at its own type. The
+/// interface's name lowers.
+#[test]
+fn a_packages_interface_of_a_this_type_is_refused() {
+    let module = |member: &str| {
+        format!(
+            "const text: string = \"a\";\nconst count: number = 1;\nexport interface Item {{ {member} }}\n"
+        )
+    };
+    for member in [
+        "prev?: this",
+        "me(): this",
+        "each(f: (x: this) => void): void",
+        // Each an index signature to TypeScript.
+        "[text]: this | number | string",
+        "[count]: this | number",
+    ] {
+        let result = check_package("@acme/p", &[("lib", &module(member))], &[], None);
+        let found = match result {
+            Ok(checked) => checked.diagnostics,
+            Err(error) => {
+                assert!(error.fatal.is_none(), "{:?}", error.fatal);
+                error.diagnostics
+            }
+        };
+        assert!(
+            found
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("cannot lower")
+                    && diagnostic
+                        .notes
+                        .iter()
+                        .any(|(_, note)| note.contains("CD-375"))),
+            "{member}\n{found:#?}"
+        );
+        lowered(&[("lib", &module(&member.replace("this", "Item")))]);
+    }
+}
+
+#[test]
 fn a_class_and_an_enum_exported_under_several_names_are_one_type_to_a_consumer() {
     let package = lowered(&[(
         "lib",

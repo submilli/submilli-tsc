@@ -395,7 +395,7 @@ impl Lowerer<'_, '_> {
         // (Refused through a declaration of the script refused otherwise:
         // the fixed program stops at it with no error of its own.)
         let elsewhere = match outside {
-            super::types::Outside::Unexpressed => {
+            super::types::Outside::Unexpressed(_) => {
                 self.rooting(node) == super::alias_roots::Rooting::BesideDeclaration
             }
             super::types::Outside::ScriptDeclaration => {
@@ -601,6 +601,18 @@ impl Lowerer<'_, '_> {
                 | SyntaxKind::BigIntLiteral
                 | SyntaxKind::RegularExpressionLiteral
                 | SyntaxKind::Identifier => None,
+                // A private name that is no brand check's, and an `import`
+                // that is no call's (`import<T>`): the pin's error at each
+                // (TS1451, TS1326), as the walk refuses them.
+                SyntaxKind::PrivateIdentifier => {
+                    self.report_once(next, |lowerer| lowerer.refuse_kind(next))?;
+                    None
+                }
+                SyntaxKind::ImportKeyword => {
+                    let around = next.parent(ast);
+                    self.report_once(next, |lowerer| lowerer.refuse_kind(around))?;
+                    None
+                }
                 // `this`, which the walk refuses outside a class's member
                 // (`receivers`).
                 SyntaxKind::ThisKeyword => {
@@ -1455,6 +1467,8 @@ impl Lowerer<'_, '_> {
             // the arguments it is in, which bind it (`literals`,
             // `spreads`).
             SyntaxKind::SpreadElement => return Err(self.refuse_kind(node)),
+            // `import<T>`, no call: the pin's error at the two (TS1326).
+            SyntaxKind::ImportKeyword => return Err(self.refuse_kind(node.parent(ast))),
             // A template without substitutions is its text (INT-020).
             SyntaxKind::NoSubstitutionTemplateLiteral => {
                 let value = literal_text(node.text(ast));
@@ -1697,6 +1711,9 @@ impl Lowerer<'_, '_> {
             }
             if self.is_of_circular_import(node, symbol) {
                 return Err(super::script::Stop::Covered);
+            }
+            if self.is_declared_by_a_rejected_form(symbol) {
+                return Err(self.refused_elsewhere());
             }
             // A name of the global scope (INT-014), or a declaration the
             // subset has no binding for.

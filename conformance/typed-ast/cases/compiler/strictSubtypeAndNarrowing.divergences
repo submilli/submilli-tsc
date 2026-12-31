@@ -1,0 +1,18 @@
+types: 55 of 273 tsc entries compared, 0 differ
+
+errors:
+line 3: ours: `declare` is not allowed in a script (tsc accepts)
+line 4: ours: `declare` is not allowed in a script (tsc accepts)
+line 9: ours: `declare` is not allowed in a script (tsc accepts)
+line 10: ours: `declare` is not allowed in a script (tsc accepts)
+line 18: ours: `declare` is not allowed in a script (tsc accepts)
+line 23: ours: `declare` is not allowed in a script (tsc accepts)
+line 31: ours: `declare` is not allowed in a script (tsc accepts)
+line 33: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 34: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 134: ours: `declare` is not allowed in a script (tsc accepts)
+line 184: ours: `declare` is not allowed in a script (tsc accepts)
+line 197: ours: `declare` is not allowed in a script (tsc accepts)
+line 198: ours: `declare` is not allowed in a script (tsc accepts)
+line 200: ours: `declare` is not allowed in a script (tsc accepts)
+line 224: ours: `declare` is not allowed in a script (tsc accepts)

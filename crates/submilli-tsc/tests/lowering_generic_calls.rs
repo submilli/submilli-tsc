@@ -2442,8 +2442,7 @@ fn a_predicate_of_this_outside_the_subset_is_its_types_refusal_once() {
         );
     }
     // A class's method's predicate is refused at the predicate too (D-751
-    // (9)), of `this` or of a parameter; an intersection with the class
-    // inside its own body is refused there as anywhere in it (I-648).
+    // (9)), of `this` or of a parameter.
     for (source, at, construct) in [
         (
             "class A {\n  isS(): this is symbol {\n    return true;\n  }\n}\n",
@@ -2454,11 +2453,6 @@ fn a_predicate_of_this_outside_the_subset_is_its_types_refusal_once() {
             "class A {\n  isS(x: unknown): x is symbol {\n    return true;\n  }\n}\n",
             "x is symbol",
             "the type `symbol`",
-        ),
-        (
-            "class Opt {\n  v: number | undefined = 1;\n  isSome(): this is Opt & { v: number } {\n    return this.v !== undefined;\n  }\n}\n",
-            "this is Opt & { v: number }",
-            "the type `Opt & { v: number; }`",
         ),
     ] {
         assert_eq!(

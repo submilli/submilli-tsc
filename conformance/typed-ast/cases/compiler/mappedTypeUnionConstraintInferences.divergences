@@ -1,0 +1,15 @@
+types: 9 of 29 tsc entries compared, 2 differ
+
+line 6: x
+  tsc:  { [P in keyof PartialProperties<T, "prop">]: PartialProperties<T, "prop">[P]; }
+  ours: { [P_2 in "prop" | Exclude<keyof T, "prop">]: PartialProperties<T, "prop">[P_2] }
+
+line 7: x
+  tsc:  { [P in keyof PartialProperties<T, "prop">]: PartialProperties<T, "prop">[P]; }
+  ours: { [P_2 in "prop" | Exclude<keyof T, "prop">]: PartialProperties<T, "prop">[P_2] }
+
+errors:
+line 1: ours: `declare` is not allowed in a script (tsc accepts)
+line 2: ours: `declare` is not allowed in a script (tsc accepts)
+line 6: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 9: ours: `declare` is not allowed in a script (tsc accepts)

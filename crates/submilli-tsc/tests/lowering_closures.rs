@@ -2050,19 +2050,10 @@ fn a_documentation_comment_before_a_closure_is_no_refusal() {
 
 #[test]
 fn a_closures_type_outside_the_subset_is_refused_at_what_writes_it() {
-    // A result of no annotation: at a nested function's name, and at the
-    // whole function expression.
-    let source = "function main(): number { function f() { return f; } const g = function named() { return named; }; return 0; }";
-    let found = located(source);
-    let name = offset(source, "f() {");
-    let expression = offset(source, "function named");
-    assert_eq!(
-        found
-            .iter()
-            .map(|(start, end, _)| (*start, *end))
-            .collect::<Vec<_>>(),
-        [(name, name + 1), (expression, offset(source, "; return 0"))],
-        "{found:#?}"
+    // (A function that returns itself is of a type that names itself, which
+    // lowers since INT-461.)
+    lowered(
+        "function main(): number { function f() { return f; } const g = function named() { return named; }; return 0; }",
     );
     // A parameter's type: at its annotation.
     let source = "function main(): number { const f = (a: symbol, b: number): number => 1; function g(a: number, b: symbol): number { return 1; } return 0; }";

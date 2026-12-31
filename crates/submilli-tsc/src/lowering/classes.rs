@@ -2978,7 +2978,7 @@ impl Lowerer<'_, '_> {
         // part refused for itself, `H<symbol>`, I-539.)
         let outside = self.outside(ty);
         let own = match outside {
-            super::types::Outside::Unexpressed => !self.is_rooted_type(ty, outside, node),
+            super::types::Outside::Unexpressed(_) => !self.is_rooted_type(ty, outside, node),
             super::types::Outside::ScriptDeclaration => {
                 self.own_application(node) != super::alias_roots::Application::Elsewhere
             }

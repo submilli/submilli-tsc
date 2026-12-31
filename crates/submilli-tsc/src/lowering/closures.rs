@@ -64,11 +64,13 @@ fn is_bodiless_literal_method(ast: &crate::ast::Ast, node: Node) -> bool {
     node.body(ast).is_nil() && crate::ast::is_object_literal_method(ast, node)
 }
 
-/// Whether `modifier` of the function `node` is one an object literal's
-/// method cannot have (all but `async`: `public`, `readonly`, a decorator,
-/// TS1042, TS1184, TS1206), which only the pin's error at it lets through.
+/// Whether `modifier` of the function `node` is one the language gives
+/// neither an object literal's method nor a function declared in a block
+/// (all but `async`: `public`, `export`, `declare`, a decorator, TS1042,
+/// TS1184, TS1206), which only the pin's error at it lets through.
 fn is_misplaced_modifier(ast: &crate::ast::Ast, node: Node, modifier: Node) -> bool {
-    crate::ast::is_object_literal_method(ast, node)
+    (crate::ast::is_object_literal_method(ast, node)
+        || node.kind(ast) == SyntaxKind::FunctionDeclaration)
         && modifier.kind(ast) != SyntaxKind::AsyncKeyword
 }
 
@@ -446,8 +448,8 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let is_declaration = node.kind(ast) == SyntaxKind::FunctionDeclaration;
         if let Some(modifier) = node.modifiers(ast).nodes(ast).iter().next() {
-            // (One the language gives no object literal's method is the
-            // pin's error at it, which covers it.)
+            // (One the language does not allow there is the pin's error at
+            // it, which covers it.)
             if is_misplaced_modifier(ast, node, modifier) {
                 return Err(self.refuse_kind(modifier));
             }
@@ -640,6 +642,11 @@ impl Lowerer<'_, '_> {
             None => self.lower_closure_own_type(at, own_id)?,
         };
         let ty = own_rest_type(&params, ty);
+        let ty = if self.names_synthesized_alias(&ty) {
+            type_of_signature(&params, &ret, &own.generics, ty)
+        } else {
+            ty
+        };
         let invoked = crate::ast::get_immediately_invoked_function_expression(ast, node);
         let ty = if !invoked.is_nil() && self.spreads_fixed_tuples(invoked) {
             invoked_closure_type(&params, ty)
@@ -1906,6 +1913,36 @@ fn invoked_closure_type(params: &[super::parameters::Parameter], own: Type) -> T
                 has_rest,
             }
         }
+        other => other,
+    }
+}
+
+/// The type of a closure of the parameters `params`, the result `ret` and the
+/// type parameters `generics`, whose own type, the checker's, is `own` and names
+/// an alias synthesized for a type met inside itself: of the types of its
+/// signature. Where such a type is met decides what ends at the reference (the
+/// result of a function that returns itself is the function type, and in the
+/// function type the reference), so the two may be written apart for one type.
+fn type_of_signature(
+    params: &[super::parameters::Parameter],
+    ret: &Type,
+    generics: &GenericParameters,
+    own: Type,
+) -> Type {
+    match own {
+        Type::Function {
+            optional,
+            predicate,
+            has_rest,
+            ..
+        } if generics.names.is_empty() || predicate.is_none() => Type::Function {
+            generics: generics.clone(),
+            params: params.iter().map(|param| param.slot.clone()).collect(),
+            optional,
+            ret: Box::new(ret.clone()),
+            predicate,
+            has_rest,
+        },
         other => other,
     }
 }

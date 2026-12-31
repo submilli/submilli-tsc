@@ -818,7 +818,13 @@ impl Lowerer<'_, '_> {
         )?;
         // A default the checker rejected for the parameter's type (TS2322,
         // at the name) is a placeholder (INT-026).
-        let (then_, _) = if self.is_rejected_value(param.node, initializer)? {
+        // One of a signature of no body (an abstract method's), which the
+        // checker reports at the parameter (TS2371) and does not check, is
+        // not walked: it has no facts.
+        let has_no_body = param.node.parent(self.ast).body(self.ast).is_nil();
+        let (then_, _) = if has_no_body && self.is_reported_at(param.node)? {
+            self.expression_placeholder(initializer)?
+        } else if self.is_rejected_value(param.node, initializer)? {
             self.rejected_placeholder(initializer)?
         } else {
             self.lower_default(initializer)?

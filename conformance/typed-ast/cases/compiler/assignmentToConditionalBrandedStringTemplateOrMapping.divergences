@@ -1,0 +1,29 @@
+types: 11 of 18 tsc entries compared, 7 differ
+
+line 2: b
+  tsc:  <T>() => T extends `${'a' & { a: 1; }}` ? 1 : 2
+  ours: <T_2>() => T_2 extends `${"a" & { a: 1 }}` ? 1 : 2
+
+line 4: a
+  tsc:  <T>() => T extends `${'a' & { a: 1; }}` ? 1 : 2
+  ours: <T_1>() => T_1 extends `${"a" & { a: 1 }}` ? 1 : 2
+
+line 4: b
+  tsc:  <T>() => T extends `${'a' & { a: 1; }}` ? 1 : 2
+  ours: <T_2>() => T_2 extends `${"a" & { a: 1 }}` ? 1 : 2
+
+line 6: c
+  tsc:  <T>() => T extends Uppercase<'a' & { a: 1; }> ? 1 : 2
+  ours: <T_3>() => T_3 extends Uppercase<`${"a" & { a: 1 }}`> ? 1 : 2
+
+line 7: d
+  tsc:  <T>() => T extends Uppercase<'a' & { a: 1; }> ? 1 : 2
+  ours: <T_4>() => T_4 extends Uppercase<`${"a" & { a: 1 }}`> ? 1 : 2
+
+line 9: c
+  tsc:  <T>() => T extends Uppercase<'a' & { a: 1; }> ? 1 : 2
+  ours: <T_3>() => T_3 extends Uppercase<`${"a" & { a: 1 }}`> ? 1 : 2
+
+line 9: d
+  tsc:  <T>() => T extends Uppercase<'a' & { a: 1; }> ? 1 : 2
+  ours: <T_4>() => T_4 extends Uppercase<`${"a" & { a: 1 }}`> ? 1 : 2

@@ -62,7 +62,7 @@ pub(super) enum FreeCall {
 /// at its instance.
 struct PutAside {
     lowered_types: FxHashMap<TypeId, Result<Type, super::types::Outside>>,
-    lowered_labels: FxHashMap<TypeId, Vec<crate::prelude::SymbolId>>,
+    lowered_labels: FxHashMap<TypeId, Vec<super::types::Label>>,
     synthesized_by_type: FxHashMap<TypeId, usize>,
     /// The names the result's type parameters had around the call.
     names: Vec<(TypeId, String)>,

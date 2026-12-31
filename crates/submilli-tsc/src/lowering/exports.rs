@@ -114,6 +114,51 @@ impl<'l> Lowerer<'l, '_> {
                 })
     }
 
+    /// Whether `symbol`, which the lowering binds to nothing, is a name of
+    /// the script declared by a form a row rejects wherever it is written,
+    /// so that the form's error is the read's: a script's `declare` (row
+    /// `ambient-declarations`, O-86), which a read before its statement
+    /// finds not refused yet, an `import a = …` (row `import-equals`) and
+    /// the namespace import of a module of an `export = …` (row
+    /// `export-equals`, both O-79); or a member of a `namespace` of it (row
+    /// `namespaces`).
+    pub(super) fn is_declared_by_a_rejected_form(&mut self, symbol: SymbolId) -> bool {
+        if !self.has_errors() {
+            return false;
+        }
+        let ast = self.ast;
+        let declarations = self.checker.sym(symbol).declarations.to_vec();
+        declarations.into_iter().any(|declaration| {
+            if !self.is_script_declaration(declaration) {
+                return false;
+            }
+            match declaration.kind(ast) {
+                SyntaxKind::ImportEqualsDeclaration => true,
+                SyntaxKind::NamespaceImport => {
+                    let import = declaration.parent(ast).parent(ast);
+                    let module = self
+                        .checker
+                        .get_symbol_at_location(import.module_specifier(ast), true);
+                    if module.is_nil() {
+                        return false;
+                    }
+                    let exports = self.checker.sym(module).exports;
+                    self.checker
+                        .symbols
+                        .get(exports, &crate::prelude::Name::EXPORT_EQUALS)
+                        .is_some()
+                }
+                _ => {
+                    self.modules.root_module().is_none()
+                        && declaration
+                            .flags(ast)
+                            .intersects(crate::prelude::NodeFlags::AMBIENT)
+                        || is_within_namespace(ast, declaration)
+                }
+            }
+        })
+    }
+
     /// Whether the name `name` is a namespace import of a module of the
     /// caller's whose default export alone it is read for (`ns.default`,
     /// `(ns)["default"]`, `const { default: f } = ns`): the read's error is
@@ -1152,4 +1197,17 @@ fn is_relative_import(ast: &crate::ast::Ast, import: Node) -> bool {
         && crate::frontend::tspath::is_external_module_name_relative(&literal_text(
             import.module_specifier(ast).text(ast),
         ))
+}
+
+/// Whether `declaration` is written inside a `namespace` (or a `declare
+/// module`) of its file.
+fn is_within_namespace(ast: &crate::ast::Ast, declaration: Node) -> bool {
+    let mut around = declaration.parent(ast);
+    while around.is_some() {
+        if around.kind(ast) == SyntaxKind::ModuleDeclaration {
+            return true;
+        }
+        around = around.parent(ast);
+    }
+    false
 }

@@ -1,0 +1,22 @@
+types: 12 of 49 tsc entries compared, 3 differ
+
+line 16: fn2
+  tsc:  (...args: never) => void
+  ours: (...arg0: never[]) => void
+
+line 21: fn2
+  tsc:  (cb: (...args: never) => void) => void
+  ours: (arg0: (...arg0: never[]) => void) => void
+
+line 26: fn2
+  tsc:  (...args: { x: "a"; } & { x: "b"; }) => void
+  ours: (...arg0: never[]) => void
+
+errors:
+line 5: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 11: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 14: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 16: ours: Type '(x: string, ...rest: T) => void' is not assignable to type '(...args: never) => void'. (tsc accepts)
+line 19: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 24: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 26: ours: Type '(x: string, ...rest: T) => void' is not assignable to type '(...args: never) => void'. (tsc accepts)

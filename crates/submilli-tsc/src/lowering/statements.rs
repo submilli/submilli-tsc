@@ -249,10 +249,11 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let list = statement.declaration_list(ast);
         let kind = binding_kind(ast, list).ok_or_else(|| self.refuse_syntax_kind(statement))?;
-        // A modifier of a local is the pin's error (TS1184), which a
-        // directive may hide: `export` in a block is no JavaScript.
-        if !statement.modifiers(ast).nodes(ast).is_empty() {
-            return Err(self.refuse_syntax_kind(statement));
+        // A modifier of a local is the pin's error at it (TS1184), which
+        // covers it; a directive may hide that error, and `export` in a
+        // block is no JavaScript.
+        if let Some(modifier) = statement.modifiers(ast).nodes(ast).iter().next() {
+            return Err(self.refuse_kind(modifier));
         }
         let declarations = list.declarations(ast).nodes(ast);
         let mut lowered = Vec::with_capacity(declarations.len());

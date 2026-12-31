@@ -240,6 +240,15 @@ impl<'l> Lowerer<'l, '_> {
         if modifier.is_some() {
             return Err(self.refuse_syntax_kind(modifier));
         }
+        // A head of no declarator (`for (var of xs)`) is the pin's error at
+        // it (TS1123), which covers the loop: the checker checks nothing of
+        // it.
+        let head = statement.initializer(ast);
+        if head.kind(ast) == SyntaxKind::VariableDeclarationList
+            && head.declarations(ast).nodes(ast).is_empty()
+        {
+            return Err(self.refuse_kind(head));
+        }
         // The head's binding first: one whose type is the checker's error
         // recovery covers the loop, which is left out whole (INT-026).
         let mark = self.part_mark();
@@ -631,8 +640,7 @@ impl<'l> Lowerer<'l, '_> {
             Ok(None) => {
                 let iterated = statement.expression(self.ast);
                 if self.is_mixed_node(iterated)? {
-                    let construct = format!("the type `{}`", self.type_text(t));
-                    return Err(self.refuse_syntax(at, &construct));
+                    return Err(self.refuse_type_uncovered(at, t));
                 }
                 let covered = self.covering().is_within(self.span(iterated)?)
                     || match self.recorded_checker_type(iterated) {

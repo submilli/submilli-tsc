@@ -373,32 +373,20 @@ fn a_circular_type_query_ends() {
     // `typeof a` in `a`'s own annotation: the walk meets the annotation
     // again inside itself, which adds nothing to it; the type TypeScript
     // makes of it (`{ k: symbol; readonly r: ...; }`, recursive) is
-    // refused for itself, as once the alias is fixed. (`r` is readonly: the
+    // the alias's, as it lowers once the alias is fixed (INT-461). (`r` is readonly: the
     // cast's `never` at a writable `r` would be row
     // `writable-member-invariance`'s error, O-21, PRF-020, D-933.)
     // (PRF-021, D-935: `typeof a` names `a` inside its own type, row
     // `generic-limits`' error first, in each program.)
     let body = "const a: { k: S; readonly r: typeof a } = 1 as unknown as { k: S; r: never };";
-    let at = "{ k: S; readonly r: typeof a }";
     let source = program(&format!("{SYMBOL}{body}"));
     assert_eq!(
         located(&source),
-        [
-            self_query(),
-            alias_refusal(),
-            (
-                at.to_string(),
-                not_lowered("the type `{ k: symbol; readonly r: ...; }`")
-            )
-        ],
+        [self_query(), alias_refusal(),],
         "{source}"
     );
     let fixed = program(&format!("{NUMBER}{body}"));
-    let found = located(&fixed);
-    assert!(
-        found.len() == 2 && found[0] == self_query() && found[1].0 == at,
-        "{fixed}\n{found:#?}"
-    );
+    assert_eq!(located(&fixed), [self_query()], "{fixed}");
 }
 
 #[test]

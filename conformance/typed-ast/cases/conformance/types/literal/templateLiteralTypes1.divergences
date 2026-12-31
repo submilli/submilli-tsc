@@ -1,0 +1,78 @@
+types: 38 of 297 tsc entries compared, 16 differ
+
+line 3: createScopedActionType
+  tsc:  <S extends string>(scope: S) => <T extends string>(type: T) => `${S}/${T}`
+  ours: <S_2 extends string>(arg0: S_2) => <T_9 extends string>(arg0: T_9) => `${S_2}/${T_9}`
+
+line 3: <S extends string>(scope: S) => <T extends string>(type: T) => `${scope}/${type}` as `${S}/${T}`
+  tsc:  <S extends string>(scope: S) => <T extends string>(type: T) => `${S}/${T}`
+  ours: <S_2 extends string>(arg0: S_2) => <T_9 extends string>(arg0: T_9) => `${S_2}/${T_9}`
+
+line 3: <T extends string>(type: T) => `${scope}/${type}` as `${S}/${T}`
+  tsc:  <T extends string>(type: T) => `${S}/${T}`
+  ours: <T_9 extends string>(arg0: T_9) => `${S_2}/${T_9}`
+
+line 3: `${scope}/${type}`
+  tsc:  `${S}/${T}`
+  ours: `${S_2}/${T_9}`
+
+line 4: createActionInMyScope
+  tsc:  <T extends string>(type: T) => `MyScope/${T}`
+  ours: <T_8 extends string>(arg0: T_8) => `MyScope/${T_8}`
+
+line 4: createScopedActionType("MyScope")
+  tsc:  <T extends string>(type: T) => `MyScope/${T}`
+  ours: <T_8 extends string>(arg0: T_8) => `MyScope/${T_8}`
+
+line 4: createScopedActionType
+  tsc:  <S extends string>(scope: S) => <T extends string>(type: T) => `${S}/${T}`
+  ours: <S_2 extends string>(arg0: S_2) => <T_9 extends string>(arg0: T_9) => `${S_2}/${T_9}`
+
+line 5: createActionInMyScope
+  tsc:  <T extends string>(type: T) => `MyScope/${T}`
+  ours: <T_8 extends string>(arg0: T_8) => `MyScope/${T_8}`
+
+line 38: z
+  tsc:  { [P in keyof T & string as `p_${P}`]: T[P]; }
+  ours: { [P_2 in keyof T & string as `p_${P_2}`]: T[P_2] }
+
+line 40: z
+  tsc:  { [P in keyof T & string as `p_${P}`]: T[P]; }
+  ours: { [P_2 in keyof T & string as `p_${P_2}`]: T[P_2] }
+
+line 43: x
+  tsc:  { [P in B as `p_${P}`]: T; }
+  ours: { [P_3 in B as `p_${P_3}`]: T }
+
+line 43: y
+  tsc:  { [Q in A as `p_${Q}`]: U; }
+  ours: { [Q_1 in A as `p_${Q_1}`]: U }
+
+line 44: x
+  tsc:  { [P in B as `p_${P}`]: T; }
+  ours: { [P_3 in B as `p_${P_3}`]: T }
+
+line 44: y
+  tsc:  { [Q in A as `p_${Q}`]: U; }
+  ours: { [Q_1 in A as `p_${Q_1}`]: U }
+
+line 45: y
+  tsc:  { [Q in A as `p_${Q}`]: U; }
+  ours: { [Q_1 in A as `p_${Q_1}`]: U }
+
+line 45: x
+  tsc:  { [P in B as `p_${P}`]: T; }
+  ours: { [P_3 in B as `p_${P_3}`]: T }
+
+errors:
+line 128: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 132: ours: `declare` is not allowed in a script (tsc accepts)
+line 133: ours: `declare` is not allowed in a script (tsc accepts)
+line 134: ours: `declare` is not allowed in a script (tsc accepts)
+line 135: ours: `declare` is not allowed in a script (tsc accepts)
+line 147: ours: `declare` is not allowed in a script (tsc accepts)
+line 148: ours: `declare` is not allowed in a script (tsc accepts)
+line 182: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 189: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 220: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 226: ours: `declare` is not allowed in a script (tsc accepts)

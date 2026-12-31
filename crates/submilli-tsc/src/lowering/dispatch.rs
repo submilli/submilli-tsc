@@ -392,7 +392,16 @@ impl<'l> Lowerer<'l, '_> {
         let receiver_ty = self.utility_view(receiver_ty).unwrap_or(receiver_ty);
         let apparent = self.checker.get_apparent_type_exported(receiver_ty);
         let constituents: Vec<TypeId> = match &self.checker.ty(apparent).data {
-            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+            // (The `symbol` of `keyof T`'s constraint is no value of a
+            // program, `narrowing`'s `without_key_symbol`; a declared one
+            // is refused where it is written.)
+            TypeData::Union(union) => union
+                .union_or_intersection
+                .types
+                .iter()
+                .copied()
+                .filter(|member| *member != self.checker.es_symbol_type)
+                .collect(),
             _ => vec![receiver_ty],
         };
         let primitives = self.primitive_tags();

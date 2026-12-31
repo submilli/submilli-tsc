@@ -4541,7 +4541,24 @@ impl<'t> Validator<'t> {
         // takes the array or the tuple of the type the call instantiates
         // it with, the caller's, which the back end boxes as it boxes any
         // argument of that slot.
-        if super::calls::is_generic_rest(rest) {
+        // (So does one of a union of such a type and others, `...rest: A |
+        // [number]`, whose arguments are of no other member.)
+        let of_generic_member = matches!(rest.peel(), Type::Union(members)
+            if members.iter().any(super::calls::is_generic_rest))
+            && matches!(
+                array.kind,
+                TypedExprKind::ArrayLiteral { .. } | TypedExprKind::TupleLiteral { .. }
+            )
+            && !packing_slots(rest)
+                .into_iter()
+                .filter(|slot| !super::calls::is_generic_rest(slot))
+                .any(|slot| match (slot, &array.ty) {
+                    (Type::Tuple(declared), Type::Tuple(written)) => {
+                        fills_declared_tuple(declared, &written.elements)
+                    }
+                    (slot, written) => slot == written,
+                });
+        if super::calls::is_generic_rest(rest) || of_generic_member {
             // (Viewed as the union of tuples the call instantiates it with
             // where the arguments are of no one member, I-591: a view the
             // `Cast` arm holds to its form, as a plain call's.)

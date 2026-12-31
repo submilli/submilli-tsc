@@ -87,7 +87,11 @@ impl<'l> Lowerer<'l, '_> {
             // A value of the global scope that is called (`String(x)`).
             Some(_) => self.lower_value_call(node, callee),
             None if self.is_of_circular_import(callee, symbol) => Err(Stop::Covered),
-            None if self.is_default_import(callee) => Err(self.refused_elsewhere()),
+            None if self.is_default_import(callee)
+                || self.is_declared_by_a_rejected_form(symbol) =>
+            {
+                Err(self.refused_elsewhere())
+            }
             None => {
                 let name = literal_text(callee.text(self.ast));
                 Err(self.refuse(callee, &format!("the reference to `{name}`")))
@@ -1337,8 +1341,7 @@ impl<'l> Lowerer<'l, '_> {
         let mut type_args = Vec::with_capacity(count);
         for type_argument in type_arguments.iter() {
             if self.is_inferred_class_value(node, *type_argument) {
-                let construct = format!("the type `{}`", self.type_text(*type_argument));
-                return Err(self.refuse_syntax(node, &construct));
+                return Err(self.refuse_type_uncovered(node, *type_argument));
             }
             let lowered = self.lower_type_at(*type_argument, node)?;
             self.type_argument_in_scope(node, *type_argument, &lowered)?;
@@ -2423,6 +2426,14 @@ impl<'l> Lowerer<'l, '_> {
         covered_view(&value_ty)?;
         let around = self.recorded_checker_type(receiver);
         let refined = self.part_view_type(receiver, value_ty, part, around)?;
+        // (The tree has a class's `this`, narrowed to its class and a part
+        // more, as the class's instance: that part is no view of it.)
+        if let Type::Refined { original, ty } = &refined
+            && original == ty
+        {
+            let own = (**original).clone();
+            return Ok((value, own));
+        }
         let span = self.span(receiver)?;
         let cast = self.push_expr(
             TypedExprKind::Cast {
@@ -3459,7 +3470,16 @@ impl<'l> Lowerer<'l, '_> {
                 .map(|(declared, _)| *declared);
             if let Some(declared) = found {
                 self.note_packed_argument_slots(node, index, &fitting);
-                return Ok(rest_packing_of(declared).or_else(|| intersection_packing_of(declared)));
+                // (A type parameter's member, `...rest: A | [number]`, is
+                // packed as its instance, as a generic rest is.)
+                return Ok(rest_packing_of(declared)
+                    .or_else(|| intersection_packing_of(declared))
+                    .or_else(|| {
+                        is_generic_rest(declared).then(|| {
+                            rest_packing_of(&instance)
+                                .unwrap_or_else(|| Packing::Generic(instance.clone()))
+                        })
+                    }));
             }
         }
         self.declared_view_packing(node, (declaration, index), arguments, rest, generics)
@@ -4275,12 +4295,15 @@ pub(super) fn names_type_variable(ty: &Type) -> bool {
 /// Whether a rest parameter of the type `ty` is one a call packs for by a
 /// part or a member (I-250, D-456): an intersection with one part of an
 /// array's or a tuple's type ([`intersection_packing_of`]), or a union each
-/// of whose members is an array's, a tuple's or such an intersection.
+/// of whose members is an array's, a tuple's, such an intersection or a
+/// generic rest's ([`is_generic_rest`], `A | [number]`).
 pub(super) fn is_member_rest(ty: &Type) -> bool {
     match ty.peel() {
         Type::Intersection(_) => intersection_packing_of(ty).is_some(),
         Type::Union(members) => members.iter().all(|member| {
-            rest_packing_of(member).is_some() || intersection_packing_of(member).is_some()
+            rest_packing_of(member).is_some()
+                || intersection_packing_of(member).is_some()
+                || is_generic_rest(member)
         }),
         _ => false,
     }

@@ -300,8 +300,8 @@ fn an_operator_whose_result_drops_or_bounds_the_part_is_the_aliases() {
 
 #[test]
 fn a_type_parameter_of_the_uses_scope_is_asked_of_its_own_type() {
-    // `Uppercase<T & string>` has no lowering, `T & string` one.
-    refused_as_once_fixed("function f<T>(x: [S, Uppercase<T & string>]): void {}");
+    // (`Uppercase<T & string>` lowers since INT-461.)
+    rooted_at_alias("function f<T>(x: [S, Uppercase<T & string>]): void {}");
     refused_as_once_fixed(
         "function g<T>(x: T): void {\n  const a: [S, T, symbol] = [1 as unknown as S, x, 1 as unknown as symbol];\n}",
     );

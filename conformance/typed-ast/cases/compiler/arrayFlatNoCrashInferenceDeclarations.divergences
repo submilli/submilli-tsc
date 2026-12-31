@@ -1,0 +1,8 @@
+types: 5 of 8 tsc entries compared, 1 differ
+
+line 2: arr.flat(depth)
+  tsc:  FlatArray<T, -1 | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20>[]
+  ours: (T | (T extends readonly (infer InnerArr)[] ? InnerArr | (InnerArr extends readonly (infer InnerArr)[] ? InnerArr | type<InnerArr> : InnerArr) : T))[]
+
+errors:
+line 2: ours: the type of this `flat` may not be what it gives: a caller may give the type parameter `T` an element type that an array is a value of (`{ length: number }`), which the run flattens and the type keeps (tsc accepts)

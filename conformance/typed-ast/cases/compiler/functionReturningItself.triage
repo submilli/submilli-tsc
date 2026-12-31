@@ -1,0 +1,1 @@
+line 2 type: artifact a type that holds itself: tsc cuts it at `any` or prints a `typeof` query, the tree names it by an alias it adds (`type`, D-1857)

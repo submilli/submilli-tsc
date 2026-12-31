@@ -2,11 +2,11 @@
 # of each suite by outcome, and the lines of ledger.tsv by reason (a line of
 # two reasons counts at both). Written by the update, as ledger.tsv.
 fixtures	cases	3170
-fixtures	pass	2665
-fixtures	refused	35
+fixtures	pass	2671
+fixtures	refused	27
 fixtures	rejected	179
 fixtures	accepted	107
-fixtures	differs	181
+fixtures	differs	183
 fixtures	fails	3
 snapshots	cases	45
 snapshots	pass	39
@@ -17,13 +17,13 @@ test262	pass	705
 test262	rejected	8
 test262	differs	1
 typescript	cases	995
-typescript	pass	826
-typescript	diverges	169
+typescript	pass	829
+typescript	diverges	166
 reason	class error-line	10
 reason	class global-scope	4
 reason	class runner-held-chain	6
 reason	class runner-same-span	3
-reason	class type-rendering	7
+reason	class type-rendering	9
 reason	defect SUB-1828	1
 reason	defect SUB-2873	1
 reason	dropped annotations-required	3
@@ -48,10 +48,9 @@ reason	dropped self-applied-utility	2
 reason	dropped string-escapes	1
 reason	dropped type-query-order	2
 reason	dropped unknown-condition	2
-reason	owner EXT-001	32
-reason	owner INT-047	1
+reason	owner EXT-001	33
+reason	owner INT-047	2
 reason	owner INT-460	10
-reason	owner INT-461	16
 reason	row absent-globals	3
 reason	row accessor-half-redefinition	4
 reason	row and-falsy-operand	4
@@ -61,7 +60,7 @@ reason	row array-invariance	16
 reason	row assertion-predicates	3
 reason	row builtin-namespace-write	1
 reason	row cast-call-missing-argument	1
-reason	row cast-erased	1
+reason	row cast-erased	2
 reason	row cast-targets	61
 reason	row catch-binding-error	1
 reason	row class-forms	1
@@ -127,4 +126,4 @@ reason	row user-predicates	4
 reason	row void-member-narrowing	4
 reason	row void-position	7
 reason	row writable-member-invariance	45
-reason	typescript	206
+reason	typescript	205

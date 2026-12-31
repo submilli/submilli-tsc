@@ -62,7 +62,7 @@ use crate::sources::literal_text;
 /// signature are written by their names ([`Lowerer::with_named_type_parameters`]).
 struct PutAside {
     lowered_types: FxHashMap<TypeId, Result<Type, Outside>>,
-    lowered_labels: FxHashMap<TypeId, Vec<crate::prelude::SymbolId>>,
+    lowered_labels: FxHashMap<TypeId, Vec<super::types::Label>>,
     synthesized_by_type: FxHashMap<TypeId, usize>,
     /// Each type parameter named, with the name it had before.
     names: Vec<(TypeId, Option<String>)>,
@@ -309,7 +309,9 @@ impl Lowerer<'_, '_> {
             synthesized_by_type: self.put_synthesized_aside(&written),
             names,
         };
+        self.signatures_around = self.signatures_around.saturating_add(1);
         let result = step(self);
+        self.signatures_around = self.signatures_around.saturating_sub(1);
         for (parameter, before) in aside.names.into_iter().rev() {
             match before {
                 Some(name) => {

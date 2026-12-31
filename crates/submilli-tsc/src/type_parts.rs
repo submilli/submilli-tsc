@@ -86,7 +86,7 @@ pub(crate) fn holds_part_but(
 }
 
 /// Pushes onto `walk` the parts the checker's type `t` is made of, as
-/// `covering::holds_any` and [`holds_itself`] walk them: a union's or an
+/// `covering::holds_any` walks them: a union's or an
 /// intersection's members, a reference's type arguments, and of an
 /// anonymous object type (an object literal's, a function type's) or a
 /// mapped type of no generic (`Partial<{ a: any }>`, resolved to its
@@ -151,55 +151,6 @@ fn held_parts_but(
     Some(())
 }
 
-/// Whether the checker's type `ty` holds itself with no name between
-/// (I-528): an anonymous object type (a function type's, an object
-/// literal's), a union or an intersection, or a reference's type
-/// arguments, met again inside itself before an alias, an interface or a
-/// class names it, as the lowering's walk meets a type inside itself (a
-/// function that returns itself, `typeof x & { p }` of an `x` that returns
-/// that): a shape the lowering has no form for whatever its parts are.
-/// Its parts are [`held_parts`]'. `None` past [`MAX_HELD_TYPES`] parts
-/// reached, each counted before it is asked for: the walk is bounded
-/// whatever the type's size, and each type is expanded once.
-pub(crate) fn holds_itself(checker: &mut Checker<'_>, ty: TypeId) -> Option<bool> {
-    // (Each type entered with the parts it holds, and left once they are:
-    // a type met again while it is entered holds itself.)
-    let mut entered: FxHashSet<TypeId> = FxHashSet::default();
-    let mut left: FxHashSet<TypeId> = FxHashSet::default();
-    let mut walk = HeldWalk {
-        pending: Vec::new(),
-        reached: 1,
-    };
-    let mut stack: Vec<(TypeId, bool)> = vec![(ty, true)];
-    while let Some((t, entering)) = stack.pop() {
-        if !entering {
-            entered.remove(&t);
-            left.insert(t);
-            continue;
-        }
-        // (A named type ends the walk, but where it starts: the lowering
-        // writes its name, `type L = { n: L | null }`'s `L` inside itself.)
-        if !entered.is_empty() && checker.ty(t).alias.is_some() {
-            continue;
-        }
-        if entered.contains(&t) {
-            return Some(true);
-        }
-        if left.contains(&t) {
-            continue;
-        }
-        entered.insert(t);
-        stack.push((t, false));
-        held_parts(checker, t, &mut walk)?;
-        stack.extend(
-            std::mem::take(&mut walk.pending)
-                .into_iter()
-                .map(|part| (part, true)),
-        );
-    }
-    Some(false)
-}
-
 /// The parts a walk of [`held_parts`] has yet to visit, and how many it
 /// has reached.
 pub(crate) struct HeldWalk {
@@ -217,7 +168,7 @@ impl HeldWalk {
 
     /// Counts one more part, before it is asked for: `None` past
     /// [`MAX_HELD_TYPES`].
-    fn reach(&mut self) -> Option<()> {
+    pub(crate) fn reach(&mut self) -> Option<()> {
         self.reached = self.reached.saturating_add(1);
         (self.reached <= MAX_HELD_TYPES).then_some(())
     }

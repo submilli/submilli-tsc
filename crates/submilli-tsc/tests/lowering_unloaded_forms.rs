@@ -605,7 +605,7 @@ fn a_pattern_of_a_held_this_narrowed_to_one_class_reads_its_members() {
     ));
     let views = literal_views(&typed_ast);
     assert!(
-        matches!(views.as_slice(), [(_, 0, Type::Object { .. })]),
+        matches!(views.as_slice(), [(_, 0, ty)] if matches!(ty.peel(), Type::Object { .. })),
         "{views:#?}"
     );
 }

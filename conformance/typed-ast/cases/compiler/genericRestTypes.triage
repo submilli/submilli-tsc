@@ -1,0 +1,2 @@
+line 16, 21, 26 type: artifact a rest parameter of `never`, or of an intersection that is `never`, is one of `never[]` in the tree: no call has an argument for it (D-1860)
+line 16, 26 extra: row rest-and-overrides a function type of a rest parameter held by a function of other declared parameters or no rest (O-35(b))

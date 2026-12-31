@@ -1,0 +1,37 @@
+types: 9 of 159 tsc entries compared, 3 differ
+
+line 81: s1
+  tsc:  (...args: [x: string, ...rest: A | [number]]) => void
+  ours: (...arg0: [string, ...A] | [string, number]) => void
+
+line 82: s1
+  tsc:  (...args: [x: string, ...rest: A | [number]]) => void
+  ours: (...arg0: [string, ...A] | [string, number]) => void
+
+line 83: s1
+  tsc:  (...args: [x: string, ...rest: A | [number]]) => void
+  ours: (...arg0: [string, ...A] | [string, number]) => void
+
+errors:
+line 1: ours: `declare` is not allowed in a script (tsc accepts)
+line 2: ours: `declare` is not allowed in a script (tsc accepts)
+line 3: ours: `declare` is not allowed in a script (tsc accepts)
+line 4: ours: `declare` is not allowed in a script (tsc accepts)
+line 6: ours: `declare` is not allowed in a script (tsc accepts)
+line 7: ours: `declare` is not allowed in a script (tsc accepts)
+line 8: ours: `declare` is not allowed in a script (tsc accepts)
+line 9: ours: `declare` is not allowed in a script (tsc accepts)
+line 22: ours: Type '(x: string, ...args: [string] | [number, boolean]) => void' is not assignable to type '(...args: [string, string] | [string, number, boolean]) => void'. (tsc accepts)
+line 25: ours: Type '(...args: [string, string] | [string, number, boolean]) => void' is not assignable to type '(x: string, ...args: [string] | [number, boolean]) => void'. (tsc accepts)
+line 33: ours: `declare` is not allowed in a script (tsc accepts)
+line 39: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 46: ours: `declare` is not allowed in a script (tsc accepts)
+line 47: ours: `declare` is not allowed in a script (tsc accepts)
+line 56: ours: `declare` is not allowed in a script (tsc accepts)
+line 63: ours: `declare` is not allowed in a script (tsc accepts)
+line 75: ours: `declare` is not allowed in a script (tsc accepts)
+line 76: ours: `declare` is not allowed in a script (tsc accepts)
+line 78: ours: Type '(x: string, ...rest: [string] | [number]) => void' is not assignable to type '(...rest: [string, string] | [string, number]) => void'. (tsc accepts)
+line 79: ours: Type '(...rest: [string, string] | [string, number]) => void' is not assignable to type '(x: string, ...rest: [string] | [number]) => void'. (tsc accepts)
+line 82: ours: Type '(x: string, ...rest: A | [number]) => void' is not assignable to type '(...args: [x: string, number] | [x: string, ...rest: A]) => void'. (tsc accepts)
+line 83: ours: Type '(...args: [x: string, number] | [x: string, ...rest: A]) => void' is not assignable to type '(x: string, ...rest: A | [number]) => void'. (tsc accepts)

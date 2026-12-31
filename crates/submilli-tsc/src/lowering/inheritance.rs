@@ -1814,6 +1814,38 @@ impl<'l> Lowerer<'l, '_> {
         declares_abstract && defines
     }
 
+    /// Whether the class `entry` of the script declares the instance member
+    /// `name` `private`.
+    fn is_private_member(&mut self, entry: &'l TypeSymbol, name: &str) -> bool {
+        let ast = self.ast;
+        let Some(declaration) = self
+            .library
+            .script()
+            .and_then(|script| script.of_entry(entry))
+            .map(|script_type| script_type.declaration)
+        else {
+            return false;
+        };
+        declaration.members(ast).iter().any(|member| {
+            // (A parameter property too.)
+            if member.kind(ast) == SyntaxKind::Constructor {
+                return member.parameters(ast).iter().any(|parameter| {
+                    parameter
+                        .modifier_flags(ast)
+                        .intersects(ModifierFlags::PRIVATE)
+                        && super::script::present(parameter.name(ast)).is_some_and(|named| {
+                            named.kind(ast) == SyntaxKind::Identifier
+                                && crate::sources::literal_text(named.text(ast)) == name
+                        })
+                });
+            }
+            let flags = member.modifier_flags(ast);
+            flags.intersects(ModifierFlags::PRIVATE)
+                && !flags.intersects(ModifierFlags::STATIC)
+                && self.class_member_name(member).as_deref() == Some(name)
+        })
+    }
+
     /// Refuses each bodyless optional method of the class `script_type`
     /// over a method or an accessor of its stopped base's chain, whose
     /// entry is not built, as [`Self::refuse_redeclared_kinds`] does once
@@ -1984,6 +2016,16 @@ impl<'l> Lowerer<'l, '_> {
                 );
                 if self.is_rejected_abstract_accessor(entry, name) {
                     return Err(Stop::Covered);
+                }
+                // (A private member redeclared, or a member redeclared
+                // private: the pin's TS2415 at the class, whose fix leaves
+                // no member of one name.)
+                if at
+                    .modifier_flags(self.ast)
+                    .intersects(ModifierFlags::PRIVATE)
+                    || self.is_private_member(entry, name)
+                {
+                    return Err(self.refused_elsewhere());
                 }
                 return Err(self.refuse(at, &construct));
             }

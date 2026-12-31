@@ -1,0 +1,7 @@
+types: 0 of 91 tsc entries compared, 0 differ
+
+errors:
+line 9: ours: the static field `x` must be initialized (tsc accepts)
+line 12: ours: the static method `this.foo` reads `this`, which is `undefined` where it is called as a value (tsc accepts)
+line 23: ours: the static field `x` must be initialized (tsc accepts)
+line 28: ours: the static method `this.foo` reads `this`, which is `undefined` where it is called as a value (tsc accepts)

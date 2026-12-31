@@ -49,7 +49,7 @@ use super::module_set::ModuleSet;
 use super::parameters::PastStop;
 use super::script::{Lowerer, Step, Stop, present};
 use super::structures::{SignaturePredicate, without_undefined};
-use super::types::{Lowered, NotLowered, Outside, Walk};
+use super::types::{Cause, Lowered, NotLowered, Outside, Walk};
 use crate::ast::Ast;
 use crate::enum_values::{EnumValues, enum_values, is_run_time_value};
 use crate::prelude::{
@@ -1389,11 +1389,17 @@ fn type_declarations(ast: &Ast, root: Node) -> Vec<(Node, Option<Node>)> {
                     }
                 }
             }
+            // An object literal's method (a class's are its class's, above):
+            // a closure, after its computed name.
+            SyntaxKind::MethodDeclaration => {
+                push_block(&mut pending, node.body(ast));
+                push_parameters(&mut pending, node, scope);
+                pending.push((node.name(ast), scope));
+            }
             // What declares types the lowering refuses with it, and what
             // holds no statement.
             SyntaxKind::ClassDeclaration
             | SyntaxKind::ClassExpression
-            | SyntaxKind::MethodDeclaration
             | SyntaxKind::GetAccessor
             | SyntaxKind::SetAccessor
             | SyntaxKind::ModuleDeclaration => {}
@@ -2351,7 +2357,9 @@ impl Lowerer<'_, '_> {
                 // `build_interface` refuses it: covered by an error in it,
                 // I-488.)
                 SyntaxKind::PropertySignature | SyntaxKind::MethodSignature => {
-                    if self.declared_member_name(member).is_some() {
+                    if self.declared_member_name(member).is_some()
+                        || self.declares_index_signature(member)
+                    {
                         continue;
                     }
                     self.report_once(member, |lowerer| lowerer.refuse_unnamed_member(member))
@@ -2377,7 +2385,7 @@ impl Lowerer<'_, '_> {
     /// lowered while a declaration that names it was built, before it was
     /// refused (those that name each other).
     fn forget_refused_types(&mut self, script: &ScriptTypes) {
-        let refused: rustc_hash::FxHashSet<&MangledName> = script
+        let mut refused: rustc_hash::FxHashSet<&MangledName> = script
             .types()
             .iter()
             .filter(|script_type| script_type.is_refused())
@@ -2386,24 +2394,28 @@ impl Lowerer<'_, '_> {
         if refused.is_empty() {
             return;
         }
+        // An alias synthesized for a type that names one (`Required<R>` in the
+        // interface `R` extends) is no type of the tree either (I-2128), nor
+        // is one that refers to it.
+        let dropped = self.reaching_synthesized(|alias| {
+            alias
+                .body
+                .as_ref()
+                .is_some_and(|body| names_one_of(body, &refused))
+        });
+        let mut dropped_names: Vec<MangledName> = Vec::with_capacity(dropped.len());
+        for index in dropped {
+            if let Some(alias) = self.synthesized.get_mut(index) {
+                alias.body = None;
+                dropped_names.push(alias.mangled.clone());
+            }
+        }
+        refused.extend(&dropped_names);
         for lowered in self.lowered_types.values_mut() {
             if let Ok(ty) = lowered
                 && names_one_of(ty, &refused)
             {
                 *lowered = Err(Outside::ScriptDeclaration);
-            }
-        }
-        // An alias synthesized for an application that names one (`Required<R>`
-        // in the interface `R` extends) is no type of the tree either (I-2128):
-        // a type that refers to it is inside the application's own, whose
-        // lowering is forgotten above.
-        for alias in &mut self.synthesized {
-            if alias
-                .body
-                .as_ref()
-                .is_some_and(|body| names_one_of(body, &refused))
-            {
-                alias.body = None;
             }
         }
     }
@@ -2640,8 +2652,9 @@ impl Lowerer<'_, '_> {
     ) -> Step<(TypeSymbol, Option<TypedTypeDecl>)> {
         let ast = self.ast;
         let declaration = script_type.declaration;
-        // `const enum` is an enum (O-66); `export` and `declare` are a
-        // package's (INT-007) and an ambient declaration's.
+        // `const enum` is an enum (O-66); `export` is a module's
+        // (INT-007). A type has no value to run, so `declare` before an
+        // interface or an alias says nothing more (I-1495).
         // A class's decorator is refused as one (PRF-001), before its
         // flags.
         if script_type.kind() == DeclarationKind::Class {
@@ -2660,7 +2673,7 @@ impl Lowerer<'_, '_> {
             | match script_type.kind() {
                 DeclarationKind::Enum => ModifierFlags::CONST,
                 DeclarationKind::Class => ModifierFlags::ABSTRACT,
-                DeclarationKind::Interface | DeclarationKind::Alias => ModifierFlags::NONE,
+                DeclarationKind::Interface | DeclarationKind::Alias => ModifierFlags::AMBIENT,
             };
         if !(flags & !allowed).is_empty() {
             return Err(self.refuse_syntax_kind(declaration));
@@ -2876,7 +2889,8 @@ impl Lowerer<'_, '_> {
             // (One written of a refused alias that decides it, beside a part
             // of its own the fixed program keeps, is refused, I-549.)
             Ok(Ok(_)) if self.is_index_signature_decided(&infos) => {
-                Err(self.refuse_index_signatures(&script_type.name, at))
+                let outside = Outside::Unexpressed(Cause::Unnamed);
+                Err(self.refuse_index_signatures(&script_type.name, at, outside))
             }
             // An interface's `keyof` holds `number` beside a `string`
             // signature, wherever the signature comes from (one inherited
@@ -2903,7 +2917,19 @@ impl Lowerer<'_, '_> {
             Ok(Err(_)) if !infos.is_empty() && self.are_signatures_rooted(&infos) => {
                 Err(self.refuse_rooted(at))
             }
-            Ok(Err(_)) => Err(self.refuse_index_signatures(&script_type.name, at)),
+            Ok(Err(outside)) => {
+                // (A part of a row's own beside an `any`: `cause_of_type`.)
+                let beside = matches!(outside, Outside::Unexpressed(Cause::Any))
+                    .then(|| {
+                        infos.iter().find_map(|info| {
+                            let value = self.checker.index_info(*info).value_type;
+                            self.part_with_a_cause(value)
+                        })
+                    })
+                    .flatten();
+                let outside = beside.map_or(outside, Outside::Unexpressed);
+                Err(self.refuse_index_signatures(&script_type.name, at, outside))
+            }
             Err(limit) => {
                 let span = self.span(at)?;
                 Err(Stop::Failed(limit.into_failure(Some(span))))
@@ -2912,10 +2938,21 @@ impl Lowerer<'_, '_> {
     }
 
     /// The refusal at `at` of the index signatures of the interface named
-    /// `interface`.
-    pub(super) fn refuse_index_signatures(&mut self, interface: &str, at: Node) -> Stop {
+    /// `interface`, a key or a value of which has no lowering, as `outside`
+    /// says.
+    pub(super) fn refuse_index_signatures(
+        &mut self,
+        interface: &str,
+        at: Node,
+        outside: Outside,
+    ) -> Stop {
         let construct = format!("the index signatures of the interface `{interface}`");
-        self.refuse(at, &construct)
+        match outside {
+            Outside::Unexpressed(cause) if let Some(note) = cause.note() => {
+                self.refuse_with_note(at, &construct, note.to_string())
+            }
+            _ => self.refuse(at, &construct),
+        }
     }
 
     /// Whether the value one of the index signatures `infos` writes is a
@@ -3008,6 +3045,10 @@ impl Lowerer<'_, '_> {
         match member.kind(ast) {
             SyntaxKind::PropertySignature => {
                 let Some(name) = self.declared_member_name(member) else {
+                    if self.declares_index_signature(member) {
+                        own.first_index.get_or_insert(member);
+                        return Ok(());
+                    }
                     return Err(self.refuse_unnamed_member(member));
                 };
                 // A property a later declaration declares again, of
@@ -3055,6 +3096,10 @@ impl Lowerer<'_, '_> {
             }
             SyntaxKind::MethodSignature => {
                 let Some(name) = self.declared_member_name(member) else {
+                    if self.declares_index_signature(member) {
+                        own.first_index.get_or_insert(member);
+                        return Ok(());
+                    }
                     return Err(self.refuse_unnamed_member(member));
                 };
                 if own.methods.contains_key(&name) || own.stopped.contains(&name) {
@@ -4061,6 +4106,50 @@ impl Lowerer<'_, '_> {
         Err(self.refuse(declaration, &construct))
     }
 
+    /// Whether the interface's member `member`, of no name a property has,
+    /// is an index signature to TypeScript: its computed name is a value of
+    /// the type `string` or `number` (`[key]: T` of a `const key: string`),
+    /// which `getIndexInfosOfSymbol` gathers with the written ones. (A
+    /// name of `any` is an error's; one of a symbol is refused by it.)
+    fn declares_index_signature(&mut self, member: Node) -> bool {
+        let name = member.name(self.ast);
+        if name.kind(self.ast) != SyntaxKind::ComputedPropertyName {
+            return false;
+        }
+        let of_key = self
+            .expression_facts(name.expression(self.ast))
+            .is_some_and(|facts| {
+                let flags = self.checker.ty(facts.ty).flags;
+                !flags.intersects(
+                    crate::prelude::TypeFlags::ANY | crate::prelude::TypeFlags::ES_SYMBOL_LIKE,
+                )
+            });
+        of_key
+            && self.checker.has_late_bindable_index_signature(member)
+            && !self.writes_this_in_a_package(member)
+    }
+
+    /// Whether the member `member` of an interface of a package writes the
+    /// `this` type, which the package's declaration has no form for
+    /// ([`Cause::ThisOfPackage`]). The checker's index signature of such a
+    /// member holds the interface in its place already.
+    fn writes_this_in_a_package(&self, member: Node) -> bool {
+        if self.modules.root_module().is_none() {
+            return false;
+        }
+        let mut pending = vec![member];
+        while let Some(at) = pending.pop() {
+            if at.kind(self.ast) == SyntaxKind::ThisType {
+                return true;
+            }
+            at.for_each_child(self.ast, |child| {
+                pending.push(child);
+                false
+            });
+        }
+        false
+    }
+
     /// The refusal of the interface's member `member` of no name a
     /// property has ([`Self::declared_member_name`]), a computed name of
     /// no literal type (a `unique symbol`'s, or the pin's TS1169): covered
@@ -4081,8 +4170,30 @@ impl Lowerer<'_, '_> {
                 Ok(_) => {}
                 Err(stop) => return stop,
             }
+            // (A method's private name is the pin's error at the method,
+            // TS18016.)
+            match self.is_reported_at(member) {
+                Ok(true) => return Stop::Covered,
+                Ok(false) => {}
+                Err(stop) => return stop,
+            }
         }
-        self.refuse_syntax_kind(member)
+        let of_symbol = name.kind(self.ast) == SyntaxKind::ComputedPropertyName
+            && self
+                .expression_facts(name.expression(self.ast))
+                .is_some_and(|facts| {
+                    let flags = self.checker.ty(facts.ty).flags;
+                    flags.intersects(crate::prelude::TypeFlags::ES_SYMBOL_LIKE)
+                });
+        let cause = if of_symbol {
+            Cause::Symbol
+        } else if self.writes_this_in_a_package(member) {
+            Cause::ThisOfPackage
+        } else {
+            Cause::Unnamed
+        };
+        let construct = super::kind_phrase(member.kind(self.ast));
+        self.refuse_syntax_for(member, &construct, cause)
     }
 
     /// The name the member `member` of an interface declares, as the
@@ -4111,7 +4222,7 @@ impl Lowerer<'_, '_> {
         // are unexpressed too, their reason named.)
         if !matches!(
             outside,
-            Outside::Unexpressed
+            Outside::Unexpressed(_)
                 | Outside::VariadicTuple
                 | Outside::RestTuple
                 | Outside::RestElementInstance
@@ -4189,35 +4300,257 @@ pub(super) struct Synthesized {
     /// its body names, in the order it first names them.
     generics: Option<Vec<String>>,
     body: Option<Type>,
+    /// What its body names that was not complete with it.
+    open: Open,
+}
+
+/// What the body of a synthesized alias names beside itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Open {
+    /// Nothing around it: it is the outermost of the types that hold each
+    /// other that was lowered first.
+    Closed,
+    /// The alias of this index, of a type around it that it holds and that
+    /// holds it.
+    On(usize),
+    /// An alias around it by a back-edge, or it is a utility type's
+    /// application: its type is written out where it is not met inside
+    /// itself.
+    Elsewhere,
+}
+
+/// Where the aliases that a synthesized one waits for end ([`Open::On`]).
+enum Waits {
+    /// At the type being lowered at this index.
+    At(usize),
+    /// At this complete alias, the same for all the types that hold each
+    /// other.
+    Complete(usize),
+    /// At one whose lowering stopped.
+    Stopped,
+    Elsewhere,
 }
 
 impl Lowerer<'_, '_> {
+    /// The reference to the alias synthesized for `t`, a type of no name
+    /// written before, where `t` is inside a type that it holds: of types
+    /// that hold each other the outermost is written out and the others by
+    /// name, whatever ways lead to them (an object of many methods that each
+    /// return an object that holds it). With the index among the types being
+    /// lowered of the one its body waits for, if any: what holds the
+    /// reference is that place's.
+    pub(super) fn known_synthesized(
+        &mut self,
+        t: TypeId,
+        walk: &Walk,
+    ) -> Option<(Type, Option<usize>)> {
+        let index = self.synthesized_by_type.get(&t).copied()?;
+        let edge = match self.waits_of(index, walk) {
+            Waits::At(place) => Some(place),
+            Waits::Complete(group) => self.groups_around(walk).contains(&group).then_some(None)?,
+            Waits::Stopped | Waits::Elsewhere => return None,
+        };
+        Some((self.synthesized_at(index)?, edge))
+    }
+
+    /// The aliases that those of the types being lowered wait for
+    /// ([`Self::group_of`]).
+    pub(super) fn groups_around(&mut self, walk: &Walk) -> FxHashSet<usize> {
+        walk.synthesized_around()
+            .filter_map(|index| self.group_of(index, walk))
+            .collect()
+    }
+
+    /// The complete alias that the synthesized alias `index` waits for, one
+    /// for all the types that hold each other.
+    pub(super) fn group_of(&mut self, index: usize, walk: &Walk) -> Option<usize> {
+        match self.waits_of(index, walk) {
+            Waits::Complete(group) => Some(group),
+            Waits::At(_) | Waits::Stopped | Waits::Elsewhere => None,
+        }
+    }
+
+    /// Where the aliases that the synthesized alias `index` waits for end.
+    fn waits_of(&mut self, index: usize, walk: &Walk) -> Waits {
+        let mut at = index;
+        // (Each waits for one entered before it: no more steps than aliases.)
+        for _ in 0..=self.synthesized.len() {
+            let Some(alias) = self.synthesized.get(at) else {
+                break;
+            };
+            if alias.body.is_none() {
+                break;
+            }
+            match alias.open {
+                Open::Elsewhere => return Waits::Elsewhere,
+                Open::Closed => {
+                    if at != index
+                        && let Some(alias) = self.synthesized.get_mut(index)
+                    {
+                        alias.open = Open::On(at);
+                    }
+                    return Waits::Complete(at);
+                }
+                Open::On(outer) => {
+                    if self.is_incomplete(outer)
+                        && let Some(place) = walk.place_of_synthesized(outer)
+                    {
+                        return Waits::At(place);
+                    }
+                    at = outer;
+                }
+            }
+        }
+        Waits::Stopped
+    }
+
+    fn is_incomplete(&self, index: usize) -> bool {
+        self.synthesized
+            .get(index)
+            .is_some_and(|alias| alias.body.is_none())
+    }
+
+    /// `body`, the lowered type of `t`, inside a type that `t` holds, whose
+    /// alias is `around`: as the alias of `t`, made here where it has none.
+    pub(super) fn name_synthesized(
+        &mut self,
+        t: TypeId,
+        body: Type,
+        around: usize,
+        walk: &mut Walk,
+    ) -> Lowered {
+        self.self_reference(t, walk)?;
+        self.note_open(t, Open::On(around));
+        let body = self.complete_synthesized(t, body)?;
+        let index = self.synthesized_by_type.get(&t).copied();
+        Ok(index
+            .and_then(|index| self.synthesized_at(index))
+            .unwrap_or(body))
+    }
+
+    /// Forgets the synthesized alias `index` of `t`, whose lowering stopped,
+    /// where it has no body: none is made for it now, and those made after it
+    /// wait for it no more ([`Self::settle_synthesized`]).
+    pub(super) fn forget_stopped_synthesized(&mut self, t: TypeId, index: usize) {
+        if !self.is_incomplete(index) {
+            return;
+        }
+        if self.synthesized_by_type.get(&t) == Some(&index) {
+            self.synthesized_by_type.remove(&t);
+        }
+        self.unsettled.retain(|unsettled| *unsettled != index);
+    }
+
+    /// Forgets the alias synthesized for `t` where it waits for one whose
+    /// lowering stopped: `t`, lowered again, has another.
+    pub(super) fn drop_stopped_synthesized(&mut self, t: TypeId, walk: &Walk) {
+        if let Some(index) = self.synthesized_by_type.get(&t).copied()
+            && !self.is_incomplete(index)
+            && matches!(self.waits_of(index, walk), Waits::Stopped)
+        {
+            self.synthesized_by_type.remove(&t);
+        }
+    }
+
+    /// Notes what the body of the alias synthesized for `t`, about to be
+    /// complete, waits for.
+    pub(super) fn note_open(&mut self, t: TypeId, open: Open) {
+        if let Some(index) = self.synthesized_by_type.get(&t).copied()
+            && let Some(alias) = self.synthesized.get_mut(index)
+            && alias.body.is_none()
+        {
+            alias.open = open;
+        }
+    }
+
     /// The reference to the alias synthesized for the application `t` of
     /// the utility type `entry`, met inside itself; created at the first
     /// such place. Its type arguments are its type parameters themselves
     /// (set when its body is known, [`complete_synthesized`]).
-    pub(super) fn synthesized_reference(&mut self, t: TypeId, entry: &TypeSymbol) -> Option<Type> {
-        let index = match self.synthesized_by_type.get(&t) {
-            Some(index) => *index,
+    pub(super) fn synthesized_reference(
+        &mut self,
+        t: TypeId,
+        entry: &TypeSymbol,
+        walk: &mut Walk,
+    ) -> Option<Type> {
+        // The source's name of the alias (a block's type's key without its
+        // suffix, as upstream displays one).
+        let shown = entry.name.split('%').next().unwrap_or(&entry.name);
+        self.synthesized_reference_as(t, shown, walk)
+    }
+
+    /// The reference to the alias synthesized for `t`, a type of no name met
+    /// inside itself (the type of a function that returns itself, of an
+    /// object whose method returns it), which TypeScript writes `...` or
+    /// `typeof f`: named for the function or the variable that has it.
+    pub(super) fn self_reference(&mut self, t: TypeId, walk: &mut Walk) -> Lowered {
+        let symbol = self.checker.ty(t).symbol;
+        let shown = if symbol.is_nil() || self.checker.sym(symbol).name.is_internal() {
+            "type".to_string()
+        } else {
+            literal_text(self.ast.names.text(&self.checker.sym(symbol).name))
+        };
+        self.synthesized_reference_as(t, &shown, walk)
+            // (A defence: the reference names the alias just made.)
+            .ok_or(NotLowered::Outside(Outside::Unexpressed(Cause::Unnamed)))
+    }
+
+    /// Whether `ty` names an alias the lowering synthesized.
+    pub(super) fn names_synthesized_alias(&self, ty: &Type) -> bool {
+        if self.synthesized_names.is_empty() {
+            return false;
+        }
+        let mut pending = vec![ty];
+        while let Some(ty) = pending.pop() {
+            if let Type::AliasRef { mangled, .. } = ty
+                && self.synthesized_names.contains_key(mangled)
+            {
+                return true;
+            }
+            submilli_front_end::type_size::for_each_child(ty, |child| pending.push(child));
+        }
+        false
+    }
+
+    /// The reference to the alias synthesized for `t`, shown as `shown`.
+    fn synthesized_reference_as(
+        &mut self,
+        t: TypeId,
+        shown: &str,
+        walk: &mut Walk,
+    ) -> Option<Type> {
+        let mut own = walk.synthesized_mut(t);
+        let known = own.as_ref().and_then(|own| **own);
+        let index = match known.or_else(|| self.synthesized_by_type.get(&t).copied()) {
+            Some(index) => index,
             None => {
                 let index = self.synthesized.len();
-                // The source's name of the alias (a block's type's key
-                // without its suffix, as upstream displays one).
-                let shown = entry.name.split('%').next().unwrap_or(&entry.name);
                 let key = format!("{shown}%u{}", index.saturating_add(1));
                 // (Named in the file of `script_start`, where it is
                 // declared.)
                 let mangled = self.modules.entry_symbol(&key);
+                self.synthesized_names.insert(mangled.clone(), index);
+                self.unsettled.push(index);
                 self.synthesized.push(Synthesized {
                     key,
                     mangled,
                     generics: None,
                     body: None,
+                    open: Open::Elsewhere,
                 });
                 self.synthesized_by_type.insert(t, index);
+                if let Some(own) = &mut own {
+                    **own = Some(index);
+                }
                 index
             }
         };
+        self.synthesized_at(index)
+    }
+
+    /// The reference to the synthesized alias `index`, which passes its type
+    /// parameters.
+    fn synthesized_at(&self, index: usize) -> Option<Type> {
         let package = submilli_front_end::Package(self.package_name().to_string());
         let synthesized = self.synthesized.get(index)?;
         Some(Type::alias_ref(
@@ -4337,14 +4670,26 @@ impl Lowerer<'_, '_> {
         if synthesized.body.is_some() {
             return Ok((body, args));
         }
-        synthesized.generics = Some(type_variables(&body));
+        synthesized.generics = Some(type_variables(&body, &|_| None));
         synthesized.body = Some(body.clone());
         self.settle_synthesized(body, args)
     }
 
+    /// The type parameters `body` names, with those that the complete
+    /// synthesized aliases it refers to take, where each stands: one that a
+    /// generic function type of the body binds there is not its own.
+    fn free_names(&self, body: &Type) -> Vec<String> {
+        type_variables(body, &|mangled| {
+            let index = self.synthesized_names.get(mangled)?;
+            self.synthesized.get(*index)?.generics.as_deref()
+        })
+    }
+
     /// Settles the synthesized aliases that are complete, after one more
-    /// was: each one's type parameters are those its body names and those
-    /// of the aliases its body refers to (a fixed point: a reference made
+    /// was. Only those of `unsettled` are looked at: the ones made since every
+    /// alias made was last complete. Each one's type parameters are those its
+    /// body names and those of the aliases its body refers to (a fixed point:
+    /// a reference made
     /// before an alias was complete passed none, and hid what it names),
     /// and every reference to one, in their bodies and in the application
     /// just completed (`body`, its label's `args`), passes its parameters.
@@ -4355,40 +4700,40 @@ impl Lowerer<'_, '_> {
         body: Type,
         args: Vec<Type>,
     ) -> Result<(Type, Vec<Type>), NotLowered> {
-        let index_of: FxHashMap<MangledName, usize> = self
-            .synthesized
-            .iter()
-            .enumerate()
-            .filter(|(_, alias)| alias.body.is_some())
-            .map(|(index, alias)| (alias.mangled.clone(), index))
-            .collect();
+        let unsettled = std::mem::take(&mut self.unsettled);
+        let mut mentioned: Vec<usize> = Vec::new();
+        let mut whole: Vec<usize> = Vec::new();
+        for index in &unsettled {
+            let Some(body) = self
+                .synthesized
+                .get(*index)
+                .and_then(|alias| alias.body.as_ref())
+            else {
+                continue;
+            };
+            mentioned.extend(synthesized_named(body, &self.synthesized_names));
+            whole.push(*index);
+        }
+        for ty in std::iter::once(&body).chain(&args) {
+            mentioned.extend(synthesized_named(ty, &self.synthesized_names));
+        }
         loop {
             let mut grown = false;
-            for index in index_of.values().copied() {
-                let named: Vec<usize> = match self
-                    .synthesized
-                    .get(index)
-                    .and_then(|alias| alias.body.as_ref())
-                {
-                    Some(body) => synthesized_named(body, &index_of),
-                    None => continue,
+            for index in &whole {
+                let Some(alias) = self.synthesized.get(*index) else {
+                    continue;
                 };
-                let mut added: Vec<String> = Vec::new();
-                for other in named {
-                    if let Some(generics) = self
-                        .synthesized
-                        .get(other)
-                        .and_then(|alias| alias.generics.as_ref())
-                    {
-                        added.extend(generics.iter().cloned());
-                    }
-                }
+                let free = alias
+                    .body
+                    .as_ref()
+                    .map(|body| self.free_names(body))
+                    .unwrap_or_default();
                 if let Some(generics) = self
                     .synthesized
-                    .get_mut(index)
+                    .get_mut(*index)
                     .and_then(|alias| alias.generics.as_mut())
                 {
-                    for name in added {
+                    for name in free {
                         if !generics.contains(&name) {
                             generics.push(name);
                             grown = true;
@@ -4400,20 +4745,27 @@ impl Lowerer<'_, '_> {
                 break;
             }
         }
-        let arguments: FxHashMap<MangledName, Vec<Type>> = index_of
+        let arguments: FxHashMap<MangledName, Vec<Type>> = mentioned
             .iter()
-            .filter_map(|(mangled, index)| {
-                let generics = self.synthesized.get(*index)?.generics.as_ref()?;
+            .filter_map(|index| {
+                let alias = self.synthesized.get(*index)?;
+                let generics = alias.generics.as_ref()?;
                 Some((
-                    mangled.clone(),
+                    alias.mangled.clone(),
                     generics.iter().cloned().map(Type::TypeVar).collect(),
                 ))
             })
             .collect();
-        for alias in &mut self.synthesized {
-            if let Some(stored) = alias.body.take() {
+        for index in &whole {
+            if let Some(alias) = self.synthesized.get_mut(*index)
+                && let Some(stored) = alias.body.take()
+            {
                 alias.body = Some(with_arguments(&stored, &arguments, 0)?);
             }
+        }
+        // (Each complete: none changes again.)
+        if whole.len() < unsettled.len() {
+            self.unsettled = unsettled;
         }
         let body = with_arguments(&body, &arguments, 0)?;
         let mut label = Vec::with_capacity(args.len());
@@ -4423,12 +4775,56 @@ impl Lowerer<'_, '_> {
         Ok((body, label))
     }
 
+    /// The synthesized aliases to declare, in the order they were made: those
+    /// complete that refer to complete ones alone, through any others. An
+    /// application or a type whose lowering stopped (outside the subset,
+    /// where it was asked about on the side) gave its alias no body, and no
+    /// type of the tree refers to it: a reference is written only inside the
+    /// lowering that stopped, and no type that holds one is kept above it.
+    /// An alias completed inside it may, which nothing of the tree refers to
+    /// either.
+    fn whole_synthesized(&self) -> Vec<&Synthesized> {
+        let left_out = self.reaching_synthesized(|alias| alias.body.is_none());
+        self.synthesized
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !left_out.contains(index))
+            .map(|(_, alias)| alias)
+            .collect()
+    }
+
+    /// The synthesized aliases `of` takes, and those that refer to one,
+    /// directly or through others.
+    fn reaching_synthesized(&self, of: impl Fn(&Synthesized) -> bool) -> FxHashSet<usize> {
+        let mut named_by: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
+        let mut reaching: FxHashSet<usize> = FxHashSet::default();
+        let mut pending: Vec<usize> = Vec::new();
+        for (index, alias) in self.synthesized.iter().enumerate() {
+            if of(alias) {
+                pending.push(index);
+            }
+            if let Some(body) = &alias.body {
+                for named in synthesized_named(body, &self.synthesized_names) {
+                    named_by.entry(named).or_default().push(index);
+                }
+            }
+        }
+        while let Some(index) = pending.pop() {
+            if reaching.insert(index)
+                && let Some(naming) = named_by.get(&index)
+            {
+                pending.extend(naming);
+            }
+        }
+        reaching
+    }
+
     /// The synthesized aliases as a package's declaration holds them in
     /// `runtime_types`, where a consumer finds the alias its types name
     /// (I-621), each at `span`.
     pub(super) fn synthesized_types(&self, span: Span) -> Vec<TypeSymbol> {
-        self.synthesized
-            .iter()
+        self.whole_synthesized()
+            .into_iter()
             .filter_map(|alias| {
                 let (Some(generics), Some(body)) = (&alias.generics, &alias.body) else {
                     return None;
@@ -4455,19 +4851,14 @@ impl Lowerer<'_, '_> {
             return Ok(());
         }
         let span = self.script_start()?;
-        let synthesized = std::mem::take(&mut self.synthesized);
-        for alias in &synthesized {
-            // An application whose lowering stopped (outside the subset,
-            // where it was asked about on the side) gave its alias no body,
-            // and no type of the tree refers to the alias: a reference is
-            // written only inside the application's own lowering, and no
-            // type that holds one is kept above it.
-            let (Some(generics), Some(body)) = (&alias.generics, &alias.body) else {
-                continue;
-            };
-            self.typed_ast
-                .types
-                .push(TypedTypeDecl::Alias(TypedTypeAliasDecl {
+        let declared: Vec<TypedTypeDecl> = self
+            .whole_synthesized()
+            .into_iter()
+            .filter_map(|alias| {
+                let (Some(generics), Some(body)) = (&alias.generics, &alias.body) else {
+                    return None;
+                };
+                Some(TypedTypeDecl::Alias(TypedTypeAliasDecl {
                     name: Ident {
                         name: alias.key.clone(),
                         span,
@@ -4475,28 +4866,38 @@ impl Lowerer<'_, '_> {
                     generics: GenericParameters::unconstrained(generics.clone()),
                     ty: body.clone(),
                     doc: None,
-                }));
-        }
-        self.synthesized = synthesized;
+                }))
+            })
+            .collect();
+        self.typed_ast.types.extend(declared);
         Ok(())
     }
 }
 
 /// The type parameters `ty` names (`Type::TypeVar`), in the order it
-/// first names them: not a mapped type's key or an `infer` name inside
-/// the type that binds it (CD-004, the validator's scopes). Iterative: a
-/// type nests as deep as its limits allow.
-fn type_variables(ty: &Type) -> Vec<String> {
+/// first names them, with those that `taken` gives for an alias it refers
+/// to, where the reference stands: not a mapped type's key, an `infer` name
+/// or a function type's type parameter inside the type that binds it
+/// (CD-004, the validator's scopes). Iterative: a type nests as deep as its
+/// limits allow.
+fn type_variables<'t>(
+    ty: &'t Type,
+    taken: &dyn Fn(&MangledName) -> Option<&'t [String]>,
+) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let mut seen: FxHashSet<&str> = FxHashSet::default();
     let mut binders = super::validate::Binders::default();
     let mut pending = vec![(ty, 0)];
     while let Some((ty, scope)) = pending.pop() {
-        if let Type::TypeVar(name) = ty
-            && !binders.binds(scope, name)
-            && seen.insert(name.as_str())
-        {
-            names.push(name.clone());
+        let named = match ty {
+            Type::TypeVar(name) => std::slice::from_ref(name),
+            Type::AliasRef { mangled, .. } => taken(mangled).unwrap_or_default(),
+            _ => &[],
+        };
+        for name in named {
+            if !binders.binds(scope, name) && seen.insert(name.as_str()) {
+                names.push(name.clone());
+            }
         }
         let mut children = Vec::new();
         binders.push_children(ty, scope, &mut children);

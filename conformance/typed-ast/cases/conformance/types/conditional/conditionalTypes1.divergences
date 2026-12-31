@@ -1,0 +1,33 @@
+types: 101 of 567 tsc entries compared, 2 differ
+
+line 266: convert2
+  tsc:  <T>(value: Foo<T>) => Baz<T>
+  ours: <T_1>(arg0: Foo<T_1>) => Foo<T_1>
+
+line 266: <T>(value: Foo<T>): Baz<T> => value
+  tsc:  <T>(value: Foo<T>) => Baz<T>
+  ours: <T_1>(arg0: Foo<T_1>) => Foo<T_1>
+
+errors:
+line 4: ours: `Function` is not available in Submilli (tsc accepts)
+line 5: ours: `Function` is not available in Submilli (tsc accepts)
+line 45: ours: `declare` is not allowed in a script (tsc accepts)
+line 61: ours: `Function` is not available in Submilli (tsc accepts)
+line 65: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 72: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 93: ours: `Function` is not available in Submilli (tsc accepts)
+line 96: ours: `Function` is not available in Submilli (tsc accepts)
+line 121: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 143: ours: a cast to `ZeroOf<T>` cannot be checked at run time (tsc accepts)
+line 178: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 213: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 271: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 272: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 278: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 285: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 286: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 319: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 352: ours: `declare` is not allowed in a script (tsc accepts)
+line 361: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 365: ours: `declare` is not allowed in a script (tsc accepts)
+line 367: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

@@ -343,6 +343,10 @@ pub(super) struct Lowerer<'l, 'a> {
     /// How many types deep the open questions are asked, one in another
     /// (`structures`' `members_lower`).
     pub(super) levels_around: u32,
+    /// How many generic signatures are around the place, whose type
+    /// parameters are written by names of their own
+    /// (`with_named_type_parameters`).
+    pub(super) signatures_around: usize,
     /// Whether what a run-time test compares is being written: with no
     /// intersection kept with its generic mapped part (`known_members`).
     pub(super) members_only: bool,
@@ -404,8 +408,9 @@ pub(super) struct Lowerer<'l, 'a> {
     /// (`overload_sets`), which the view takes.
     pub(super) call_view: Option<(Node, Type)>,
     /// The aliases that each kept lowering writes out with their bodies
-    /// (`Type::Alias`), for the kept types that write any (`types`).
-    pub(super) lowered_labels: FxHashMap<TypeId, Vec<SymbolId>>,
+    /// (`Type::Alias`, or a synthesized one's type), for the kept types that
+    /// write any (`types`).
+    pub(super) lowered_labels: FxHashMap<TypeId, Vec<super::types::Label>>,
     /// The types of the tree's expressions, each with the span of its
     /// first expression: what the runtime tests are built for
     /// (`runtime_tests`).
@@ -439,6 +444,11 @@ pub(super) struct Lowerer<'l, 'a> {
     /// argument's definition (`declarations`), and each one's by the
     /// checker's type of the application.
     pub(super) synthesized: Vec<super::declarations::Synthesized>,
+    /// The indexes of `synthesized` by name.
+    pub(super) synthesized_names: FxHashMap<MangledName, usize>,
+    /// Those whose references may not pass every type parameter yet: the
+    /// ones made since each was last complete (`settle_synthesized`).
+    pub(super) unsettled: Vec<usize>,
     pub(super) synthesized_by_type: FxHashMap<TypeId, usize>,
     /// Those that name a type parameter a generic signature writes by a name
     /// of its own, by the names written there (`put_synthesized_aside`).
@@ -1379,6 +1389,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             mapped_parts: FxHashMap::default(),
             open_intersections: FxHashMap::default(),
             levels_around: 0,
+            signatures_around: 0,
             members_only: false,
             known_declarations: super::known_members::KnownDeclarations::default(),
             variadic_uses: super::variadic_uses::VariadicUses::default(),
@@ -1405,6 +1416,8 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             first_bindings: FxHashMap::default(),
             rooted_elsewhere: 0,
             synthesized: Vec::new(),
+            synthesized_names: FxHashMap::default(),
+            unsettled: Vec::new(),
             synthesized_by_type: FxHashMap::default(),
             synthesized_by_names: FxHashMap::default(),
             renamed_type_parameters: FxHashMap::default(),
@@ -2002,11 +2015,11 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_modifiers(declaration));
         }
         match self.refused_function_types.get(&symbol).copied() {
-            // A function with properties (O-84, `refused`).
-            Some(OwnType::Outside(own)) if self.has_function_properties(own) => {
+            // A function with properties (O-84, `refused`), a symbol's key
+            // among them.
+            Some(OwnType::Outside(own)) => {
                 return Err(self.refuse_function_with_properties(name, own));
             }
-            Some(OwnType::Outside(own)) => return Err(self.refuse_type(name, own)),
             None => {}
         }
         let Some(Binding::Function(mangled)) = self.bindings.get(&symbol).cloned() else {
@@ -3367,7 +3380,7 @@ impl Lowerer<'_, '_> {
         // narrows no read of an alias (`checkIdentifier` narrows a
         // variable's alone): the read is at the declaration's type.
         if let Some(symbol) = facts.symbol {
-            let own = self.modules.own_symbol(symbol);
+            let own = self.modules.own_value_symbol(self.checker, symbol);
             if own != symbol && facts.declared.is_none() {
                 facts.declared = Some(facts.ty);
             }
@@ -3618,13 +3631,28 @@ impl Lowerer<'_, '_> {
     /// beside the program's errors, never covered by an error inside it,
     /// only by one reported at the construct itself.
     pub(super) fn refuse_syntax(&mut self, node: Node, construct: &str) -> Stop {
+        self.refuse_syntax_for(node, construct, super::types::Cause::Unnamed)
+    }
+
+    /// [`refuse_syntax`](Self::refuse_syntax) with the note of `cause`, the
+    /// part of a type that a decided row rejects.
+    pub(super) fn refuse_syntax_for(
+        &mut self,
+        node: Node,
+        construct: &str,
+        cause: super::types::Cause,
+    ) -> Stop {
         match self.is_reported_at_construct(node) {
             Ok(true) => return Stop::Covered,
             Ok(false) => {}
             Err(failure) => return Stop::Failed(failure),
         }
         match super::not_lowered(self.files, node, construct, self.checked()) {
-            Ok(diagnostic) => {
+            Ok(mut diagnostic) => {
+                if let Some(note) = cause.note() {
+                    let at = diagnostic.span;
+                    diagnostic = diagnostic.with_related(at, note.to_string());
+                }
                 self.refusals.push(diagnostic);
                 self.rooted_search.note_refused(node);
                 Stop::Refused
@@ -4471,7 +4499,7 @@ impl Lowerer<'_, '_> {
             // the alias is its whole cause (`alias_roots`, I-456, I-482).
             // (Beside a declaration of the script refused otherwise, that
             // refusal's, as in the fixed program, I-551.)
-            super::types::Outside::Unexpressed => match self.rooting(node) {
+            super::types::Outside::Unexpressed(_) => match self.rooting(node) {
                 Rooting::Alone => return self.refuse_rooted(node),
                 Rooting::BesideDeclaration => return self.refused_elsewhere(),
                 Rooting::None => {}
@@ -4555,36 +4583,20 @@ impl Lowerer<'_, '_> {
         let construct = format!("the type `{}`", self.type_text(t));
         match self.covers_type_refusal(node, t) {
             Ok(true) => Stop::Covered,
-            Ok(false) if self.is_callable_with_members(t) => {
-                match self.is_reported_at_construct(node) {
-                    Ok(true) => Stop::Covered,
-                    Ok(false) => self.report_noted(
-                        node,
-                        &construct,
-                        None,
-                        (
-                            None,
-                            crate::function_rules::CALLABLE_INTERFACE_REPAIR.to_string(),
-                        ),
-                    ),
-                    Err(failure) => Stop::Failed(failure),
-                }
+            Ok(false) => {
+                let cause = self.cause_of_type(t);
+                self.refuse_syntax_for(node, &construct, cause)
             }
-            Ok(false) => self.refuse_syntax(node, &construct),
             Err(failure) => Stop::Failed(failure),
         }
     }
 
-    /// Whether `t` is an object type of a call signature and other members
-    /// (`{ (step: number): number; total: number }`), which STC0054 rejects
-    /// written as an interface.
-    fn is_callable_with_members(&mut self, t: TypeId) -> bool {
-        self.checker.ty(t).flags.intersects(TypeFlags::OBJECT)
-            && !self
-                .checker
-                .get_signatures_of_type(t, crate::prelude::SignatureKind::CALL)
-                .is_empty()
-            && !self.checker.get_properties_of_type(t).is_empty()
+    /// The refusal at `node` of the type `t` for its syntax
+    /// ([`Self::refuse_syntax`]): no error covers it.
+    pub(super) fn refuse_type_uncovered(&mut self, node: Node, t: TypeId) -> Stop {
+        let construct = format!("the type `{}`", self.type_text(t));
+        let cause = self.cause_of_type(t);
+        self.refuse_syntax_for(node, &construct, cause)
     }
 
     /// The refusal at `node` of the type `t` written `written`, which
@@ -4682,7 +4694,7 @@ impl Lowerer<'_, '_> {
         node: Node,
     ) -> bool {
         match outside {
-            super::types::Outside::Unexpressed | super::types::Outside::InstantiationLimit => {
+            super::types::Outside::Unexpressed(_) | super::types::Outside::InstantiationLimit => {
                 self.is_rooted_at_refused_alias(node)
             }
             // (Of a refused alias, or of declarations refused for a covered
@@ -5299,11 +5311,19 @@ impl Lowerer<'_, '_> {
         }
         let undecided = self.covering.is_undecided_declaration(span);
         let made = super::covering::holds_any(self.checker, t) != Some(false);
-        // (A type that holds itself with no name between has no lowering
-        // whatever its parts are, the `any` an error made among them: it
-        // stays refused once the errors are fixed, covered by an error at
-        // it or at its callee's wrapper alone, I-528.)
-        if made && !undecided && crate::type_parts::holds_itself(self.checker, t) == Some(true) {
+        // (A type that holds itself through a generic signature has no
+        // lowering whatever its parts are, the `any` an error made among
+        // them: it stays refused once the errors are fixed, covered by an
+        // error at it or at its callee's wrapper alone, I-528.)
+        if made
+            && !undecided
+            && matches!(
+                self.kept_outside(t),
+                super::types::Outside::Unexpressed(
+                    super::types::Cause::HeldThroughGenericSignature
+                )
+            )
+        {
             return Ok((self.covering.is_at(span) && !self.is_cast(node))
                 || self.is_reported_at_wrapper(node)?);
         }

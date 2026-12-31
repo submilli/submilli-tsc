@@ -390,6 +390,8 @@ fn programs_that_failed_inside_the_compiler_lower_or_end_in_their_errors() {
         "interface S { (a: string): string }\nconst g: { m?: S & ((a: number) => string) } = { m: (a: string | number): string => `${a}!` };\nconst r = g.m?.(\"s\");\n",
         // I-2125.
         "type D<X> = 1 extends 2 ? 1 : Pick<{ a: D<X>; x: X }, \"a\" | \"x\">;\nfunction main(): string { function f<T>(q: T): { a: D<T> } { return null!; } return typeof f; }\n",
+        // I-2128 (its `this` lowers since INT-461).
+        "interface GI<T> { u?: Required<R<number>> }\ninterface R<T> extends GI<T> { r: R<T[]>; me: this }",
         // I-2309.
         "type A = Partial<Set<A>>;\n",
         "type A = Readonly<Set<A>>;\nconst a: A = new Set<A>();\n",
@@ -410,11 +412,6 @@ fn programs_that_failed_inside_the_compiler_lower_or_end_in_their_errors() {
         (
             "function f<T, U = T>(x: T): U { return null!; }\nconst v = [f<number>(\"a\")];",
             "Argument of type 'string' is not assignable to parameter of type 'number'.",
-        ),
-        // I-2128.
-        (
-            "interface GI<T> { u?: Required<R<number>> }\ninterface R<T> extends GI<T> { r: R<T[]>; me: this }",
-            "this compiler cannot lower the type `this` to the runtime's typed AST yet",
         ),
         // I-2310: two classes that stop each other through a static getter.
         (

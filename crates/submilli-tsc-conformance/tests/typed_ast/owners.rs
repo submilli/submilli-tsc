@@ -26,21 +26,6 @@ pub(super) fn construct_class(construct: &str) -> String {
     if kind {
         return construct.to_string();
     }
-    // A type the lowering refuses is classed by what makes it so where two
-    // owners differ: `any` (the `any` ban, PRF-015) before a symbol (the
-    // `symbols` feature, PRF-001); any other type is one class.
-    if let Some(ty) = construct
-        .strip_prefix("the type `")
-        .and_then(|rest| rest.strip_suffix('`'))
-        .filter(|ty| !ty.contains('`'))
-    {
-        if names_type(ty, "any") {
-            return "the type `…`, of `any`".to_string();
-        }
-        if names_type(ty, "symbol") {
-            return "the type `…`, of `symbol`".to_string();
-        }
-    }
     let mut class = String::new();
     let mut rest = construct;
     while let Some(open) = rest.find('`') {
@@ -72,35 +57,56 @@ pub(super) fn construct_class(construct: &str) -> String {
     class
 }
 
-/// The class of a refused type that holds a tuple of two variadic elements,
-/// or of an optional element after one: its owner is not the other types'.
-const VARIADIC_TUPLE_CLASS: &str = "the type `…`, of two variadic elements";
+/// The constructs refused for a type they hold: what the type holds decides
+/// their owner, and the refusal's note says it.
+const OF_A_TYPE: [&str; 4] = [
+    "the type `…`",
+    "the index signatures of the interface `…`",
+    "a `PropertySignature`",
+    "a `MethodSignature`",
+];
+
+/// The part of a type that a decided row, or the operator's decision on a
+/// contract row, rejects: what the refusal's note names it by, and what the
+/// class of the construct says after its text.
+const PARTS: [(&str, &str); 12] = [
+    ("CD-034", ", of two variadic elements"),
+    ("row `tuple-rest`", ", of a tuple of a rest element"),
+    ("row `overloads`", ", of several call signatures"),
+    ("row `construct-signatures`", ", of a class's value"),
+    ("row `symbols`", ", of `symbol`"),
+    ("row `any-ban`", ", of `any`"),
+    ("row `function-expando`", ", of a function with members"),
+    ("row `this-outside-class`", ", of a `this` parameter"),
+    ("CD-163", ", of an `infer` name bound to an inner name"),
+    (
+        "row `generic-value-conversions`",
+        ", of a generic function JavaScript may call itself",
+    ),
+    (
+        "holds itself inside a generic function type",
+        ", that holds itself through a generic function type",
+    ),
+    ("CD-375", ", of an interface's `this` in a package"),
+];
 
 /// The class of a refusal of `construct` with the notes `notes`: the
-/// construct's (`construct_class`), but for a type refused for a tuple the
-/// contract rejects (CD-034, D-728). An alias's name (`Add<A, B>`) does not
-/// say it holds one, and the refusal's note does.
-pub(super) fn refusal_class<'n>(
-    construct: &str,
-    mut notes: impl Iterator<Item = &'n str>,
-) -> String {
+/// construct's (`construct_class`), and of one refused for a type it holds
+/// the part of the type the note names. The construct's text does not say
+/// it (an alias's name, `typeof C`).
+pub(super) fn refusal_class<'n>(construct: &str, notes: impl Iterator<Item = &'n str>) -> String {
     let class = construct_class(construct);
-    if class == "the type `…`" && notes.any(|note| note.contains("CD-034")) {
-        return VARIADIC_TUPLE_CLASS.to_string();
+    if !OF_A_TYPE.contains(&class.as_str()) {
+        return class;
     }
-    class
-}
-
-/// Whether the type `ty` writes the keyword type `keyword`: as a word, not
-/// part of a name (`Many`) or a property's name (`{ any: number }`).
-fn names_type(ty: &str, keyword: &str) -> bool {
-    let name_char = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
-    ty.match_indices(keyword).any(|(at, _)| {
-        let before = ty[..at].chars().next_back();
-        let after = ty[at + keyword.len()..].trim_start().chars().next();
-        !before.is_some_and(name_char)
-            && !after.is_some_and(|c| name_char(c) || c == ':' || c == '?')
-    })
+    let notes: Vec<&str> = notes.collect();
+    let part = PARTS
+        .iter()
+        .find(|(named, _)| notes.iter().any(|note| note.contains(named)));
+    match part {
+        Some((_, part)) => format!("{class}{part}"),
+        None => class,
+    }
 }
 
 /// The owners of the refused constructs.
@@ -169,61 +175,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_refused_type_is_classed_by_any_then_symbol() {
-        let class = |ty: &str| construct_class(&format!("the type `{ty}`"));
-        assert_eq!(class("any"), "the type `…`, of `any`");
-        assert_eq!(class("{ a: any; }[]"), "the type `…`, of `any`");
-        assert_eq!(class("(x: any) => symbol"), "the type `…`, of `any`");
-        assert_eq!(class("unique symbol"), "the type `…`, of `symbol`");
-        assert_eq!(
-            class("string | number | symbol"),
-            "the type `…`, of `symbol`"
-        );
-        // A name or a property's name that holds the word is not the type.
-        assert_eq!(class("Many"), "the type `…`");
-        assert_eq!(class("anyOf<T>"), "the type `…`");
-        assert_eq!(class("{ any: number; }"), "the type `…`");
-        assert_eq!(class("{ symbol?: string; }"), "the type `…`");
-        assert_eq!(class("typeof B"), "the type `…`");
-        // Only the construct that is one type alone is classed by it.
-        assert_eq!(
-            construct_class("the type `any` & `B`"),
-            "the type `…` & `…`"
-        );
-        assert_eq!(
-            construct_class("a rest parameter of the type `any[]`"),
-            "a rest parameter of the type `…`"
-        );
-    }
-
-    #[test]
-    fn a_type_refused_for_a_variadic_tuple_is_classed_by_its_note() {
-        let note = "no form for two variadic elements (the operator's decision on CD-034, …)";
+    fn a_construct_refused_for_a_type_is_classed_by_its_note() {
         let class =
             |construct: &str, notes: &[&str]| refusal_class(construct, notes.iter().copied());
-        assert_eq!(
-            class("the type `Add<A, B>`", &["another note", note]),
-            VARIADIC_TUPLE_CLASS
-        );
-        // Of no note, or of another, it is any type.
+        for (note, part) in PARTS {
+            let note = format!("… ({note}, …) …");
+            for construct in ["the type `Add<A, B>`", "a `PropertySignature`"] {
+                assert_eq!(
+                    class(construct, &["another note", &note]),
+                    format!("{}{part}", construct_class(construct))
+                );
+            }
+            // Another construct keeps its class.
+            assert_eq!(
+                class("the type argument `X` for `T`", &[&note]),
+                "the type argument `…` for `…`"
+            );
+        }
+        // Of no note, or of another, a type is any type, whatever its text.
         assert_eq!(class("the type `Add<A, B>`", &[]), "the type `…`");
-        assert_eq!(
-            class("the type `[...number[], T]`", &["row `tuple-rest`"]),
-            "the type `…`"
-        );
-        // Another construct keeps its class, and `any` and a symbol theirs.
-        assert_eq!(
-            class("the type `[...T, ...any[]]`", &[note]),
-            "the type `…`, of `any`"
-        );
-        assert_eq!(
-            class("the type `[...A, ...B, symbol]`", &[note]),
-            "the type `…`, of `symbol`"
-        );
-        assert_eq!(
-            class("the type argument `X` for `T`", &[note]),
-            "the type argument `…` for `…`"
-        );
+        assert_eq!(class("the type `any`", &["another note"]), "the type `…`");
     }
 
     #[test]

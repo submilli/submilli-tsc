@@ -50,7 +50,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::script::{Binding, Lowerer, Step};
 use super::stale_reads::Question;
 use crate::pattern_rules::CircularRead;
-use crate::prelude::{Node, SymbolId, SyntaxKind, TypeFlags, TypeId};
+use crate::prelude::{Node, SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId};
 
 /// The role of a narrowed read's held value, whose temporaries are
 /// `#narrowed_<n>` ([`Lowerer::narrow_held`]).
@@ -240,6 +240,7 @@ impl Lowerer<'_, '_> {
         let Some(narrowed) = narrowed else {
             return Ok((read, declared));
         };
+        let narrowed = self.without_key_symbol(node, narrowed);
         let narrowed_ty = self.lower_type_at(narrowed, node)?;
         self.narrowed_in_scope(node, narrowed, &narrowed_ty)?;
         // Two types of the checker that are one type of the contract (a
@@ -254,6 +255,45 @@ impl Lowerer<'_, '_> {
             self.wrap_narrowed(node, read, declared, narrowed_ty, ReferencePath::root(root));
         self.leave();
         wrapped
+    }
+
+    /// The type `narrowed` of the read `node`, without the `symbol` of a
+    /// union where the declared type is generic (`keyof T`, a `K extends
+    /// keyof T`) and lowers. It then writes no `symbol` (row `symbols`), so
+    /// that one is of the constraint TypeScript reads a key at (`string |
+    /// number | symbol`, in `k as string`), and no value of the program is
+    /// one (D-1861).
+    fn without_key_symbol(&mut self, node: Node, narrowed: TypeId) -> TypeId {
+        let is_generic = self
+            .expression_facts(node)
+            .and_then(|facts| facts.declared)
+            .is_some_and(|declared| {
+                crate::type_parts::union_members(self.checker, declared)
+                    .iter()
+                    .any(|member| {
+                        self.checker
+                            .ty(*member)
+                            .flags
+                            .intersects(TypeFlags::INSTANTIABLE)
+                    })
+            });
+        if !is_generic {
+            return narrowed;
+        }
+        let TypeData::Union(union) = &self.checker.ty(narrowed).data else {
+            return narrowed;
+        };
+        let holds_symbol = union
+            .union_or_intersection
+            .types
+            .iter()
+            .any(|member| *member == self.checker.es_symbol_type);
+        if !holds_symbol {
+            return narrowed;
+        }
+        self.checker.filter_type(narrowed, &mut |checker, member| {
+            member != checker.es_symbol_type
+        })
     }
 
     /// How the flow walk narrowed the read `node` of a property or an
@@ -272,7 +312,8 @@ impl Lowerer<'_, '_> {
             return Ok(None);
         };
         let declared_ty = self.lower_type_at(declared, node)?;
-        let narrowed_ty = self.lower_type_at(facts.ty, node)?;
+        let narrowed = self.without_key_symbol(node, facts.ty);
+        let narrowed_ty = self.lower_type_at(narrowed, node)?;
         Ok((declared_ty != narrowed_ty).then_some((declared_ty, narrowed_ty)))
     }
 

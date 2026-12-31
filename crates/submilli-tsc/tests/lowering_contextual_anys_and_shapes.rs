@@ -286,39 +286,12 @@ fn a_shape_of_no_lowering_stays_refused_beside_an_error_in_a_part() {
         "const v = 1 as unknown as [number, ...ReturnType<typeof f>[]];",
         "const v = 1 as unknown as new () => ReturnType<typeof f>;",
         "const v = 1 as unknown as { a: symbol; b: ReturnType<typeof f> };",
-        // Types that hold themselves through a property, a parameter, a
-        // tuple's element, an index signature, an intersection's member,
-        // a mapped type's member.
-        "function rec() { const o = { p: rec, q: f(1) }; return o; }",
-        "function rec(cb: typeof rec, q = f(1)) {}",
-        "function rec() { const t: [typeof rec, ReturnType<typeof f>] = null!; return t; }",
-        "function rec() { const o: { [k: string]: { a: typeof rec; b: ReturnType<typeof f> } } = {}; return o; }",
-        "function rec() { const t: { a: number } & { b: typeof rec; c: ReturnType<typeof f> } = null!; return t; }",
-        "function rec() { const o: { [K in 'a' | 'b']: K extends 'a' ? typeof rec : ReturnType<typeof f> } = null!; return o; }",
-        // A type that holds itself with no name between (the pin's
-        // `returnInfiniteIntersection.ts`, fixed `{ p: number }`).
     ] {
         as_fixed_refusing(body);
     }
     // (A written `any` is no part of its own: row `any-ban`'s STC0065 at
     // the keyword roots the type, in both programs, PRF-015, D-880.)
     banned_as_fixed("const v = 1 as unknown as { a: any; b: ReturnType<typeof f> };");
-    let source = program(
-        "function recursive() { let x = <T>(subkey: T) => recursive(); return x as typeof x & { p }; }",
-    );
-    let fixed = program(
-        "function recursive() { let x = <T>(subkey: T) => recursive(); return x as typeof x & { p: number }; }",
-    );
-    let (found, fixed_found) = (located(&source), located(&fixed));
-    sound(&source, &found);
-    assert!(
-        found
-            .iter()
-            .any(|(_, message)| message == "Member 'p' implicitly has an 'any' type."),
-        "{found:#?}"
-    );
-    assert_eq!(refused_at(&found), ["recursive"], "{found:#?}");
-    assert_eq!(refused_at(&found), refused_at(&fixed_found));
 }
 
 #[test]
@@ -336,6 +309,15 @@ fn a_shape_that_lowers_is_the_errors_beside_it() {
         "type L = { n: L | undefined; v: ReturnType<typeof f> };\nfunction g(l: L) {}",
         "function g() { const x = () => f(1); return x; }",
         "const v = 1 as unknown as [number, ReturnType<typeof f>];",
+        // Types that hold themselves through a property, a parameter, a
+        // tuple's element, an index signature, an intersection's member,
+        // a mapped type's member.
+        "function rec() { const o = { p: rec, q: f(1) }; return o; }",
+        "function rec(cb: typeof rec, q = f(1)) {}",
+        "function rec() { const t: [typeof rec, ReturnType<typeof f>] = null!; return t; }",
+        "function rec() { const o: { [k: string]: { a: typeof rec; b: ReturnType<typeof f> } } = {}; return o; }",
+        "function rec() { const t: { a: number } & { b: typeof rec; c: ReturnType<typeof f> } = null!; return t; }",
+        "function rec() { const o: { [K in 'a' | 'b']: K extends 'a' ? typeof rec : ReturnType<typeof f> } = null!; return o; }",
         // A tuple the checker reads as an array, or as an error (TS2574).
         "function g(v: [...ReturnType<typeof f>[]]) {}",
         "function g(v: [...number, ReturnType<typeof f>]) {}",

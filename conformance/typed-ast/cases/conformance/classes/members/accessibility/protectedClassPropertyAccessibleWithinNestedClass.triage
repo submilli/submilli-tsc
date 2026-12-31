@@ -1,0 +1,1 @@
+line 12 extra: row static-method-value-this a static method that reads `this`, read as a value (STC0037)

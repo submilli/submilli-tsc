@@ -1,0 +1,1 @@
+line 2, 4, 6, 7, 9 type: artifact the type parameters of two function types, renamed apart (`T_1`, `T_2`), and a string mapping of an intersection, which the tree writes through a template of it (``Uppercase<`${"a" & { a: 1 }}`>``): one type

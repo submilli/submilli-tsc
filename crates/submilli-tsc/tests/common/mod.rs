@@ -403,6 +403,22 @@ pub fn with_runtime_note(mut diagnostic: Diagnostic, construct: &str, feature: &
     diagnostic
 }
 
+/// The note of a refusal for a `symbol` (INT-461, `lowering/types.rs`
+/// `Cause`).
+pub const OF_SYMBOL: &str = "`symbol` has no form in the runtime's typed AST (row `symbols`, the Cargo feature `symbols`: its contract form is EXT-001's); use a string";
+
+/// The note of a refusal for a class's value or a constructor type.
+pub const OF_CLASS_VALUE: &str = "a constructor type, or the type of a class's own value (`typeof C`), has no form in the runtime's typed AST (row `construct-signatures`, the operator's O-64: its contract form is EXT-001's); pass a function that makes the instance (`() => C`)";
+
+/// The note of a refusal for a call signature beside other members.
+pub const OF_FUNCTION_WITH_MEMBERS: &str = "a call signature beside other members (`{ (): void; p: number }`) has no form in the runtime's typed AST (row `function-expando`, the operator's O-84: its contract form is EXT-001's); declare an interface of the fields with the function as a method beside them, or a function type of the call signature alone";
+
+/// `diagnostic` with the note `note` at its own place.
+pub fn with_note(mut diagnostic: Diagnostic, note: &str) -> Diagnostic {
+    diagnostic.notes.push((diagnostic.span, note.to_string()));
+    diagnostic
+}
+
 /// The end of row `method-slot-write`'s message (STC0078, PRF-024,
 /// D-949): every write to a method is the row's error.
 pub const METHOD_WRITE: &str = "a write to a method is excluded from this language profile.";

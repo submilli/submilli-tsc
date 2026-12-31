@@ -1,4 +1,24 @@
-types: 29 of 79 tsc entries compared, 13 differ
+types: 34 of 79 tsc entries compared, 18 differ
+
+line 34: { a: function() { return this; }, }
+  tsc:  { a: () => { a: () => any; }; }
+  ours: { a: () => { a: () => type } }
+
+line 35: function() { return this; }
+  tsc:  () => { a: () => any; }
+  ours: () => { a: () => type }
+
+line 38: () => { return { a: function() { return this; }, }; }
+  tsc:  () => { a: () => { a: () => any; }; }
+  ours: () => { a: () => type }
+
+line 39: { a: function() { return this; }, }
+  tsc:  { a: () => { a: () => any; }; }
+  ours: { a: () => { a: () => type } }
+
+line 40: function() { return this; }
+  tsc:  () => { a: () => any; }
+  ours: () => { a: () => type }
 
 line 48: () => this
   tsc:  () => this
