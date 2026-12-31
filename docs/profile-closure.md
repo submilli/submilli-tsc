@@ -344,6 +344,7 @@ field that an `init()` sets).
 | `spread-normalized-member` | `(o \|\| { ...x }).b` where the spread holds a `b` | build, rare (built by PRF-158) |
 | `tuple-rest-moved-elements` | `p.unshift(0)` moves a tuple's other elements | build with the lowering of such a tuple; no program runs so yet (built by PRF-158) |
 | `filled-array-element` | `new Array(3).fill(0)` is `unknown[]` here and `any[]` in TypeScript | built (PRF-065, O-592): it accepts what TypeScript accepts, but rejects a later store of another type (`new Array(3).fill(null)`, then `a[0] = 1`), whose error names the repair `new Array<number \| null>(3)` (D-1391) |
+| `filled-array-call` | `Array(3).fill(0)`, without `new`, is `unknown[]` here and `any[]` in TypeScript | built (PRF-321, O-885): as `filled-array-element`, for the call |
 | `implicit-index-hidden-member` | `{ v: string }` that holds a `w: 5`, at `{ [k: string]: string }` | **dropped by the operator** (O-636, D-1481): a rule rejects a common way to pass a record (found by PRF-065, I-2005) |
 | `routed-primitive-view` | a primitive that reaches an index signature's type through `{}` | build its first part: `{}` is not assignable to such a type; O-190's facts are then needless |
 | `empty-object-at-generic-partial` | `{}` as a `Partial<T>` | build: rare |

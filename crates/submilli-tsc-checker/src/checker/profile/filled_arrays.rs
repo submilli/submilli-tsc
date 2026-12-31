@@ -1,23 +1,26 @@
 //! The element type of an array that a length makes and `.fill` fills at
 //! once, written with no type argument (`new Array(n).fill(v)`; row
-//! `filled-array-element`, O-592; PRF-065, D-1448).
+//! `filled-array-element`, O-592; PRF-065, D-1448), or `Array(n).fill(v)`,
+//! which is the same operation (row `filled-array-call`, O-885; PRF-321,
+//! D-1800). The **maker** below is that `new` or call.
 //!
-//! TypeScript's `lib.d.ts` types `new Array(n)` `any[]`. The runtime's
-//! prelude declares `new <T>(arrayLength: number): T[]`, whose `T` nothing
-//! tells, so the pin infers `unknown`. Every element is `v`, so
-//! [`Checker::hook_filled_array`] resolves the `new` at the widened type of
-//! `v`: what a `let` of no written type that `v` initializes has.
+//! TypeScript's `lib.d.ts` types either `any[]`. The runtime's prelude
+//! declares `new <T>(arrayLength: number): T[]` and the call signature of the
+//! same form, whose `T` nothing tells, so the pin infers `unknown`. Every
+//! element is `v`, so [`Checker::hook_filled_array`] resolves the maker at the
+//! widened type of `v`: what a `let` of no written type that `v` initializes
+//! has.
 //!
-//! That type is asked for while the `new` is resolved, which is before the
+//! That type is asked for while the maker is resolved, which is before the
 //! call of `fill` checks `v`. So `v` is checked for it with no contextual
 //! type, as that `let`'s initializer is, and its type is kept
 //! (`checkExpressionCached`), so an array filled with arrays, however deep,
 //! checks each value once for it. Where that check comes back to the same
-//! `new` (in a loop, a value read from the array of the turn before; two
+//! maker (in a loop, a value read from the array of the turn before; two
 //! functions that each fill an array with the other's), the element type
-//! would be told by itself: the `new`, and each whose value led back to it,
+//! would be told by itself: the maker, and each whose value led back to it,
 //! keep the pin's `unknown`, whichever was asked for first
-//! ([`Filling::Circular`]). Where two such cycles share a `new`, the one met
+//! ([`Filling::Circular`]). Where two such cycles share a maker, the one met
 //! second may read what the first gave (its `unknown[]`, kept by the pin's own
 //! caches), so there the element type is of the order asked: `unknown`, or an
 //! array of it.
@@ -52,23 +55,23 @@
 
 use crate::prelude::*;
 
-/// What is known of the `new` of a filled array whose value's type was asked
+/// What is known of the maker of a filled array whose value's type was asked
 /// for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Filling {
-    /// The value is being checked: the `new`'s place among those whose values
+    /// The value is being checked: the maker's place among those whose values
     /// are, outermost first.
     Running(usize),
-    /// The check of the value asked for the `new` itself.
+    /// The check of the value asked for the maker itself.
     Circular,
 }
 
-/// Each `new` of a filled array whose value is being checked for its element
+/// Each maker of a filled array whose value is being checked for its element
 /// type, or depends on that type ([`Checker::hook_filled_array`]).
 #[derive(Debug, Default)]
 pub(super) struct Fillings {
     of: FxHashMap<Node, Filling>,
-    /// Of each `new` whose value is being checked, outermost first, the place
+    /// Of each maker whose value is being checked, outermost first, the place
     /// of the outermost that the check came back to (its own, or one around
     /// it), if any.
     back_to: Vec<Option<usize>>,
@@ -92,7 +95,7 @@ impl Fillings {
         }
     }
 
-    /// The check of the innermost running value came back to the `new` at
+    /// The check of the innermost running value came back to the maker at
     /// `place`.
     fn come_back_to(&mut self, place: usize) {
         if let Some(innermost) = self.back_to.last_mut() {
@@ -171,9 +174,10 @@ fn past_parentheses_and_assertions(ast: &Ast, node: Node) -> Node {
 }
 
 impl Checker<'_> {
-    /// Row `filled-array-element` (O-592): the signature of the `new`
-    /// `node`, which the pin resolved to `signature`: that at the widened
-    /// type of `v` where `node` is the `new Array(n)` of a `.fill(v)`.
+    /// Rows `filled-array-element` (O-592) and `filled-array-call` (O-885):
+    /// the signature of the `new` or the call `node`, which the pin resolved
+    /// to `signature`: that at the widened type of `v` where `node` is the
+    /// `new Array(n)` or the `Array(n)` of a `.fill(v)`.
     pub(crate) fn hook_filled_array(&mut self, node: Node, signature: SignatureId) -> SignatureId {
         if self.compiler_options.submilli_scope().is_none()
             || node.type_arguments(self.ast).iter().next().is_some()
@@ -203,9 +207,9 @@ impl Checker<'_> {
         self.get_signature_instantiation(generic, &[element], &[], 0)
     }
 
-    /// Whether the `new` `node`, resolved to `signature`, makes an array of a
-    /// length: of the global `Array` by its name, resolved to the prelude's
-    /// generic signature of one parameter that is no rest.
+    /// Whether the `new` or the call `node`, resolved to `signature`, makes an
+    /// array of a length: of the global `Array` by its name, resolved to the
+    /// prelude's generic signature of one parameter that is no rest.
     fn is_length_form(&mut self, node: Node, signature: SignatureId) -> bool {
         let ast = self.ast;
         let callee = skip_parentheses(ast, node.expression(ast));

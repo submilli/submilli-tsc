@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::tests::{checked_alone, checked_hints, is_advice, structured};
 use crate::diagnostic::{Diagnostic, Help};
+use crate::filled_array_hook_tests::called;
 
 /// The helps of `diagnostic` as `[kind] text`.
 fn shown(diagnostic: &Diagnostic) -> Vec<String> {
@@ -1167,18 +1168,25 @@ fn the_returns_of_one_function_are_repaired_in_bounded_time() {
 /// What the rewrite of a `new Array(n)` of no type argument says.
 const NO_ELEMENT_TYPE: &str = "`new Array(n).fill(v)` with no type argument is an array of the type of `v`; write the type of its elements";
 
-/// Checks that the one error of `code` in `source` has the rewrite to the
+/// Checks that the one error of `code` in `source`, and in that with its
+/// arrays made by calls (row `filled-array-call`), has the rewrite to the
 /// type argument `argument`, once, and that no error is left with it nor with
 /// another rewrite the error has (a row's copy).
 #[track_caller]
 fn is_given(source: &str, code: &str, argument: &str) {
-    let expected = format!("[rewrite] {NO_ELEMENT_TYPE}: `<{argument}>`");
-    let helps = one(source, code);
-    assert!(helps.contains(&expected), "{source}: {helps:?}");
-    let given = helps.iter().filter(|help| help.contains(NO_ELEMENT_TYPE));
-    assert_eq!(given.count(), 1, "{source}: {helps:?}");
-    for rewritten in applied(source, code) {
-        assert!(codes(&rewritten).is_empty(), "{rewritten}");
+    let rewrite = format!("{NO_ELEMENT_TYPE}: `<{argument}>`");
+    for (source, label, rewrite) in [
+        (called(source), called(NO_ELEMENT_TYPE), called(&rewrite)),
+        (source.to_owned(), NO_ELEMENT_TYPE.to_owned(), rewrite),
+    ] {
+        let helps = one(&source, code);
+        let expected = format!("[rewrite] {rewrite}");
+        assert!(helps.contains(&expected), "{source}: {helps:?}");
+        let given = helps.iter().filter(|help| help.contains(&label));
+        assert_eq!(given.count(), 1, "{source}: {helps:?}");
+        for rewritten in applied(&source, code) {
+            assert!(codes(&rewritten).is_empty(), "{rewritten}");
+        }
     }
 }
 
@@ -1325,50 +1333,64 @@ fn a_filled_array_is_given_the_element_type_of_its_place() {
     }
 }
 
-/// `Array(n).fill(v)`, without `new`, whose elements are `unknown` (I-3056), is
-/// given the element type of its place too, and none where the place takes no
-/// such value.
+/// An array whose value depends on the array itself is an `unknown[]`, whose
+/// repair is the type argument too.
 #[test]
-fn an_array_called_and_filled_is_given_the_element_type_of_its_place() {
-    const CALLED: &str = "`Array(n).fill(v)` with no type argument is an `unknown[]`; write the type of its elements";
-    for (source, code, argument) in [
-        (
-            "const xs: number[] = Array(3).fill(0);\n",
-            "TS2322",
-            "number",
-        ),
-        (
-            "function f(xs: number[]): void {}\nf(Array(3).fill(0));\n",
-            "TS2345",
-            "number",
-        ),
-        (
-            "const a = Array(3).fill(0);\nconst x: number = a[0];\n",
-            "TS2322",
-            "number",
-        ),
-        (
-            "const g: number[][] = Array(3).fill(Array(2).fill(0));\n",
-            "TS2322",
-            "number[]>(3).fill(Array<number",
-        ),
+fn an_array_filled_with_a_value_that_depends_on_it_is_given_the_type_of_its_place() {
+    let label = "nothing tells the type of an array filled with a value that depends on the array itself; write the type of its elements";
+    let looped = |uses: &str| {
+        format!(
+            "function f(): void {{\n  let x: number | string = 0;\n  for (let i = 0; i < 3; i++) {{\n    const a = new Array(2).fill(x);\n    {uses}\n    x = typeof a[0] === \"number\" ? \"s\" : 1;\n  }}\n}}\n"
+        )
+    };
+    for source in [
+        looped("const xs: (number | string)[] = a;"),
+        looped("const y: number | string = a[1];"),
     ] {
-        let helps = one(source, code);
-        let expected = format!("[rewrite] {CALLED}: `<{argument}>`");
-        assert!(helps.contains(&expected), "{source}: {helps:?}");
-        for rewritten in applied(source, code) {
-            assert!(codes(&rewritten).is_empty(), "{rewritten}");
+        for source in [called(&source), source] {
+            let helps = one(&source, "TS2322");
+            let expected = format!("[rewrite] {label}: `<string | number>`");
+            assert!(helps.contains(&expected), "{source}: {helps:?}");
+            for rewritten in applied(&source, "TS2322") {
+                assert!(codes(&rewritten).is_empty(), "{rewritten}");
+            }
         }
     }
-    for source in [
-        "const xs: number[] = Array(3).fill(\"a\");\n",
-        "const xs: number[] = Array<unknown>(3).fill(0);\n",
+    // One that a function's own call fills.
+    let source = "function f(n: number) { if (n > 2) return new Array(1).fill(0); const p = new Array(2).fill(f(n + 1)); const q: number[][] = p; return p; }\n";
+    for (source, form) in [
+        (called(source), "Array<T>(n).fill(v)"),
+        (source.to_owned(), "new Array<T>(n).fill(v)"),
+    ] {
+        let helps = one(&source, "TS2322");
+        let expected =
+            format!("[note] {label}, with each type that is stored there later: `{form}`");
+        assert!(helps.contains(&expected), "{source}: {helps:?}");
+    }
+}
+
+/// The repair of a grid is that of its outer array, whichever way each of the
+/// two is made.
+#[test]
+fn a_filled_array_of_arrays_made_the_other_way_is_given_both_types() {
+    for (source, label, argument) in [
+        (
+            "const g: \"a\"[][] = Array(3).fill(new Array(2).fill(\"a\"));\n",
+            called(NO_ELEMENT_TYPE),
+            "\"a\"[]>(3).fill(new Array<\"a\"",
+        ),
+        (
+            "const g: \"a\"[][] = new Array(3).fill(Array(2).fill(\"a\"));\n",
+            NO_ELEMENT_TYPE.to_owned(),
+            "\"a\"[]>(3).fill(Array<\"a\"",
+        ),
     ] {
         let helps = one(source, "TS2322");
-        assert!(
-            !helps.iter().any(|help| help.contains(CALLED)),
-            "{source}: {helps:?}"
-        );
+        let expected = format!("[rewrite] {label}: `<{argument}>`");
+        assert!(helps.contains(&expected), "{source}: {helps:?}");
+        for rewritten in applied(source, "TS2322") {
+            assert!(codes(&rewritten).is_empty(), "{rewritten}");
+        }
     }
 }
 
@@ -1459,13 +1481,13 @@ fn an_array_filled_with_a_value_that_tells_no_type_is_given_its_repair_in_words(
         // One longer than the repair writes.
         "const a = new Array(3).fill(null);\na[0] = { aaaaaaaaaaaaaaaaaaaaaaaaaaa: 1, bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb: 2, cccccccccccccccccccccc: 3 };\n",
     ] {
-        let helps = one(source, "TS2322");
-        assert!(
-            helps.contains(&format!(
-                "[note] {NO_ELEMENT_TYPE}, with each type that is stored there later: `new Array<T>(n).fill(v)`"
-            )),
-            "{source}: {helps:?}"
+        let note = format!(
+            "[note] {NO_ELEMENT_TYPE}, with each type that is stored there later: `new Array<T>(n).fill(v)`"
         );
+        for (source, note) in [(called(source), called(&note)), (source.to_owned(), note)] {
+            let helps = one(&source, "TS2322");
+            assert!(helps.contains(&note), "{source}: {helps:?}");
+        }
     }
 }
 
@@ -1552,11 +1574,13 @@ fn an_error_of_another_array_or_value_gets_no_type_argument() {
             "TS2322",
         ),
     ] {
-        let helps = one(source, code);
-        assert!(
-            helps.iter().all(|help| !help.contains("new Array(n)")),
-            "{source}: {helps:?}"
-        );
+        for source in [called(source), source.to_owned()] {
+            let helps = one(&source, code);
+            assert!(
+                helps.iter().all(|help| !help.contains("Array(n)")),
+                "{source}: {helps:?}"
+            );
+        }
     }
 }
 

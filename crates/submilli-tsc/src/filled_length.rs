@@ -26,8 +26,8 @@
 //! What it does not own: whether a call is the length form at all
 //! (`array_rules`), the tree (`lowering`), and the type of its elements,
 //! which the checker takes from `v` where no type is written (row
-//! `filled-array-element`; its `profile::filled_arrays`, whose reading of
-//! the `fill` this module shares).
+//! `filled-array-element`, and `filled-array-call` without `new`; its
+//! `profile::filled_arrays`, whose reading of the `fill` this module shares).
 
 #![deny(
     clippy::unwrap_used,

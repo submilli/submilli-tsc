@@ -1,5 +1,6 @@
 //! The repair of an array made and filled with no type argument (`new
-//! Array(3).fill(null)`; PRF-065, row `filled-array-element`): its elements
+//! Array(3).fill(null)`; PRF-065, row `filled-array-element`; and
+//! `Array(n).fill(v)`, PRF-321, row `filled-array-call`): its elements
 //! are of the widened type of the value it is filled with, where TypeScript's
 //! library says `any[]`, so a program written for that has an error where it
 //! stores a value of another type there (`a[0] = 1`), or uses the array where
@@ -50,10 +51,12 @@ const REWRITTEN: usize = 200;
 /// Why the array needs its type argument.
 const LABEL: &str = "`new Array(n).fill(v)` with no type argument is an array of the type of `v`; write the type of its elements";
 
-/// The same of `Array(n).fill(v)`, which row `filled-array-element` does not
-/// type (I-3056).
-const CALL_LABEL: &str =
-    "`Array(n).fill(v)` with no type argument is an `unknown[]`; write the type of its elements";
+/// The same of `Array(n).fill(v)`.
+const CALL_LABEL: &str = "`Array(n).fill(v)` with no type argument is an array of the type of `v`; write the type of its elements";
+
+/// The same of either, where the check of `v` came back to the array, so that
+/// it is an `unknown[]`.
+const UNTOLD_LABEL: &str = "nothing tells the type of an array filled with a value that depends on the array itself; write the type of its elements";
 
 /// The methods of an array that store arguments as its elements, each with
 /// the position of the first it stores.
@@ -192,6 +195,11 @@ impl Hinter<'_, '_, '_, '_> {
         } else {
             (CALL_LABEL, "Array<T>(n).fill(v)")
         };
+        let label = if self.is_left_unknown(&nested) {
+            UNTOLD_LABEL
+        } else {
+            label
+        };
         let note = Help::Note {
             text: format!("{label}, with each type that is stored there later: `{form}`"),
         };
@@ -210,6 +218,21 @@ impl Hinter<'_, '_, '_, '_> {
             replacement,
             label: label.to_owned(),
         }))
+    }
+
+    /// Whether the elements of one of the arrays `nested` are `unknown` where
+    /// its value is not: that depends on the array itself (`hook_filled_array`).
+    fn is_left_unknown(&mut self, nested: &[(Node, Node)]) -> bool {
+        nested.iter().any(|&(constructor, value)| {
+            let element = self
+                .fact_type(constructor.parent(self.ast))
+                .and_then(|array| self.element_asked(array));
+            let given = self.fact_type(value);
+            let mut is_unknown = |ty: Option<TypeId>| {
+                ty.is_some_and(|ty| self.checker.ty(ty).flags.intersects(TypeFlags::UNKNOWN))
+            };
+            is_unknown(element) && !is_unknown(given)
+        })
     }
 
     /// Whether `constructor` is a `new`'s, and not a call's.
@@ -533,12 +556,9 @@ impl Hinter<'_, '_, '_, '_> {
                 None => return Element::Untold,
             },
         };
-        // (The elements are of `v`'s type already, but for those of an
-        // `Array(n)`, which are `unknown`.)
-        let is_typed = nested
-            .iter()
-            .all(|&(constructor, _)| self.is_of_new(constructor));
-        if element == part && is_typed {
+        // (The elements are of `v`'s type already, but for those that are left
+        // `unknown`.)
+        if element == part && !self.is_left_unknown(nested) {
             return Element::AnotherError;
         }
         if let Some((node, ty)) = stored {

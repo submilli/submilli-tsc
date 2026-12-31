@@ -15,10 +15,10 @@
 //! each part that is made there marked ([`ObjectFlags::HELD_HERE`]), and
 //! the relation is asked of that type: an object or array literal, down its
 //! own members and elements; each way out of a conditional, a logical or a
-//! comma operator; the array a `new` of the library's `Array` makes, of the
-//! elements it is given; and the result of a call that runs a function the
-//! callee surely is (a function's declaration, a `const`'s function), by what
-//! that function returns, or a method of the library's that makes an array
+//! comma operator; the array a `new` or a call of the library's `Array` makes,
+//! of the elements it is given; and the result of a call that runs a function
+//! the callee surely is (a function's declaration, a `const`'s function), by
+//! what that function returns, or a method of the library's that makes an array
 //! ([`MAKES_ARRAYS`]), with what its callback returns as the elements, or an
 //! iterator of entries ([`MAKES_ENTRIES`]), whose tuples are made there; the
 //! variable that one expression alone reads ([`super::read_once`]); and a
@@ -454,7 +454,7 @@ impl Checker<'_> {
     /// [`Checker::fresh_type`] builds: a name that alone reads its variable or
     /// is narrowed, or a call that [`Checker::fresh_call`] follows, by the
     /// declaration it resolved to, a function with a way out made there, or a
-    /// method of the default library that makes an array.
+    /// method or the constructor of the default library that makes an array.
     fn may_be_made(&mut self, part: Node) -> bool {
         if part.kind(self.ast) == SyntaxKind::Identifier {
             return self.read_once(part).is_some() || self.is_narrowed(part);
@@ -471,7 +471,8 @@ impl Checker<'_> {
             && (self.gives_a_made_value(declaration)
                 || self.gives_back_alone(declaration).is_some()
                 || self.is_prelude_declaration(declaration)
-                    && (self.fills_an_array(declaration).is_some()
+                    && (constructed_array(self.ast, call).is_some()
+                        || self.fills_an_array(declaration).is_some()
                         || self.makes_entries(declaration)
                         || self.gives_elements(declaration)))
     }
@@ -1605,10 +1606,10 @@ impl Checker<'_> {
         self.united(&parts)
     }
 
-    /// The array that `construction` makes, a `new` of the default library's
-    /// `Array` by its name (a subclass's constructor may keep it): of the
-    /// elements it is given, or of none, by a length or no argument (O-180
-    /// leaves no other use of a length than a `fill` at once).
+    /// The array that `construction` makes, a `new` or a call of the default
+    /// library's `Array` by its name (a subclass's constructor may keep it):
+    /// of the elements it is given, or of none, by a length or no argument
+    /// (O-180 leaves no other use of a length than a `fill` at once).
     fn fresh_construction(&mut self, construction: Node, walk: &mut Walk) -> Option<Built> {
         let ast = self.ast;
         let name = constructed_array(ast, construction)?;
@@ -1639,7 +1640,16 @@ impl Checker<'_> {
             });
             let element = self.fresh_elements(&elements, all, None, walk);
             walk.seen = seen;
-            element
+            // (An argument that is no element has the call's own error, and
+            // the array is of the type that the call resolved to.)
+            let resolved = self.elsewhere(all, &walk.mappers);
+            if walk.seen.tests == Tests::After
+                && !self.is_type_assignable_to(element.ty, resolved.ty)
+            {
+                resolved
+            } else {
+                element
+            }
         } else {
             Built {
                 ty: self.never_type,
@@ -1814,8 +1824,9 @@ impl Checker<'_> {
         })
     }
 
-    /// The result of the call `call`, of a function the callee surely is, or
-    /// of a method of the default library's that makes an array.
+    /// The result of the call `call`, of a function the callee surely is, of
+    /// the default library's `Array`, or of a method of the library's that makes
+    /// an array.
     fn fresh_call(&mut self, call: Node, walk: &mut Walk) -> Option<Built> {
         let signature = self.resolved_call(call)?;
         let declaration = self.declared_as(signature);
@@ -1830,6 +1841,9 @@ impl Checker<'_> {
             return self.library_array(call, declaration, walk);
         }
         if self.is_prelude_declaration(declaration) {
+            if constructed_array(self.ast, call).is_some() {
+                return self.fresh_construction(call, walk);
+            }
             if self.makes_entries(declaration) {
                 return self.library_entries(call, declaration, walk);
             }

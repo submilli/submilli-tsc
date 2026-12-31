@@ -254,7 +254,8 @@ fn an_element_form_that_fill_fills_keeps_its_construct_signature() {
 }
 
 /// `Array(n).fill(v)` and `Array(…)` of elements lower as their `new` does,
-/// by the call signatures the prelude declares (I-908, SUB-2823).
+/// by the call signatures the prelude declares (I-908, SUB-2823), the first
+/// of the type of `v` (row `filled-array-call`, O-885).
 #[test]
 fn a_call_of_array_is_the_preludes_as_its_new_is() {
     let typed_ast = lowered(
@@ -267,7 +268,7 @@ fn a_call_of_array_is_the_preludes_as_its_new_is() {
     assert_eq!(
         made,
         [
-            "submilli:prelude#ArrayConstructor#withLength(1): unknown[]",
+            "submilli:prelude#ArrayConstructor#withLength(1): string[]",
             "submilli:prelude#ArrayConstructor#withLength(1): string[]",
             "submilli:prelude#ArrayConstructor.(call)(1): number[]",
             "submilli:prelude#ArrayConstructor.(call)(1): string[]",

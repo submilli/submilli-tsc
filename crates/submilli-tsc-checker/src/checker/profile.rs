@@ -98,12 +98,12 @@
 //!   it: nothing of a primitive, `undefined` or `null`, and the own
 //!   properties alone of an instance, an array or a function.
 //!
-//! The type row of PRF-065 (`filled_arrays`):
+//! The type rows of PRF-065 and PRF-321 (`filled_arrays`):
 //!
-//! - `hook_filled_array` (row `filled-array-element`, O-592): the `new
-//!   Array(n)` of a `.fill(v)`, with no type argument, makes an array of the
-//!   widened type of `v`, where the pin infers `unknown` from the prelude's
-//!   signature.
+//! - `hook_filled_array` (rows `filled-array-element`, O-592, and
+//!   `filled-array-call`, O-885): the `new Array(n)` or the `Array(n)` of a
+//!   `.fill(v)`, with no type argument, makes an array of the widened type of
+//!   `v`, where the pin infers `unknown` from the prelude's signature.
 //!
 //! The type rows of PRF-027:
 //!

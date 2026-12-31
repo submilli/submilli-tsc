@@ -115,7 +115,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   parser's bound by the number of functions: k functions, each `return new Array(1).fill(…)` nested
   1,000 times around a call of the next. At its base k = 300 passes and 450 overflows (so does 450 of
   plain nested calls); with row `filled-array-element`, whose value is checked inside the resolution
-  of its array's `new`, k = 100 holds 355 MB of the stack where the base holds 248 MB, and 300
+  of its array's `new` (or call, row `filled-array-call`), k = 100 holds 355 MB of the stack where the base holds 248 MB, and 300
   overflows.
 - Owner: SAF-013 (the checker's own bound), choosing its limits from frame sizes
   measured at the documented stack.
@@ -16610,7 +16610,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 ## I-908 — Upstream note: the prelude's `ArrayConstructor` declares no call signature
 
 - Closed by INT-446 (2026-12-30, D-1750): fixed upstream at `8f37a4b9` (SUB-2823): the prelude
-  declares both call signatures. What is left, the element type of a filled one, is I-3056. Parity `1446_array_called_without_new.ts`; row
+  declares both call signatures. The element type of a filled one is row `filled-array-call` (PRF-321). Parity `1446_array_called_without_new.ts`; row
   `array-constructor-signature`.
 - Program (INT-160, 2026-12-25): `function main(): number { return Array(1,
   2).length + Array(3).fill(0).length; }`.
@@ -19428,7 +19428,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 ## I-2007 — The repair of an array filled with no type argument misses some forms
 
 - Programs (PRF-065, 2026-12-29). TypeScript accepts each (an `any[]`); ours is an error of row
-  `filled-array-element`, where the type argument is the repair:
+  `filled-array-element` (or, without `new`, of row `filled-array-call`), where the type argument is the repair:
   - in words alone (the `Note`), of a value whose own type the place decides: `const b: Set<number>[]
     = new Array(3).fill(new Set());`;
   - none, of an array that a function of the program's returns: `function mk() { return new
@@ -21744,23 +21744,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
     a field that an empty list of the module gives (`w: R = cp(E)`).
 - TypeScript: accepts each. *Why it stays:* each is a store, or a run, by a way of its own that neither row asks of; none is new. Repair in the program: test the row for `undefined` and `null` where it is read.
 - Owner: PRF-317.
-
-## I-3056 — `Array(n).fill(v)` with no type argument is an `unknown[]`
-
-- Found by INT-446's behavior review (2026-12-30, round 1). At the base each was TS2348 (I-908).
-- Program: `function main(): string { const xs: number[] = Array(3).fill(0); const dp = Array(4).fill(0);
-  dp[1] = dp[0] + 1; return String(xs.length + dp.length); }`.
-- TypeScript: no error (`Array(n)` is `any[]`), and it runs. With `new Array(n)` ours has none either: O-592
-  gives it the type of `v`.
-- Ours: TS2322 at `xs`, with the repair `Array<number>(3).fill(0)`, and TS2571 at `dp[0] + 1`, whose help names no
-  type argument. So do these TS2322 and TS2345, which say to give a `number[]`: `[...Array(3).fill(0)]` at a
-  `number[]`; `a.slice(1)`, `a.map((x) => x)` and `for (const x of a) { const n: number = x; }` of a
-  `const a = Array(3).fill(0)`; `[9].concat(Array(2).fill(0))`; `b ? Array(3).fill(0) : []`; `Array(3).fill(0, 1)`
-  and `Array(3).fill(0).fill(1)`. At the base each was TS2348 with the rewrite `new`, whose program type checks.
-- Cause: the operator approved O-592 for `new Array(n)`, and `hook_filled_array` runs from `resolve_new_expression` alone.
-- Fix: row `filled-array-call` (O-885), approved by the operator (D-1800).
-- Owner: PRF-321.
-- Status: open.
 
 ## I-3057 — A long run of compound assignments to one variable checks in about cubic time
 

@@ -657,7 +657,7 @@ pub struct StrictCheck {
     /// without relating it again, or relates it again where the failure
     /// does not hold.
     failed_rows: FxHashMap<(StrictCache, RelationKey), FailedPair>,
-    /// The `new Array(n)`s whose element types are asked for
+    /// The `new Array(n)`s and `Array(n)`s whose element types are asked for
     /// ([`Checker::hook_filled_array`]).
     pub(super) fillings: super::filled_arrays::Fillings,
     /// Whether each source file met is a library file of the program (the

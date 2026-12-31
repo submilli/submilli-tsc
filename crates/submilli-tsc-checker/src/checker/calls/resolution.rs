@@ -220,14 +220,19 @@ impl<'a> Checker<'a> {
                 return self.resolving_signature;
             }
         }
-        self.resolve_call(
+        let signature = self.resolve_call(
             node,
             &call_signatures,
             candidates_out_array,
             check_mode,
             call_chain_flags,
             None,
-        )
+        );
+        // SUBMILLI INTERVENTION (O-885): the `Array(n)` of a `.fill(v)`, with
+        // no type argument, is resolved at the widened type of `v`, as the
+        // `new Array(n)` is (`hook_filled_array`, row `filled-array-call`);
+        // Go: checker/checker.go:resolveCallExpression
+        self.hook_filled_array(node, signature)
     }
 
     // Go: checker/checker.go:8779 resolveNewExpression

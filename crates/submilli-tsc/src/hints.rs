@@ -65,8 +65,8 @@
 //!   member of a source is none of the call's value.
 //!
 //! - **Arrays made and filled** (`filled_arrays`, PRF-065): the type argument
-//!   of a `new Array(n).fill(v)`, where the program stores or asks for
-//!   elements of another type than `v`'s.
+//!   of a `new Array(n).fill(v)` or an `Array(n).fill(v)`, where the program
+//!   stores or asks for elements of another type than `v`'s.
 //!
 //! All the hints of one program share one budget of work ([`WORK`],
 //! `rank::Work`, D-830): a program that spends it gets no more hints. The

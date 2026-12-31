@@ -167,11 +167,14 @@ pub(super) fn is_made(ast: &Ast, node: Node) -> bool {
     ) || constructed_array(ast, read).is_some()
 }
 
-/// The name `Array` that `node` is a `new` of, where it is one, in
+/// The name `Array` that `node` is a `new` or a call of, where it is one, in
 /// parentheses or with type arguments of its own (`new (Array<string>)(2)`).
 /// Whose name it is, the name alone does not tell.
 pub(super) fn constructed_array(ast: &Ast, node: Node) -> Option<Node> {
-    if node.kind(ast) != SyntaxKind::NewExpression {
+    if !matches!(
+        node.kind(ast),
+        SyntaxKind::NewExpression | SyntaxKind::CallExpression
+    ) {
         return None;
     }
     let mut callee = node.expression(ast);

@@ -1,16 +1,37 @@
 //! The element type of a `new Array(n).fill(v)` with no type argument (row
-//! `filled-array-element`, O-592; PRF-065, the checker's `filled_arrays`), in
+//! `filled-array-element`, O-592; PRF-065, the checker's `filled_arrays`) and
+//! of an `Array(n).fill(v)` (row `filled-array-call`, O-885; PRF-321), in
 //! both modes: the same script gives the `unknown` that the pin infers from
 //! the runtime's signature in `pin` mode, and the widened type of `v` in
-//! `submilli` mode.
+//! `submilli` mode. Each script is checked as written and with its arrays
+//! made by calls ([`called`]).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use crate::loop_condition_hook_tests::{changed, kept, timed};
+use crate::loop_condition_hook_tests::{self as hooks, timed};
 use crate::profile_hook_tests::{pin, submilli};
+
+/// `source` with each array it makes made by a call, without `new`.
+pub(crate) fn called(source: &str) -> String {
+    source
+        .replace("new Array", "Array")
+        .replace("new (Array", "(Array")
+}
+
+/// Asserts that the probe of `source`, however its arrays are made, is
+/// `pinned` in `pin` mode and `finished` in `submilli` mode, with no error.
+fn changed(source: &str, pinned: &str, finished: &str) {
+    hooks::changed(source, pinned, finished);
+    hooks::changed(&called(source), pinned, finished);
+}
+
+/// [`changed`], of a probe that is `pinned` in both modes.
+fn kept(source: &str, pinned: &str) {
+    changed(source, pinned, pinned);
+}
 
 #[test]
 fn an_array_filled_at_once_is_of_the_widened_type_of_the_value() {
@@ -76,6 +97,7 @@ fn each_way_to_write_the_form_gives_the_element_type() {
         "(new Array(3).fill)(0)",
         "new Array(3).fill!(0)",
         "new Array(3)?.fill(0)",
+        "Array?.(3).fill(0)",
         "new Array(3).fill(0).slice()",
         "[...new Array(3).fill(0)]",
     ] {
@@ -105,11 +127,13 @@ fn the_value_is_checked_as_that_of_a_variable() {
     );
     // A parameter of no written type is TypeScript's error, once.
     let source = "const a = new Array(3).fill((x) => 1);\n";
-    for checked in [pin(source), submilli(source)] {
-        assert_eq!(
-            checked.diagnostics,
-            ["TS7006: Parameter 'x' implicitly has an 'any' type."]
-        );
+    for source in [source.to_owned(), called(source)] {
+        for checked in [pin(&source), submilli(&source)] {
+            assert_eq!(
+                checked.diagnostics,
+                ["TS7006: Parameter 'x' implicitly has an 'any' type."]
+            );
+        }
     }
     // The call around it infers nothing for the value.
     changed(
@@ -157,6 +181,9 @@ fn another_length_form_keeps_the_pins_type() {
         "new Array(3).fill(...([0] as [number]))",
         "new Array(3).concat(0)",
         "new A(3).fill(0)",
+        "A(3).fill(0)",
+        "Array!(3).fill(0)",
+        "(Array as ArrayConstructor)(3).fill(0)",
     ] {
         kept(
             &format!("const A = Array;\nconst probe = {form};\n"),
@@ -167,15 +194,43 @@ fn another_length_form_keeps_the_pins_type() {
         "function f(Array: ArrayConstructor): void { const probe = new Array(3).fill(0); }\n",
         "unknown[]",
     );
-    // A class of the program's of the name.
-    kept(
+    // A class and a function of the program's of the name.
+    hooks::kept(
         "function f(): void { class Array { constructor(readonly n: number) {} fill(v: number): string { return \"\"; } } const probe = new Array(3).fill(0); }\n",
         "string",
     );
+    hooks::kept(
+        "function f(): void { function Array<T>(n: number): T[] { return []; } const probe = Array(3).fill(0); }\n",
+        "unknown[]",
+    );
+}
+
+/// The uses of I-3056, which TypeScript accepts, of an `Array(n).fill(v)`.
+#[test]
+fn the_uses_of_an_array_called_and_filled_type_check() {
+    for source in [
+        "const xs: number[] = Array(3).fill(0);\n",
+        "const dp = Array(4).fill(0);\ndp[1] = dp[0] + 1;\n",
+        "function f(xs: number[]): void {}\nf(Array(3).fill(0));\n",
+        "const xs: number[] = [...Array(3).fill(0)];\n",
+        "const a = Array(3).fill(0);\nconst xs: number[] = a.slice(1);\nconst ys: number[] = a.map((x) => x);\nfor (const x of a) { const n: number = x; }\n",
+        "const xs: number[] = [9].concat(Array(2).fill(0));\n",
+        "function f(b: boolean): number[] { return b ? Array(3).fill(0) : []; }\n",
+        "const xs: number[] = Array(3).fill(0).fill(1);\n",
+        // At a wider element type, which no other place holds.
+        "const xs: unknown[] = Array(3).fill(0);\n",
+        "const xs: (number | string)[] = Array(3).fill(0);\nxs[0] = \"x\";\n",
+    ] {
+        assert_eq!(
+            submilli(source).diagnostics,
+            Vec::<String>::new(),
+            "{source}"
+        );
+    }
 }
 
 /// A later store of another type is an error, whose repair is the type
-/// argument (D-1448).
+/// argument (D-1448, D-1800).
 #[test]
 fn a_later_store_of_another_type_is_an_error() {
     for (store, code) in [
@@ -184,16 +239,18 @@ fn a_later_store_of_another_type_is_an_error() {
         ("a = new Array(3).fill(0);", "TS2322:"),
     ] {
         let source = format!("let a = new Array(3).fill(null);\n{store}\n");
-        assert_eq!(pin(&source).diagnostics, Vec::<String>::new(), "{source}");
-        let found = submilli(&source).diagnostics;
-        assert_eq!(found.len(), 1, "{source}: {found:?}");
-        assert!(found[0].starts_with(code), "{source}: {found:?}");
-        let repaired = source.replace("let a = new Array(", "let a = new Array<number | null>(");
-        assert_eq!(
-            submilli(&repaired).diagnostics,
-            Vec::<String>::new(),
-            "{repaired}"
-        );
+        for source in [called(&source), source] {
+            assert_eq!(pin(&source).diagnostics, Vec::<String>::new(), "{source}");
+            let found = submilli(&source).diagnostics;
+            assert_eq!(found.len(), 1, "{source}: {found:?}");
+            assert!(found[0].starts_with(code), "{source}: {found:?}");
+            let repaired = source.replacen("Array(", "Array<number | null>(", 1);
+            assert_eq!(
+                submilli(&repaired).diagnostics,
+                Vec::<String>::new(),
+                "{repaired}"
+            );
+        }
     }
 }
 
@@ -232,6 +289,13 @@ fn arrays_filled_with_each_other_keep_the_pins_type_whoever_asks_first() {
     ] {
         kept(&format!("{calls}\n{functions}"), "unknown[]");
         kept(&format!("{functions}{calls}\n"), "unknown[]");
+        // (One of the two made by a `new`, the other by a call.)
+        let (of_f, of_g) = ("p = new Array(2)", "q = new Array(2)");
+        for one in [of_f, of_g] {
+            let mixed = functions.replace(one, &called(one));
+            hooks::kept(&format!("{calls}\n{mixed}"), "unknown[]");
+            hooks::kept(&format!("{mixed}{calls}\n"), "unknown[]");
+        }
     }
 }
 
@@ -250,11 +314,15 @@ fn filled_arrays_are_typed_in_bounded_time_and_stack() {
         "function f(): number {{ let x: number | string = 0; for (let i = 0; i < 2; i++) {{ const a = {}; x = a.length > 1 ? \"a\" : 1; }} return 1; }}\n",
         nested(150, "x")
     );
-    let (checked, elapsed) = timed(looped);
-    assert_eq!(checked.diagnostics, Vec::<String>::new());
-    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    for looped in [called(&looped), looped] {
+        let (checked, elapsed) = timed(looped);
+        assert_eq!(checked.diagnostics, Vec::<String>::new());
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    }
     // (Its check ends: no overflow of the compiler's stack.)
-    timed(format!("const a = {};\n", nested(3000, "0")));
+    let deepest = format!("const a = {};\n", nested(3000, "0"));
+    timed(called(&deepest));
+    timed(deepest);
 
     let many = |count: usize| {
         let mut source = String::new();
@@ -264,16 +332,18 @@ fn filled_arrays_are_typed_in_bounded_time_and_stack() {
         source
     };
     // (The best of three: another program may run beside one.)
-    let best = |count: usize| {
+    let best = |count: usize, made: fn(&str) -> String| {
         let runs = (0..3).map(|_| {
-            let (checked, elapsed) = timed(many(count));
+            let (checked, elapsed) = timed(made(&many(count)));
             assert_eq!(checked.diagnostics, Vec::<String>::new());
             elapsed
         });
         runs.min().unwrap_or_default()
     };
-    let (small, large) = (best(500), best(2000));
-    // (Four times the program: at a square's growth, sixteen times.)
-    let small = small.max(Duration::from_millis(20));
-    assert!(large < small * 10, "{small:?} then {large:?}");
+    for made in [str::to_owned, called] {
+        let (small, large) = (best(500, made), best(2000, made));
+        // (Four times the program: at a square's growth, sixteen times.)
+        let small = small.max(Duration::from_millis(20));
+        assert!(large < small * 10, "{small:?} then {large:?}");
+    }
 }

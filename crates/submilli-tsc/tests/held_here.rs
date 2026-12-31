@@ -1880,10 +1880,19 @@ function main(): string { h; return "0"; }
     }
 }
 
+/// `program` with each array it makes made by a call of `Array`, without
+/// `new`.
+fn called(program: &str) -> String {
+    program
+        .replace("new Array", "Array")
+        .replace("new (Array", "(Array")
+}
+
 /// I-1135: an array that a `new Array` makes, and one made there that `fill`
 /// or `copyWithin` gives back, is held at the site alone, with the elements
 /// made there; its elements, or what `fill` is given, that another place
-/// holds, and an array that one holds, are not.
+/// holds, and an array that one holds, are not. So is one that a call of
+/// `Array` makes (PRF-321).
 #[test]
 fn an_array_made_or_filled_there_is_held_at_the_site_alone() {
     for program in [
@@ -1922,6 +1931,7 @@ function main(): string { const o = { v: "a" }; const a: V[] = [o, o].fill({ v: 
 "#,
     ] {
         accepted(program);
+        accepted(&called(program));
     }
     for (program, at) in [
         (
@@ -1987,6 +1997,10 @@ function main(): string { let x: V = { v: "q" }; let y = { v: "q" }; [x, y] = ne
         ),
     ] {
         refused(program, &[("TS2322", at, WRITABLE_MEMBER_INVARIANCE)]);
+        refused(
+            &called(program),
+            &[("TS2322", at, WRITABLE_MEMBER_INVARIANCE)],
+        );
     }
     // A name `Array` that is a parameter's; and a `fill` of a spread, which
     // tells no position.
@@ -2013,7 +2027,29 @@ function main(): string { let x: V = { v: "q" }; let y = { v: "q" }; [x, y] = ne
         ),
     ] {
         refused(program, &[("TS2322", at, ARRAY_INVARIANCE)]);
+        refused(&called(program), &[("TS2322", at, ARRAY_INVARIANCE)]);
     }
+    // An argument that is no element: the call's own error alone.
+    for program in [
+        r#"const kept = [7]; const a: (string | null)[] = new Array("a", kept);
+"#,
+        r#"const kept = [7]; const a: (string | null)[] = new Array("a", kept).slice(1);
+"#,
+    ] {
+        for program in [called(program), program.to_owned()] {
+            for typescript in [true, false] {
+                let found = checked(&program, typescript);
+                let codes: Vec<String> = found.iter().map(|error| error.code.to_string()).collect();
+                assert_eq!(codes, ["TS2345"], "{program}");
+            }
+        }
+    }
+    // A function of the program's of the name, which holds what it gives.
+    refused(
+        r"function f(): string { const kept = [1, 2]; function Array(n: number): number[] { return kept; } const a: (number | null)[] = Array(2).fill(0); a[0] = null; return kept.join(); }
+",
+        &[("TS2322", "a", ARRAY_INVARIANCE)],
+    );
     // Another name of the constructor, which may be another value's.
     refused(
         r"function f(A: ArrayConstructor): string { const a: (number | null)[] = new A(1, 2); a[0] = null; return a.join(); }
