@@ -42,14 +42,14 @@ use crate::prelude::*;
 /// The reads of the program's names, and what was asked of them.
 #[derive(Default)]
 pub(super) struct ReadOnce {
-    /// By source file: the positions of its identifiers, in order, by their
-    /// text.
+    /// By source file: its identifiers with their positions, in order, by
+    /// their text.
     names: Option<FxHashMap<Node, NamePositions>>,
     /// By the read of a name: the value it alone reads.
     values: FxHashMap<Node, Option<Node>>,
 }
 
-type NamePositions = FxHashMap<Name, Vec<i32>>;
+type NamePositions = FxHashMap<Name, Vec<(i32, Node)>>;
 
 /// Whether the identifier `node` is the name of a member, read or declared,
 /// which names no variable.
@@ -68,8 +68,8 @@ pub(super) fn names_a_member(ast: &Ast, node: Node) -> bool {
     ) && parent.name(ast) == node
 }
 
-/// The positions of `file`'s identifiers by their text, but of the names of
-/// members, which name no variable.
+/// `file`'s identifiers by their text, but the names of members, which name no
+/// variable.
 fn name_positions(ast: &Ast, file: Node) -> NamePositions {
     let mut names = NamePositions::default();
     let mut pending = vec![file];
@@ -79,7 +79,7 @@ fn name_positions(ast: &Ast, file: Node) -> NamePositions {
                 names
                     .entry(node.text_name(ast))
                     .or_default()
-                    .push(node.pos(ast));
+                    .push((node.pos(ast), node));
             }
         }
         node.for_each_child(ast, |child| {
@@ -93,11 +93,11 @@ fn name_positions(ast: &Ast, file: Node) -> NamePositions {
     names
 }
 
-/// How many of `positions`, in order, are of `from` to `to`.
-fn count_within(positions: &[i32], from: i32, to: i32) -> usize {
-    let start = positions.partition_point(|&position| position < from);
-    let end = positions.partition_point(|&position| position < to);
-    end.saturating_sub(start)
+/// Those of `names`, in order, that are within `from` to `to`.
+fn within(names: &[(i32, Node)], from: i32, to: i32) -> &[(i32, Node)] {
+    let start = names.partition_point(|&(position, _)| position < from);
+    let end = names.partition_point(|&(position, _)| position < to);
+    names.get(start..end).unwrap_or_default()
 }
 
 impl Checker<'_> {
@@ -147,15 +147,7 @@ impl Checker<'_> {
     /// script's file those of every file, whose names are one scope.
     pub(super) fn times_named(&mut self, scope: Node, text: &Name) -> usize {
         let ast = self.ast;
-        let files = &self.files;
-        let names = self.strict_check.read_once.names.get_or_insert_with(|| {
-            files
-                .iter()
-                .copied()
-                .filter(|&file| !with_source_file_info(ast, file, |info| info.is_declaration_file))
-                .map(|file| (file, name_positions(ast, file)))
-                .collect()
-        });
+        let names = self.program_names();
         if scope.kind(ast) == SyntaxKind::SourceFile && !is_external_module(ast, scope) {
             return names
                 .values()
@@ -166,8 +158,36 @@ impl Checker<'_> {
         names
             .get(&get_source_file_of_node(ast, scope))
             .and_then(|names| names.get(text))
-            .map_or(0, |positions| {
-                count_within(positions, scope.pos(ast), scope.end(ast))
+            .map_or(0, |names| {
+                within(names, scope.pos(ast), scope.end(ast)).len()
             })
+    }
+
+    /// The identifiers of the text `text` that `scope` holds, in order.
+    pub(super) fn named_within(&mut self, scope: Node, text: &Name) -> Vec<Node> {
+        let ast = self.ast;
+        self.program_names()
+            .get(&get_source_file_of_node(ast, scope))
+            .and_then(|names| names.get(text))
+            .map_or_else(Vec::new, |names| {
+                within(names, scope.pos(ast), scope.end(ast))
+                    .iter()
+                    .map(|&(_, name)| name)
+                    .collect()
+            })
+    }
+
+    /// The identifiers of each file of the program, found once.
+    fn program_names(&mut self) -> &FxHashMap<Node, NamePositions> {
+        let ast = self.ast;
+        let files = &self.files;
+        self.strict_check.read_once.names.get_or_insert_with(|| {
+            files
+                .iter()
+                .copied()
+                .filter(|&file| !with_source_file_info(ast, file, |info| info.is_declaration_file))
+                .map(|file| (file, name_positions(ast, file)))
+                .collect()
+        })
     }
 }

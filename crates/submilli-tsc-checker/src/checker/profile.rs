@@ -240,6 +240,7 @@ mod held_arrays;
 mod held_reads;
 mod inferred_from;
 mod iterable_members;
+mod joint_types;
 mod json_slots;
 mod later_writes;
 mod left_out_tests;

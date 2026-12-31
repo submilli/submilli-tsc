@@ -453,7 +453,7 @@ fn an_array_through_an_object_view_is_deleted_by_name() {
     // `optional-member-width` (O-33) rejects the argument since PRF-020
     // (D-933), an array declaring no `0`: the tree is the one of a program
     // with errors (INT-026).
-    let source = "function rm(o: { 0?: number; length: number }): boolean {\n  return delete o[0];\n}\nfunction main(): boolean {\n  const xs: number[] = [1, 2, 3];\n  return rm(xs);\n}\n";
+    let source = "function rm(o: { 0?: number; length: number }): boolean {\n  return delete o[0];\n}\nfunction main(): boolean {\n  let xs: number[] = [1, 2, 3];\n  return rm(xs);\n}\n";
     assert_eq!(
         rows(source),
         [(

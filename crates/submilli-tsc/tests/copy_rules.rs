@@ -5343,12 +5343,12 @@ fn what_a_parameter_may_put_a_value_into_holds_what_the_value_does() {
     };
     for (body, row, at) in [
         (
-            "const ns: number[] = []; add(r, j, ns);",
+            "let ns: number[] = []; add(r, j, ns);",
             "array-invariance",
             "ns",
         ),
         (
-            "const o: { got: number } = { got: 1 }; put(r, j, o);",
+            "let o: { got: number } = { got: 1 }; put(r, j, o);",
             "writable-member-invariance",
             "o",
         ),

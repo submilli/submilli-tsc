@@ -141,7 +141,7 @@ fn animals(rest: &str) -> String {
 #[test]
 fn a_mutable_array_at_a_wider_mutable_array_is_rejected() {
     let error = rejected(
-        "const nums: number[] = [1, 2];\nconst wide: (number | string)[] = nums;\nwide.push(\"s\");\n",
+        "let nums: number[] = [1, 2];\nconst wide: (number | string)[] = nums;\nwide.push(\"s\");\n",
         "TS2322",
         "wide",
         ARRAY_INVARIANCE,
@@ -151,7 +151,7 @@ fn a_mutable_array_at_a_wider_mutable_array_is_rejected() {
         "{error:#?}"
     );
     rejected(
-        "function f(xs: unknown[]): number {\n  return xs.length;\n}\nconst nums: number[] = [1];\nf(nums);\n",
+        "function f(xs: unknown[]): number {\n  return xs.length;\n}\nlet nums: number[] = [1];\nf(nums);\n",
         "TS2345",
         "nums",
         ARRAY_INVARIANCE,
@@ -177,13 +177,13 @@ fn an_array_at_its_own_type_a_readonly_view_or_a_literal_is_accepted() {
 #[test]
 fn a_mutable_tuple_at_a_wider_mutable_tuple_is_rejected() {
     rejected(
-        "const t: [number, string] = [1, \"a\"];\nconst u: [number | string, string] = t;\n",
+        "let t: [number, string] = [1, \"a\"];\nconst u: [number | string, string] = t;\n",
         "TS2322",
         "u",
         ARRAY_INVARIANCE,
     );
     rejected(
-        "const t: [number, number] = [1, 2];\nconst a: (number | string)[] = t;\n",
+        "let t: [number, number] = [1, 2];\nconst a: (number | string)[] = t;\n",
         "TS2322",
         "a",
         ARRAY_INVARIANCE,
@@ -203,7 +203,7 @@ fn a_tuple_at_a_readonly_view_or_its_own_element_type_is_accepted() {
 #[test]
 fn an_array_nested_in_a_readonly_one_is_still_mutable() {
     rejected(
-        "const nn: number[][] = [[1]];\nconst view: readonly (number | string)[][] = nn;\n",
+        "let nn: number[][] = [[1]];\nconst view: readonly (number | string)[][] = nn;\n",
         "TS2322",
         "view",
         ARRAY_INVARIANCE,
@@ -246,7 +246,7 @@ fn a_rest_s_packed_arguments_are_held_by_the_call_alone() {
         "function g(...xs: unknown[]): number {\n  return xs.length;\n}\nconst nums: number[] = [1];\ng(1, \"a\");\ng(...nums);\n",
     );
     rejected(
-        "function g(...xs: unknown[][]): number {\n  return xs.length;\n}\nconst nums: number[] = [1];\ng(nums);\n",
+        "function g(...xs: unknown[][]): number {\n  return xs.length;\n}\nlet nums: number[] = [1];\ng(nums);\n",
         "TS2345",
         "nums",
         ARRAY_INVARIANCE,
@@ -659,7 +659,7 @@ fn an_assigned_value_of_primitives_or_a_destructuring_is_held_at_the_site() {
 #[test]
 fn a_writable_property_at_a_wider_writable_property_is_rejected() {
     let error = rejected(
-        "const s: { a: 1 } = { a: 1 };\nconst t: { a: number } = s;\n",
+        "let s: { a: 1 } = { a: 1 };\nconst t: { a: number } = s;\n",
         "TS2322",
         "t",
         WRITABLE_MEMBER_INVARIANCE,
@@ -670,7 +670,7 @@ fn a_writable_property_at_a_wider_writable_property_is_rejected() {
     );
     rejected(
         &animals(
-            "interface Kennel {\n  pet: Animal;\n}\nconst dogs: { pet: Dog } = { pet: new Dog() };\nconst k: Kennel = dogs;\n",
+            "interface Kennel {\n  pet: Animal;\n}\nlet dogs: { pet: Dog } = { pet: new Dog() };\nconst k: Kennel = dogs;\n",
         ),
         "TS2322",
         "k",
@@ -2178,7 +2178,7 @@ fn a_method_relates_as_the_pin_s() {
     ));
     rejected(
         &animals(
-            "interface Shelter {\n  adopt: () => Animal;\n}\nconst p: { adopt: () => Dog } = { adopt: () => new Dog() };\nconst s: Shelter = p;\n",
+            "interface Shelter {\n  adopt: () => Animal;\n}\nlet p: { adopt: () => Dog } = { adopt: () => new Dog() };\nconst s: Shelter = p;\n",
         ),
         "TS2322",
         "s",
@@ -2190,7 +2190,7 @@ fn a_method_relates_as_the_pin_s() {
 fn a_required_property_at_an_optional_writable_one_is_rejected() {
     // D-310: a `delete` is a write of the property it removes.
     rejected(
-        "function rm(o: { p?: number }): boolean {\n  return delete o.p;\n}\nconst x: { p: number } = { p: 1 };\nrm(x);\n",
+        "function rm(o: { p?: number }): boolean {\n  return delete o.p;\n}\nlet x: { p: number } = { p: 1 };\nrm(x);\n",
         "TS2345",
         "x",
         WRITABLE_MEMBER_INVARIANCE,
@@ -2232,7 +2232,7 @@ fn a_readonly_member_at_a_readonly_one_or_an_accessor_pair_is_accepted() {
 fn a_generic_type_the_program_declares_is_invariant_in_a_writable_member() {
     rejected(
         &animals(
-            "interface Box<T> {\n  value: T;\n}\nconst d: Box<Dog> = { value: new Dog() };\nconst a: Box<Animal> = d;\n",
+            "interface Box<T> {\n  value: T;\n}\nlet d: Box<Dog> = { value: new Dog() };\nconst a: Box<Animal> = d;\n",
         ),
         "TS2322",
         "a",
@@ -2250,13 +2250,13 @@ fn a_generic_type_the_program_declares_is_invariant_in_a_writable_member() {
 #[test]
 fn a_mutable_index_signature_at_a_wider_one_is_rejected() {
     rejected(
-        "const rec: Record<string, number> = {};\nconst wide: Record<string, number | string> = rec;\n",
+        "let rec: Record<string, number> = {};\nconst wide: Record<string, number | string> = rec;\n",
         "TS2322",
         "wide",
         INDEX_VARIANCE,
     );
     rejected(
-        "const o: { a: number } = { a: 1 };\nconst wide: { [k: string]: number | string } = o;\n",
+        "let o: { a: number } = { a: 1 };\nconst wide: { [k: string]: number | string } = o;\n",
         "TS2322",
         "wide",
         INDEX_VARIANCE,
@@ -2349,7 +2349,7 @@ fn an_import_s_attributes_are_no_site() {
 #[test]
 fn a_source_that_leaves_out_an_optional_member_is_rejected() {
     let error = rejected(
-        "const short: { b: number } = { b: 1 };\nconst opt: { b: number; a?: string } = short;\n",
+        "let short: { b: number } = { b: 1 };\nconst opt: { b: number; a?: string } = short;\n",
         "TS2322",
         "opt",
         OPTIONAL_MEMBER_WIDTH,
@@ -2370,7 +2370,7 @@ fn a_source_that_declares_the_optional_member_or_a_fresh_literal_is_accepted() {
     // the tuple's length (the pin's subtype relation exempts tuples; its
     // assignability requires no optional member).
     rejected(
-        "const t: [number] = [1];\nconst opt: { 0: number; 1?: number } = t;\n",
+        "let t: [number] = [1];\nconst opt: { 0: number; 1?: number } = t;\n",
         "TS2322",
         "opt",
         OPTIONAL_MEMBER_WIDTH,
@@ -2511,7 +2511,7 @@ fn an_empty_array_held_elsewhere_declares_every_optional_member() {
 #[test]
 fn a_tuple_declares_every_optional_member_of_an_object_type() {
     rejected(
-        "function first(x: [number, number] & { e?: number }): number {\n  return x[0];\n}\nconst p: [number, number] = [6, 7];\nfirst(p);\n",
+        "function first(x: [number, number] & { e?: number }): number {\n  return x[0];\n}\nlet p: [number, number] = [6, 7];\nfirst(p);\n",
         "TS2345",
         "p",
         OPTIONAL_MEMBER_WIDTH,
@@ -2558,7 +2558,7 @@ fn many_writable_members_are_checked_in_linear_time() {
         for i in 0..count {
             let _ = writeln!(
                 source,
-                "const s{i}: {{ a: {i}; b: string[]; c: {{ d: number }} }} = {{ a: {i}, b: [], c: {{ d: 1 }} }};"
+                "let s{i}: {{ a: {i}; b: string[]; c: {{ d: number }} }} = {{ a: {i}, b: [], c: {{ d: 1 }} }};"
             );
             let _ = writeln!(
                 source,
@@ -2622,7 +2622,7 @@ fn a_fresh_literal_at_a_union_is_held_at_the_site_alone() {
     );
     // Its parts are related by their own types.
     rejected(
-        "const inner: { p: number } = { p: 1 };\nconst x: number | { q: { p: unknown } } = { q: inner };\n",
+        "let inner: { p: number } = { p: 1 };\nconst x: number | { q: { p: unknown } } = { q: inner };\n",
         "TS2322",
         "q",
         WRITABLE_MEMBER_INVARIANCE,
@@ -2720,7 +2720,7 @@ fn a_primitive_declares_every_optional_member() {
     );
     // An object of a primitive's wrapper type is no primitive.
     rejected(
-        "interface Tagged {\n  length: number;\n}\nconst t: Tagged = { length: 1 };\nconst u: { length: number; e?: number } = t;\n",
+        "interface Tagged {\n  length: number;\n}\nlet t: Tagged = { length: 1 };\nconst u: { length: number; e?: number } = t;\n",
         "TS2322",
         "u",
         OPTIONAL_MEMBER_WIDTH,
@@ -2736,7 +2736,7 @@ fn a_held_array_literal_s_methods_relate_as_the_pin_s() {
     );
     // Its elements are related at its index signature by their types.
     rejected(
-        "const inner: number[] = [1];\nconst a: unknown[][] & { tag?: 1 } = [inner];\n",
+        "let inner: number[] = [1];\nconst a: unknown[][] & { tag?: 1 } = [inner];\n",
         "TS2322",
         "inner",
         ARRAY_INVARIANCE,
@@ -2885,7 +2885,7 @@ fn a_tuple_literal_s_element_is_related_with_the_hooks() {
     // An element of a held array literal is no method: its value is held
     // at the element's place too.
     rejected(
-        "const inner: number[] = [1];\nconst a: { 0: unknown[] } = [inner];\nconst k = a[0].length;\n",
+        "let inner: number[] = [1];\nconst a: { 0: unknown[] } = [inner];\nconst k = a[0].length;\n",
         "TS2322",
         "inner",
         ARRAY_INVARIANCE,
@@ -2950,7 +2950,7 @@ fn a_bigint_declares_every_optional_member() {
     );
     // A module's own `BigInt` is no primitive's apparent type.
     rejected(
-        "interface BigInt {\n  v: number;\n}\nconst t: BigInt = { v: 1 };\nconst u: BigInt & { e?: number } = t;\nexport {};\n",
+        "interface BigInt {\n  v: number;\n}\nlet t: BigInt = { v: 1 };\nconst u: BigInt & { e?: number } = t;\nexport {};\n",
         "TS2322",
         "u",
         OPTIONAL_MEMBER_WIDTH,
@@ -2963,14 +2963,14 @@ fn a_type_argument_s_hook_under_a_measured_variance_is_named_by_the_variance() {
     // arguments' relation meets O-20's hook first, the variance is the
     // cause; so for an alias.
     rejected(
-        "interface Box<T> {\n  value: T;\n}\nconst d: Box<number[]> = { value: [1] };\nconst a: Box<unknown[]> = d;\n",
+        "interface Box<T> {\n  value: T;\n}\nlet d: Box<number[]> = { value: [1] };\nconst a: Box<unknown[]> = d;\n",
         "TS2322",
         "a",
         WRITABLE_MEMBER_INVARIANCE,
     );
     rejected_with(
         &animals(
-            "type Box<T> = { value: T };\nconst d: Box<Dog> = { value: new Dog() };\nconst a: Box<Animal> = d;\nconst n: Box<number[]> = { value: [1] };\nconst u: Box<unknown[]> = n;\n",
+            "type Box<T> = { value: T };\nlet d: Box<Dog> = { value: new Dog() };\nconst a: Box<Animal> = d;\nlet n: Box<number[]> = { value: [1] };\nconst u: Box<unknown[]> = n;\n",
         ),
         &[
             error("TS2322", "a", WRITABLE_MEMBER_INVARIANCE),
@@ -2985,7 +2985,7 @@ fn a_prelude_alias_relates_structurally() {
     // the hooks: their references relate by their members.
     rejected_with(
         &animals(
-            "const d: Partial<{ a: Dog }> = {};\nconst a: Partial<{ a: Animal }> = d;\nconst p: Pick<{ a: Dog; b: number }, \"a\"> = { a: new Dog() };\nconst q: Pick<{ a: Animal; b: number }, \"a\"> = p;\n",
+            "let d: Partial<{ a: Dog }> = {};\nconst a: Partial<{ a: Animal }> = d;\nlet p: Pick<{ a: Dog; b: number }, \"a\"> = { a: new Dog() };\nconst q: Pick<{ a: Animal; b: number }, \"a\"> = p;\n",
         ),
         &[
             error("TS2322", "a", WRITABLE_MEMBER_INVARIANCE),
@@ -2994,7 +2994,7 @@ fn a_prelude_alias_relates_structurally() {
     );
     rejected(
         &animals(
-            "const r: IteratorYieldResult<Dog> = { done: false, value: new Dog() };\nconst ir: IteratorYieldResult<Animal> = r;\n",
+            "let r: IteratorYieldResult<Dog> = { done: false, value: new Dog() };\nconst ir: IteratorYieldResult<Animal> = r;\n",
         ),
         "TS2322",
         "ir",
@@ -3158,7 +3158,7 @@ fn a_readonly_container_view_relates_its_type_arguments_with_the_hooks() {
 #[test]
 fn classes_declared_after_the_site_are_related_back_at_the_file_s_end() {
     rejected(
-        "const xs: C[] = [];\nconst ys: (C | D)[] = xs;\nclass C {\n  k = 1;\n}\nclass D {\n  k = 2;\n}\n",
+        "let xs: C[] = [];\nconst ys: (C | D)[] = xs;\nclass C {\n  k = 1;\n}\nclass D {\n  k = 2;\n}\n",
         "TS2322",
         "ys",
         ARRAY_INVARIANCE,
@@ -3349,14 +3349,14 @@ fn a_readonly_member_is_no_writable_one_wherever_the_value_is_held() {
 #[test]
 fn a_tuple_at_a_longer_tuple_names_array_invariance() {
     rejected(
-        "const t1: [number] = [1];\nconst t2: [number, string?] = t1;\n",
+        "let t1: [number] = [1];\nconst t2: [number, string?] = t1;\n",
         "TS2322",
         "t2",
         ARRAY_INVARIANCE,
     );
     // A plain object's index signature at a wider one is index-variance's.
     rejected(
-        "const a: { [k: number]: number } = { 0: 1 };\nconst b: { [k: number]: number | string } = a;\n",
+        "let a: { [k: number]: number } = { 0: 1 };\nconst b: { [k: number]: number | string } = a;\n",
         "TS2322",
         "b",
         INDEX_VARIANCE,

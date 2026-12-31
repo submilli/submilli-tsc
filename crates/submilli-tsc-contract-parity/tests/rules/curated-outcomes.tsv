@@ -15,11 +15,6 @@
 # (The rows `catch-binding-error`, `typed-multi-catch` and
 # `named-iterator-protocol` stopped three packages until PRF-012 built them,
 # D-791: `browserbase-stagehand`, `google-docs` and `posthog` compile since.)
-@submilli/browserbase-stagehand	compiles	the engine's alone compiles	I-801
-@submilli/browserbase-stagehand	errors	lib:576: Argument of type '{ matchJson: { id: number; }; timeoutMs: number; }' is not assignable to parameter of type 'ExchangeOptions'.	I-801
-@submilli/browserbase-stagehand	errors	lib:577: Argument of type '{ matchJson: { id: number; }; timeoutMs: number; }' is not assignable to parameter of type 'ExchangeOptions'.	I-801
-@submilli/browserbase-stagehand	errors	lib:578: Argument of type '{ matchJson: { id: number; }; timeoutMs: number; }' is not assignable to parameter of type 'ExchangeOptions'.	I-801
-@submilli/browserbase-stagehand	errors	lib:579: Argument of type '{ matchJson: { id: number; }; timeoutMs: number; }' is not assignable to parameter of type 'ExchangeOptions'.	I-801
 @submilli/fathom	authority	callable Function downloadTranscript: direct the engine's alone: unresolved unresolved direct call target	I-670
 @submilli/fathom	authority	edge the engine's alone: edge Function downloadTranscript -> ? unresolved unresolved direct call target	I-670
 @submilli/github	compiles	the engine's alone compiles	I-1826

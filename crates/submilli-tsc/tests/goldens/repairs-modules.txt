@@ -42,7 +42,7 @@ export class C { static n = 1; constructor(public a: Secret) {} static st(q: Sec
 === rows
 // FILE lib
 import { use } from "./b";
-const made: { v: string } = { v: "a" };
+let made: { v: string } = { v: "a" };
 use(made);
 function mk() { return { v: "a" }; }
 export const k = (): void => { useIt(() => ({ v: "a" })); };
@@ -197,7 +197,7 @@ export function make(c: boolean) { if (c) { return new K(); } return p; }
 === hidden-row
 // FILE lib
 import { use } from "./b";
-const made: { v: string } = { v: "a" };
+let made: { v: string } = { v: "a" };
 use(made);
 // FILE b
 interface Hidden { v: string | null }

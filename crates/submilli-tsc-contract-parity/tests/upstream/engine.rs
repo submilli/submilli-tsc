@@ -921,7 +921,7 @@ mod tests {
             [(code("TS2322"), None, 1)]
         );
         assert_eq!(
-            reported("const a: number[] = [];\nconst b: (number | string)[] = a;\n"),
+            reported("let a: number[] = [];\nconst b: (number | string)[] = a;\n"),
             [(code("TS2322"), Some("array-invariance"), 2)]
         );
         // A syntax error, which stops the check, of the pin's parser.

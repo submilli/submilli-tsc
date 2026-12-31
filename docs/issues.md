@@ -14499,7 +14499,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - The curated packages (`rules/curated-outcomes.tsv`) meet the rows too,
   in programs of their own: an options object built in a variable and
   passed at a type of more optional members (`optional-member-width`,
-  O-33: `browserbase-stagehand`'s `exchange(..., options)`, the Slack
+  O-33: `browserbase-stagehand`'s `exchange(..., options)`, accepted since
+  PRF-365 (D-1871), as the `const` holds its one literal; the Slack
   packages' `HistoryRequest` at `PageRequest`), a host class at a type of a
   writable member (`URL` in `google-docs`). Each is the row's rejection as the operator approved
   it; recorded so the rows' cost to LLM-written code is visible.
@@ -22244,4 +22245,53 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: the steps of `member_casts` for these members of any type, but for one whose type holds an object type of a type parameter
   (`0?: { length: T }`, or a `T` that is one), which a test of its own takes no string at (I-3297).
 - Owner: INT-480.
+- Status: open.
+
+## I-3386 — A cast of a literal is held elsewhere for the rows of the strict check
+
+- Program: `type K = "a" | "b"; function f(p: { fs: string[] }): string { p.fs.push("z"); return p.fs.join(); } f({ fs: ["a"] as K[] });`, and a
+  `const` that holds the literal (`const o = { fs: ["a"] as K[] }; f(o)`), one or more reads; `w ? (["a"] as K[]) : []` too.
+- TypeScript: accepted. JavaScript: `a,z`. Ours: TS2322 of row `array-invariance` at `fs` (TS2345 at `o`), since a cast's value is told by the
+  type that it names alone (`fresh_type` takes `as const` only).
+- Nothing holds the array but the site, so the rows' reason is not there. What a repair has to settle: a cast may name a type that the literal's
+  parts do not have (`[x] as K[]` of a `string`), and a member that its type leaves out (`{ a: 1, b: 2 } as { a: number }`, which rows O-33 and O-47
+  must still see); an array of primitives has neither question.
+- Found by PRF-365's run over INT-159's programs: five of those still refused have it (`fields: ["…"] as ("…" | "…")[]`).
+- Owner: PRF-368.
+- Status: open.
+
+## I-3387 — Two casts and a `??` between the pages of two searches do not lower
+
+- Programs (PRF-365's run over INT-159's programs, which the rows refused first; seven of them): `interface Page<T> { items: T[]; capped: boolean }`,
+  `const a: Page<A> | null`, `const b: Page<B> | null`, `const p = a ?? b!; p.capped`; and `h as { issue: { title: string } }` of an `h: { issue: A } | { pull: B }`.
+- TypeScript: accepted; JavaScript: runs. Ours: STC0025, "cannot lower a value of the type `Page<B> | null` used as `Page<A> | null`" (the union's
+  subtype reduction drops one of the two), and the same of the cast.
+- Owner: INT-159 (its audit of what is refused).
+- Status: open.
+
+## I-3388 — A `const` that is read more than 1,024 times keeps the errors of a value held elsewhere
+
+- Program: `const o = { limit: 5 };` and 1,100 calls `f(o);` of an `f(p: { limit: number; token?: string })`; or 40 calls of functions whose
+  parameters each see it at another type (`readonly` at other members).
+- TypeScript: accepted. Ours: TS2345 of row `optional-member-width` at each (D-1873); 1,000 calls are accepted. Written `const o: P = …` it is
+  accepted at any length.
+- Owner: HRD-002, with the other limits.
+- Status: open.
+
+## I-3389 — The parts of one graph of types are walked again from each type that a `const`'s members name
+
+- Program (PRF-365's rust review, first fix check): `const o = { m0: g0, …, m479: g479 }` of `g_i: G_i[]`, where the interfaces `G_i`, of 60 members each,
+  lead to each other in a ring, given to a parameter of members `(G_i | string)[]`.
+- TypeScript: accepted in linear time. Ours: TS2345, as before; `has_a_part` (`profile/joint_types.rs`) keeps its answer for the type asked about and
+  not for those it passes: 0.05 s, 0.18 s and 0.70 s more than the base at 107, 216 and 434 KB. Its limit of 1,024 types a walk bounds it.
+- Owner: HRD-002, with the other growths.
+- Status: open.
+
+## I-3390 — A member read or written through `!` keeps the errors of a value held elsewhere
+
+- Program (PRF-365's behavior review, second fix check): `type P = { x: number; t?: string }; function f(p: P): string { p.t = "k"; return p.t; } const o = { x: 1 };
+  f(o) + f(o!) + o!.x`; `o!.v = "b"` between two calls too.
+- TypeScript: accepted; JavaScript: `kk1`. Ours: TS2345 of row `optional-member-width` (`writable-member-invariance` for the write), as before PRF-365: `held_by`
+  (`profile/joint_types.rs`) reads a member of the name itself, in parentheses or not, and takes one through `!` for a read of the whole value.
+- Owner: PRF-368.
 - Status: open.

@@ -343,7 +343,7 @@ pub(crate) enum PairPlace {
 
 /// A site's state of the strict check, held apart while a relation of no
 /// site's runs ([`Checker::enter_no_site`]).
-struct SavedSite {
+pub(super) struct SavedSite {
     aliased: bool,
     flowing: bool,
     below: bool,
@@ -753,6 +753,8 @@ pub struct StrictCheck {
     pub(super) pattern_values: super::pattern_values::PatternValues,
     /// The names `profile::read_once` was asked of.
     pub(super) read_once: super::read_once::ReadOnce,
+    /// The types that `profile::joint_types` found.
+    pub(super) joint_types: super::joint_types::JointTypes,
     /// What `profile::sure_functions` found of the program's functions.
     pub(super) functions: super::sure_functions::SureFunctions,
     /// What the sites ask of the unions that dropped a member
@@ -1170,6 +1172,7 @@ impl Default for StrictCheck {
             brands: FxHashMap::default(),
             weak_comparisons: FxHashMap::default(),
             read_once: super::read_once::ReadOnce::default(),
+            joint_types: super::joint_types::JointTypes::default(),
             fresh: super::fresh_values::FreshValues::default(),
             pattern_values: super::pattern_values::PatternValues::default(),
             functions: super::sure_functions::SureFunctions::default(),
@@ -5088,7 +5091,7 @@ impl Checker<'_> {
     /// [`Checker::strict_variances`]): no value is held, aliased or
     /// flowing, no literal written, and every hook runs. The site's state,
     /// to give back to [`Checker::leave_no_site`].
-    fn enter_no_site(&mut self) -> SavedSite {
+    pub(super) fn enter_no_site(&mut self) -> SavedSite {
         let check = &mut self.strict_check;
         SavedSite {
             aliased: std::mem::take(&mut check.aliased),
@@ -5107,7 +5110,7 @@ impl Checker<'_> {
     }
 
     /// After [`Checker::enter_no_site`].
-    fn leave_no_site(&mut self, saved: SavedSite) {
+    pub(super) fn leave_no_site(&mut self, saved: SavedSite) {
         let check = &mut self.strict_check;
         check.aliased = saved.aliased;
         check.flowing = saved.flowing;

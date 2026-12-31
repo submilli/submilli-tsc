@@ -2453,7 +2453,7 @@ type Cell = string | null;
 function render(row: Cell[]): string { return ""; }
 function g(row: Cell[]): string { if (row.every((c) => c !== null)) { return render(row); } return ""; }
 === array-invariance
-const nums: number[] = [1];
+let nums: number[] = [1];
 const wide: (number | string)[] = nums;
 const nested: { xs: (number | string)[] } = { xs: nums };
 --- TS2322 Type 'number[]' is not assignable to type '(string | number)[]'.
@@ -2587,7 +2587,7 @@ g(lit);
 [rewrite] pass a copy, which is held here alone: `{ ...p, e: undefined }`
   applied: no error
 === index-variance
-const rec: Record<string, number> = {};
+let rec: Record<string, number> = {};
 const wide: Record<string, number | string> = rec;
 --- TS2322 Type 'Record<string, number>' is not assignable to type 'Record<string, string | number>'.
 (at) wide
@@ -2649,7 +2649,7 @@ const h = (v: {}): void => { g(v); };
   applied: TS2322
 === routed-primitive-view
 function keys(r: Record<string, unknown>): string[] { return Object.keys(r); }
-const env = {};
+let env = {};
 keys(env);
 keys(env);
 --- TS2345 Argument of type '{}' is not assignable to parameter of type 'Record<string, unknown>'.
@@ -3884,7 +3884,7 @@ outer()(n);
 [rewrite] cast the number to the enum: `n as E`
   applied: no error
 === writable-member-invariance
-const made = { v: "a" };
+let made = { v: "a" };
 function local(): void {
   type W = { v: string | null };
   const take = (w: W): void => { w.v = null; };

@@ -741,7 +741,7 @@ type Cell = string | null;
 function render(row: Cell[]): string { return ""; }
 function g(row: Cell[]): string { if (row.every((c) => c !== null)) { return render(row); } return ""; }
 === array-invariance default
-const nums: number[] = [1];
+let nums: number[] = [1];
 const wide: (number | string)[] = nums;
 const nested: { xs: (number | string)[] } = { xs: nums };
 === array-invariance default
@@ -784,7 +784,7 @@ function pass(p: { p: number }): void { g(p); }
 const lit = { p: 1 };
 g(lit);
 === index-variance default
-const rec: Record<string, number> = {};
+let rec: Record<string, number> = {};
 const wide: Record<string, number | string> = rec;
 === readonly-member-view default
 const r: { readonly a: number } = { a: 1 };
@@ -802,7 +802,7 @@ function g(v: object): void {}
 const h = (v: {}): void => { g(v); };
 === routed-primitive-view default
 function keys(r: Record<string, unknown>): string[] { return Object.keys(r); }
-const env = {};
+let env = {};
 keys(env);
 keys(env);
 === routed-primitive-view default
@@ -1198,7 +1198,7 @@ function outer(): (e: E) => void { enum F { A } return (e: E): void => {}; }
 const n: number = 1;
 outer()(n);
 === writable-member-invariance default
-const made = { v: "a" };
+let made = { v: "a" };
 function local(): void {
   type W = { v: string | null };
   const take = (w: W): void => { w.v = null; };

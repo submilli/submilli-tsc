@@ -21,10 +21,12 @@
 //! what that function returns, or a method of the library's that makes an array
 //! ([`MAKES_ARRAYS`]), with what its callback returns as the elements, or an
 //! iterator of entries ([`MAKES_ENTRIES`]), whose tuples are made there; the
-//! variable that one expression alone reads ([`super::read_once`]); and a
-//! member, an element or the spread of any of these (I-878, D-1234). Any
-//! other part has the type the pin gives it, widened, which has no mark: a
-//! name read twice, an assignment's value, a member's of either.
+//! variable that one expression alone reads ([`super::read_once`]); the `const`
+//! of a literal that several read, at the type they agree on, which has no mark
+//! ([`super::joint_types`]); and a member, an element or the spread of any of
+//! these (I-878, D-1234). Any other part has the type the pin gives it, widened,
+//! which has no mark either: another name read twice, an assignment's value, a
+//! member's of either.
 //!
 //! A type is built only where a site's check is deciding (the source file's
 //! check ends): each expression it reads was checked by then.
@@ -200,6 +202,10 @@ struct Seen {
     listed: bool,
     /// Which type a reference has that a test narrowed.
     tests: Tests,
+    /// Whether the name of a `const` that other places read has the type that
+    /// all of them hold its literal at ([`super::joint_types`]): in the site's
+    /// own value, not in what a function followed returns.
+    joint: bool,
 }
 
 /// Which type a walk gives a reference that a test narrowed
@@ -237,6 +243,9 @@ struct Built {
     /// Whether a part of it is a reference with the type it had before a test
     /// narrowed it ([`super::before_tests`]), held elsewhere too.
     narrowed: bool,
+    /// Whether a part of it is a name with its joint type
+    /// ([`super::joint_types`]), held elsewhere too.
+    joint: bool,
     /// Whether each part of it but the primitives is held there alone.
     whole: bool,
 }
@@ -327,7 +336,7 @@ impl Checker<'_> {
             }
             let built = self.site_built(value, own, tests);
             narrowed |= built.narrowed;
-            if (built.narrowed || built.held && (built.called || below))
+            if (built.narrowed || built.joint || built.held && (built.called || below))
                 && !sources.contains(&built.ty)
             {
                 sources.push(built.ty);
@@ -358,6 +367,7 @@ impl Checker<'_> {
         self.followed(|c, walk| {
             walk.seen.below = below;
             walk.seen.tests = tests;
+            walk.seen.joint = true;
             let built = c.fresh_type(value, Some(own), walk);
             walk.seen = Seen::default();
             built
@@ -450,14 +460,31 @@ impl Checker<'_> {
         self.followed(|c, walk| c.fresh_type(value, None, walk)).ty
     }
 
+    /// The type of `initializer`, that of a variable declared with a written
+    /// type or read by its name: each part of it that is made there held by the
+    /// variable alone. None where none is.
+    pub(super) fn literal_as_named(&mut self, initializer: Node) -> Option<TypeId> {
+        let built = self.followed(|c, walk| {
+            walk.seen.listed = true;
+            walk.seen.joint = true;
+            let built = c.fresh_type(initializer, None, walk);
+            walk.seen = Seen::default();
+            built
+        });
+        built.held.then_some(built.ty)
+    }
+
     /// Whether `part`, a call or a name, may be one whose value
-    /// [`Checker::fresh_type`] builds: a name that alone reads its variable or
-    /// is narrowed, or a call that [`Checker::fresh_call`] follows, by the
-    /// declaration it resolved to, a function with a way out made there, or a
-    /// method or the constructor of the default library that makes an array.
+    /// [`Checker::fresh_type`] builds: a name that alone reads its variable, is
+    /// narrowed or is of a `const`'s literal, or a call that
+    /// [`Checker::fresh_call`] follows, by the declaration it resolved to, a
+    /// function with a way out made there, or a method or the constructor of the
+    /// default library that makes an array.
     fn may_be_made(&mut self, part: Node) -> bool {
         if part.kind(self.ast) == SyntaxKind::Identifier {
-            return self.read_once(part).is_some() || self.is_narrowed(part);
+            return self.read_once(part).is_some()
+                || self.is_narrowed(part)
+                || self.may_have_a_joint_type(part);
         }
         if part.kind(self.ast) != SyntaxKind::CallExpression {
             return true;
@@ -651,6 +678,7 @@ impl Checker<'_> {
         let seen = walk.see(Seen {
             below: false,
             listed,
+            joint: false,
             ..walk.seen
         });
         let mut types = Vec::new();
@@ -674,6 +702,7 @@ impl Checker<'_> {
             held,
             called: true,
             narrowed: false,
+            joint: false,
             whole,
         })
     }
@@ -757,6 +786,7 @@ impl Checker<'_> {
             held: false,
             called: false,
             narrowed: false,
+            joint: false,
             whole: self.is_all_primitive(ty),
         }
     }
@@ -830,6 +860,7 @@ impl Checker<'_> {
                     held: false,
                     called: false,
                     narrowed: false,
+                    joint: false,
                     whole: false,
                 })
             }
@@ -921,9 +952,26 @@ impl Checker<'_> {
     }
 
     /// The value of the name `name`, where it alone reads a variable
-    /// ([`Checker::read_once`]) at the type that has: its initializer's.
+    /// ([`Checker::read_once`]) at the type that has: its initializer's. Of a
+    /// name that other places read, one of the type they agree on
+    /// ([`Checker::joint_type`]), which they hold too.
     fn fresh_name(&mut self, name: Node, walk: &mut Walk) -> Option<Built> {
-        let value = self.read_once(name)?;
+        let Some(value) = self.read_once(name) else {
+            if !walk.seen.joint {
+                return None;
+            }
+            let Ok(ty) = self.joint_type(name) else {
+                // (What is built around it is not kept.)
+                walk.cut = true;
+                return None;
+            };
+            let ty = ty?;
+            return Some(Built {
+                joint: true,
+                whole: false,
+                ..self.elsewhere(ty, &walk.mappers)
+            });
+        };
         // (Its name says that its members are not to be written.)
         if is_const_assertion(self.ast, past_transparent(self.ast, value)) {
             return None;
@@ -940,7 +988,7 @@ impl Checker<'_> {
         let built = self.fresh_type(value, None, walk);
         walk.seen = seen;
         // (The pin's type of the name does not tell what it holds.)
-        built.held.then_some(Built {
+        (built.held || built.joint).then_some(Built {
             called: true,
             ..built
         })
@@ -1012,6 +1060,7 @@ impl Checker<'_> {
             held,
             called: true,
             narrowed: false,
+            joint: false,
             whole: receiver.whole,
         })
     }
@@ -1057,6 +1106,7 @@ impl Checker<'_> {
             held: parts.iter().any(|part| part.held),
             called: parts.iter().any(|part| part.called),
             narrowed: parts.iter().any(|part| part.narrowed),
+            joint: parts.iter().any(|part| part.joint),
             whole: parts.iter().all(|part| part.whole),
         }
     }
@@ -1205,7 +1255,7 @@ impl Checker<'_> {
             FxHashSet::default()
         };
         let members = self.symbols.new_table();
-        let (mut called, mut narrowed, mut whole) = (false, false, true);
+        let (mut called, mut narrowed, mut joint, mut whole) = (false, false, false, true);
         let properties = self.get_properties_of_object_type(ty);
         // (Seen through a mapper, the literal is built at each call.)
         if !walk.mappers.is_empty() {
@@ -1243,6 +1293,7 @@ impl Checker<'_> {
             };
             called |= part.called;
             narrowed |= part.narrowed;
+            joint |= part.joint;
             whole &= part.whole;
             let member = if part.ty == stated {
                 property
@@ -1265,6 +1316,7 @@ impl Checker<'_> {
                 };
                 called |= part.called;
                 narrowed |= part.narrowed;
+                joint |= part.joint;
                 whole &= part.whole;
                 index_infos.push(self.new_index_info(key, part.ty, readonly, Node::NIL, &[]));
             }
@@ -1290,6 +1342,7 @@ impl Checker<'_> {
             held: true,
             called,
             narrowed,
+            joint,
             whole,
         })
     }
@@ -1431,7 +1484,7 @@ impl Checker<'_> {
             }
         }
         let built = self.fresh_type(spread?, None, walk);
-        built.held.then_some(built)
+        (built.held || built.joint).then_some(built)
     }
 
     /// The member `name`, of the pin's type `stated`, that the value an
@@ -1493,6 +1546,7 @@ impl Checker<'_> {
             held: self.is_held_type(ty),
             called: true,
             narrowed: spread.narrowed,
+            joint: spread.joint,
             whole: spread.whole,
         })
     }
@@ -1564,6 +1618,7 @@ impl Checker<'_> {
                 held: false,
                 called: false,
                 narrowed: false,
+                joint: false,
                 whole: true,
             };
             return self.held_reference(ty, &[part]);
@@ -1656,6 +1711,7 @@ impl Checker<'_> {
                 held: false,
                 called: false,
                 narrowed: false,
+                joint: false,
                 whole: true,
             }
         };
@@ -1820,6 +1876,7 @@ impl Checker<'_> {
             held: true,
             called: parts.iter().any(|part| part.called),
             narrowed: parts.iter().any(|part| part.narrowed),
+            joint: parts.iter().any(|part| part.joint),
             whole: parts.iter().all(|part| part.whole),
         })
     }

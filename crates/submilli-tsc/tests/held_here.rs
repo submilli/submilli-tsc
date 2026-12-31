@@ -237,7 +237,7 @@ function main(): string { const r = [{ v: "a" }]; const q: V[] = r; q[0]!.v = nu
         ),
         (
             r#"type B<T> = { v: string | T };
-function run<T>(ts: T[], g: (b: B<T>) => void): void { const r = { v: "a" }; const go = (b: B<T>) => g(b); ts.forEach(() => go(r)); }
+function run<T>(ts: T[], g: (b: B<T>) => void): void { let r = { v: "a" }; const go = (b: B<T>) => g(b); ts.forEach(() => go(r)); }
 function main(): string { return ""; }
 "#,
             &[("TS2345", "r", WRITABLE_MEMBER_INVARIANCE)][..],
@@ -2242,15 +2242,15 @@ fn an_array_at_an_iterable_is_related_as_at_a_readonly_array() {
     }
     for (program, at) in [
         (
-            "const xs: number[][] = [[1]];\nexport const e: Iterable<(number | string)[]> = xs;\n",
+            "let xs: number[][] = [[1]];\nexport const e: Iterable<(number | string)[]> = xs;\n",
             "e",
         ),
         (
-            "const t: [number[]] = [[1]];\nexport const e: Iterable<(number | string)[]> = t;\n",
+            "let t: [number[]] = [[1]];\nexport const e: Iterable<(number | string)[]> = t;\n",
             "e",
         ),
         (
-            "const xs: number[] = [1];\nexport const e: Iterable<(number | string)[]> = [xs];\n",
+            "let xs: number[] = [1];\nexport const e: Iterable<(number | string)[]> = [xs];\n",
             "e",
         ),
         (
@@ -2978,7 +2978,7 @@ fn entries_in_an_aliased_run_are_held_where_each_place_reads_them() {
     ] {
         holds_entries(&format!("{map}{rest}"), None);
     }
-    let held = "const xs: [string, number][] = [[\"a\", 1]];\nconst n = new Map<string, number[]>();\nconst m = new Map<string, number>();\n";
+    let held = "let xs: [string, number][] = [[\"a\", 1]];\nconst n = new Map<string, number[]>();\nconst m = new Map<string, number>();\n";
     for (rest, at) in [
         (
             "let q: Iterator<[string, number]> = xs.values();\nexport const p: Iterable<[string, number | string]> = (q = xs.values());\nq;\n",

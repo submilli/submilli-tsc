@@ -665,7 +665,7 @@ impl Checker<'_> {
     /// (no accessor), which only a const assertion makes readonly
     /// (`{ a: 1 } as const`): a field JavaScript writes, where a getter
     /// alone or a primitive's member is not writable (D-933 (9)).
-    fn is_readonly_by_assertion(&self, prop: SymbolId) -> bool {
+    pub(super) fn is_readonly_by_assertion(&self, prop: SymbolId) -> bool {
         let symbol = self.sym(prop);
         if symbol.flags.intersects(SymbolFlags::ACCESSOR) {
             return false;
