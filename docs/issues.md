@@ -20083,8 +20083,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Program (PRF-112): `function pick(r: Readonly<Record<string, number>>, d: string): string {
   return String(r || d); } const e: { readonly length: number } = ""; pick(e, "d");`, and `function
   pick<T>(r: Readonly<T>, d: string): string { const m: { readonly [k: string]: unknown } = r;
-  return String(m || d); } pick<number>(0, "d");`, and a cast, `const e: {} = 0; const r = e as
-  Record<string, unknown>; String(r || "d")`, at the base too.
+  return String(m || d); } pick<number>(0, "d");`. (A cast, `const e: {} = 0; const r = e as
+  Record<string, unknown>;`, let one through too, until INT-491: it is tested, D-1892.)
 - TypeScript: accepted, `r || d` typed as the record alone. JavaScript: `"d"`.
 - Ours: the same as TypeScript's check, and a run gives the falsy value (`""`, `0`). At a record that
   can be written, `e` is refused (row `readonly-member-view`). Before PRF-112 the
@@ -22612,3 +22612,12 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Ours: `TypeError: type mismatch: expected unknown[], got object`, as at INT-460's base. A literal key, and an index signature beside a declared
   `0`, are right.
 - Owner: INT-484.
+
+## I-3446 — The proof of a cast walks an object literal's properties once for each empty one
+
+- Found by the rust review of INT-491 (2026-12-31).
+- Program: `({ m0: {}, m1: {}, … }) as { m0: { s?: string }; m1: { s?: string }; … }` of 8,000 members: 1.2 s, and 0.85 s at the review base.
+  `Checker::members_beside` (`profile/cast_proofs.rs`) looks for a spread after each member. It ends; a tuple's elements are not walked so.
+- Fix: keep the places of a literal's spreads for the length of a proof.
+- Owner: HRD-002.
+- Status: open.

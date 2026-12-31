@@ -391,6 +391,307 @@ fn a_cast_only_another_rows_hook_rejects_has_no_check() {
 }
 
 #[test]
+fn a_cast_of_a_value_whose_type_says_nothing_of_its_members_is_tested() {
+    // (INT-491, D-1892.) TypeScript's assignability takes a type of no known
+    // member at one whose members are all optional, and proves nothing of the
+    // value: the cast is tested, as that of an `unknown` is.
+    let declarations =
+        "type W = { s?: string };\ninterface E {}\nclass C {}\ntype Box<X> = { readonly v: X };\n";
+    let cast_of = |generics: &str, source: &str, target: &str| {
+        let source =
+            format!("{declarations}function f{generics}(v: {source}): void {{ v as {target}; }}\n");
+        casts(&source)
+    };
+    for (generics, source, target) in [
+        ("", "unknown", "W"),
+        ("", "object", "W"),
+        ("", "{}", "W"),
+        ("", "Object", "W"),
+        ("", "E", "W"),
+        ("", "C", "W"),
+        ("<T extends object>", "T", "W"),
+        ("<T extends {}>", "T", "W"),
+        ("<T, U extends T & object>", "U", "W"),
+        ("<T>", "T & {}", "W"),
+        ("", "object | W", "W"),
+        ("", "object | undefined", "W | undefined"),
+        // A mapped type of optional members, two types at once, and a record.
+        ("", "object", "Partial<{ s: string }>"),
+        ("", "object", "W & { t?: number }"),
+        ("", "object", "{ t?: number } | W"),
+        ("", "{}", "Record<string, number>"),
+        ("", "{}", "Partial<Record<string, number>>"),
+        // A member that every object has, beside one that none declares.
+        ("", "object", "{ toString(): string; s?: string }"),
+        // An index signature of another type than the member's.
+        ("", "Record<string, unknown>", "W"),
+        ("", "Record<string, number>", "W"),
+        ("<T extends Record<string, unknown>>", "T", "W"),
+        // One of numbers, or of names of a form, says nothing of the name.
+        ("", "{ readonly [index: number]: unknown }", "W"),
+        ("", "{ readonly [index: number]: string }", "W"),
+        ("", "{ [name: `x-${string}`]: string }", "W"),
+        // Wherever the pair is.
+        ("", "{ a: object }", "{ a: W }"),
+        ("", "object[]", "W[]"),
+        ("", "[number, object]", "[number, W]"),
+        ("", "Record<string, object>", "Record<string, W>"),
+        ("", "Map<string, object>", "Map<string, W>"),
+        ("", "Box<object>", "Box<W>"),
+    ] {
+        // (`toString(): string` is a method: refused, as an `unknown`'s is.)
+        if target.contains("toString") {
+            let source = format!("function f(v: {source}): void {{ v as {target}; }}\n");
+            let found = located(&source);
+            assert_eq!(found.len(), 1, "{found:#?}");
+            assert!(found[0].1.ends_with("cannot be checked at run time"));
+            continue;
+        }
+        let found = cast_of(generics, source, target);
+        assert_eq!(found.len(), 1, "{source} as {target}: {found:#?}");
+        assert_eq!(found[0].1, found[0].2, "{source} as {target}");
+    }
+}
+
+#[test]
+fn a_cast_that_the_source_declares_the_members_of_has_no_test() {
+    // (INT-491, D-1892.) What the source declares proves the cast: the member,
+    // an index signature of its type, or a literal written there, which has the
+    // members it lists and no other.
+    let declarations = "type W = { s?: string };\ntype H = { a?: number; on?: () => void };\n";
+    for (parameters, source, target) in [
+        ("v: { s: string }", "v", "W"),
+        ("v: { s?: \"a\"; t: number }", "v", "W"),
+        ("v: Record<string, string>", "v", "W"),
+        ("v: Record<string, unknown>", "v", "{ s?: unknown }"),
+        ("v: { a: { s: string } }[]", "v", "{ a: W }[]"),
+        ("v: object", "v", "{}"),
+        ("v: {}", "v", "object"),
+        ("v: object", "v", "unknown"),
+        ("", "{}", "H"),
+        ("", "{}", "H | undefined"),
+        ("", "{}", "Partial<H>"),
+        ("", "{}", "Record<string, () => void>"),
+        ("", "{ h: {} }", "{ h: H }"),
+        ("c: boolean", "(c ? {} : { a: 1 })", "H"),
+        ("c: boolean", "{ ...(c ? { a: 1 } : {}) }", "H"),
+        ("k: string", "{ [k]: 1 }", "{ a?: number }"),
+        ("k: string", "{ [k]: {} }", "Record<string, H>"),
+        ("", "({} as const)", "H"),
+        ("c: boolean", "(String(c), {})", "H"),
+        (
+            "c: boolean",
+            "(c ? { h: {} } : { h: { a: 1 } })",
+            "{ h: H }",
+        ),
+        (
+            "c: boolean",
+            "(c ? { h: {} } : { h: undefined })",
+            "{ h?: H }",
+        ),
+        ("", "[{ h: {} }, { h: {} }]", "{ h: H }[]"),
+        ("", "[[{}], [{ a: 1 }], []]", "H[][]"),
+        ("d: { h: {} }", "{ ...d, h: {} }", "{ h: H }"),
+        ("d: { g: number }", "{ h: {}, ...d }", "{ h: H }"),
+        ("v: {}", "[{}, v]", "[H, {}]"),
+        ("s: Set<{ a: number }>", "[{}, ...s]", "H[]"),
+        (
+            "m: Map<string, { a: number }>",
+            "[...m.values(), {}]",
+            "H[]",
+        ),
+        ("s: string", "[...s, {}]", "(string | H)[]"),
+        (
+            "i: { h: { a: number } } & { n: number }",
+            "[{ h: {}, n: 1 }, i]",
+            "{ h: H; n: number }[]",
+        ),
+        ("c: boolean", "(c && {})", "H | false"),
+        ("t: { a: number } | undefined", "(t || {})", "H"),
+        ("t: H | undefined", "(t ?? ({} satisfies H))", "H | {}"),
+        ("", "[{}, {}, { a: 1 }]", "H[]"),
+        ("", "{}!", "H"),
+        ("", "(() => ({}))", "() => H"),
+        (
+            "c: boolean",
+            "(() => { if (c) { return {}; } return { a: 1 }; })",
+            "() => H",
+        ),
+        ("", "(function () { return {}; })", "() => H"),
+        ("", "{ m() { return {}; } }", "{ m(): H }"),
+        // A type that declares some member and leaves out another is
+        // TypeScript's still (row `cast-adds-optional-member`, `Proposed`), and
+        // so is a mapped type over a type parameter (O-610).
+        ("v: { a: number }", "v", "{ a: number; s?: string }"),
+        ("v: object", "v", "Partial<T>"),
+    ] {
+        let source = format!(
+            "{declarations}function f<T>({parameters}): void {{ ({source}) as {target}; }}\n"
+        );
+        let found = casts(&source);
+        assert_eq!(found.len(), 1, "{source}: {found:#?}");
+        assert_eq!(found[0].2, "-", "{source}");
+    }
+}
+
+#[test]
+fn a_cast_of_a_literal_beside_a_value_of_no_known_member_is_tested() {
+    // (INT-491, D-1892.)
+    let declarations = "type W = { s?: string };\n";
+    // The same literal kept by a variable, or a copy of a value of no known
+    // member, is of a value that may hold more.
+    for body in [
+        "let o = {}; o = v; o as W;",
+        "const o = {}; Object.assign(o, v); o as W;",
+        "({ ...v }) as W;",
+        "({ ...(c ? {} : v) }) as W;",
+        "({ ...{ ...v } }) as W;",
+        "({ ...r }) as W;",
+        "(c ? {} : v) as W;",
+        // The literal's type is that of the union, `v`'s being the same to
+        // TypeScript.
+        "(v || {}) as W;",
+        "(v ?? {}) as W;",
+        "((c ? {} : (v || {}))) as W;",
+        "({ ...(v || {}) }) as W;",
+        "(t ?? {}) as W;",
+        "(b || {}) as W;",
+        "let x; if (c) { x = v; } else { x = {}; } x as W;",
+        // An assignment's variable holds the literal too.
+        "let o; (o = {}) as W;",
+        // A name that may be the member's.
+        "({ [k]: 7 }) as W;",
+        "({ [k]: v }) as W;",
+    ] {
+        let source = format!(
+            "{declarations}function f<T, B extends {{}}>(v: {{}}, r: Record<string, unknown>, c: boolean, t: T, b: B, k: string): void {{ {body} }}\n"
+        );
+        let found = casts(&source);
+        assert_eq!(found.len(), 1, "{source}: {found:#?}");
+        assert_eq!(found[0].2, "W", "{source}");
+    }
+    for (expression, target) in [
+        ("{ a: v || {} }", "{ a: W }"),
+        ("[{}, v]", "W[]"),
+        ("[{}, ...vs]", "W[]"),
+        ("[...[{}], v]", "W[]"),
+        // Beside it at the same path, whichever of the two is written first.
+        ("(c ? { m: {} } : { m: v })", "{ m: W }"),
+        ("(c ? { m: v } : { m: {} })", "{ m: W }"),
+        ("[{ m: {} }, { m: v }]", "{ m: W }[]"),
+        ("[{ m: {} }, ...[{ m: v }]]", "{ m: W }[]"),
+        ("[[{}], [v]]", "W[][]"),
+        ("(c ? [{}] : [v])", "W[]"),
+        ("[...(c ? [{}] : [v])]", "W[]"),
+        ("(o ?? [{}])", "W[]"),
+        ("[{}, ...s]", "W[]"),
+        ("{ m: {}, ...d }", "{ m: W }"),
+        ("[{ m: {}, n: 1 }, i]", "{ m: W; n: number }[]"),
+        ("{ m: v, ...(c ? { m: {} } : {}) }", "{ m: W }"),
+        ("{ [k]: {}, a: v }", "Record<string, W>"),
+        ("(c ? { [k]: {} } : { a: v })", "Record<string, W>"),
+    ] {
+        let source = format!(
+            "{declarations}function f(v: {{}}, vs: {{}}[], c: boolean, o: {{}}[] | undefined, s: Set<{{}}>, d: {{ m?: {{}} }}, i: {{ m: {{}} }} & {{ n: number }}, k: string): void {{ ({expression}) as {target}; }}\n"
+        );
+        let found = casts(&source);
+        assert_eq!(found.len(), 1, "{source}: {found:#?}");
+        assert_eq!(found[0].1, found[0].2, "{source}");
+    }
+    // A function whose results are not all its own literals is of a type that
+    // no run-time test tells (row `cast-targets`).
+    for function in [
+        "() => v || {}",
+        "() => { if (c) { return v; } return {}; }",
+        "() => { const o = {}; return o; }",
+        "(o = {}) => o",
+        "c ? () => ({}) : () => v",
+    ] {
+        let source = format!(
+            "{declarations}function f(v: {{}}, c: boolean): void {{ ({function}) as () => W; }}\n"
+        );
+        assert_eq!(
+            located(&source)
+                .into_iter()
+                .map(|(_, message)| message)
+                .collect::<Vec<_>>(),
+            [common::untested_cast("() => W")],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_cast_that_gives_a_parameter_or_an_erased_type_nothing_is_known_of_is_refused() {
+    // (INT-491, D-1892.) A function's parameters relate the other way: one of
+    // a `W` is not one of an `object`, whose `s` may be anything, and no test
+    // tells a function (row `cast-targets`). A type that the run erases is
+    // refused as the cast of an `unknown` is (row `cast-erased`).
+    let declarations = "type W = { s?: string };\ninterface Box<X> { v?: X }\ninterface Store<X> { get(): X; set(v: X): void }\n";
+    for (source, target) in [
+        ("(p: W) => string", "(p: object) => string"),
+        ("(p: W) => string", "(p: {}) => string"),
+        ("(p: W) => string", "(p: Record<string, unknown>) => string"),
+        ("Store<W>", "Store<object>"),
+    ] {
+        let source = format!("{declarations}function f(v: {source}): void {{ v as {target}; }}\n");
+        let found = located(&source);
+        assert_eq!(found.len(), 1, "{source}: {found:#?}");
+        assert_eq!(found[0].1, common::untested_cast(target), "{source}");
+    }
+    let refusals = |ty: &str, target: &str| {
+        let source = format!("{declarations}function f<T>(v: {ty}): void {{ v as {target}; }}\n");
+        let found = located(&source);
+        assert_eq!(found.len(), 1, "{source}: {found:#?}");
+        found[0].1.clone()
+    };
+    for target in ["{ v?: Partial<T> }", "{ k?: keyof T }", "Box<T>"] {
+        assert_eq!(refusals("object", target), refusals("unknown", target));
+    }
+}
+
+#[test]
+fn a_cast_of_an_object_to_a_callable_member_is_refused_as_that_of_an_unknown() {
+    // (INT-491, D-1892; row `cast-targets`.) What no run-time test tells is
+    // refused with the row's help, whichever of the two the value is.
+    let refusal = |ty: &str| {
+        let source = format!(
+            "type H = {{ a?: number; on?: () => void }};\nfunction f(v: {ty}): void {{ v as H; }}\n"
+        );
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        assert_eq!(
+            at_texts(&source, &diagnostics),
+            [("v as H".to_string(), common::untested_cast("H"))]
+        );
+        diagnostics[0].help.clone()
+    };
+    let of_unknown = refusal("unknown");
+    assert!(
+        of_unknown[0].contains("row `cast-targets`"),
+        "{of_unknown:#?}"
+    );
+    for ty in ["object", "{}", "Record<string, unknown>"] {
+        assert_eq!(refusal(ty), of_unknown, "{ty}");
+    }
+}
+
+#[test]
+fn a_cast_of_a_member_or_an_empty_object_is_tested_as_the_members_own() {
+    // (INT-491, D-1893.) `(x ?? {}) as T` of an `unknown` member is tested, as
+    // `x as T` is; parity `1467` holds the text of its `TypeError`.
+    for target in ["Record<string, number>", "{ s?: number }"] {
+        for operand in ["w[\"b\"]", "(w[\"b\"] ?? {})", "(w[\"b\"] || {})"] {
+            let source = format!(
+                "function f(w: Record<string, unknown>): void {{ {operand} as {target}; }}\n"
+            );
+            let found = casts(&source);
+            assert_eq!(found.len(), 1, "{source}: {found:#?}");
+            assert_eq!(found[0].1, found[0].2, "{source}");
+        }
+    }
+}
+
+#[test]
 fn a_cast_of_any_target_the_run_time_tests_checks_that_target() {
     // The check is the cast's type, which the back end tests the value
     // against: an object, an array, a tuple, an interface of fields of the
@@ -1033,6 +1334,61 @@ fn many_casts_lower_in_linear_time() {
     let started = std::time::Instant::now();
     lowered(&source);
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+#[test]
+fn casts_of_values_of_no_known_member_are_proven_in_linear_time() {
+    // (INT-491.) A cast's proof asks of each optional member what an index
+    // signature declares of it, and a literal's of each value it spreads.
+    let timed = |source: &str| {
+        let started = std::time::Instant::now();
+        let typed_ast = lowered(source);
+        let elapsed = started.elapsed();
+        assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
+        typed_ast
+    };
+    let mut fields = String::new();
+    for index in 0..4_000 {
+        let _ = write!(fields, "f{index}?: number; ");
+    }
+    timed(&format!(
+        "type W = {{ {fields}}};\nfunction f(v: object, r: Record<string, number>, u: Record<string, unknown>): void {{ v as W; r as W; u as W; }}\n"
+    ));
+    // A type that holds two new ones of itself doubles at each level of a
+    // literal beside it: past a bound of them nothing is proven, and before it
+    // the types prove the cast.
+    for (levels, is_tested) in [(8, false), (16, true)] {
+        let deep = format!("{}{{}}{}", "{ m: ".repeat(levels), " }".repeat(levels));
+        let deep_type = format!(
+            "{}{{ s?: string }}{}",
+            "{ m: ".repeat(levels),
+            " }".repeat(levels)
+        );
+        let source = format!(
+            "interface R<T> {{ m: R<T[]> | R<{{ x: T }}>; t?: T }}\nfunction f(v: {{ z: number; m: R<number> }}, d: boolean): void {{\n  (d ? {{ q: 1, m: {deep} }} : v) as {{ q: number; m: {deep_type} }} | {{ z: number }};\n}}\n"
+        );
+        let found = casts(&source);
+        assert_eq!(found.len(), 1, "{levels}: {found:#?}");
+        assert_eq!(found[0].2 != "-", is_tested, "{levels}: {found:#?}");
+    }
+    let spreads = "...v, ".repeat(2_000);
+    let literals = "{}, ".repeat(4_000);
+    let slots = "{ s?: string }, ".repeat(4_000);
+    let mut choices = String::from("{}");
+    for _ in 0..200 {
+        choices = format!("(v || {choices})");
+    }
+    let nested = format!("{}{{ ...v }}{}", "{ ...".repeat(100), " }".repeat(100));
+    let mut casts = String::new();
+    for index in 0..500 {
+        let _ = writeln!(
+            casts,
+            "  v as {{ g{index}?: string }}; ({{ ...v }}) as {{ h{index}?: string }};"
+        );
+    }
+    timed(&format!(
+        "function f(v: object): void {{\n  ({{ {spreads} }}) as {{ s?: string }};\n  [{literals}] as {{ s?: string }}[];\n  [{literals}] as [{slots}];\n  ({choices}) as {{ s?: string }};\n  ({nested}) as {{ s?: string }};\n{casts}}}\n"
+    ));
 }
 
 #[test]

@@ -425,9 +425,9 @@ pub(super) enum RunOf {
     /// needs no check of it at run time (D-919): the strict assignability
     /// with only the hooks of a method's parameters (O-23), of a
     /// callback's results under one (O-24), as the strict variances
-    /// measure them, and of the depth (O-121); the others keep the pin's
-    /// answer, as a cast does (`n as E` of a number at a numeric enum,
-    /// O-31).
+    /// measure them, of the depth (O-121), and of the members a cast adds
+    /// (O-40, `cast_proofs`); the others keep the pin's answer, as a cast
+    /// does (`n as E` of a number at a numeric enum, O-31).
     CastProof,
     /// Whether a value is of a type as it is read now, which a type
     /// predicate says of it (O-43, D-1268): the strict assignability with no
@@ -472,7 +472,7 @@ pub struct StrictCheck {
     /// answer for that.
     cast_proof: Rc<RefCell<Relation>>,
     /// While a cast's proof runs (and no other run of the strict check
-    /// inside it): only the hooks of O-23 and O-24 run.
+    /// inside it): only the hooks of [`RunOf::CastProof`] run.
     pub(super) proving_cast: bool,
     /// The cache of [`RunOf::Reading`]: it relates pairs that the strict
     /// assignability's invariances do not.
@@ -1862,10 +1862,11 @@ impl Checker<'_> {
     /// (D-919): the pin's assignability, and in `submilli` mode the strict
     /// one by the hooks of a method's parameters (O-23) and a callback's
     /// results (O-24) only ([`RunOf::CastProof`]), which the runtime
-    /// relies on where TypeScript's bivariance is unsound, and the depth's
-    /// (O-121), past which nothing is proven. The other rows leave a cast
-    /// TypeScript's (`n as E`, O-31; `o as object` of a `{}`, O-26; a
-    /// function at a rest parameter's type, O-35).
+    /// relies on where TypeScript's bivariance is unsound, the depth's
+    /// (O-121), past which nothing is proven, and that of the members a cast
+    /// adds to a type that says nothing of its own (O-40, D-1892). The other
+    /// rows leave a cast TypeScript's (`n as E`, O-31; `o as object` of a
+    /// `{}`, O-26; a function at a rest parameter's type, O-35).
     pub fn is_cast_proven(&mut self, source: TypeId, target: TypeId) -> bool {
         if !self.is_type_assignable_to(source, target) {
             return false;

@@ -2263,6 +2263,8 @@ impl Checker<'_> {
     /// (`Partial<T>`) has none that are known, and an index signature
     /// (`Partial<Record<string, number>>`) none to lack, but takes no type that
     /// may hold a primitive ([`Checker::hook_empty_object_at_index`]).
+    /// Nor is it taken in a cast's proof
+    /// ([`Checker::hook_members_a_cast_adds`], D-1892).
     /// Where the members may not be resolved yet
     /// ([`Checker::hook_unresolved_members`]) the run is undecided.
     pub(crate) fn hook_partial_mapped_members(
@@ -2271,7 +2273,9 @@ impl Checker<'_> {
         source: TypeId,
         target: TypeId,
     ) -> bool {
-        if !self.member_hooks_run(r) || self.is_generic_mapped_type(target) {
+        if !self.member_hooks_run(r) && !self.proves_a_cast(r)
+            || self.is_generic_mapped_type(target)
+        {
             return false;
         }
         self.hook_unresolved_members(Strictness::Strict, target, target)

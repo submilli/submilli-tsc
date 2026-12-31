@@ -189,6 +189,10 @@
 //! `hook_past_void_test`, `hook_joined_void_tests` and `hook_loop_void_tests`:
 //! where `void` is there again, the type is TypeScript's.
 //!
+//! And of INT-491: `hook_members_a_cast_adds` (row `checked-as`, O-40;
+//! `cast_proofs`): a type that says nothing of its members proves no cast to a
+//! type of optional ones.
+//!
 //! (Row `negated-chain-condition-narrowing`, O-589, is the binder's.) And of
 //! PRF-112's rows: what a function or a class gives back is read from its body
 //! where its type does not tell (`given_values`, O-434).
@@ -226,6 +230,7 @@ pub(crate) use absorbed::JoinedWays;
 pub(crate) use brand_members::BrandReads;
 mod case_truth;
 mod case_writes;
+mod cast_proofs;
 mod cast_values;
 mod context_places;
 mod empty_object_route;

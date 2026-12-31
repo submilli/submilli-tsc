@@ -2,12 +2,12 @@
 # of each suite by outcome, and the lines of ledger.tsv by reason (a line of
 # two reasons counts at both). Written by the update, as ledger.tsv.
 fixtures	cases	3170
-fixtures	pass	2672
+fixtures	pass	2671
 fixtures	refused	22
 fixtures	rejected	183
 fixtures	accepted	107
 fixtures	differs	183
-fixtures	fails	3
+fixtures	fails	4
 snapshots	cases	45
 snapshots	pass	39
 snapshots	accepted	2
@@ -62,6 +62,7 @@ reason	row cast-call-missing-argument	1
 reason	row cast-erased	2
 reason	row cast-targets	61
 reason	row catch-binding-error	1
+reason	row checked-as	1
 reason	row class-forms	1
 reason	row curated-prelude	1
 reason	row definite-assignment-field	1

@@ -276,6 +276,14 @@ impl<'a> Checker<'a> {
         {
             return Ternary::FALSE;
         }
+        // SUBMILLI INTERVENTION (O-40): a cast's proof asks of the target's
+        // optional members and index signatures what the source declares of
+        // them (`hook_members_a_cast_adds`, D-1892); Go:
+        // checker/relater.go:propertiesRelatedTo.
+        result &= self.hook_members_a_cast_adds(r, source, target);
+        if result == Ternary::FALSE {
+            return Ternary::FALSE;
+        }
         if self.is_object_literal_type(target) {
             let source_props = self.get_properties_of_type(source);
             for source_prop in self.exclude_properties(source_props, excluded_properties) {

@@ -7,7 +7,8 @@
 //! types do not prove a run-time test: where TypeScript's assignability
 //! proves the cast (`isTypeAssignableTo` of the operand's type to the
 //! target's, the checker's own relation, asked here once per cast),
-//! `check` is `None`, upstream's proven upcast; otherwise `check` is the
+//! `check` is `None`, upstream's proven upcast (but where the operand's type
+//! says nothing of the members the cast adds, D-1892); otherwise `check` is the
 //! target itself, which the back end tests the value against (its
 //! structural test, an interface's by its `runtime_type_tests` entry with
 //! the carriers it names, a type parameter's by the caller's descriptor),
@@ -286,7 +287,9 @@ impl Lowerer<'_, '_> {
         // a method's parameters and callbacks compared as rows
         // `method-parameter-variance` and `callback-return-variance` do
         // (D-919): a cast TypeScript proves only by their bivariance is
-        // checked. (No other row's: `n as E` stays TypeScript's, O-31.)
+        // checked; nor by a type that says nothing of the members the cast
+        // adds (`v as { s?: string }` of an `object`, O-40, D-1892). (No other
+        // row's: `n as E` stays TypeScript's, O-31.)
         // (One of a value TypeScript rules out, `ruled_out`, is tested where
         // that value is not of its type, though the back end does not test all
         // of it, a function's parameters: a boolean is no function.)

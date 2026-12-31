@@ -1626,7 +1626,8 @@ impl<'a> Checker<'a> {
             // An empty object type is related to any mapped type that includes a '?' modifier.
             // SUBMILLI INTERVENTION (O-33): in the strict assignability not to
             // one of a member it lacks (`hook_partial_mapped_members`, row
-            // `optional-member-width`, D-1210); Go:
+            // `optional-member-width`, D-1210), nor in a cast's proof (row
+            // `checked-as`, D-1892); Go:
             // checker/relater.go:structuredTypeRelatedToWorker
             if !relation_is(r, RelationKind::Subtype)
                 && !relation_is(r, RelationKind::StrictSubtype)
