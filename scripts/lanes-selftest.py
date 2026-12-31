@@ -6,6 +6,7 @@ with a fake agent and a fake gate. No network, no build.
 """
 
 import concurrent.futures
+import importlib.util
 import json
 import os
 import re
@@ -15,6 +16,7 @@ import sys
 import tempfile
 import time
 import traceback
+import types
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -480,6 +482,64 @@ def test_times_are_the_viewers(w):
 
 
 test_times_are_the_viewers.world = dict(rows=ready("PRF-001"), lanes=1)
+
+
+def test_a_short_disk_clears_the_lanes_own_build_output(w):
+    spec = importlib.util.spec_from_file_location("lanes_under_test", HERE / "lanes.py")
+    lanes = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lanes)
+    said, trees = [], w.base / "trees"
+    config = {"dir": str(trees), "min_free_gb": 60}
+    store = types.SimpleNamespace(root=w.root, read=lambda name, default: config if name == "config" else default,
+                                  event=lambda lane, text: said.append((lane, text)))
+    lane = lanes.Lane(store, "A")
+    # What each folder holds, in GB: the fake disk has 50 free beside what is cleared.
+    sizes = {"quick": 5, "debug": 3, "parity": 20, "release": 1}
+
+    def build(name):
+        for size in (*sizes, "conformance"):
+            (trees / name / "target" / size).mkdir(parents=True, exist_ok=True)
+
+    def left(name):
+        return {p.name for p in (trees / name / "target").iterdir()}
+
+    def usage(_, base=50):
+        return types.SimpleNamespace(free=(base + sum(s for n, s in sizes.items() if not (trees / "A/target" / n).exists())) * 2**30)
+
+    build("A"), build("B")
+    lanes.shutil = types.SimpleNamespace(rmtree=shutil.rmtree, disk_usage=lambda p: usage(p, 60))
+    lane.enough_disk()
+    assert left("A") == {*sizes, "conformance"} and not said, said
+    # Short, and the first group is enough; another lane's output is never touched.
+    lanes.shutil.disk_usage = lambda p: usage(p, 52)
+    lane.enough_disk()
+    assert left("A") == {"parity", "release", "conformance"}, left("A")
+    assert said == [("A", "only 52 GB free on the disk: cleared quick, debug of its own target/")], said
+    # The second group goes only where the first was not enough.
+    build("A")
+    lanes.shutil.disk_usage = usage
+    lane.enough_disk()
+    assert left("A") == {"conformance"} and len(said) == 3, (left("A"), said)
+    assert left("B") == {*sizes, "conformance"}, left("B")
+    # Nothing left to clear: the lane fails, as before.
+    lanes.shutil.disk_usage = lambda p: usage(p, 10)
+    try:
+        lane.enough_disk()
+        raise AssertionError("a full disk is no error")
+    except lanes.LaneError as error:
+        assert str(error) == "only 39 GB free on the disk", error
+    # A `target` that is a link elsewhere is left alone.
+    shutil.rmtree(trees / "A/target")
+    (trees / "A/target").symlink_to(trees / "B/target")
+    lanes.shutil.disk_usage = lambda p: types.SimpleNamespace(free=0)
+    try:
+        lane.enough_disk()
+        raise AssertionError("a full disk is no error")
+    except lanes.LaneError:
+        assert left("B") == {*sizes, "conformance"}, left("B")
+
+
+test_a_short_disk_clears_the_lanes_own_build_output.world = dict(rows=ready("PRF-001"), lanes=1)
 
 
 def run(name, test):

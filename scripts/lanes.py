@@ -15,7 +15,9 @@ session on the branch `row/<ID>`, which commits there and never pushes. Then
 it lands the row, one lane at a time: rebase onto the published `main`, the
 full gate once (`scripts/check.sh --conformance`), push. A conflict or a
 failing gate goes back to the row's session. A row that reports itself
-blocked is parked on its branch and the lane takes another.
+blocked is parked on its branch and the lane takes another. Where the disk is
+short, a lane clears its own build output before it takes a row, and fails only
+if that is not enough.
 
 Claude runs on the subscription. When it is used up (a limit refused, or paid
 extra usage begun), the session is stopped and resumed on Amazon Bedrock, and
@@ -56,6 +58,9 @@ MAIN = f"{REMOTE}/main"
 # The stages that take seconds first: a failure there costs no full run.
 GATE = ("scripts/check.sh --only plan,refs,interventions,contract,fmt,codegen,clippy && "
         "scripts/check.sh --conformance")
+# A lane's build output (`target/`) that goes first where the disk is short: what
+# the gate does not use, then what it does. Cargo makes each again.
+BUILD_OUTPUT = (("quick", "debug", "doc"), ("parity", "ratchet", "release"))
 MAX_RESUMES = 3
 MAX_LANDING_TRIES = 4
 BEDROCK = {
@@ -590,9 +595,18 @@ Use it only when the branch is based on {MAIN} and the working tree is clean."""
         self.event(f"{row}: PARKED, it reports itself blocked; the work is on row/{row}")
 
     def enough_disk(self):
-        free = shutil.disk_usage(self.store.root).free // 2**30
-        if free < self.config["min_free_gb"]:
-            raise LaneError(f"only {free} GB free on the disk")
+        """Room for a row, or `LaneError`. Asked between two rows, when no session and no gate of this lane runs."""
+        target = self.tree / "target"
+        for output in (*BUILD_OUTPUT, ()):
+            free = shutil.disk_usage(self.store.root).free // 2**30
+            if free >= self.config["min_free_gb"]:
+                return
+            found = [name for name in output if not target.is_symlink() and (target / name).is_dir()]
+            for name in found:
+                shutil.rmtree(target / name, ignore_errors=True)
+            if found:
+                self.event(f"only {free} GB free on the disk: cleared {', '.join(found)} of its own target/")
+        raise LaneError(f"only {free} GB free on the disk")
 
     def one_row(self):
         """False when the lane has nothing to do."""
