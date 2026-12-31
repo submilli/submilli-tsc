@@ -710,11 +710,12 @@ in `conformance/submilli/counts.tsv`. The test and the `typed_ast` test
 read the corpus through one module (`tests/corpus`), which decides the
 program a case is (INT-129, D-1218).
 
-The crate-private `typechecker::infer::infer_with_transitive_for_owner_checked`
-is upstream's owner-aware script inference: the owner sees its own
-`finalizer` export (`GlobalScope::for_owner`), and a package test's
-`TestModules` are rendered as module files that the test's relative
-imports name (`modules::TestModuleTable`, row `test-visibility`, D-150).
+The crate-private `typechecker::infer::infer_with_test_modules_checked`
+infers a script or a package's test: a test's `TestModules` are rendered as
+module files (`GlobalScope::with_test_modules`) that the test's relative
+imports name (`modules::TestModuleTable`, row `test-visibility`, D-150). A
+package's `finalizer` is an export as any other to every importer (D-1791),
+where upstream's inference shows it to the package itself alone.
 
 ### The global scope (INT-002)
 
@@ -724,7 +725,9 @@ puts in scope, an internal file of what the checker requires and what
 upstream's checker knows of the prelude without a declaration (D-105), and
 one ambient module per importable or type-only package (a module file
 instead for a name the pin finds no ambient module of, which the resolver
-names by the exact name, D-138). A type or a value that several packages export is
+names by the exact name, D-138). The values a package
+   exports as types alone, and another export gives, are a module file of their
+   own that the package's module exports by `export type *` (D-1790). A type or a value that several packages export is
 declared once, in its own package's module where the scope has it, and the
 others re-export that declaration (`choose_homes`, INT-152, INT-136, D-1148,
 D-1159), so that TypeScript takes the names for the one binding they are: a

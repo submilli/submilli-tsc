@@ -807,15 +807,11 @@ fn dependencies_are_imported_and_transitive_packages_resolve_as_types() {
             "n".to_string()
         )])
     );
-    // A dependency's `finalizer` is its owner's alone (upstream's
-    // `without_finalizer`).
-    let finalizer = "import { finalizer } from \"@acme/geometry\";\n";
-    let found = infer_with(finalizer, vec![geometry()], &[units()]).unwrap();
-    assert!(
-        found
-            .iter()
-            .any(|(message, _)| message.contains("has no exported member 'finalizer'")),
-        "{found:?}"
+    // A dependency's `finalizer` is an export as any other (D-1791).
+    let finalizer = "import { finalizer } from \"@acme/geometry\";\nfinalizer();\n";
+    assert_eq!(
+        infer_with(finalizer, vec![geometry()], &[units()]),
+        Ok(Vec::new())
     );
 }
 

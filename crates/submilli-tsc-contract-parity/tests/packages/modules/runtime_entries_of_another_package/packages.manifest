@@ -1,0 +1,8 @@
+# A package's `finalizer` is an export as any other (INT-214, D-1791), one
+# of another package's functions exported as it included (D-1792), and so is
+# a function named `run`: a consumer imports each, and it is the function its
+# package declares.
+# name      dir    deps
+@t/base     base   -
+@t/mid      mid    @t/base
+main        app    @t/base,@t/mid  root

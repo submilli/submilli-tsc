@@ -17,7 +17,6 @@ fn structured(source: &str) -> Vec<Diagnostic> {
     let (tree, _) = crate::SyntaxTree::parse(source, FILE).unwrap();
     crate::compile_thread::run("dia001-test", || {
         crate::typechecker::infer::infer_script_structured(
-            None,
             source,
             "main",
             &tree,

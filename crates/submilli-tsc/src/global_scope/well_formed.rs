@@ -60,7 +60,7 @@ use super::scope_packages;
 
 /// Rejects the declarations a global scope of `packages`, `transitive` and
 /// a test's `test_modules` would be built from (the arguments of
-/// `GlobalScope::for_owner`) if they are malformed, for a compile of the
+/// `GlobalScope::with_test_modules`) if they are malformed, for a compile of the
 /// package `compiled`. The declarations must have passed
 /// `check_declaration_types`.
 ///
@@ -112,7 +112,7 @@ pub(crate) fn check_well_formed(
                     )));
                 }
                 check_one_declaration(&mut values, entry, symbol, |first, second| {
-                    same(&first.kind, &second.kind)
+                    is_same_value(&first.kind, &second.kind)
                 })?;
             }
             Declared::Type { symbol, runtime } => {
@@ -789,6 +789,54 @@ fn is_same_instance(first: &TypeKind, second: &TypeKind) -> bool {
         && same(extends, other_extends)
         && same(implements, other_implements)
         && same(doc, other_doc)
+}
+
+/// Whether `first` and `second`, of one mangled name, are the same value:
+/// every part but its documentation and the display names of the types it
+/// names, which are of the export and not of the value. Upstream's
+/// `@functions` package gives each function's `run` a text of its own
+/// (`synthesize_function_doc`) and the names it exports the types by
+/// (`with_public_type_names`), another package's function exported as `run`
+/// too (D-1792).
+fn is_same_value(first: &ValueKind, second: &ValueKind) -> bool {
+    same(first, second)
+        || matches!(
+            (value_itself(first), value_itself(second)),
+            (Some(first), Some(second)) if first == second
+        )
+}
+
+/// The serialized `kind` without what is of its export: its `doc`, and the
+/// display `name` beside each `mangled`; `None` where it has no such form.
+/// The walk is iterative, over a form as large as the declaration.
+fn value_itself(kind: &ValueKind) -> Option<serde_json::Value> {
+    let mut form = serde_json::to_value(kind).ok()?;
+    if let Some(variants) = form.as_object_mut() {
+        for fields in variants.values_mut() {
+            if let Some(fields) = fields.as_object_mut() {
+                fields.remove("doc");
+            }
+        }
+    }
+    let mut pending = vec![&mut form];
+    while let Some(node) = pending.pop() {
+        match node {
+            serde_json::Value::Object(fields) => {
+                // (A reference's is a text; an object type's own property
+                // `mangled` is a field.)
+                if fields
+                    .get("mangled")
+                    .is_some_and(serde_json::Value::is_string)
+                {
+                    fields.remove("name");
+                }
+                pending.extend(fields.values_mut());
+            }
+            serde_json::Value::Array(items) => pending.extend(items),
+            _ => {}
+        }
+    }
+    Some(form)
 }
 
 /// Whether two parts of declarations are the same. The derived equality

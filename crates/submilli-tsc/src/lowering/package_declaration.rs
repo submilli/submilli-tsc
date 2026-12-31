@@ -8,8 +8,10 @@
 //! exported where an `export` of its own exports it; then each name the
 //! module exports (`exports`' [`Exported`]) under its public name, marked
 //! exported. A value the root module exports is the package's under
-//! `<package>#<public>`, which is the wasm export its entry gives; any
-//! other keeps its declaration's mangled name. A type is never rebranded,
+//! `<package>#<public>` of its first name, which is the wasm export its entry
+//! gives, so that a value of several names is one binding to a consumer; any
+//! other keeps its declaration's mangled name, and so does one the root
+//! exports as a type alone (`type_only`, CD-103). A type is never rebranded,
 //! and neither is another package's value, which has no entry: a consumer
 //! imports either from the package its mangled name names (CD-041).
 //!
@@ -120,6 +122,13 @@ impl ModuleSurface {
             .get(name)
             .filter(|(exported, _)| *exported)
             .map(|(_, symbol)| symbol)
+    }
+
+    /// Leaves out the value it exports as `name`.
+    pub(super) fn leave_out_value(&mut self, name: &str) {
+        if let Some((exported, _)) = self.values.get_mut(name) {
+            *exported = false;
+        }
     }
 
     fn exported_values(&self) -> BTreeMap<String, ValueSymbol> {
@@ -300,16 +309,21 @@ impl Lowerer<'_, '_> {
             .modules
             .of_root(root)
             .is_some_and(super::module_set::Module::is_package_root);
+        let public_names = if is_root {
+            self.public_names(exported)
+        } else {
+            FxHashMap::default()
+        };
         for name in exported {
             match name.namespace {
                 Namespace::Value => {
                     let mut value = if let Some(mut own) = self.value_of(name.symbol, values) {
-                        if is_root {
-                            own.mangled_name =
-                                mangle::package_symbol(self.package_name(), &name.public);
+                        if let Some(public) = public_names.get(&name.symbol) {
+                            own.mangled_name = public.clone();
                         }
                         own
-                    } else if let Some(mut global) = self.global_value(name.symbol) {
+                    } else if let Some(global) = self.global_value(name.symbol) {
+                        let mut global = global.clone();
                         // Another package's value keeps its own name (CD-041):
                         // a consumer reads that package's binding.
                         global.declaration_span = name.at;
@@ -318,6 +332,8 @@ impl Lowerer<'_, '_> {
                         continue;
                     };
                     value.name.clone_from(&name.public);
+                    // (TypeScript reports a use of its value, TS1362; CD-103.)
+                    value.type_only = name.what == Exports::TypeOnly;
                     surface.values.insert(name.public.clone(), (true, value));
                 }
                 Namespace::Type => {
@@ -347,6 +363,23 @@ impl Lowerer<'_, '_> {
             }
         }
         surface
+    }
+
+    /// The mangled name that a consumer imports each value of `exported`, the
+    /// root module's exports, by: `<package>#<public>` of the first name that
+    /// exports the value, one name whatever others do, as they are one
+    /// binding (I-1318). A value that each export gives as a type alone has
+    /// none, as no entry exports it.
+    fn public_names(&self, exported: &[Exported]) -> FxHashMap<SymbolId, MangledName> {
+        let mut names = FxHashMap::default();
+        for name in exported {
+            if name.namespace == Namespace::Value && name.what == Exports::TypeAndValue {
+                names
+                    .entry(name.symbol)
+                    .or_insert_with(|| mangle::package_symbol(self.package_name(), &name.public));
+            }
+        }
+        names
     }
 
     /// The value symbol of the declaration `symbol`: of the function or

@@ -1,10 +1,11 @@
 //! The inference entry points below `TscFrontEnd` (`compile`): `infer`,
 //! `infer_with_transitive`, `infer_with_transitive_checked`, `infer_package`
-//! and `infer_package_checked`, the crate-private owner-aware
-//! `infer_with_transitive_for_owner_checked` that the front end's check
-//! calls, and `check_declaration_types`. They keep the names and
-//! signatures of the engine's own inference (`typechecker/infer/mod.rs`,
-//! taking this compiler's `SyntaxTree` where the engine takes its `Ast`),
+//! and `infer_package_checked`, the crate-private
+//! `infer_with_test_modules_checked` (upstream's
+//! `infer_with_transitive_for_owner_checked`), and
+//! `check_declaration_types`. They keep the names and signatures of the
+//! engine's own inference (`typechecker/infer/mod.rs`, taking this
+//! compiler's `SyntaxTree` where the engine takes its `Ast`),
 //! which were the contract until the `FrontEnd` trait replaced them
 //! (D-224, D-226): they are this compiler's phase API, which its tests and
 //! the parity harness call.
@@ -90,8 +91,7 @@ pub fn infer_with_transitive_checked<'a>(
     packages: &'a [&'a PackageDeclaration],
     transitive: &'a [&'a PackageDeclaration],
 ) -> Result<(TypedAst, Vec<Diagnostic>), CompileError> {
-    infer_with_transitive_for_owner_checked(
-        None,
+    infer_with_test_modules_checked(
         source,
         package_name,
         ast,
@@ -113,8 +113,7 @@ pub fn infer_with_features<'a>(
     packages: &'a [&'a PackageDeclaration],
     transitive: &'a [&'a PackageDeclaration],
 ) -> Result<(TypedAst, Vec<Diagnostic>), CompileError> {
-    infer_with_transitive_for_owner_checked(
-        None,
+    infer_with_test_modules_checked(
         source,
         package_name,
         ast,
@@ -125,12 +124,11 @@ pub fn infer_with_features<'a>(
     )
 }
 
-/// Infer a script with the import access of its engine-assigned owner. Ordinary
-/// scripts and external package consumers cannot import lifecycle entry points.
+/// Infer a script, any package's `finalizer` an export as every other
+/// (D-1791), where upstream shows it to the package itself alone.
 /// `test_modules` lets a package's test file import its package's non-entry
 /// modules by relative path. The gate of `features` is lifted.
-pub(crate) fn infer_with_transitive_for_owner_checked<'a>(
-    owning_package: Option<&str>,
+pub(crate) fn infer_with_test_modules_checked<'a>(
     source: &'a str,
     package_name: &'a str,
     ast: &'a SyntaxTree,
@@ -141,7 +139,6 @@ pub(crate) fn infer_with_transitive_for_owner_checked<'a>(
 ) -> Result<(TypedAst, Vec<Diagnostic>), CompileError> {
     crate::compile_thread::run("submilli-tsc-infer", || {
         infer_script(
-            owning_package,
             source,
             package_name,
             ast,
@@ -163,8 +160,7 @@ pub(crate) struct TestModules<'a> {
     pub(crate) importer: &'a ModulePath,
     /// The package the test belongs to, which upstream records among the
     /// typed AST's `imported_packages` for an import of its modules (the
-    /// lowering's, INT-014); the owner's sight of its `finalizer` is the
-    /// entry's `owning_package`, as upstream's.
+    /// lowering's, INT-014).
     pub(crate) owner: &'a str,
     /// Keyed by path under `src/`, without the entry module.
     pub(crate) modules: &'a BTreeMap<ModulePath, TestModule>,
@@ -183,16 +179,15 @@ pub(crate) struct TestModule {
     pub(crate) evaluation: Option<MangledName>,
 }
 
-/// `infer_with_transitive_for_owner_checked` on the calling thread: the
+/// [`infer_with_test_modules_checked`] on the calling thread: the
 /// script is the program's file at [`SCRIPT_PATH`], or, for a test, at its
 /// own path (`TestModules::importer`), against which its relative imports
 /// name its owner's modules (`modules::TestModuleTable`); the global scope
-/// shows the owner its own `finalizer` and renders the test's modules
-/// (`GlobalScope::for_owner`). The test-support oracle repeats this setup
-/// for a script of no test owner (`oracle::with_script_program`): a change
-/// of one is a change of the other. The gate of `features` is lifted.
+/// renders the test's modules (`GlobalScope::with_test_modules`). The
+/// test-support oracle repeats this setup for a script of no test owner
+/// (`oracle::with_script_program`): a change of one is a change of the
+/// other. The gate of `features` is lifted.
 pub(crate) fn infer_script(
-    owning_package: Option<&str>,
     source: &str,
     package_name: &str,
     ast: &SyntaxTree,
@@ -202,7 +197,6 @@ pub(crate) fn infer_script(
     features: Features,
 ) -> Result<(TypedAst, Vec<Diagnostic>), CompileError> {
     let (typed_ast, diagnostics) = infer_script_structured(
-        owning_package,
         source,
         package_name,
         ast,
@@ -217,7 +211,6 @@ pub(crate) fn infer_script(
 /// [`infer_script`] with its diagnostics structured (`diagnostic`), before
 /// their projection.
 pub(crate) fn infer_script_structured(
-    owning_package: Option<&str>,
     source: &str,
     package_name: &str,
     ast: &SyntaxTree,
@@ -245,8 +238,8 @@ pub(crate) fn infer_script_structured(
         .filter_map(|(path, module)| Some((path, module.evaluation.as_ref()?)))
         .collect();
     let completed = CompletedPackages::new(packages, transitive, &rendered);
-    let scope = GlobalScope::of_completed(&completed, owning_package, &rendered)?
-        .with_test_evaluations(evaluations);
+    let scope =
+        GlobalScope::of_completed(&completed, &rendered)?.with_test_evaluations(evaluations);
     let (path, importable) = match test_modules {
         None => (SCRIPT_PATH.to_string(), Modules::Script),
         Some(test) => {
@@ -486,7 +479,7 @@ pub(crate) fn with_package_modules<T>(
     let transitive: Vec<&PackageDeclaration> = transitive_packages.values().collect();
     check_well_formed(package_name, &packages, &transitive, &[])?;
     let completed = CompletedPackages::new(&packages, &transitive, &[]);
-    let scope = GlobalScope::of_completed(&completed, None, &[])?;
+    let scope = GlobalScope::of_completed(&completed, &[])?;
     check(&source_modules, &scope, table)
 }
 

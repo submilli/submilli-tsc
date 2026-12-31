@@ -111,6 +111,15 @@ pub(super) struct VirtualValue<'l> {
     span: Span,
 }
 
+/// What an adapter ([`Lowerer::adapter`]) calls.
+#[derive(Clone, Copy)]
+pub(super) enum Adapted<'v> {
+    /// The function of the mangled name, of another package.
+    Package(&'v MangledName),
+    /// The function of the name of a virtual package, by its dispatch.
+    Virtual(&'v submilli_front_end::VirtualDispatch, &'v str),
+}
+
 /// The segment of the functions of the tree that call an intrinsic read as
 /// a value ([`added_function`]).
 const INTRINSIC: &str = "<intrinsic>";
@@ -122,7 +131,7 @@ const VIRTUAL: &str = "tool:value:";
 /// callable `name` read as a value: past a segment `kind` of its own, as a
 /// name a module exports is one segment of any text (`export { f as
 /// "#assert" }`).
-fn added_function(package: &str, kind: &str, name: &str) -> MangledName {
+pub(super) fn added_function(package: &str, kind: &str, name: &str) -> MangledName {
     mangle::extend(&mangle::package_symbol(package, kind), name)
 }
 
@@ -690,21 +699,13 @@ impl<'l> Lowerer<'l, '_> {
         // `undefined`, where a direct call fills the declared default in
         // (the catalog's `args = {}`, `default_argument`): the adapter
         // would have to fill it in itself.
-        if params
-            .iter()
-            .any(|param| !param.rest && param.is_omittable() && !omitted_is_undefined(param))
-        {
+        if fills_defaults(params) {
             return Err(self.refuse(
                 node,
                 "a function of a virtual package with a defaulted parameter read as a value",
             ));
         }
-        // The adapter writes the declared parameters as its own, which a
-        // function of the tree holds to the validator's form (a rest
-        // parameter last, of an array or a tuple, neither optional nor
-        // defaulted): a declaration of another form (a caller's,
-        // INT-133) has no adapter.
-        if !super::validate::writes_parameters(&adapter_parameters(params, name.span)) {
+        if !adapter_takes(params, name.span) {
             return Err(self.refuse(
                 node,
                 "a function of a virtual package whose parameters an adapter cannot take, read as a value",
@@ -748,8 +749,31 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The function of the tree that calls the function of `value`.
     fn virtual_function_of(&mut self, value: &VirtualValue<'l>) -> Step<TypedFunction> {
-        let span = value.span;
-        let (params, ret) = (value.params, value.ret);
+        let callee = Adapted::Virtual(value.dispatch, value.tool);
+        // Named as the program spells the function, as upstream names it: no
+        // declaration's name has a `.`.
+        let name = Ident {
+            name: format!("{}.{}", value.dispatch.package_name(), value.tool),
+            span: value.span,
+        };
+        self.adapter(
+            (name, value.mangled.clone()),
+            callee,
+            (value.params, value.ret),
+        )
+    }
+
+    /// The function `mangled` of the tree, named `name`, that passes its
+    /// parameters, those of `callee`, on to it and returns its result `ret`:
+    /// of a virtual package, checked at its declared result as a call's is
+    /// (`calls`' `virtual_call`).
+    pub(super) fn adapter(
+        &mut self,
+        (name, mangled): (Ident, MangledName),
+        callee: Adapted<'_>,
+        (params, ret): (&'l [submilli_front_end::Param], &Type),
+    ) -> Step<TypedFunction> {
+        let span = name.span;
         let typed_params = adapter_parameters(params, span);
         let mut args = Vec::with_capacity(typed_params.len());
         for param in &typed_params {
@@ -770,40 +794,59 @@ impl<'l> Lowerer<'l, '_> {
             packs_rest: false,
             ..facts.arity(params, 0, false)
         };
-        self.externals
-            .virtual_functions
-            .entry((value.dispatch.package_name(), value.tool.to_string()))
-            .or_default()
-            .insert(arity);
-        let call = TypedExprKind::VirtualCall {
-            target: value.dispatch.clone(),
-            tool: value.tool.to_string(),
-            args,
+        let statement = match callee {
+            Adapted::Virtual(dispatch, tool) => {
+                self.externals
+                    .virtual_functions
+                    .entry((dispatch.package_name(), tool.to_string()))
+                    .or_default()
+                    .insert(arity);
+                let call = TypedExprKind::VirtualCall {
+                    target: dispatch.clone(),
+                    tool: tool.to_string(),
+                    args,
+                };
+                let call = self.push_expr(call, span, Type::Unknown)?;
+                let result = if matches!(ret.peel(), Type::Unknown) {
+                    call
+                } else {
+                    self.push_expr(
+                        TypedExprKind::Cast {
+                            value: call,
+                            target_ty: ret.clone(),
+                            check: Some(Box::new(ret.clone())),
+                        },
+                        span,
+                        ret.clone(),
+                    )?
+                };
+                TypedStmtKind::Return(Some(result))
+            }
+            Adapted::Package(function) => {
+                self.externals
+                    .functions
+                    .entry(function.clone())
+                    .or_default()
+                    .insert(arity);
+                // (A type guard's predicate narrows nothing here.)
+                let call = TypedExprKind::Call {
+                    mangled: function.clone(),
+                    args,
+                    type_predicate: None,
+                };
+                let call = self.push_expr(call, span, ret.clone())?;
+                if *ret == Type::Void {
+                    TypedStmtKind::Expr(call)
+                } else {
+                    TypedStmtKind::Return(Some(call))
+                }
+            }
         };
-        let call = self.push_expr(call, span, Type::Unknown)?;
-        let result = if matches!(ret.peel(), Type::Unknown) {
-            call
-        } else {
-            self.push_expr(
-                TypedExprKind::Cast {
-                    value: call,
-                    target_ty: ret.clone(),
-                    check: Some(Box::new(ret.clone())),
-                },
-                span,
-                ret.clone(),
-            )?
-        };
-        let statement = self.push_stmt(TypedStmtKind::Return(Some(result)), span)?;
+        let statement = self.push_stmt(statement, span)?;
         let body = self.push_stmt(TypedStmtKind::Block(vec![statement]), span)?;
         Ok(TypedFunction {
-            // Named as the program spells the function, as upstream names
-            // it: no declaration's name has a `.`.
-            name: Ident {
-                name: format!("{}.{}", value.dispatch.package_name(), value.tool),
-                span,
-            },
-            mangled_name: value.mangled.clone(),
+            name,
+            mangled_name: mangled,
             generics: GenericParameters::default(),
             params: typed_params,
             return_type: ret.clone(),
@@ -1237,13 +1280,17 @@ impl<'l> Lowerer<'l, '_> {
 
 /// The parameters of the adapter of a function of `params`, at `span`:
 /// the declared ones, an omittable one optional, as upstream's adapter
-/// writes them (`virtual_values.rs`).
+/// writes them (`virtual_values.rs`), each named by its place, which no
+/// source writes: a declared name can be a destructured parameter's, which
+/// tells a function that destructures it, or, in another compiler's
+/// declaration, two parameters' at once.
 fn adapter_parameters(params: &[submilli_front_end::Param], span: Span) -> Vec<TypedParam> {
     params
         .iter()
-        .map(|param| TypedParam {
+        .enumerate()
+        .map(|(index, param)| TypedParam {
             name: Ident {
-                name: param.name.clone(),
+                name: format!("#arg_{index}"),
                 span,
             },
             optional: param.is_omittable(),
@@ -1253,6 +1300,23 @@ fn adapter_parameters(params: &[submilli_front_end::Param], span: Span) -> Vec<T
             default: None,
         })
         .collect()
+}
+
+/// Whether a call of a function of `params` that leaves an argument out
+/// fills in a default other than `undefined`, which an adapter that is
+/// passed `undefined` would have to fill in itself.
+pub(super) fn fills_defaults(params: &[submilli_front_end::Param]) -> bool {
+    params
+        .iter()
+        .any(|param| !param.rest && param.is_omittable() && !omitted_is_undefined(param))
+}
+
+/// Whether an adapter takes the parameters `params`: it writes them as its
+/// own, which a function of the tree holds to the validator's form (a rest
+/// parameter last, of an array or a tuple, neither optional nor defaulted).
+/// A declaration of another form (a caller's, INT-133) has no adapter.
+pub(super) fn adapter_takes(params: &[submilli_front_end::Param], span: Span) -> bool {
+    super::validate::writes_parameters(&adapter_parameters(params, span))
 }
 
 /// Whether an argument left out of a call of `param` is `undefined` as

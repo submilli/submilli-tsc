@@ -1,7 +1,8 @@
-//! The owner-aware script inference, crate-private as upstream's
-//! (`infer_with_transitive_for_owner_checked`; row `test-visibility`,
+//! The inference of a script or a package's test
+//! (`infer_with_test_modules_checked`, upstream's
+//! `infer_with_transitive_for_owner_checked`; row `test-visibility`,
 //! D-017): a package's test file imports its owner's non-entry modules by
-//! relative path, and the owner sees its own `finalizer` export.
+//! relative path, and every consumer sees a package's `finalizer` export.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,7 +11,7 @@ use submilli_front_end::{
     TypeSymbol, ValueKind, ValueSymbol, Visibility,
 };
 
-use super::{TestModule, TestModules, infer_with_transitive_for_owner_checked};
+use super::{TestModule, TestModules, infer_with_test_modules_checked};
 use crate::global_scope::RuntimeDeclarations;
 use crate::syntax_tree::SyntaxTree;
 
@@ -39,8 +40,7 @@ fn infer_test(
         owner,
         modules,
     });
-    let (_, diagnostics) = infer_with_transitive_for_owner_checked(
-        owner,
+    let (_, diagnostics) = infer_with_test_modules_checked(
         source,
         "main",
         &tree,
@@ -266,8 +266,7 @@ fn a_tests_import_of_its_owners_module_is_read_through_its_declarations() {
         owner: OWNER,
         modules: &modules,
     };
-    let (typed_ast, diagnostics) = infer_with_transitive_for_owner_checked(
-        Some(OWNER),
+    let (typed_ast, diagnostics) = infer_with_test_modules_checked(
         source,
         "main",
         &tree,
@@ -346,35 +345,21 @@ fn a_name_a_test_module_does_not_export_is_the_pins_error() {
 }
 
 #[test]
-fn only_the_owner_sees_its_finalizer() {
-    // Upstream's `infer_with_transitive_for_owner_checked`: every other
-    // consumer gets `PackageDeclaration::without_finalizer`.
+fn every_consumer_sees_a_packages_finalizer() {
+    // TypeScript exports it as any function; upstream's
+    // `infer_with_transitive_for_owner_checked` shows it to its owner alone
+    // (`PackageDeclaration::without_finalizer`, D-1791).
     let source = "import { finalizer } from \"@acme/paths\";\nconst v: void = finalizer();\nconsole.log(v);\n";
-    let modules = BTreeMap::new();
-    assert_eq!(
-        infer_test(
-            source,
-            Some(OWNER),
-            "tests/a.test",
-            &modules,
-            &[owner_declaration()]
-        ),
-        []
-    );
-    for owner in [None, Some("@acme/other")] {
-        let found = infer_test(
-            source,
-            owner,
-            "tests/a.test",
-            &modules,
-            &[owner_declaration()],
-        );
+    for owner in [None, Some(OWNER), Some("@acme/other")] {
         assert_eq!(
-            found,
-            [(
-                "Module '\"@acme/paths\"' has no exported member 'finalizer'.".to_string(),
-                "finalizer".to_string()
-            )],
+            infer_test(
+                source,
+                owner,
+                "tests/a.test",
+                &BTreeMap::new(),
+                &[owner_declaration()]
+            ),
+            [],
             "{owner:?}"
         );
     }
@@ -458,7 +443,7 @@ fn a_test_modules_values_map_back_to_their_entries() {
     let owner = owner_declaration();
     let mut refs = runtime.packages();
     refs.push(&owner);
-    let scope = GlobalScope::for_owner(&refs, &[], Some(OWNER), &rendered).unwrap();
+    let scope = GlobalScope::with_test_modules(&refs, &[], &rendered).unwrap();
     let file = scope
         .test_module_files()
         .get(&ModulePath::from("geo"))

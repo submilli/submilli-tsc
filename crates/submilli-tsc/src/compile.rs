@@ -204,7 +204,6 @@ fn check_script(
     );
     let importable = script_importable(request);
     let (typed_ast, inferred) = infer_script(
-        request.owner.package(),
         source,
         submilli_front_end::mangle::USER_PACKAGE,
         tree,

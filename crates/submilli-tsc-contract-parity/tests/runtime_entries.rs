@@ -28,13 +28,26 @@ const CLEANUP: &str = "@t/cleanup";
 
 /// Our compile of the package `name` of the root module `source`.
 fn package(name: &str, source: &str) -> up::CompiledPackage {
+    package_with(name, source, &[])
+}
+
+/// [`package`] of a package that depends on `dependencies`.
+fn package_with(
+    name: &str,
+    source: &str,
+    dependencies: &[&up::CompiledPackage],
+) -> up::CompiledPackage {
     let modules = [(ModulePath::from("lib"), source)];
+    let dependencies: Vec<&up::PackageDeclaration> = dependencies
+        .iter()
+        .map(|package| &package.declaration)
+        .collect();
     compile_package_ours_with(
         &FRONT_END,
         name,
         &modules,
         &stdlib(),
-        (&[], &[]),
+        (&dependencies, &[]),
         &PackageOptions::default(),
     )
     .unwrap_or_else(|run| panic!("{name}: {run:?}"))
@@ -56,6 +69,16 @@ impl Write for Console {
 /// The runtime's call of the finalizer of `package` with the key `key`
 /// and the stored JSON `value`: its outcome and what it printed.
 fn finalize(package: &up::CompiledPackage, key: &str, value: &str) -> (Result<(), String>, String) {
+    finalize_linked(&[package], key, value)
+}
+
+/// [`finalize`] of the package [`CLEANUP`] among `packages`, each after its
+/// dependencies.
+fn finalize_linked(
+    packages: &[&up::CompiledPackage],
+    key: &str,
+    value: &str,
+) -> (Result<(), String>, String) {
     let tokio = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -69,12 +92,19 @@ fn finalize(package: &up::CompiledPackage, key: &str, value: &str) -> (Result<()
         let mut store = config.store_async(&engine, data).expect("a store");
         install_tenant_limits(&mut store);
         let _watchdog = config.arm_timeout(&engine).expect("a watchdog");
-        let module = Module::new(&engine, &package.wasm).expect("the module loads");
-        let linked = [LinkedPackageModule {
-            module: &module,
-            declaration: &package.declaration,
-            type_info: &package.type_info,
-        }];
+        let modules: Vec<Module> = packages
+            .iter()
+            .map(|package| Module::new(&engine, &package.wasm).expect("the module loads"))
+            .collect();
+        let linked: Vec<LinkedPackageModule<'_>> = packages
+            .iter()
+            .zip(&modules)
+            .map(|(package, module)| LinkedPackageModule {
+                module,
+                declaration: &package.declaration,
+                type_info: &package.type_info,
+            })
+            .collect();
         let key: Vec<u16> = key.encode_utf16().collect();
         let value: Vec<u16> = value.encode_utf16().collect();
         let call = FinalizerCall {
@@ -163,5 +193,105 @@ fn a_functions_packages_run_has_the_hosts_entry_points() {
             !exports.contains(&"@functions/hello#function:argument:2"),
             "{exports:?}"
         );
+    });
+}
+
+/// The Wasm exports of `package`.
+fn wasm_exports(package: &up::CompiledPackage) -> Vec<String> {
+    let engine = up::RuntimeConfig::default()
+        .engine_async()
+        .expect("an engine");
+    let module = Module::new(&engine, &package.wasm).expect("the module loads");
+    module
+        .exports()
+        .map(|export| export.name().to_string())
+        .collect()
+}
+
+#[test]
+fn a_package_that_exports_anothers_finalizer_has_it_called() {
+    // By its name, through a star, and under another name (INT-214, D-1792):
+    // the value the package registered is checked as the function's
+    // parameter's type.
+    on_big_stack(|| {
+        let other = LEASE.replace("function finalizer", "function release");
+        // (A destructured value has no name of its own.)
+        let destructured = "export function finalizer(key: string, { id, count, tags }: { id: string; count: number; tags: string[] }): void {\n  console.log(`${key} ${id} ${count + 1} ${tags.join(\",\")}`);\n}\n";
+        for (base, source) in [
+            (LEASE, "export { finalizer } from \"@t/base\";\n"),
+            (LEASE, "export * from \"@t/base\";\n"),
+            (destructured, "export * from \"@t/base\";\n"),
+            (
+                other.as_str(),
+                "export { release as finalizer } from \"@t/base\";\n",
+            ),
+        ] {
+            let base = package("@t/base", base);
+            let cleanup = package_with(CLEANUP, source, &[&base]);
+            let (result, printed) = finalize_linked(
+                &[&base, &cleanup],
+                "k",
+                r#"{"id":"r-1","count":1,"tags":["a","b"]}"#,
+            );
+            assert_eq!(result, Ok(()), "{source}");
+            assert_eq!(printed, "k r-1 2 a,b\n", "{source}");
+            let (result, printed) =
+                finalize_linked(&[&base, &cleanup], "k", r#"{"id":1,"count":1,"tags":[]}"#);
+            let Err(message) = result else {
+                panic!("the check passed: {source}");
+            };
+            assert!(message.starts_with("incompatible: "), "{message}");
+            assert_eq!(printed, "", "{source}");
+        }
+    });
+}
+
+#[test]
+fn a_functions_packages_run_of_another_package_has_the_hosts_entry_points() {
+    // (INT-214, D-1792.)
+    on_big_stack(|| {
+        let base = package(
+            "@t/base",
+            "export interface Who {\n  name: string;\n}\n\nexport function greet(who: Who, times?: number, ...rest: string[]): string {\n  return who.name.repeat(times ?? 1) + rest.join(\"\");\n}\n",
+        );
+        let hello = package_with(
+            "@functions/hello",
+            "export { greet as run } from \"@t/base\";\n",
+            &[&base],
+        );
+        let exports = wasm_exports(&hello);
+        for name in [
+            "@functions/hello#run",
+            "@functions/hello#function:invoke",
+            "@functions/hello#function:argument:0",
+            "@functions/hello#function:argument:1",
+            "@functions/hello#function:argument:2",
+        ] {
+            assert!(
+                exports.iter().any(|export| export == name),
+                "{name} in {exports:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn a_run_or_a_finalizer_exported_as_a_type_alone_is_no_entry() {
+    // As upstream's `a_type_only_run_is_not_a_run_export` holds of its
+    // functions' compile (INT-214): the runtime finds no value of the name.
+    on_big_stack(|| {
+        let hello = package(
+            "@functions/hello",
+            "function run(n: number): number {\n  return n;\n}\n\nfunction finalizer(key: string, value: number): void {}\n\nexport type { run, finalizer };\n",
+        );
+        for name in ["run", "finalizer"] {
+            assert!(hello.declaration.values.contains_key(name), "{name}");
+            assert!(hello.declaration.exported_value(name).is_none(), "{name}");
+        }
+        let exports = wasm_exports(&hello);
+        for name in ["run", "finalizer", "function:invoke"] {
+            let name = format!("@functions/hello#{name}");
+            assert!(!exports.contains(&name), "{name} in {exports:?}");
+        }
     });
 }

@@ -36,7 +36,7 @@ fn structured_in(
     let (tree, _) = crate::SyntaxTree::parse(source, FILE).unwrap();
     crate::compile_thread::run("dia002-test", || {
         crate::typechecker::infer::infer_script_structured(
-            None, source, "main", &tree, &packages, transitive, None, features,
+            source, "main", &tree, &packages, transitive, None, features,
         )
     })
     .unwrap()

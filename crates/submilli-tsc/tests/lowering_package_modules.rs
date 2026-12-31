@@ -209,8 +209,9 @@ fn an_export_name_that_holds_the_separator_is_one_segment_of_its_mangled_name() 
             ("C#static#n", "@acme/p#C%23static%23n"),
             ("C#static#s", "@acme/p#C%23static%23s"),
             ("a", "@acme/p#a"),
-            ("a#<closure>", "@acme/p#a%23<closure>"),
-            ("x%y", "@acme/p#x%25y"),
+            // One function: its binding is its first name's.
+            ("a#<closure>", "@acme/p#C%23static%23s"),
+            ("x%y", "@acme/p#C%23static%23s"),
         ]
     );
     // A script's.
@@ -1475,10 +1476,10 @@ fn a_star_re_exports_another_packages_names_and_a_type_star_its_types_alone() {
         ]
     };
     assert_eq!(types_of(&all), types(false));
-    // A class or an enum of a `type` star is a type alone, and a value has
-    // none (I-1314).
+    // Each name of a `type` star is a type alone (I-1314).
     let only = star("export type * from \"@acme/base\";\n");
-    assert_eq!(values_of(&only), []);
+    assert_eq!(values_of(&only), values_of(&all));
+    assert!(only.values.values().all(|value| value.type_only));
     assert_eq!(types_of(&only), types(true));
     // Of both stars, the names have their values, in either order.
     for source in [
@@ -1486,7 +1487,11 @@ fn a_star_re_exports_another_packages_names_and_a_type_star_its_types_alone() {
         "export * from \"@acme/base\";\nexport type * from \"@acme/base\";\n",
     ] {
         let both = star(source);
-        assert_eq!(values_of(&both).len(), 3, "{source}");
+        assert_eq!(values_of(&both), values_of(&all), "{source}");
+        assert!(
+            both.values.values().all(|value| !value.type_only),
+            "{source}"
+        );
         assert_eq!(types_of(&both), types(false), "{source}");
     }
 }
@@ -1894,6 +1899,869 @@ fn stars_that_give_one_binding_by_several_packages_are_no_ambiguity() {
     );
 }
 
+/// The names of a declaration's `values`, each with its mangled name and
+/// whether it is exported as a type alone.
+fn values_and_types_alone(declaration: &PackageDeclaration) -> Vec<(&str, &str, bool)> {
+    declaration
+        .values
+        .iter()
+        .map(|(name, symbol)| {
+            (
+                name.as_str(),
+                symbol.mangled_name.as_str(),
+                symbol.type_only,
+            )
+        })
+        .collect()
+}
+
+/// TypeScript's error of a value use of `name`, exported as a type alone.
+fn type_alone(name: &str) -> String {
+    format!("'{name}' cannot be used as a value because it was exported using 'export type'.")
+}
+
+#[test]
+fn a_value_exported_as_a_type_alone_is_in_the_declaration_marked_so() {
+    // I-1314, CD-103: of the package's own and of another package's, by
+    // each form of a type-only export.
+    let base = declared(
+        "@acme/m",
+        "export function f(n: number): string { return `${n}`; }\nexport let v: number = 1;\nexport const c: string = \"c\";\n",
+        &[],
+    );
+    for (own, foreign) in [
+        (
+            "export type { f, v, c } from \"./m\";\n",
+            "export type { f, v, c } from \"@acme/m\";\n",
+        ),
+        (
+            "export { type f, type v, type c } from \"./m\";\n",
+            "export { type f, type v, type c } from \"@acme/m\";\n",
+        ),
+        (
+            "import { f, v, c } from \"./m\";\nexport type { f, v, c };\n",
+            "import { f, v, c } from \"@acme/m\";\nexport type { f, v, c };\n",
+        ),
+        (
+            "import type { f, v, c } from \"./m\";\nexport { f, v, c };\n",
+            "import type { f, v, c } from \"@acme/m\";\nexport { f, v, c };\n",
+        ),
+        (
+            "export type * from \"./m\";\n",
+            "export type * from \"@acme/m\";\n",
+        ),
+        (
+            "export * from \"./more\";\n",
+            "export type { f, v, c } from \"@acme/m\";\n",
+        ),
+    ] {
+        let modules = [
+            ("lib", own),
+            ("more", "export type * from \"./m\";\n"),
+            (
+                "m",
+                "export function f(n: number): string { return `${n}`; }\nexport let v: number = 1;\nexport const c: string = \"c\";\n",
+            ),
+        ];
+        let checked = check_package("@acme/o", &modules, &[], None).unwrap();
+        assert_eq!(checked.diagnostics, [], "{own}");
+        assert_eq!(
+            values_and_types_alone(&checked.declaration),
+            [
+                ("c", "mod:@acme/o#m#c", true),
+                ("f", "mod:@acme/o#m#f", true),
+                ("v", "mod:@acme/o#m#v", true),
+            ],
+            "{own}"
+        );
+        // Its Wasm exports none of them.
+        assert!(checked.typed_ast.exports.is_empty(), "{own}");
+        let other = declared("@acme/x", foreign, &[&base]);
+        assert_eq!(
+            values_and_types_alone(&other),
+            [
+                ("c", "@acme/m#c", true),
+                ("f", "@acme/m#f", true),
+                ("v", "@acme/m#v", true),
+            ],
+            "{foreign}"
+        );
+        // A consumer reads the types, which are the values' own.
+        for (package, declaration) in [("@acme/o", &checked.declaration), ("@acme/x", &other)] {
+            let script = |source: &str| {
+                messages_with_transitive(&source.replace("PKG", package), &[declaration], &[&base])
+            };
+            for import in ["import type { f, v, c as d }", "import { f, v, c as d }"] {
+                assert_eq!(
+                    script(&format!(
+                        "{import} from \"PKG\";\nconst g: typeof f = (n) => `${{n + 1}}`;\nconst w: typeof v = 2;\nconst e: typeof d = \"d\";\nconsole.log(g(w), e);\n"
+                    )),
+                    [""; 0],
+                    "{own} {foreign}"
+                );
+            }
+            assert_eq!(
+                script(
+                    "import type { f } from \"PKG\";\nconst g: typeof f = () => 1;\nconsole.log(g);\n"
+                ),
+                ["Type 'number' is not assignable to type 'string'."],
+            );
+            assert_eq!(
+                script(
+                    "import { f, v } from \"PKG\";\nconsole.log(f(1));\nconst w: number = v;\nconsole.log(w);\n"
+                ),
+                [type_alone("f"), type_alone("v")],
+            );
+        }
+    }
+}
+
+#[test]
+fn a_value_exported_as_a_value_too_is_one_binding_whatever_a_type_export_says() {
+    // Two names, of which one gives the value.
+    let package = lowered(&[(
+        "lib",
+        "function f(): number { return 1; }\nexport type { f as t };\nexport { f as g };\nexport type { f as \"a-b\" };\n",
+    )]);
+    assert_eq!(
+        values_and_types_alone(&package.declaration),
+        [
+            ("a-b", "@acme/p#g", true),
+            ("g", "@acme/p#g", false),
+            ("t", "@acme/p#g", true),
+        ]
+    );
+    let declaration = &package.declaration;
+    let script = |source: &str| messages_with_transitive(source, &[declaration], &[]);
+    assert_eq!(
+        script(
+            "import { g, type t, type \"a-b\" as u } from \"@acme/p\";\nconst a: typeof t = g;\nconst b: typeof u = a;\nconsole.log(a(), b === g);\n"
+        ),
+        [""; 0]
+    );
+    assert_eq!(
+        script(
+            "import { t, \"a-b\" as u } from \"@acme/p\";\nconsole.log(t());\nconsole.log(u());\n"
+        ),
+        [type_alone("t"), type_alone("u")]
+    );
+}
+
+#[test]
+fn a_star_beside_one_of_a_value_exported_as_a_type_alone_gives_the_value() {
+    // I-1314's stars. Of two functions they are ambiguous. Of the one,
+    // TypeScript takes the first star's name, a type alone where that is an
+    // `export type { f }` (TS1362 at the first call here), and the value
+    // where it is an `export type *`; a declaration has one form for both
+    // (CD-351, owner INT-464), read as the second.
+    let base = declared(
+        "@acme/b",
+        "export function f(): number { return 1; }\n",
+        &[],
+    );
+    let other = declared(
+        "@acme/o",
+        "export function f(): number { return 2; }\n",
+        &[],
+    );
+    let first = declared(
+        "@acme/m1",
+        "export type { f } from \"@acme/b\";\n",
+        &[&base],
+    );
+    let packages = [&base, &other, &first];
+    let stars = |order: [&str; 2]| {
+        let source = order
+            .map(|name| format!("export * from \"{name}\";\n"))
+            .concat();
+        check_package("@acme/m2", &[("lib", &source)], &packages, None).unwrap()
+    };
+    let script = "import { f } from \"@acme/m2\";\nconsole.log(f());\n";
+    for order in [["@acme/m1", "@acme/b"], ["@acme/b", "@acme/m1"]] {
+        let checked = stars(order);
+        assert_eq!(checked.diagnostics, [], "{order:?}");
+        assert_eq!(
+            messages_with_transitive(script, &[&checked.declaration], &packages),
+            [""; 0],
+            "{order:?}"
+        );
+    }
+    let ambiguous = stars(["@acme/m1", "@acme/o"]);
+    assert_eq!(
+        messages(Ok(ambiguous)),
+        [
+            "Module \"@acme/m1\" has already exported a member named 'f'. Consider explicitly re-exporting to resolve the ambiguity."
+        ]
+    );
+}
+
+#[test]
+fn a_type_and_a_value_of_one_name_are_exported_as_a_type_alone_together() {
+    let base = declared(
+        "@acme/m",
+        "export interface M { y: number }\nexport const M: M = { y: 3 };\nexport interface T { y: number }\n",
+        &[],
+    );
+    let own = declared(
+        "@acme/o",
+        "interface M { y: number }\nconst M: M = { y: 3 };\nexport type { M, M as N, M as \"m-m\" };\n",
+        &[],
+    );
+    let other = declared(
+        "@acme/x",
+        "export type { M, M as N, M as \"m-m\" } from \"@acme/m\";\n",
+        &[&base],
+    );
+    // The type of another package beside the package's own value.
+    let merged = declared(
+        "@acme/y",
+        "import type { T } from \"@acme/m\";\nconst M: T = { y: 5 };\ntype M = T;\nexport type { M, M as N, M as \"m-m\" };\n",
+        &[&base],
+    );
+    for (package, declaration) in [("@acme/o", &own), ("@acme/x", &other), ("@acme/y", &merged)] {
+        for name in ["M", "N", "\"m-m\" as O"] {
+            let local = name.rsplit(' ').next().unwrap();
+            let import = format!("import {{ {name} }} from \"{package}\";\n");
+            let script = |source: &str| {
+                messages_with_transitive(&format!("{import}{source}"), &[declaration], &[&base])
+            };
+            assert_eq!(
+                script(&format!(
+                    "const m: {local} = {{ y: 1 }};\nconst n: typeof {local} = m;\nconsole.log(n.y);\n"
+                )),
+                [""; 0],
+                "{package} {name}"
+            );
+            assert_eq!(
+                script(&format!("console.log({local}.y);\n")),
+                [type_alone(local)],
+                "{package} {name}"
+            );
+        }
+        // Another package's re-export of each keeps it a type alone.
+        let next = declared(
+            "@acme/z",
+            &format!("export {{ M, N, \"m-m\" as O }} from \"{package}\";\n"),
+            &[&base, declaration],
+        );
+        for name in ["M", "N", "O"] {
+            assert!(next.values[name].type_only, "{package} {name}");
+            assert!(next.types.contains_key(name), "{package} {name}");
+        }
+    }
+}
+
+#[test]
+fn an_alias_of_a_value_beside_a_type_is_exported_as_both() {
+    let base = declared("@acme/m", "export const v: number = 1;\n", &[]);
+    for (modules, dependencies) in [
+        (
+            vec![(
+                "lib",
+                "import { v as V } from \"@acme/m\";\ninterface V { y: number }\nexport { V };\n",
+            )],
+            vec![&base],
+        ),
+        (
+            vec![
+                (
+                    "lib",
+                    "import { v as V } from \"./m\";\ninterface V { y: number }\nexport { V };\n",
+                ),
+                ("m", "export const v: number = 1;\n"),
+            ],
+            vec![],
+        ),
+    ] {
+        let checked = check_package("@acme/p", &modules, &dependencies, None).unwrap();
+        assert_eq!(checked.diagnostics, [], "{modules:?}");
+        assert!(checked.declaration.types.contains_key("V"), "{modules:?}");
+        assert!(!checked.declaration.values["V"].type_only, "{modules:?}");
+        assert_eq!(
+            messages_with_transitive(
+                "import { V } from \"@acme/p\";\nconst n: number = V;\nconst v: V = { y: n };\nconsole.log(v.y);\n",
+                &[&checked.declaration],
+                &dependencies,
+            ),
+            [""; 0],
+            "{modules:?}"
+        );
+    }
+}
+
+#[test]
+fn a_type_only_alias_of_a_value_beside_a_type_is_exported_as_a_type_alone() {
+    const FUNCTION: &str = "export function v(): number { return 1; }\n";
+    // The alias and the interface are one symbol: its value half is asked for
+    // the `type` import or export on the way to it, wherever that is.
+    let base = declared(
+        "@acme/b",
+        "export function v(): number { return 1; }\nfunction w(): number { return 2; }\nexport type { w };\nexport function finalizer(key: string, value: number): void {}\n",
+        &[],
+    );
+    let forms: [(&str, Vec<(&str, &str)>); 6] = [
+        (
+            "V",
+            vec![(
+                "lib",
+                "import type { v as V } from \"@acme/b\";\ninterface V { s: string }\nexport { V };\n",
+            )],
+        ),
+        (
+            "V",
+            vec![(
+                "lib",
+                "import { type v as V } from \"@acme/b\";\ninterface V { s: string }\nexport { V };\n",
+            )],
+        ),
+        (
+            "V",
+            vec![(
+                "lib",
+                "import { w as V } from \"@acme/b\";\ninterface V { s: string }\nexport { V };\n",
+            )],
+        ),
+        (
+            "V",
+            vec![
+                (
+                    "lib",
+                    "import { v as V } from \"./m\";\ninterface V { s: string }\nexport { V };\n",
+                ),
+                ("m", "export type { v } from \"./n\";\n"),
+                ("n", FUNCTION),
+            ],
+        ),
+        (
+            "V",
+            vec![
+                ("lib", "export * from \"./k\";\n"),
+                (
+                    "k",
+                    "import type { v as V } from \"./n\";\ninterface V { s: string }\nexport { V };\n",
+                ),
+                ("n", FUNCTION),
+            ],
+        ),
+        (
+            "finalizer",
+            vec![(
+                "lib",
+                "import type { finalizer } from \"@acme/b\";\ninterface finalizer { s: string }\nexport { finalizer };\n",
+            )],
+        ),
+    ];
+    for (name, modules) in forms {
+        let checked = check_package("@acme/p", &modules, &[&base], None).unwrap();
+        assert_eq!(checked.diagnostics, [], "{modules:?}");
+        assert!(checked.declaration.types.contains_key(name), "{modules:?}");
+        assert!(checked.declaration.values[name].type_only, "{modules:?}");
+        assert!(
+            entries_of(&checked)
+                .iter()
+                .all(|(public, _)| !public.starts_with("@acme/p#")),
+            "{modules:?}"
+        );
+        assert!(checked.typed_ast.finalizer_argument.is_none());
+        let script =
+            |text: String| messages_with_transitive(&text, &[&checked.declaration], &[&base]);
+        assert_eq!(
+            script(format!(
+                "import {{ {name} }} from \"@acme/p\";\nconst typed: {name} = {{ s: \"1\" }};\nlet read: typeof {name} | undefined;\nconsole.log(typed.s, read);\n"
+            )),
+            [""; 0],
+            "{modules:?}"
+        );
+        assert_eq!(
+            script(format!(
+                "import {{ {name} }} from \"@acme/p\";\nconsole.log(typeof {name});\n"
+            )),
+            [type_alone(name)],
+            "{modules:?}"
+        );
+    }
+}
+
+#[test]
+fn merged_aliases_that_name_each_other_end() {
+    // Each module's name is an interface and an alias of the other's: no
+    // value is at the end of them, and the walk to it ends. The pin's errors,
+    // and the import cycle's.
+    let modules = [
+        (
+            "lib",
+            "import { v as V } from \"./b\";\ninterface V { s: string }\nexport { V as w };\n",
+        ),
+        (
+            "b",
+            "import { w as W } from \"./lib\";\ninterface W { t: string }\nexport { W as v };\n",
+        ),
+        ("c", "export * from \"./lib\";\nexport * from \"./b\";\n"),
+    ];
+    assert_eq!(
+        messages(check_package("@acme/p", &modules, &[], None)),
+        [
+            "Import declaration conflicts with local declaration of 'W'.",
+            "Import declaration conflicts with local declaration of 'V'.",
+            "circular import: b -> lib -> b",
+        ]
+    );
+}
+
+#[test]
+fn a_star_of_type_only_names_gives_way_to_a_star_of_their_values() {
+    // TypeScript's `nonTypeOnlyNames`: `export type *` of a package and
+    // `export *` of it give the value, in either order and a package away.
+    let base = declared(
+        "@acme/b",
+        "export function a(): number { return 1; }\nexport { a as \"a-a\" };\nexport const c: string = \"c\";\n",
+        &[],
+    );
+    let types = declared("@acme/types", "export type * from \"@acme/b\";\n", &[&base]);
+    let more = declared(
+        "@acme/more",
+        "export * from \"@acme/types\";\n",
+        &[&types, &base],
+    );
+    assert!(more.values["a"].type_only);
+    // The module of the types is a file (its package's name is no ambient
+    // module's).
+    let pattern = declared("@acme/t*", "export type * from \"@acme/b\";\n", &[&base]);
+    let all = [&base, &types, &more, &pattern];
+    for (first, second) in [
+        ("@acme/types", "@acme/b"),
+        ("@acme/b", "@acme/types"),
+        ("@acme/more", "@acme/b"),
+        ("@acme/t*", "@acme/b"),
+    ] {
+        let top = declared(
+            "@acme/top",
+            &format!("export * from \"{first}\";\nexport * from \"{second}\";\n"),
+            &all,
+        );
+        assert_eq!(
+            values_and_types_alone(&top),
+            [
+                ("a", "@acme/b#a", false),
+                ("a-a", "@acme/b#a", false),
+                ("c", "@acme/b#c", false)
+            ],
+            "{first} {second}"
+        );
+        assert_eq!(
+            messages_with_transitive(
+                "import { a, c } from \"@acme/top\";\nconsole.log(a(), c);\n",
+                &[&top],
+                &all,
+            ),
+            [""; 0],
+            "{first} {second}"
+        );
+    }
+    // Alone it gives the type.
+    for (package, module) in [
+        ("@acme/types", "@acme/types"),
+        ("@acme/more", "@acme/more"),
+        ("@acme/t*", "submilli:///declarations/package.002.-acme-t-"),
+    ] {
+        assert_eq!(
+            messages_with_transitive(
+                &format!(
+                    "import {{ a }} from \"{package}\";\nimport * as all from \"{package}\";\nconst f: typeof a = () => 2;\nconsole.log(f());\na();\nall.a();\n"
+                ),
+                &all,
+                &[],
+            ),
+            [
+                type_alone("a"),
+                format!("Property 'a' does not exist on type 'typeof import(\"{module}\")'."),
+            ],
+            "{package}"
+        );
+    }
+    // A package that exports the value under another name too.
+    let own = declared(
+        "@acme/own",
+        "export function g(): number { return 1; }\nexport type { g as f };\n",
+        &[],
+    );
+    let again = declared(
+        "@acme/again",
+        "export { g as f } from \"@acme/own\";\n",
+        &[&own],
+    );
+    let top = declared(
+        "@acme/top",
+        "export * from \"@acme/own\";\nexport * from \"@acme/again\";\n",
+        &[&own, &again],
+    );
+    assert!(!top.values["f"].type_only);
+}
+
+#[test]
+fn no_program_names_the_module_of_a_packages_type_only_values() {
+    let base = declared(
+        "@acme/b",
+        "export function a(): number { return 1; }\n",
+        &[],
+    );
+    let types = declared("@acme/types", "export type * from \"@acme/b\";\n", &[&base]);
+    assert_eq!(
+        messages_with_transitive(
+            "import { a } from \"__submilli_values:@acme/types\";\na();\n",
+            &[&base, &types],
+            &[],
+        ),
+        messages_with_transitive(
+            "import { a } from \"__submilli_values:@acme/none\";\na();\n",
+            &[&base, &types],
+            &[],
+        )
+        .into_iter()
+        .map(|message| message.replace("@acme/none", "@acme/types"))
+        .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_test_reads_a_modules_value_that_its_package_exports_as_a_type_alone() {
+    // The root's export is the only one of the package's surface: the
+    // module's is a value all the same.
+    let modules = [
+        (
+            "lib",
+            "export type { f, v } from \"./geo\";\nexport type * from \"./more\";\nexport function start(): number { return 1; }\n",
+        ),
+        (
+            "geo",
+            "export function f(): number { return 1; }\nexport const v: number = 1;\n",
+        ),
+        (
+            "more",
+            "export interface M { x: number }\nexport const M: M = { x: 1 };\n",
+        ),
+        ("again", "export type { f } from \"./geo\";\n"),
+    ];
+    assert_eq!(
+        test_helps(
+            &modules,
+            "import { f, v } from \"../src/geo\";\nimport { M } from \"../src/more\";\nconst m: M = M;\nconsole.log(f(), v, m.x);\n"
+        ),
+        []
+    );
+    for source in [
+        "import { f } from \"@acme/p\";\nf();\n",
+        "import { f } from \"../src/again\";\nf();\n",
+    ] {
+        let messages: Vec<String> = test_helps(&modules, source)
+            .into_iter()
+            .map(|(message, _)| message)
+            .collect();
+        assert_eq!(
+            messages,
+            ["'f' cannot be used as a value because it was exported using 'export type'."],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_value_of_two_names_is_one_binding_to_a_consumers_stars() {
+    // I-1318: the first name's, by a star, across packages.
+    let source = "export function f(): number { return 1; }\nexport { f as g };\nfunction h<X>(x: X): X { return x; }\nexport { h as i, h as j };\nexport let v: number = 1;\nexport { v as w };\nexport interface M { y: number }\nexport const M: M = { y: 3 };\nexport { M as N };\n";
+    let checked = check_package("@acme/b", &[("lib", source)], &[], None).unwrap();
+    assert_eq!(checked.diagnostics, []);
+    assert_eq!(
+        values_of(&checked.declaration),
+        [
+            ("M", "@acme/b#M"),
+            ("N", "@acme/b#M"),
+            ("f", "@acme/b#f"),
+            ("g", "@acme/b#f"),
+            ("i", "@acme/b#i"),
+            ("j", "@acme/b#i"),
+            ("v", "@acme/b#v"),
+            ("w", "@acme/b#v"),
+        ]
+    );
+    // Each name is still an export of the package's Wasm.
+    for name in ["f", "g", "i", "j", "v", "w", "M", "N"] {
+        assert!(
+            checked
+                .typed_ast
+                .exports
+                .iter()
+                .any(|entry| entry.public_name.as_str() == format!("@acme/b#{name}")),
+            "{name}"
+        );
+    }
+    let base = checked.declaration;
+    let mid = declared(
+        "@acme/m",
+        "export { g as f, f as g, j as i, w as v, N as M } from \"@acme/b\";\n",
+        &[&base],
+    );
+    let top = declared(
+        "@acme/t",
+        "export * from \"@acme/b\";\nexport * from \"@acme/m\";\n",
+        &[&base, &mid],
+    );
+    assert_eq!(
+        messages_with_transitive(
+            "import { f, g, i, v, M, N } from \"@acme/t\";\nconst m: M = N;\nconst n: N = M;\nconsole.log(f(), f === g, i(1), v, m.y, n.y);\n",
+            &[&top],
+            &[&base, &mid],
+        ),
+        [""; 0]
+    );
+}
+
+#[test]
+fn a_values_second_name_beside_a_type_gives_its_first_name_no_type() {
+    // `b` is a function and an interface, `a` the function alone, though
+    // both have one binding.
+    let base = declared(
+        "@acme/b",
+        "export function a(): number { return 1; }\nexport { a as b };\nexport interface b { id: string }\n",
+        &[],
+    );
+    let mid = declared(
+        "@acme/m",
+        "export { a as x, b as y } from \"@acme/b\";\n",
+        &[&base],
+    );
+    assert_eq!(
+        messages_with_transitive(
+            "import { a, b } from \"@acme/b\";\nimport { x, y } from \"@acme/m\";\nconst typed: b = { id: \"1\" };\nconst again: y = typed;\nconsole.log(a() + b() + x() + y(), again.id);\n",
+            &[&base, &mid],
+            &[],
+        ),
+        [""; 0]
+    );
+    for name in ["a", "x"] {
+        assert_eq!(
+            messages_with_transitive(
+                &format!(
+                    "import {{ {name} }} from \"@acme/{}\";\nconst typed: {name} = {{ id: \"1\" }};\n",
+                    if name == "a" { "b" } else { "m" }
+                ),
+                &[&base, &mid],
+                &[],
+            ),
+            [format!(
+                "'{name}' refers to a value, but is being used as a type here. Did you mean 'typeof {name}'?"
+            )]
+        );
+    }
+}
+
+#[test]
+fn a_type_beside_a_type_only_alias_of_a_value_is_kept_through_stars() {
+    let base = check_package(
+        "@acme/b",
+        &[
+            ("lib", "export * from \"./m\";\n"),
+            (
+                "m",
+                "function f(): number { return 1; }\nexport type { f as T };\nexport interface T { id: string }\n",
+            ),
+        ],
+        &[],
+        None,
+    )
+    .unwrap();
+    assert_eq!(base.diagnostics, []);
+    let base = base.declaration;
+    assert!(base.values["T"].type_only);
+    let mid = declared("@acme/m", "export type * from \"@acme/b\";\n", &[&base]);
+    for package in ["@acme/b", "@acme/m"] {
+        assert_eq!(
+            messages_with_transitive(
+                &format!(
+                    "import {{ T }} from \"{package}\";\nconst t: T = {{ id: \"1\" }};\nconst f: typeof T = () => 2;\nconsole.log(t.id, f());\n"
+                ),
+                &[&base, &mid],
+                &[],
+            ),
+            [""; 0],
+            "{package}"
+        );
+    }
+}
+
+#[test]
+fn a_ruled_value_exported_as_a_type_alone_is_left_out_of_the_declaration() {
+    // The export of the value is refused; its type alone has been accepted
+    // since INT-007, and a consumer finds no such name (I-3176).
+    let checked = check_package(
+        "@acme/p",
+        &[(
+            "lib",
+            "const assign = Object.assign;\nfunction f(): number { return 1; }\nexport type { assign, f };\n",
+        )],
+        &[],
+        None,
+    )
+    .unwrap();
+    assert_eq!(checked.diagnostics, []);
+    assert_eq!(
+        values_and_types_alone(&checked.declaration),
+        [("f", "mod:@acme/p#lib#f", true)]
+    );
+}
+
+#[test]
+fn two_stars_of_packages_that_each_have_a_finalizer_are_ambiguous() {
+    // D-1791: as of any name two stars give.
+    let own = |name: &str| {
+        declared(
+            name,
+            "export function finalizer(key: string, value: number): void {}\n",
+            &[],
+        )
+    };
+    let (a, b) = (own("@acme/a"), own("@acme/b"));
+    let stars = "export * from \"@acme/a\";\nexport * from \"@acme/b\";\n";
+    assert_eq!(
+        messages(check_package("@acme/p", &[("lib", stars)], &[&a, &b], None)),
+        [
+            "Module \"@acme/a\" has already exported a member named 'finalizer'. Consider explicitly re-exporting to resolve the ambiguity."
+        ]
+    );
+    let chosen = format!("{stars}export {{ finalizer }} from \"@acme/b\";\n");
+    let checked = check_package("@acme/p", &[("lib", &chosen)], &[&a, &b], None).unwrap();
+    assert_eq!(checked.diagnostics, []);
+    assert_eq!(
+        values_of(&checked.declaration),
+        [("finalizer", "@acme/b#finalizer")]
+    );
+}
+
+#[test]
+fn a_virtual_packages_function_exported_as_a_runtime_entry_is_dispatched() {
+    let mut tools = declared(
+        "@tools",
+        "export function t(a: string): number { return 1; }\nexport function u(a: string): () => void { return () => {}; }\n",
+        &[],
+    );
+    tools.virtual_dispatch = Some(submilli_front_end::VirtualDispatch::Tools);
+    let checked = check_package(
+        "@functions/hello",
+        &[("lib", "export { t as run } from \"@tools\";\n")],
+        &[&tools],
+        None,
+    )
+    .unwrap();
+    assert_eq!(checked.diagnostics, []);
+    assert_eq!(
+        entries_of(&checked),
+        [("@functions/hello#run", "@functions/hello#<entry>#run")]
+    );
+    assert!(checked.typed_ast.function_invoke.is_some());
+    let tree = format!("{:?}", checked.typed_ast);
+    assert!(
+        tree.contains("VirtualCall { target: Tools, tool: \"t\""),
+        "{tree}"
+    );
+    assert_eq!(
+        messages(check_package(
+            "@functions/hello",
+            &[("lib", "export { u as run } from \"@tools\";\n")],
+            &[&tools],
+            None,
+        )),
+        [not_lowered(
+            "the export of a function of a virtual package whose result the back end cannot test as the package's `run`"
+        )]
+    );
+}
+
+#[test]
+fn a_runtime_entry_takes_the_parameters_of_any_form() {
+    // Destructured, optional, defaulted by the function itself, rest, and
+    // none; a guard and a function that gives nothing.
+    for function in [
+        "function f({ a }: { a: number }, [b]: [string], c?: number): string { return `${a}${b}${c}`; }",
+        "function f({ a }: { a: number }, arg0: string): string { return `${a}${arg0}`; }",
+        "function f(a: string, b: number = 2, c = \"x\"): string { return a + b + c; }",
+        "function f(...rest: number[]): number { return rest.length; }",
+        "function f(a: number, ...rest: [string, boolean]): number { return a; }",
+        "function f(): void {}",
+        "function f(u: unknown): u is string { return typeof u === \"string\"; }",
+        "function f(u: unknown): asserts u is string { if (typeof u !== \"string\") { throw new Error(\"no\"); } }",
+        "function f(n: number): never { throw new Error(`${n}`); }",
+        "function f(n: number): number | null { return n > 0 ? n : null; }",
+    ] {
+        let base = declared("@acme/b", &format!("export {function}\n"), &[]);
+        let checked = check_package(
+            "@functions/hello",
+            &[("lib", "export { f as run } from \"@acme/b\";\n")],
+            &[&base],
+            None,
+        )
+        .unwrap_or_else(|error| panic!("{function}: {error:?}"));
+        assert_eq!(checked.diagnostics, [], "{function}");
+        assert_eq!(
+            entries_of(&checked),
+            [("@functions/hello#run", "@functions/hello#<entry>#run")],
+            "{function}"
+        );
+        assert!(checked.typed_ast.function_invoke.is_some(), "{function}");
+    }
+}
+
+#[test]
+fn many_values_of_many_names_and_types_alone_are_checked_in_linear_time() {
+    let mut source = String::from("function f(): number { return 1; }\n");
+    for index in 0..2_000 {
+        let _ = writeln!(
+            source,
+            "export {{ f as f{index} }};\nfunction g{index}(): number {{ return {index}; }}\nexport type {{ g{index} }};"
+        );
+    }
+    let started = std::time::Instant::now();
+    let base = declared("@acme/b", &source, &[]);
+    let mid = declared("@acme/m", "export * from \"@acme/b\";\n", &[&base]);
+    let top = declared(
+        "@acme/t",
+        "export * from \"@acme/b\";\nexport * from \"@acme/m\";\n",
+        &[&base, &mid],
+    );
+    assert_eq!(top.values.len(), 4_000);
+    let elapsed = started.elapsed();
+    assert!(elapsed < std::time::Duration::from_secs(60), "{elapsed:?}");
+}
+
+#[test]
+fn many_types_alone_beside_a_ruled_set_are_checked_in_linear_time() {
+    // Each function names the end of one chain of interfaces, whose start
+    // holds the set.
+    let count = 1_500;
+    let mut source =
+        String::from("const assign = Object.assign;\ninterface I0 { m: typeof assign }\n");
+    for index in 1..count {
+        let _ = writeln!(source, "interface I{index} {{ next: I{} }}", index - 1);
+    }
+    let mut names = Vec::new();
+    for index in 0..count {
+        let _ = writeln!(
+            source,
+            "function f{index}(x: I{}): void {{}}\nfunction g{index}(): number {{ return 1; }}",
+            count - 1
+        );
+        names.push(format!("f{index}, g{index}"));
+    }
+    let _ = writeln!(source, "export type {{ {} }};", names.join(", "));
+    let started = std::time::Instant::now();
+    let checked = check_package("@acme/p", &[("lib", &source)], &[], None).unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(checked.diagnostics, []);
+    // Those that reach the set are left out (I-3176).
+    assert_eq!(checked.declaration.values.len(), count);
+    assert!(checked.declaration.values.contains_key("g0"));
+    assert!(elapsed < std::time::Duration::from_secs(30), "{elapsed:?}");
+}
+
 #[test]
 fn a_virtual_packages_function_is_dispatched_through_a_re_export_of_it() {
     // `@tools`' functions are no Wasm functions: a call of one through
@@ -2174,71 +3042,431 @@ fn hooks() -> PackageDeclaration {
     .declaration
 }
 
+/// The public names of the tree's entries, each with its target.
+fn entries_of(checked: &CheckedPackage) -> Vec<(&str, &str)> {
+    checked
+        .typed_ast
+        .exports
+        .iter()
+        .map(|entry| (entry.public_name.as_str(), entry.target.as_str()))
+        .collect()
+}
+
 #[test]
-fn another_packages_function_exported_as_a_runtime_entry_is_a_planned_refusal() {
-    // The runtime calls the package's own export, which a re-export is not
-    // (I-1315): by name, through an import, and by a star.
+fn another_packages_function_exported_as_a_runtime_entry_is_called_by_one_of_the_package() {
+    // I-1315: the runtime calls the package's own export, so the tree has a
+    // function of the package that calls the other's; by name, through an
+    // import, by a star, and through a package between.
     let hooks = hooks();
     let runs = declared(
         "@acme/runs",
         "export function run(name: string): string { return name; }\n",
         &[],
     );
-    let check = |package: &str, source: &str| {
-        messages(check_package(
-            package,
-            &[("lib", source)],
-            &[&hooks, &runs],
-            None,
-        ))
-    };
-    let refused = |public: &str| {
-        [not_lowered(&format!(
-            "the export of another package's value as the package's `{public}`"
-        ))]
-    };
-    for (package, source, public) in [
+    let own = declared(
+        "@acme/own",
+        "export function finalizer(key: string, value: number): void {}\n",
+        &[],
+    );
+    let between = declared(
+        "@acme/between",
+        "export { cleanup as c } from \"@acme/hooks\";\n",
+        &[&hooks],
+    );
+    let packages = [&hooks, &runs, &own, &between];
+    for (package, source, public, mangled) in [
         (
             "@acme/p",
             "export { cleanup as finalizer } from \"@acme/hooks\";\n",
             "finalizer",
+            "@acme/hooks#cleanup",
+        ),
+        (
+            "@acme/p",
+            "import { c } from \"@acme/between\";\nexport { c as finalizer };\n",
+            "finalizer",
+            "@acme/hooks#cleanup",
+        ),
+        (
+            "@acme/p",
+            "export { finalizer } from \"@acme/own\";\n",
+            "finalizer",
+            "@acme/own#finalizer",
+        ),
+        (
+            "@acme/p",
+            "export * from \"@acme/own\";\n",
+            "finalizer",
+            "@acme/own#finalizer",
         ),
         (
             "@functions/hello",
             "import { greet } from \"@acme/hooks\";\nexport { greet as run };\n",
             "run",
+            "@acme/hooks#greet",
         ),
-        ("@functions/hello", "export * from \"@acme/runs\";\n", "run"),
+        (
+            "@functions/hello",
+            "export * from \"@acme/runs\";\n",
+            "run",
+            "@acme/runs#run",
+        ),
     ] {
-        assert_eq!(check(package, source), refused(public), "{source}");
+        let checked = check_package(package, &[("lib", source)], &packages, None).unwrap();
+        assert_eq!(checked.diagnostics, [], "{source}");
+        // The declaration holds the other package's function (CD-041).
+        assert_eq!(
+            values_and_types_alone(&checked.declaration),
+            [(public, mangled, false)],
+            "{source}"
+        );
+        assert_eq!(
+            entries_of(&checked),
+            [(
+                format!("{package}#{public}").as_str(),
+                format!("{package}#<entry>#{public}").as_str()
+            )],
+            "{source}"
+        );
+        let [entry] = checked.typed_ast.functions.as_slice() else {
+            panic!("{source}: {:?}", checked.typed_ast.functions);
+        };
+        assert_eq!(entry.name.name, public, "{source}");
+        let tree = format!("{:?}", checked.typed_ast);
+        assert!(
+            tree.contains(&format!("Call {{ mangled: MangledName(\"{mangled}\")")),
+            "{source}: {tree}"
+        );
+        let recorded = (
+            checked.typed_ast.finalizer_argument.is_some(),
+            checked.typed_ast.function_invoke.is_some(),
+        );
+        assert_eq!(
+            recorded,
+            (public == "finalizer", public == "run"),
+            "{source}"
+        );
     }
-    // A `run` of a package of no `@functions/`, a type alone, and a
-    // module's that is no root's are no entries.
+}
+
+#[test]
+fn a_name_that_is_no_runtime_entry_gets_no_function() {
+    let hooks = hooks();
+    let forms = declared(
+        "@acme/forms",
+        "export const constant = (key: string, value: number): void => {};\nexport function generic<T>(key: string, value: T): void {}\nexport function short(key: string): void {}\n",
+        &[],
+    );
+    let runs = declared(
+        "@acme/runs",
+        "export function run(name: string): string { return name; }\n",
+        &[],
+    );
+    // A `run` of a package of no `@functions/`, a type alone, and a value
+    // the runtime calls as none (which it reports itself, as of the
+    // package's own: row `finalizers`).
     for (package, source) in [
         ("@acme/p", "export * from \"@acme/runs\";\n"),
         (
             "@functions/hello",
             "export type { run } from \"@acme/runs\";\n",
         ),
+        (
+            "@acme/p",
+            "export type { cleanup as finalizer } from \"@acme/hooks\";\n",
+        ),
+        (
+            "@acme/p",
+            "export { constant as finalizer } from \"@acme/forms\";\n",
+        ),
+        (
+            "@acme/p",
+            "export { generic as finalizer } from \"@acme/forms\";\n",
+        ),
+        (
+            "@acme/p",
+            "export { short as finalizer } from \"@acme/forms\";\n",
+        ),
+        (
+            "@functions/hello",
+            "export { constant as run } from \"@acme/forms\";\n",
+        ),
+        (
+            "@functions/hello",
+            "export { generic as run } from \"@acme/forms\";\n",
+        ),
     ] {
-        assert_eq!(check(package, source), [""; 0], "{source}");
+        let checked =
+            check_package(package, &[("lib", source)], &[&hooks, &forms, &runs], None).unwrap();
+        assert_eq!(checked.diagnostics, [], "{source}");
+        assert_eq!(checked.declaration.values.len(), 1, "{source}");
+        assert_eq!(entries_of(&checked), [], "{source}");
+        assert!(checked.typed_ast.functions.is_empty(), "{source}");
+        assert!(checked.typed_ast.finalizer_argument.is_none(), "{source}");
+        assert!(checked.typed_ast.function_invoke.is_none(), "{source}");
     }
+    // The package's own function exported as a type alone.
+    let own = lowered(&[(
+        "lib",
+        "function finalizer(key: string, value: number): void {}\nexport type { finalizer };\n",
+    )]);
+    assert!(own.typed_ast.finalizer_argument.is_none());
+    // A module's that is no root's.
+    let module = check_package(
+        "@acme/p",
+        &[
+            (
+                "lib",
+                "import { finalizer } from \"./m\";\nexport const f = finalizer;\n",
+            ),
+            (
+                "m",
+                "export { cleanup as finalizer } from \"@acme/hooks\";\n",
+            ),
+        ],
+        &[&hooks],
+        None,
+    )
+    .unwrap();
+    assert_eq!(module.diagnostics, []);
+    assert!(module.typed_ast.finalizer_argument.is_none());
+}
+
+#[test]
+fn another_packages_finalizer_of_a_value_no_test_tells_is_the_casts_error() {
+    let hooks = hooks();
+    let found = messages(check_package(
+        "@acme/p",
+        &[(
+            "lib",
+            "export { release as finalizer } from \"@acme/hooks\";\n",
+        )],
+        &[&hooks],
+        None,
+    ));
+    assert_eq!(
+        found,
+        ["a `finalizer`'s value of type `() => void` cannot be checked at run time"]
+    );
+}
+
+#[test]
+fn a_function_whose_default_the_runtimes_call_cannot_fill_in_is_a_planned_refusal() {
+    // (A declaration of another compiler: this one's defaults are the
+    // function's own.)
+    let mut tool = declared(
+        "@acme/d",
+        "export function search(query: string, limit: number): string { return query; }\n",
+        &[],
+    );
+    let submilli_front_end::ValueKind::Function { params, .. } =
+        &mut tool.values.get_mut("search").unwrap().kind
+    else {
+        panic!("a function");
+    };
+    params[1].default = Some(submilli_front_end::DefaultValue::Number(5.0));
     assert_eq!(
         messages(check_package(
-            "@acme/p",
-            &[
-                (
-                    "lib",
-                    "import { finalizer } from \"./m\";\nexport const f = finalizer;\n"
-                ),
-                (
-                    "m",
-                    "export { cleanup as finalizer } from \"@acme/hooks\";\n"
-                ),
-            ],
-            &[&hooks],
-            None
+            "@functions/hello",
+            &[("lib", "export { search as run } from \"@acme/d\";\n")],
+            &[&tool],
+            None,
         )),
+        [not_lowered(
+            "the export of another package's function as the package's `run`, whose parameter's default the runtime's call cannot fill in"
+        )]
+    );
+}
+
+#[test]
+fn a_function_no_adapter_takes_is_a_planned_refusal_as_a_runtime_entry() {
+    // Declarations of another compiler, but for the overloads.
+    let of = |edit: &dyn Fn(&mut submilli_front_end::ValueKind)| {
+        let mut package = declared(
+            "@acme/d",
+            "export function search(query: string, limit: number): string { return query; }\n",
+            &[],
+        );
+        edit(&mut package.values.get_mut("search").unwrap().kind);
+        messages(check_package(
+            "@functions/hello",
+            &[("lib", "export { search as run } from \"@acme/d\";\n")],
+            &[&package],
+            None,
+        ))
+    };
+    let refused = |why: &str| {
+        [not_lowered(&format!(
+            "the export of another package's function as the package's `run`, {why}"
+        ))]
+    };
+    assert_eq!(
+        of(&|kind| {
+            if let submilli_front_end::ValueKind::Function { params, .. } = kind {
+                params[0].rest = true;
+                params[0].ty =
+                    submilli_front_end::Type::Array(Box::new(submilli_front_end::Type::String));
+            }
+        }),
+        refused("whose parameters no function of the package takes")
+    );
+    assert_eq!(
+        of(&|kind| {
+            if let submilli_front_end::ValueKind::Function { ret, .. } = kind {
+                *ret = submilli_front_end::Type::TypeVar("T".to_string());
+            }
+        }),
+        refused("whose signature names a type parameter it does not declare")
+    );
+    assert_eq!(
+        messages(check_package(
+            "@functions/hello",
+            &[("lib", "export { ask as run } from \"submilli:human\";\n")],
+            &[],
+            None,
+        )),
+        refused("an overloaded function, of which the runtime's call takes one signature")
+    );
+}
+
+#[test]
+fn a_runtime_entrys_parameters_are_named_by_their_places() {
+    // Two of one name, in a declaration no source gives: each argument is
+    // its own.
+    let mut package = declared(
+        "@acme/d",
+        "export function f(a: number, b: number): number { return a - b; }\n",
+        &[],
+    );
+    if let submilli_front_end::ValueKind::Function { params, .. } =
+        &mut package.values.get_mut("f").unwrap().kind
+    {
+        params[0].name = "b".to_string();
+    }
+    let checked = check_package(
+        "@functions/hello",
+        &[("lib", "export { f as run } from \"@acme/d\";\n")],
+        &[&package],
+        None,
+    )
+    .unwrap();
+    assert_eq!(checked.diagnostics, []);
+    let run = checked
+        .typed_ast
+        .functions
+        .iter()
+        .find(|function| function.mangled_name.as_str() == "@functions/hello#<entry>#run")
+        .unwrap();
+    let names: Vec<&str> = run
+        .params
+        .iter()
+        .map(|param| param.name.name.as_str())
+        .collect();
+    assert_eq!(names, ["#arg_0", "#arg_1"]);
+}
+
+#[test]
+fn a_function_set_that_names_another_packages_run_is_read_beside_that_package() {
+    // Upstream's `@functions` holds each function's `run` with a text of its
+    // own (`synthesize_function_doc`) and its types by the set's names
+    // (`with_public_type_names`): the function is the other package's still.
+    let base = declared(
+        "@acme/b",
+        "export interface Who { name: string }\nexport function greet(who: Who): string { return who.name; }\n",
+        &[],
+    );
+    let hello = declared(
+        "@functions/hello",
+        "export type { Who } from \"@acme/b\";\nexport { greet as run } from \"@acme/b\";\n",
+        &[&base],
+    );
+    let mut set = PackageDeclaration::with_package("@functions");
+    let mut run = hello.values["run"].clone();
+    run.name = "hello".to_string();
+    let submilli_front_end::ValueKind::Function { doc, params, .. } = &mut run.kind else {
+        panic!("a function");
+    };
+    *doc = submilli_front_end::doc(FileId(0), "/** Says hello. */");
+    let submilli_front_end::Type::InterfaceRef { name, .. } = &mut params[0].ty else {
+        panic!("an interface");
+    };
+    *name = "HelloWho".to_string();
+    set.values.insert("hello".to_string(), run.clone());
+    let mut who = hello.types["Who"].clone();
+    who.name = "HelloWho".to_string();
+    set.types.insert("HelloWho".to_string(), who);
+    let script = "import { hello } from \"@functions\";\nimport { greet } from \"@acme/b\";\nconsole.log(hello({ name: \"n\" }), hello === greet);\n";
+    assert_eq!(
+        messages_with_transitive(script, &[&set, &base], &[]),
+        [""; 0]
+    );
+    // Another signature is another function.
+    if let submilli_front_end::ValueKind::Function { params, .. } = &mut run.kind {
+        params[0].ty = submilli_front_end::Type::Number;
+    }
+    set.values.insert("hello".to_string(), run);
+    let [prelude, host, stdlib] = runtime_groups();
+    let (prelude, host): (Vec<_>, Vec<_>) = (prelude.iter().collect(), host.iter().collect());
+    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+    let error = FRONT_END
+        .parse_script(script.to_string(), FileId(0))
+        .check(&ScriptRequest {
+            stdlib: &stdlib,
+            dependencies: &[&set, &base],
+            ..ScriptRequest::new(&prelude, &host)
+        })
+        .unwrap_err();
+    assert!(
+        format!("{error:?}").contains("two declarations of one mangled name"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_property_named_mangled_makes_no_other_of_its_object_a_display_name() {
+    // (Only the `name` of a type's reference is one.)
+    let base = declared(
+        "@acme/b",
+        "export function f(o: { mangled: string; name: string; k: number }): void {}\n",
+        &[],
+    );
+    for property in ["name", "k", "mangled"] {
+        let mut other = declared("@acme/c", "export { f } from \"@acme/b\";\n", &[&base]);
+        let submilli_front_end::ValueKind::Function { params, .. } =
+            &mut other.values.get_mut("f").unwrap().kind
+        else {
+            panic!("a function");
+        };
+        let submilli_front_end::Type::Object { fields, .. } = &mut params[0].ty else {
+            panic!("an object");
+        };
+        fields.get_mut(property).unwrap().ty = submilli_front_end::Type::Boolean;
+        let error = check_script(
+            "import { f } from \"@acme/c\";\nconsole.log(typeof f);\n",
+            &[&base, &other],
+        )
+        .unwrap_err();
+        assert!(
+            format!("{error:?}").contains("two declarations of one mangled name"),
+            "{property}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_consumer_imports_a_packages_finalizer_as_any_export() {
+    // D-1791: TypeScript exports it; upstream hides it from consumers.
+    let own = declared(
+        "@acme/own",
+        "export function finalizer(key: string, value: number): void {}\n",
+        &[],
+    );
+    assert_eq!(
+        messages_with_transitive(
+            "import { finalizer } from \"@acme/own\";\nfinalizer(\"k\", 1);\n",
+            &[&own],
+            &[],
+        ),
         [""; 0]
     );
 }

@@ -25,7 +25,6 @@ fn script_over(
     let (tree, _) = crate::SyntaxTree::parse(source, FileId(0)).unwrap();
     crate::compile_thread::run("dia006-test", || {
         crate::typechecker::infer::infer_script_structured(
-            None,
             source,
             "main",
             &tree,
@@ -206,7 +205,6 @@ pub(super) fn package_test(
     let (tree, _) = crate::SyntaxTree::parse(source, FileId(0)).unwrap();
     crate::compile_thread::run("dia006-test", || {
         crate::typechecker::infer::infer_script_structured(
-            Some(owner),
             source,
             "main",
             &tree,
@@ -1180,6 +1178,30 @@ fn a_value_a_package_exports_as_a_type_only_names_the_package() {
             "[note] `@test/imp*` exports `C` as a type only, so its value is not available: use `C` in types, or import the value from a package that exports it"
         ]
     );
+    // Of a function or a variable, whose type is `typeof` it, but where a
+    // type has the name too (INT-214).
+    let (diagnostics, values) = package_named(
+        "@test/values",
+        &[(
+            "lib",
+            "function f(): number { return 1; }\ninterface M { x: number }\nconst M: M = { x: 1 };\nexport type { f, M };\n",
+        )],
+        &[],
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let values = values.unwrap();
+    for (used, written) in [("f", "typeof f"), ("M", "M")] {
+        let found = script_with(
+            &format!("import {{ {used} }} from \"@test/values\";\nconsole.log({used});\n"),
+            std::slice::from_ref(&values),
+        );
+        assert_eq!(
+            one_of(&found, "TS1362"),
+            [format!(
+                "[note] `@test/values` exports `{used}` as a type only, so its value is not available: use `{written}` in types, or import the value from a package that exports it"
+            )]
+        );
+    }
     // A caller's own `export type` names no package.
     let found = package_with(
         &[

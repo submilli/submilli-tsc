@@ -1,0 +1,7 @@
+# A package's test reads the values a module of the package exports as a type
+# alone (INT-214): its own, another module's and another package's, beside a
+# type of the name too.
+# name      dir    deps
+@t/base     base   -
+@t/geo      geo    @t/base
+main        test   @t/base,@t/geo  root  test=@t/geo

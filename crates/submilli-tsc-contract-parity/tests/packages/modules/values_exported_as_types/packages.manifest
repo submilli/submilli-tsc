@@ -1,0 +1,11 @@
+# Values a package exports as a type alone (`ValueSymbol::type_only`,
+# CD-103; INT-214): by `export type { … }` and `export type * from`, of
+# itself and of another package, beside a type of the name, and under a
+# second name as a value. A consumer reads the types by `typeof` and passes
+# the package's functions what they describe. A star of such types gives way to
+# one of the values (`@t/top`).
+# name      dir    deps
+@t/base     base   -
+@t/mid      mid    @t/base
+@t/top      top    @t/base,@t/mid
+main        app    @t/base,@t/mid,@t/top  root

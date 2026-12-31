@@ -23,13 +23,17 @@
 //!   reads as a relative specifier (`./x`), which no program imports, and the
 //!   empty name, which the pin never resolves, are not rendered;
 //! - `test.<nnn>.<module>.d.ts`, for a package test of an owner
-//!   ([`GlobalScope::for_owner`], row `test-visibility`): one module file
+//!   ([`GlobalScope::with_test_modules`], row `test-visibility`): one module file
 //!   per non-entry module of the owner, which the test imports by relative
-//!   path ([`GlobalScope::test_module_files`], `modules`).
+//!   path ([`GlobalScope::test_module_files`], `modules`);
+//! - `values.<nnn>.<name>.d.ts`, for a package that exports values of other
+//!   exports as types alone: a module file of those, which the package's
+//!   module exports by `export type *` and no program can name
+//!   ([`GlobalScope::values_files`], D-1790).
 //!
-//! The owner of a compile (upstream's `owning_package`) sees its own
-//! `finalizer` export; every other package's is hidden. The profile hooks
-//! of the checker know the scope's package names and prelude namespaces
+//! A package's `finalizer` is an export as any other, as in TypeScript,
+//! where upstream shows it to the package itself alone (D-1791). The profile
+//! hooks of the checker know the scope's package names and prelude namespaces
 //! ([`GlobalScope::submilli_scope`]).
 //!
 //! The side table (`entries`) leads from a rendered declaration back to its
@@ -92,7 +96,7 @@ pub(crate) use render::{HIDDEN_PREFIX, Hidden, type_variables, viewed_collection
 pub(crate) use runtime::RuntimeDeclarations;
 pub(crate) use well_formed::check_well_formed;
 
-use render::{HOST_PACKAGES, ModuleForm, Renderer};
+use render::{HOST_PACKAGES, ModuleForm, RenderedModule, Renderer};
 
 /// The prelude namespace upstream's checker knows without a declaration,
 /// a compiler intrinsic (`prelude_namespace_names`).
@@ -143,6 +147,9 @@ pub(crate) struct GlobalScope<'d> {
     /// The packages rendered as module files, by exact name, with their
     /// files' program paths (in the port form).
     package_files: BTreeMap<String, String>,
+    /// The packages' values modules (`render::RenderedModule::values`), by
+    /// name, with their files' program paths.
+    values_files: BTreeMap<String, String>,
     /// The type-only packages' names.
     type_only: Vec<&'d str>,
     /// What the checker's profile hooks know of the scope.
@@ -204,25 +211,20 @@ impl<'d> GlobalScope<'d> {
         packages: &[&'d PackageDeclaration],
         transitive: &[&'d PackageDeclaration],
     ) -> Result<Self, CompilerFailure> {
-        Self::for_owner(packages, transitive, None, &[])
+        Self::with_test_modules(packages, transitive, &[])
     }
 
-    /// [`Self::for_owner`] of completed declarations.
+    /// [`Self::with_test_modules`] of completed declarations.
     ///
     /// # Errors
     ///
     /// As [`Self::new`]'s.
     pub(crate) fn of_completed(
         completed: &'d CompletedPackages<'d>,
-        owner: Option<&str>,
         test_modules: &[(&'d ModulePath, &'d PackageDeclaration)],
     ) -> Result<Self, CompilerFailure> {
-        let scope = Self::for_owner(
-            &completed.packages(),
-            &completed.transitive(),
-            owner,
-            test_modules,
-        )?;
+        let scope =
+            Self::with_test_modules(&completed.packages(), &completed.transitive(), test_modules)?;
         Ok(Self {
             declared: completed.declared().clone(),
             ..scope
@@ -242,20 +244,17 @@ impl<'d> GlobalScope<'d> {
         }
     }
 
-    /// [`Self::new`] for a compile owned by the package `owner` (upstream's
-    /// `owning_package`), which sees its own `finalizer` export, and, for a
-    /// test of `owner`'s, with `test_modules`: its non-entry modules by
-    /// path under `src/`, each a declaration of its exports, rendered as a
-    /// module file the test imports by relative path
-    /// ([`GlobalScope::test_module_files`], row `test-visibility`).
+    /// [`Self::new`] for a test of a package, with `test_modules`: the
+    /// package's non-entry modules by path under `src/`, each a declaration of
+    /// its exports, rendered as a module file the test imports by relative
+    /// path ([`GlobalScope::test_module_files`], row `test-visibility`).
     ///
     /// # Errors
     ///
     /// As [`Self::new`]'s.
-    pub(crate) fn for_owner(
+    pub(crate) fn with_test_modules(
         packages: &[&'d PackageDeclaration],
         transitive: &[&'d PackageDeclaration],
-        owner: Option<&str>,
         test_modules: &[(&'d ModulePath, &'d PackageDeclaration)],
     ) -> Result<Self, CompilerFailure> {
         let (by_name, type_only) = scope_packages(packages, transitive);
@@ -285,7 +284,7 @@ impl<'d> GlobalScope<'d> {
             .filter(|(declaration, _)| is_importable_name(&declaration.package_name))
             .collect();
 
-        let mut renderer = Renderer::new(owner);
+        let mut renderer = Renderer::new();
         renderer.place_globals(prelude, &host)?;
 
         renderer.choose_homes(&modules, FIRST_MODULE_INDEX);
@@ -311,9 +310,11 @@ impl<'d> GlobalScope<'d> {
         renderer.charge_file(&globals)?;
         let mut module_files = Vec::with_capacity(plans.len());
         let mut package_files = BTreeMap::new();
+        let mut values_files = BTreeMap::new();
+        let mut values_modules = Vec::new();
         for (index, plan) in plans.iter().enumerate() {
             let package = plan.declaration.package_name.as_str();
-            let (text, form) = renderer.render_module(plan)?;
+            let RenderedModule { text, form, values } = renderer.render_module(plan)?;
             renderer.charge_file(&text)?;
             let name = format!("package.{index:03}.{}.d.ts", file_safe(package));
             if form == ModuleForm::File {
@@ -325,6 +326,17 @@ impl<'d> GlobalScope<'d> {
                 );
             }
             module_files.push(DeclarationFile { name, text });
+            if let Some(text) = values {
+                renderer.charge_file(&text)?;
+                let name = format!("values.{index:03}.{}.d.ts", file_safe(package));
+                values_files.insert(
+                    render::values_module_name(package),
+                    submilli_tsc_core::byte_text::port_form_from_utf8(format!(
+                        "{LIBRARY_DIRECTORY}/{name}"
+                    )),
+                );
+                values_modules.push(DeclarationFile { name, text });
+            }
         }
         let mut test_module_files = BTreeMap::new();
         let mut test_module_names = BTreeMap::new();
@@ -363,6 +375,9 @@ impl<'d> GlobalScope<'d> {
             },
         ];
         files.extend(module_files);
+        // (Last: a file's index is its place in the side table, which holds
+        // nothing of these.)
+        files.extend(values_modules);
         let class_interfaces = class_interfaces(&entries, &files);
         let submilli_scope = SubmilliScope {
             packages: by_name
@@ -382,6 +397,7 @@ impl<'d> GlobalScope<'d> {
             files,
             entries,
             package_files,
+            values_files,
             type_only: type_only
                 .keys()
                 .copied()
@@ -465,7 +481,7 @@ impl<'d> GlobalScope<'d> {
             })
     }
 
-    /// The module files of a package test's modules ([`Self::for_owner`]),
+    /// The module files of a package test's modules ([`Self::with_test_modules`]),
     /// by path under `src/`, with their program paths (in the port form):
     /// what the program's resolver names by a test's relative specifier
     /// (`modules`).
@@ -483,7 +499,7 @@ impl<'d> GlobalScope<'d> {
     }
 
     /// The package under test whose module the rendered file `name` is,
-    /// of a package test's modules ([`Self::for_owner`]); `None` for any
+    /// of a package test's modules ([`Self::with_test_modules`]); `None` for any
     /// other file.
     pub(crate) fn test_module_owner(&self, name: &str) -> Option<&'d str> {
         self.test_owner
@@ -524,6 +540,13 @@ impl<'d> GlobalScope<'d> {
     /// what the program's resolver names by a package's name (`modules`).
     pub(crate) fn package_files(&self) -> &BTreeMap<String, String> {
         &self.package_files
+    }
+
+    /// The modules that a library file alone names, by name, with their
+    /// files' program paths: each a package's values that it exports as a type
+    /// alone (`render::RenderedModule::values`).
+    pub(crate) fn values_files(&self) -> &BTreeMap<String, String> {
+        &self.values_files
     }
 
     /// The names of the type-only transitive packages a program can
@@ -661,7 +684,7 @@ fn class_interface(class: &MangledName, accessors: &[AccessorSig]) -> ClassInter
 /// The packages a scope of `packages` and `transitive` holds, each by its
 /// name: those of `packages`, a later one replacing an earlier one of its
 /// name as upstream keys them, and the type-only `transitive` ones that
-/// `packages` does not name. `GlobalScope::for_owner` and
+/// `packages` does not name. `GlobalScope::with_test_modules` and
 /// `well_formed::check_well_formed` read the same packages so.
 fn scope_packages<'d>(
     packages: &[&'d PackageDeclaration],

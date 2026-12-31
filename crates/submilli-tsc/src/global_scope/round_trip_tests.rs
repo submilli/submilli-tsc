@@ -2978,7 +2978,7 @@ fn types_past_the_depth_limit() {
     };
     let array = |ty: Type| Type::Array(Box::new(ty));
     let union = |ty: Type| Type::Union(vec![ty]);
-    let mut renderer = super::render::Renderer::new(None);
+    let mut renderer = super::render::Renderer::new();
     let ctx = super::render::Context::global(0);
     let mut out = String::new();
     let deep = nest(super::render::MAX_DEPTH + 1, array);
@@ -3174,7 +3174,7 @@ fn a_generic_function_types_bounds_count_toward_the_renderers_depth() {
     // A bound of a generic function type's own type parameter is written at
     // the type's depth (INT-029, round 1), so a chain through bounds meets
     // `MAX_DEPTH` as any nesting does.
-    let mut renderer = super::render::Renderer::new(None);
+    let mut renderer = super::render::Renderer::new();
     let ctx = super::render::Context::global(0);
     let mut out = String::new();
     assert!(matches!(

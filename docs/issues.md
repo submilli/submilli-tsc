@@ -17484,8 +17484,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-1314 — A function or a variable a package exports as a type alone is not in its declaration
 
-- The field is at the pin since INT-446 (2026-12-30, D-1750, `ValueSymbol::type_only`);
-  this compiler writes `false` until INT-214.
 - Program (INT-136, 2026-12-27): `@t/base` is `export function f(): number {
   return 1; }`; `@t/mid` is `export type { f } from "@t/base";` (or, of its
   own `f`, `export type { f };`); a script `import type { f } from "@t/mid";
@@ -17509,7 +17507,20 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   two are TS2308 in TypeScript and one name here, and a value use of the second
   is TS1362 here for TS2693 (INT-136's second fix check).
 - Fix: CD-103 (`Approved`, D-1449; SUB-2883), the same flag on `ValueSymbol`.
-- Owner: INT-214.
+- Fixed by INT-214 (2026-12-31, D-1790): the name is in the declaration with
+  `type_only`, a use of its value is TS1362, and the star of another package's
+  own `f` is TS2308. Two items stay, as the declaration has one form for two
+  things: the call of `f` from `@t/m2` runs `@t/base`'s, as before, since a
+  declaration writes `export type { f }` as it writes `export type *`, beside
+  which TypeScript accepts the call (CD-351, owner INT-464); and the interface
+  `T0` and the type-only `T` (I-3177).
+- The other way round for a class, an enum and a value beside a type of its
+  name: with `@t/base` `export interface M { x: number } export const M: M =
+  { x: 1 };`, `@t/types` `export type * from "@t/base";` and `@t/top` `export *
+  from "@t/types"; export * from "@t/base";`, a read of `M.x` from `@t/top` is
+  TS1362, before INT-214 too, where TypeScript accepts it (INT-214's fix check;
+  owner INT-464).
+- Status: fixed, but for those two items (INT-464, I-3177).
 
 ## I-1315 — Another package's function exported as the package's `finalizer` or `run` is refused
 
@@ -17526,7 +17537,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   where TypeScript exports it, and the runtime would call it.
 - Fix: a function of the package that calls the other's, written by the
   lowering, or a form of the contract that names it.
-- Owner: INT-214.
+- Fixed by INT-214 (2026-12-31, D-1791, D-1792): a function of the package
+  calls the other's, and every importer sees a package's `finalizer`. Left: a
+  parameter's default of another compiler's declaration (INT-463).
+- Status: fixed.
 
 ## I-1316 — Upstream note: a package's test cannot link a `const` whose name is an interface's the root exports
 
@@ -17578,7 +17592,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: a second name of a value holds the mangled name of the first, as CD-041
   holds another package's, with no entry of its own (a contract row if
   upstream's consumers need one).
-- Owner: INT-214.
+- Fixed by INT-214 (2026-12-31, D-1790): one value has one mangled name, its
+  first name's, under each of its names.
+- Status: fixed.
 
 ## I-1319 — TypeScript lets two type-only stars give a value, by their order
 
@@ -21847,4 +21863,53 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   Its reason (the function may run after the variable is assigned again) is true. The base has no such note.
 - Fix: `known_at` (`hints/earlier_checks.rs`) leaves out the `const` where a function inside the one that is walked assigns the variable.
 - Owner: PRF-205, with the program in the golden.
+- Status: open.
+
+## I-3176 — A type-only export of a value that holds `Array.from`'s or `Object.assign`'s type is not in the declaration
+
+- Program (INT-214, 2026-12-31): `@acme/p` is `const assign = Object.assign;
+  export type { assign };`; a script `import type { assign } from "@acme/p";
+  const f: typeof assign = Object.assign;`.
+- TypeScript: accepted.
+- Ours: the package compiles, and the script is TS2305 "has no exported member
+  'assign'", as before INT-214. The declaration writes the type as its function
+  types alone, with none of the rules of the methods' calls, so an export of the
+  value is refused (STC0025, `refuse_published_ruled_values`); its type alone,
+  accepted since INT-007, is left out and not refused.
+- Owner: PRF-185, which gives each rule's own error.
+- Status: open.
+
+## I-3177 — What two stars of a package's re-exports give where TypeScript reads a module once
+
+- Found by INT-214's generated programs (2026-12-31): 9,000 graphs of two to five
+  packages, each checked as packages and as one package's modules, whose check
+  is the pin's. About 60 in 3,000 differ here. None was right at INT-214's
+  review base: its first version made one form worse (`export type *` of a
+  package beside `export *` of it), which its review found and D-1790 settles.
+- TypeScript reads each module once for the exports of one (`visitedSymbols` in
+  `getExportsOfModuleWorker`), so what a name is depends on which star reached
+  the module first. `@t/p0` is `export * from "./m";`, `m` is `export function
+  a(): number { return 1; }`, `@t/p1` is `export type * from "@t/p0"; export *
+  from "@t/p0";`. As modules, the second star reads nothing, and `a` is a type
+  alone (TS1362 at its use); had `@t/p0` declared `a` itself, it would be a value.
+- And `@t/p1` is `class c {} export type { c as a }; export type * from
+  "@t/p0";`, `@t/p2` is `export * from "@t/p1"; export type * from "@t/p0";`,
+  where `@t/p0` exports another `a`: TypeScript gives `@t/p2` no error, as
+  `@t/p0` was read through `@t/p1`; without `@t/p1`'s own star it is TS2308.
+- Ours: a declaration lists a package's exports and no stars, so each star of a
+  package is read whole: `a` is a value in the first, TS2308 in the second. The
+  same of a class or an interface since CD-041. A name with an error says how to
+  repair it; none is unsound, as the value called is the one its type is of.
+- A plain interface exported as `T0` by the package that exports a merged `T` as
+  a type alone (I-1314's last item) is of the same kind: the declaration holds
+  one form of both.
+- A package test's module that exports an interface alone takes on the value the
+  package's root pairs with it: `lib` is `function R(): number { return 3; }
+  import type { S as R } from "./m"; export type { R as B };`, `m` is `export
+  interface S { x: number }`; a test's `import { S } from "../src/m"; const f:
+  typeof S = () => 1;` is accepted, where TypeScript has TS2693 (INT-214's rust
+  review). A value use of `S` is an error either way, TS1362 for TS2693.
+- To fix it, the declaration would have to list its stars: a contract row, for
+  graphs no program is known to write.
+- Owner: none; taken up if a real package shows it.
 - Status: open.

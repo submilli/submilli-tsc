@@ -46,12 +46,12 @@
     clippy::cast_precision_loss
 )]
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::type_size::for_each_child;
 use submilli_front_end::{MangledName, Type, TypeKind};
 
 use super::declarations::types_named;
-use super::exports::{Exported, Namespace, go_on};
+use super::exports::{Exported, Exports, Namespace, go_on};
 use super::package_declaration::{ModuleSurface, value_types};
 use super::script::{Lowerer, Step};
 use crate::prelude::{Node, SignatureId, SignatureKind, SyntaxKind, TypeId};
@@ -185,18 +185,26 @@ impl Lowerer<'_, '_> {
     /// The refusals of the names of `exported` whose value or type in
     /// `surface`, or a type of the package that it names, holds the value
     /// of `Array.from` or `Object.assign`: at each first name that reaches
-    /// one. Each type of the package is read once.
+    /// one. Each type of the package is read once. A value exported as a
+    /// type alone is left out of `surface` instead: no program reads it, and
+    /// a package may export every name of a module so (`export type *`).
     pub(super) fn refuse_published_ruled_values(
         &mut self,
         exported: &[Exported],
-        surface: &ModuleSurface,
+        surface: &mut ModuleSurface,
     ) -> Step<()> {
         if self.ruled_sets.is_empty() {
             return Ok(());
         }
+        for name in self.type_only_ruled_values(exported, surface) {
+            surface.leave_out_value(&name);
+        }
         let mut read: FxHashSet<MangledName> = FxHashSet::default();
         let mut found: Vec<(Node, Ruled, String)> = Vec::new();
         for name in exported {
+            if is_type_only_value(name) {
+                continue;
+            }
             let types = match name.namespace {
                 Namespace::Value => surface.exported_value(&name.public).map(value_types),
                 Namespace::Type => None,
@@ -227,6 +235,110 @@ impl Lowerer<'_, '_> {
         Ok(())
     }
 
+    /// The names of the values `exported` as a type alone whose type holds
+    /// a noted set, itself or through the types it names. Each type is read
+    /// once, whatever the values that name it.
+    fn type_only_ruled_values(
+        &self,
+        exported: &[Exported],
+        surface: &ModuleSurface,
+    ) -> Vec<String> {
+        let mut ruled = Vec::new();
+        let mut naming: Vec<(&str, Vec<MangledName>)> = Vec::new();
+        for name in exported.iter().filter(|name| is_type_only_value(name)) {
+            let Some(value) = surface.exported_value(&name.public) else {
+                continue;
+            };
+            match self.noted_in(value_types(value)) {
+                Ok(_) => ruled.push(name.public.clone()),
+                Err(names) => naming.push((&name.public, names)),
+            }
+        }
+        // The types of the package that the values reach: which name each,
+        // and which hold a set themselves.
+        let mut named_by: FxHashMap<MangledName, Vec<MangledName>> = FxHashMap::default();
+        let mut holding: Vec<MangledName> = Vec::new();
+        let mut read: FxHashSet<MangledName> = FxHashSet::default();
+        let mut pending: Vec<MangledName> = naming
+            .iter()
+            .flat_map(|(_, names)| names.iter().cloned())
+            .collect();
+        while let Some(name) = pending.pop() {
+            if !read.insert(name.clone()) {
+                continue;
+            }
+            let Some(types) = self.types_of(&name) else {
+                continue;
+            };
+            match self.noted_in(types.0) {
+                Ok(_) => holding.push(name),
+                Err(names) => {
+                    for named in names.into_iter().chain(types.1) {
+                        pending.push(named.clone());
+                        named_by.entry(named).or_default().push(name.clone());
+                    }
+                }
+            }
+        }
+        // And back, from those to each that reaches one.
+        let mut held: FxHashSet<MangledName> = FxHashSet::default();
+        while let Some(name) = holding.pop() {
+            if let Some(by) = named_by.remove(&name) {
+                holding.extend(by);
+            }
+            held.insert(name);
+        }
+        ruled.extend(
+            naming
+                .into_iter()
+                .filter(|(_, names)| names.iter().any(|name| held.contains(name)))
+                .map(|(name, _)| name.to_string()),
+        );
+        ruled
+    }
+
+    /// The first of the noted sets that `types` hold, else the types they
+    /// name. An explicit stack: a type nests as deep as its limits allow.
+    fn noted_in(&self, mut types: Vec<&Type>) -> Result<Ruled, Vec<MangledName>> {
+        let mut names = Vec::new();
+        while let Some(ty) = types.pop() {
+            if let Some((ruled, _)) = self
+                .ruled_sets
+                .iter()
+                .find(|(_, noted)| holds_set(ty, noted))
+            {
+                return Ok(*ruled);
+            }
+            if let Type::InterfaceRef { mangled, .. }
+            | Type::ClassRef { mangled, .. }
+            | Type::Alias { mangled, .. }
+            | Type::AliasRef { mangled, .. } = ty
+            {
+                names.push(mangled.clone());
+            }
+            for_each_child(ty, |child| types.push(child));
+        }
+        Err(names)
+    }
+
+    /// The types that the package's type `name` is written with, and the
+    /// class it extends; `None` for a type of no declaration of the package.
+    fn types_of(&self, name: &MangledName) -> Option<(Vec<&Type>, Option<MangledName>)> {
+        let entry = self
+            .library
+            .script()
+            .and_then(|script| script.of_mangled(name))
+            .and_then(super::declarations::ScriptType::built)?;
+        let parent = match &entry.kind {
+            TypeKind::Class {
+                extends: Some(extends),
+                ..
+            } => Some(extends.parent.clone()),
+            _ => None,
+        };
+        Some((types_named(entry), parent))
+    }
+
     /// The first of the noted sets that a type of `types`, or of the
     /// package's types these and `names` name, holds; `read` the types read
     /// before.
@@ -235,49 +347,28 @@ impl Lowerer<'_, '_> {
         (types, names): (Vec<&Type>, Vec<MangledName>),
         read: &mut FxHashSet<MangledName>,
     ) -> Option<Ruled> {
-        // Explicit stacks: a type nests as deep as its limits allow.
         let (mut types, mut names) = (types, names);
         loop {
-            while let Some(ty) = types.pop() {
-                if let Some((ruled, _)) = self
-                    .ruled_sets
-                    .iter()
-                    .find(|(_, noted)| holds_set(ty, noted))
-                {
-                    return Some(*ruled);
-                }
-                if let Type::InterfaceRef { mangled, .. }
-                | Type::ClassRef { mangled, .. }
-                | Type::Alias { mangled, .. }
-                | Type::AliasRef { mangled, .. } = ty
-                {
-                    names.push(mangled.clone());
-                }
-                for_each_child(ty, |child| types.push(child));
+            match self.noted_in(types) {
+                Ok(ruled) => return Some(ruled),
+                Err(named) => names.extend(named),
             }
+            types = Vec::new();
             let name = names.pop()?;
-            if read.contains(&name) {
+            if !read.insert(name.clone()) {
                 continue;
             }
-            let entry = self
-                .library
-                .script()
-                .and_then(|script| script.of_mangled(&name))
-                .and_then(super::declarations::ScriptType::built);
-            read.insert(name);
-            let Some(entry) = entry else {
-                continue;
-            };
-            types.extend(types_named(entry));
-            if let TypeKind::Class {
-                extends: Some(extends),
-                ..
-            } = &entry.kind
-            {
-                names.push(extends.parent.clone());
+            if let Some((named, parent)) = self.types_of(&name) {
+                types = named;
+                names.extend(parent);
             }
         }
     }
+}
+
+/// Whether `name` is a value's, exported as a type alone.
+fn is_type_only_value(name: &Exported) -> bool {
+    name.namespace == Namespace::Value && name.what == Exports::TypeOnly
 }
 
 /// Whether `ty` is the overload set `noted`, or an intersection it is

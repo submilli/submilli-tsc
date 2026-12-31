@@ -14,10 +14,10 @@
 // constructor and statics, a value subclass, a value export beside it, a static
 // function field) are ported with `export type` in
 // `a_type_only_class_keeps_its_constructor_and_statics_private` and
-// `static_function_fields_through_a_value_subclass`. Left out too, until
-// INT-214 writes `ValueSymbol::type_only`:
+// `static_function_fields_through_a_value_subclass`. Restated for our tree:
 // `a_type_only_value_is_private_unless_it_is_also_exported_as_a_value`, which
-// marks the declaration's values by hand. Restated for our tree:
+// marks the declaration's values by hand where ours marks those of an
+// `export type` (INT-214), and
 // `inherited_mutable_static_function_preserves_effects_and_rebindability`
 // (`an_inherited_static_function_written_through_a_subclass_is_unresolved`).
 
@@ -937,6 +937,64 @@ export function unchecked(): void { get("https://example.com"); }
                 effect.effect.known_bindings.get("name") == Some(&"\"HIDDEN_SECRET\"".to_string())
             }),
             "{map:#?}"
+        );
+    }
+
+    #[test]
+    fn a_type_only_value_is_private_unless_it_is_also_exported_as_a_value() {
+        // Upstream's marks the values type-only by hand; here `export type`
+        // does. (With doc comments: the rule that asks for one names a value
+        // of two names once on our tree, D-1790.)
+        let keys = r#"
+            import { get } from "submilli:secrets";
+            /** Reads. */
+            export function read(): void { get("FUNCTION_SECRET"); }
+            /** Reads. */
+            export const readConst = (): void => { get("CONST_SECRET"); };
+        "#;
+        let public_secrets = |lib: &str| {
+            let map = compile(&[("keys", keys), ("lib", lib)]);
+            let public: BTreeSet<&str> = map
+                .callables
+                .iter()
+                .filter(|callable| callable.exposure == AuthorityExposure::Public)
+                .map(|callable| callable.id.as_str())
+                .collect();
+            map.routes
+                .iter()
+                .filter(|route| public.contains(route.callable.as_str()))
+                .flat_map(|route| &route.effects)
+                .filter_map(|effect| effect.effect.known_bindings.get("name").cloned())
+                .collect::<BTreeSet<String>>()
+        };
+        let both = BTreeSet::from([
+            "\"CONST_SECRET\"".to_string(),
+            "\"FUNCTION_SECRET\"".to_string(),
+        ]);
+        assert_eq!(
+            public_secrets(
+                r#"export { read, readConst, read as readAgain, readConst as readConstAgain } from "./keys";"#
+            ),
+            both
+        );
+        assert_eq!(
+            public_secrets(
+                r#"
+                    export type { read, readConst } from "./keys";
+                    export { read as readAgain, readConst as readConstAgain } from "./keys";
+                "#
+            ),
+            both
+        );
+        crate::harness::expect_difference(crate::harness::TYPE_ONLY_EXPORT);
+        assert_eq!(
+            public_secrets(
+                r#"
+                    export type { read, readConst } from "./keys";
+                    export type { read as readAgain, readConst as readConstAgain } from "./keys";
+                "#
+            ),
+            BTreeSet::new()
         );
     }
 

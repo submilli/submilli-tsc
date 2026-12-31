@@ -1,0 +1,10 @@
+# A value a package exports under two names is one binding (INT-214): two
+# stars of a consumer that give one name to it are one export, its function
+# is one object under each, a `let` is read live through both, and a generic
+# one runs as one.
+# name      dir    deps
+@t/base     base   -
+@t/one      one    @t/base
+@t/two      two    @t/base
+@t/both     both   @t/one,@t/two
+main        app    @t/base,@t/both  root

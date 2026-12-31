@@ -4106,8 +4106,8 @@ before it reads as before.
 - `ValueSymbol::type_only` (CD-103, SUB-2883): every export of the name is a
   type-only one (`export type { f }`), so a consumer may write `typeof f` and
   use no value. `PackageDeclaration::exported_value(name)`, hidden from the
-  documentation, is the value of a name that is not one. This compiler writes
-  `false`, and leaves such a name out of the declaration, until INT-214.
+  documentation, is the value of a name that is not one. This compiler
+  writes it since INT-214 (D-1790).
 
 **26.2 The engine.**
 

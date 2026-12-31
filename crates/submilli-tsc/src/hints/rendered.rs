@@ -191,9 +191,16 @@ impl Hinter<'_, '_, '_, '_> {
         }
         let package = self.declaring_package(declaration)?;
         let name = text_of(node.text(ast));
+        // A function or a variable is no type itself: its type is `typeof`
+        // it.
+        let target = self.checker.resolve_alias(symbol);
+        let is_type = [symbol, target].into_iter().any(|symbol| {
+            !symbol.is_nil() && self.checker.sym(symbol).flags.intersects(SymbolFlags::TYPE)
+        });
+        let operator = if is_type { "" } else { "typeof " };
         Some(Help::Note {
             text: format!(
-                "`{package}` exports `{name}` as a type only, so its value is not available: use `{name}` in types, or import the value from a package that exports it"
+                "`{package}` exports `{name}` as a type only, so its value is not available: use `{operator}{name}` in types, or import the value from a package that exports it"
             ),
         })
     }

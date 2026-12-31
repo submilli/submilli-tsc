@@ -35,7 +35,6 @@ fn checked(features: Features, source: &str) -> Option<Vec<Diagnostic>> {
     }
     let checked = crate::compile_thread::run("dia004-test", || {
         crate::typechecker::infer::infer_script_structured(
-            None,
             source,
             "main",
             &tree,

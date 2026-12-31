@@ -57,8 +57,8 @@ use common::ledger::{Ledger, NO_RESULT};
 use common::on_big_stack;
 use common::stated::Stated;
 use submilli_front_end::{
-    CheckedPackage, FrontEnd, MethodOverload, ModulePath, PackageDeclaration, Severity, ValueKind,
-    ValueSymbol,
+    CheckedPackage, ExportKind, FrontEnd, MethodOverload, ModulePath, PackageDeclaration, Severity,
+    ValueKind, ValueSymbol,
 };
 use submilli_tsc::{Feature, FeaturedFrontEnd, Features, TscFrontEnd};
 use submilli_tsc_contract_parity::up;
@@ -66,7 +66,7 @@ use submilli_tsc_contract_parity::up;
 const CASES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/packages");
 
 /// How many cases there are at least: one that goes missing is noticed.
-const CASES_AT_LEAST: usize = 144;
+const CASES_AT_LEAST: usize = 148;
 
 /// The outcomes of upstream's fixtures that do not run to the end.
 const OUTCOMES: &str = concat!(
@@ -702,6 +702,7 @@ fn declaration_differences(
     without_listed_statics(&mut ours);
     without_evaluations(&mut ours);
     without_dropped_re_exports(&mut ours, &upstream, name);
+    without_shared_names(&mut ours, name);
     let mut differences = Vec::new();
     let mut compare = |part: &str, ours: String, theirs: String| {
         if ours != theirs {
@@ -713,11 +714,14 @@ fn declaration_differences(
     // The shapes apart: ours may hold more (a shape of an alias's body
     // that our label writes out, D-717), never fewer.
     // Upstream's front end writes no `type_only` (CD-039 is the
-    // contract's and its renderer's, not its front end's): ours is compared
+    // contract's and its renderer's, not its front end's; CD-103): ours is compared
     // without it, and tested on its own (`tests/lowering_packages.rs`,
     // D-751).
     let mut our_declaration = ours.declaration.clone();
     for symbol in our_declaration.types.values_mut() {
+        symbol.type_only = false;
+    }
+    for symbol in our_declaration.values.values_mut() {
         symbol.type_only = false;
     }
     let (our_declaration, our_shapes) = without_shapes(&our_declaration, name, true);
@@ -734,9 +738,23 @@ fn declaration_differences(
     // name it is exported under, ours once (D-751; codegen reads no type's
     // entry and the rest read them as a set): upstream's repeated entry
     // (the same name, target and kind) is read once, at its first span,
-    // and ours has none.
+    // and ours has none. Upstream's target of a value's second name is its
+    // first name, where ours is the value (INT-214): the first's target is
+    // read for it.
     let entries = |checked: &CheckedPackage, ours: bool| {
         let mut entries = checked.typed_ast.exports.clone();
+        let targets: BTreeMap<_, _> = entries
+            .iter()
+            .filter(|entry| entry.kind != ExportKind::Type)
+            .map(|entry| (entry.public_name.clone(), entry.target.clone()))
+            .collect();
+        for entry in &mut entries {
+            if entry.kind != ExportKind::Type
+                && let Some(target) = targets.get(&entry.target)
+            {
+                entry.target = target.clone();
+            }
+        }
         entries.sort_by(|a, b| {
             (
                 a.public_name.as_str(),
@@ -885,6 +903,31 @@ fn without_dropped_re_exports(ours: &mut CheckedPackage, upstream: &CheckedPacka
         module.types.retain(|name, ty| {
             is_own(&ty.mangled_name) || theirs.is_some_and(|theirs| theirs.types.contains_key(name))
         });
+    }
+}
+
+/// Our check `ours` of the package `package` as upstream's front end writes
+/// what ours gives another form (INT-214): a value of two names has its
+/// first name's mangled name at both (D-1790), where upstream's has each
+/// name's own; and the function of the package that calls another package's
+/// under a name the runtime calls (`#<entry>#`, D-1792), which upstream's
+/// has not, is no export.
+fn without_shared_names(ours: &mut CheckedPackage, package: &str) {
+    ours.typed_ast
+        .exports
+        .retain(|entry| !entry.target.as_str().contains("#<entry>#"));
+    let own: std::collections::BTreeSet<_> = ours
+        .typed_ast
+        .exports
+        .iter()
+        .filter(|entry| entry.kind != ExportKind::Type)
+        .map(|entry| &entry.public_name)
+        .collect();
+    for (name, value) in &mut ours.declaration.values {
+        let mangled = submilli_front_end::mangle::package_symbol(package, name);
+        if own.contains(&mangled) && own.contains(&value.mangled_name) {
+            value.mangled_name = mangled;
+        }
     }
 }
 

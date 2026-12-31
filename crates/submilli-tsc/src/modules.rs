@@ -67,6 +67,7 @@ use submilli_front_end::compiler_error::CompilerFailure;
 use submilli_front_end::source::is_relative_specifier;
 
 use crate::diagnostic::{Diagnostic, Stc};
+use crate::global_scope::is_library_file;
 
 use crate::ast::{Ast, source_file_imports};
 use crate::frontend::compiler::CreateModuleResolver;
@@ -463,6 +464,9 @@ const ENTRY_MODULE: &str = "lib";
 pub(crate) struct Resolution {
     pub(crate) modules: Modules,
     pub(crate) packages: BTreeMap<String, String>,
+    /// The modules a library file alone names
+    /// ([`GlobalScope::values_files`]).
+    pub(crate) library: BTreeMap<String, String>,
 }
 
 impl Resolution {
@@ -471,6 +475,7 @@ impl Resolution {
         Rc::new(Self {
             modules,
             packages: scope.package_files().clone(),
+            library: scope.values_files().clone(),
         })
     }
 
@@ -509,7 +514,10 @@ impl Resolution {
     ) -> Option<String> {
         let text = literal_text(specifier);
         if !is_relative_specifier(&text) {
-            return self.packages.get(&text).cloned();
+            let library = is_library_file(containing_file)
+                .then(|| self.library.get(&text))
+                .flatten();
+            return library.or_else(|| self.packages.get(&text)).cloned();
         }
         match &self.modules {
             Modules::Script => None,

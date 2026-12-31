@@ -50,7 +50,7 @@ pub(super) enum Namespace {
     Type,
 }
 
-impl Lowerer<'_, '_> {
+impl<'l> Lowerer<'l, '_> {
     /// Whether the modifiers of the declaration `declaration` are none, or
     /// `export` alone on a declaration of the script's top level (a
     /// script's module form; `export default` is O-74's,
@@ -385,10 +385,10 @@ impl Lowerer<'_, '_> {
                 self.record_runtime_entries(&exported, &values)?;
             }
             if package {
-                let surface = self.surface_of(root, &exported, &values, &statics);
+                let mut surface = self.surface_of(root, &exported, &values, &statics);
                 // (A module's own surface is read by the package's tests.)
                 if entry || self.modules.is_test_build() {
-                    self.refuse_published_ruled_values(&exported, &surface)?;
+                    self.refuse_published_ruled_values(&exported, &mut surface)?;
                 }
                 self.surfaces.push(surface);
             }
@@ -474,10 +474,7 @@ impl Lowerer<'_, '_> {
                         // name names as a type only.
                         let what = if statement.is_type_only(ast)
                             || element.is_type_only(ast)
-                            || self
-                                .checker
-                                .get_type_only_alias_declaration(alias)
-                                .is_some()
+                            || self.names_value_by_type(alias)
                         {
                             Exports::TypeOnly
                         } else {
@@ -535,9 +532,37 @@ impl Lowerer<'_, '_> {
         )
     }
 
+    /// Whether a `type` import or export on the way from the alias `symbol`
+    /// to the value it names makes it no value (TS1361, TS1362), as the pin
+    /// asks of a name read as a value (`getTypeOnlyAliasDeclarationEx`): an
+    /// alias merged with a declaration (`import type { v as V } from …;
+    /// interface V { … }`) is followed to its value, one beside a value of
+    /// its own names that value. Each alias is asked once: the pin asks only
+    /// where there is a value, and two modules' merged aliases can name each
+    /// other.
+    fn names_value_by_type(&mut self, symbol: SymbolId) -> bool {
+        let mut symbol = symbol;
+        let mut asked: FxHashSet<SymbolId> = FxHashSet::default();
+        while !symbol.is_nil() && asked.insert(symbol) {
+            let flags = self.checker.sym(symbol).flags;
+            if !flags.intersects(SymbolFlags::ALIAS) || flags.intersects(SymbolFlags::VALUE) {
+                return false;
+            }
+            if self
+                .checker
+                .get_type_only_alias_declaration(symbol)
+                .is_some()
+            {
+                return true;
+            }
+            symbol = self.resolved_alias(symbol);
+        }
+        false
+    }
+
     /// Adds to `names` each namespace of the name `public` exporting
-    /// `symbol` (at `at`, of the export `node`) that `seen` lacks: a
-    /// `type` export's type alone.
+    /// `symbol` (at `at`, of the export `node`) that `seen` lacks, a
+    /// `type` export's as `what` says.
     fn push_exported(
         &mut self,
         names: &mut Vec<Exported>,
@@ -549,8 +574,9 @@ impl Lowerer<'_, '_> {
         // A name can be an alias of a type beside a value of its own
         // (`import type { T } from …; const T: T = …; export { T };`, or as
         // the rendered module of a package holds a type under a name that is
-        // no identifier): the alias stays unresolved for the value's sake,
-        // and its target is the type.
+        // no identifier), or of a value beside a type (`import { v as T }
+        // from …; interface T { … } export { T };`): the alias stays
+        // unresolved for its own half's sake, and its target is the other.
         let aliased = self.resolved_alias(symbol);
         let mut halves: Vec<(SymbolId, Namespace)> = Vec::new();
         for namespace in self.namespaces_of(symbol) {
@@ -558,14 +584,13 @@ impl Lowerer<'_, '_> {
         }
         if aliased != symbol && !aliased.is_nil() {
             let of_target = self.namespaces_of(aliased);
-            if of_target.contains(&Namespace::Type) {
-                halves.push((aliased, Namespace::Type));
+            for namespace in of_target {
+                if !halves.iter().any(|(_, own)| *own == namespace) {
+                    halves.push((aliased, namespace));
+                }
             }
         }
         for (symbol, namespace) in halves {
-            if what == Exports::TypeOnly && namespace == Namespace::Value {
-                continue;
-            }
             if seen.insert((namespace, public.clone())) {
                 names.push(Exported {
                     symbol,
@@ -736,13 +761,13 @@ impl Lowerer<'_, '_> {
                         .get(module)
                         .type_only_export_star_map
                         .contains_key(ast.names.text(&id))
-                        || self
-                            .checker
-                            .get_type_only_alias_declaration(symbol)
-                            .is_some();
+                        || self.names_value_by_type(symbol);
+                    // (An alias beside a declaration of its name is both,
+                    // which `push_exported` reads.)
+                    let is_alias_alone = self.namespaces_of(symbol).is_empty();
                     exported.push(StarExport {
                         public: name,
-                        symbol: target,
+                        symbol: if is_alias_alone { target } else { symbol },
                         what: if type_only {
                             Exports::TypeOnly
                         } else {
@@ -783,11 +808,11 @@ impl Lowerer<'_, '_> {
 
     /// The value of another package's declaration `symbol` (I-055), as its
     /// package declares it.
-    pub(super) fn global_value(&mut self, symbol: SymbolId) -> Option<ValueSymbol> {
+    pub(super) fn global_value(&mut self, symbol: SymbolId) -> Option<&'l ValueSymbol> {
         if self.export_origin(symbol) != Origin::Global {
             return None;
         }
-        self.declared_value(symbol).cloned()
+        self.declared_value(symbol)
     }
 
     /// The type of another package's declaration `symbol` (I-055), as its
@@ -911,6 +936,8 @@ impl Lowerer<'_, '_> {
         name: &Exported,
     ) {
         match name.namespace {
+            // (A `type` export gives no value to import, CD-103.)
+            Namespace::Value if name.what == Exports::TypeOnly => {}
             Namespace::Value => {
                 let (target, kind) = match self.binding(name.symbol) {
                     Some(Binding::Function(mangled)) => (mangled.clone(), ExportKind::Function),

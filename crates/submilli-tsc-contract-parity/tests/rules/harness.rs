@@ -184,12 +184,12 @@ pub const LITERAL_TYPE: Cause = Cause {
     parts: &[Part::Rules],
 };
 
-/// A class a package exports by `export type`, which TypeScript exports
-/// as a type alone (our declaration's `type_only`), where the engine's
-/// front end exports its value too: its constructor and statics are
-/// public there.
+/// A class or a value a package exports by `export type`, which TypeScript
+/// exports as a type alone (our declaration's `type_only`), where the
+/// engine's front end exports its value too: the class's constructor and
+/// statics, and the function, are public there.
 pub const TYPE_ONLY_EXPORT: Cause = Cause {
-    text: "a class exported by `export type`",
+    text: "a class or a value exported by `export type`",
     parts: &[Part::Authority],
 };
 

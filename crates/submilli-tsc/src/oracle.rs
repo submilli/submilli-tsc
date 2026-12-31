@@ -235,7 +235,6 @@ fn check_submilli_here(
     }
     let importable = crate::compile::script_importable(request);
     let (_, diagnostics) = crate::typechecker::infer::infer_script_structured(
-        request.owner.package(),
         source,
         submilli_front_end::mangle::USER_PACKAGE,
         &tree,
@@ -465,7 +464,7 @@ pub(crate) fn with_script_program<T>(
         &[],
     )?;
     let completed = CompletedPackages::new(&importable, request.transitive, &[]);
-    let scope = GlobalScope::of_completed(&completed, request.owner.package(), &[])?;
+    let scope = GlobalScope::of_completed(&completed, &[])?;
     let modules = [SourceModule {
         path: SCRIPT_PATH,
         file,

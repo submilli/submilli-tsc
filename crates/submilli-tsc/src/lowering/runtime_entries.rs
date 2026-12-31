@@ -14,11 +14,17 @@
 //!   rather than rejects: a caller of another package passes the value
 //!   itself) and the encoding of the result.
 //!
-//! Only a function of the tree is either: a `finalizer` or a `run` of
-//! another form (a `const` of a function type, a generic function, another
-//! signature) gets no record, as upstream's, and upstream's back end runs
-//! its `finalizers` rule on the tree (row `finalizers`, D-125). Another
-//! package's value under either name is a planned refusal (I-1315).
+//! Only a function is either: a `finalizer` or a `run` of another form (a
+//! `const` of a function type, a generic function, another signature) gets
+//! no record, as upstream's, and upstream's back end runs its `finalizers`
+//! rule on the tree (row `finalizers`, D-125).
+//!
+//! The runtime calls the package's own Wasm export `<package>#finalizer` or
+//! `<package>#run`, and another package's function that the package exports
+//! under the name has none (CD-041). So the tree gets a function of the
+//! package that passes its parameters on to that one, and the entry is of it
+//! (I-1315, D-1792). The declaration holds the other package's function, as
+//! of any re-export: a consumer's `run` is that function itself.
 //!
 //! A script's generic `main` is an entry too: the runtime's entry call
 //! passes it a type argument for each type parameter, its bound, or
@@ -48,13 +54,15 @@
 
 use std::collections::BTreeMap;
 
+use submilli_front_end::typed_ast::{ExportEntry, ExportKind};
 use submilli_front_end::{
-    FinalizerArgumentCheck, FunctionArgumentCheck, FunctionInvokePlan, GenericParameters,
-    MangledName, Span, Type, ValueKind, ValueSymbol,
+    FinalizerArgumentCheck, FunctionArgumentCheck, FunctionInvokePlan, GenericParameters, Ident,
+    MangledName, Span, Type, ValueKind, ValueSymbol, mangle,
 };
 
 use super::casts::untested_texts;
-use super::exports::{Exported, Namespace};
+use super::exports::{Exported, Exports, Namespace, Origin, go_on};
+use super::function_values::{Adapted, adapter_takes, added_function, fills_defaults};
 use super::script::{Lowerer, Step, Stop, present};
 
 /// The name of a package's export the runtime calls with a stored value.
@@ -68,10 +76,34 @@ const RUN: &str = "run";
 /// contract crate does not export).
 const FUNCTIONS_PACKAGE_PREFIX: &str = "@functions/";
 
+/// The segment of the functions of the tree that are the runtime's entries
+/// of another package's ([`added_function`]).
+const ENTRY: &str = "<entry>";
+
+/// An export of a package that the runtime calls itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RuntimeEntry {
+    Finalizer,
+    Run,
+}
+
+impl RuntimeEntry {
+    /// Whether the runtime calls a value of `kind` as this entry: it gives
+    /// any other an error of its own (see the module documentation).
+    fn is_called_as(self, kind: &ValueKind) -> bool {
+        match self {
+            Self::Finalizer => finalizer_value_type(kind).is_some(),
+            Self::Run => {
+                matches!(kind, ValueKind::Function { generics, .. } if generics.is_empty())
+            }
+        }
+    }
+}
+
 /// The name of the function the runtime's entry call runs.
 pub(super) const MAIN: &str = "main";
 
-impl Lowerer<'_, '_> {
+impl<'l> Lowerer<'l, '_> {
     /// Records the runtime tests of the type arguments the entry call
     /// passes a script's generic `main` (see the module documentation):
     /// the tree's first function of the name, as the back end finds it. A
@@ -106,7 +138,8 @@ impl Lowerer<'_, '_> {
     /// Records the runtime's entries among `exported`, the names the
     /// package's root module exports, from `values`, the tree's functions
     /// and globals as the declaration holds them (see the module
-    /// documentation).
+    /// documentation). A name exported as a type alone is none: the runtime
+    /// finds no value of it (`PackageDeclaration::exported_value`).
     pub(super) fn record_runtime_entries(
         &mut self,
         exported: &[Exported],
@@ -114,42 +147,115 @@ impl Lowerer<'_, '_> {
     ) -> Step<()> {
         let functions = self.package_name().starts_with(FUNCTIONS_PACKAGE_PREFIX);
         for name in exported {
-            let finalizer = name.public == FINALIZER;
-            let run = functions && name.public == RUN;
-            if name.namespace != Namespace::Value || !(finalizer || run) {
+            let entry = match name.public.as_str() {
+                FINALIZER => RuntimeEntry::Finalizer,
+                RUN if functions => RuntimeEntry::Run,
+                _ => continue,
+            };
+            if name.namespace != Namespace::Value || name.what == Exports::TypeOnly {
                 continue;
             }
-            let Some(value) = self.value_of(name.symbol, values) else {
-                if self.global_value(name.symbol).is_some() {
-                    self.refuse_foreign_entry(name)?;
+            if let Some(value) = self.value_of(name.symbol, values) {
+                self.record_entry(entry, name, &value)?;
+            } else if let Some(value) = self.global_value(name.symbol)
+                && entry.is_called_as(&value.kind)
+            {
+                match self.export_foreign_entry(name, value) {
+                    Ok(()) => self.record_entry(entry, name, value)?,
+                    Err(stop) => go_on(stop)?,
                 }
-                continue;
-            };
-            if finalizer {
-                self.record_finalizer_argument(name, &value)?;
-            } else {
-                self.record_function_invoke(&value, name.at)?;
             }
         }
         Ok(())
     }
 
-    /// The refusal of the export `name`, which the runtime calls itself, of
-    /// another package's value: the runtime finds the entry among the
-    /// package's own exports, and a re-export is none (CD-041). The walk
-    /// goes on.
-    fn refuse_foreign_entry(&mut self, name: &Exported) -> Step<()> {
+    /// The record of the entry `entry` of the export `name`, of `value`.
+    fn record_entry(
+        &mut self,
+        entry: RuntimeEntry,
+        name: &Exported,
+        value: &ValueSymbol,
+    ) -> Step<()> {
+        match entry {
+            RuntimeEntry::Finalizer => self.record_finalizer_argument(name, value),
+            RuntimeEntry::Run => self.record_function_invoke(value, name.at),
+        }
+    }
+
+    /// Adds to the tree the function of the package that calls `value`,
+    /// another package's function, and its export under the name of
+    /// `name`, by which the runtime finds it.
+    fn export_foreign_entry(&mut self, name: &Exported, value: &'l ValueSymbol) -> Step<()> {
+        let ValueKind::Function {
+            overloads,
+            params,
+            ret,
+            ..
+        } = &value.kind
+        else {
+            return Ok(());
+        };
         let public = &name.public;
-        let stop = self.refuse_with_note(
-            name.node,
-            &format!("the export of another package's value as the package's `{public}`"),
-            format!(
-                "the runtime calls the package's own `{public}`, and a re-export is the other \
-                 package's (I-1315, owner INT-214): declare `export function {public}(…)` here \
-                 and call the other package's function in it"
-            ),
-        );
-        super::exports::go_on(stop)
+        // (Only a declaration no source gives has the last two forms.)
+        let untaken = if !overloads.is_empty() {
+            Some("an overloaded function, of which the runtime's call takes one signature")
+        } else if fills_defaults(params) {
+            Some("whose parameter's default the runtime's call cannot fill in")
+        } else if !adapter_takes(params, name.at) {
+            Some("whose parameters no function of the package takes")
+        } else if params
+            .iter()
+            .map(|param| &param.ty)
+            .chain([ret])
+            .any(names_free_type_parameter)
+        {
+            Some("whose signature names a type parameter it does not declare")
+        } else {
+            None
+        };
+        if let Some(untaken) = untaken {
+            return Err(self.refuse_with_note(
+                name.node,
+                &format!(
+                    "the export of another package's function as the package's `{public}`, \
+                     {untaken}"
+                ),
+                format!(
+                    "declare `export function {public}(…)` here and call the other package's \
+                     function in it"
+                ),
+            ));
+        }
+        let callee = match self.library.virtual_function(&value.mangled_name) {
+            Some((dispatch, tool)) => {
+                if !matches!(ret.peel(), Type::Unknown) && self.untested_part(ret).is_some() {
+                    return Err(self.refuse_untested_tool(
+                        name.node,
+                        (dispatch, tool),
+                        &format!(
+                            "the export of a function of a virtual package whose result the back \
+                             end cannot test as the package's `{public}`"
+                        ),
+                    ));
+                }
+                Adapted::Virtual(dispatch, tool)
+            }
+            None => Adapted::Package(&value.mangled_name),
+        };
+        let mangled = added_function(self.package_name(), ENTRY, public);
+        let ident = Ident {
+            name: public.clone(),
+            span: name.at,
+        };
+        let function = self.adapter((ident, mangled.clone()), callee, (params, ret))?;
+        self.typed_ast.functions.push(function);
+        self.typed_ast.exports.push(ExportEntry {
+            public_name: mangle::package_symbol(self.package_name(), public),
+            target: mangled,
+            kind: ExportKind::Function,
+            span: name.at,
+        });
+        Ok(())
     }
 
     /// The tree's `finalizer_argument` of the exported `finalizer` `value`
@@ -165,14 +271,16 @@ impl Lowerer<'_, '_> {
                 "the runtime checks the value a `finalizer` receives as a cast to its type \
                  checks it: {help}"
             );
-            // The type as the program writes it; else as the declaration
-            // holds it.
+            // The type as the program writes it; else (another package's
+            // function) as the declaration holds it.
             let ast = self.ast;
+            let own = self.export_origin(name.symbol) == Origin::Own;
             let written = self
                 .checker
                 .sym(name.symbol)
                 .declarations
                 .first()
+                .filter(|_| own)
                 .and_then(|declaration| declaration.parameters(ast).iter().nth(1))
                 .and_then(|parameter| present(parameter.type_(ast)));
             let text = written.map_or_else(|| ty.to_string(), |node| self.source_text(node));

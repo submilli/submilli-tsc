@@ -81,8 +81,8 @@ const PUBLIC_PRELUDE_VALUES: [&str; 8] = [
     "decodeURI",
 ];
 
-/// The export that upstream hides from every consumer but its owner
-/// (`PackageDeclaration::without_finalizer`).
+/// The export of a package that the runtime calls: an import may name it
+/// (D-1791), but a host package's is no global function.
 const FINALIZER: &str = "finalizer";
 
 /// The global namespace of the hidden declarations, and the start of each
@@ -399,6 +399,10 @@ pub(super) struct Renderer<'d> {
     /// the pin reads as relative (a rooted path), which an ambient module
     /// cannot (the pin collects no relative import of an ambient module).
     imports_relative: bool,
+    /// The values module of the package being rendered
+    /// ([`RenderedModule::values`]); `None` for a package test's module, whose
+    /// names no star gives.
+    values_module: Option<String>,
     /// Whether an alias's body is a template substitution TypeScript takes,
     /// per placed alias, as many templates may name one.
     template_aliases: BTreeMap<AliasNode<'d>, bool>,
@@ -411,22 +415,40 @@ pub(super) struct Renderer<'d> {
     /// name ([`Self::choose_homes`]): each other exports that declaration.
     type_homes: BTreeMap<&'d str, Home<'d>>,
     /// The same of each value the modules export.
-    value_homes: BTreeMap<&'d str, Home<'d>>,
+    value_homes: BTreeMap<ExportedValue<'d>, Home<'d>>,
     /// The first importable package that exports each type another declares,
     /// and its key there, by its mangled name.
     re_exporters: BTreeMap<&'d str, (&'d str, &'d str)>,
-    /// The package whose own `finalizer` export the compile sees (upstream's
-    /// `owning_package`); every other package's is hidden.
-    owner: Option<String>,
 }
 
-/// Whose values a rendered module exports ([`Renderer::values`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Exporter {
-    /// A package, whose `finalizer` its owner alone sees.
-    Package,
-    /// A module of the package under test, which exports every value.
-    TestModule,
+/// What an export of a value names ([`Renderer::choose_homes`]), by mangled
+/// names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ExportedValue<'a> {
+    value: &'a str,
+    /// The type of the name, where it is one too.
+    beside: Option<&'a str>,
+}
+
+/// The rendered module of a package ([`Renderer::render_module`]).
+pub(super) struct RenderedModule {
+    pub(super) text: String,
+    pub(super) form: ModuleForm,
+    /// The module of the values the package exports as a type alone and
+    /// another export of the scope gives, by the name
+    /// [`values_module_name`]: the package's is `export type *` of it. A
+    /// star of the package and one of an export of the value give the value,
+    /// as `export type * from "@t/base"` and `export * from "@t/base"` do in
+    /// TypeScript, where one of an `export type { f }` gives the type alone
+    /// (`getExportsOfModuleWorker`'s `nonTypeOnlyNames`). A declaration does
+    /// not tell the two forms apart (D-1790, CD-351).
+    pub(super) values: Option<String>,
+}
+
+/// The name of the values module of `package` ([`RenderedModule::values`]),
+/// which only a library file resolves (`modules`).
+pub(super) fn values_module_name(package: &str) -> String {
+    format!("__submilli_values:{package}")
 }
 
 /// How a package's module is rendered ([`Renderer::render_module`]).
@@ -473,6 +495,11 @@ impl<'d> Home<'d> {
         self.file == file && self.key == key
     }
 
+    /// Whether it is an export of the value itself, not of its type alone.
+    fn gives_value(&self) -> bool {
+        !exports_type_alone(self.declaration, self.key)
+    }
+
     /// Whether the module exports the type `mangled` under the identifier
     /// `key`.
     fn exports_type(&self, key: &str, mangled: &str) -> bool {
@@ -497,9 +524,10 @@ struct ReExport<'d> {
     /// Whether the module exports it as a type alone (`export type { … }`:
     /// a class or an enum of a type-only package, or CD-039's).
     type_only: bool,
-    /// Whether the module declares a value of the key, a text no
-    /// declaration is of: the type and the value are one local name, which
-    /// the value's export gives (two specifiers of one name are an error).
+    /// Whether the module declares a value of the key that it exports by a
+    /// specifier, as one of a text no declaration is of, or as a type alone:
+    /// the type and the value are one local name, which that specifier gives
+    /// (two of one name are an error).
     is_merged: bool,
 }
 
@@ -547,9 +575,7 @@ pub(super) struct TestModulePlan<'d> {
 }
 
 impl<'d> Renderer<'d> {
-    /// The renderer of a compile whose owner (upstream's `owning_package`)
-    /// is `owner`, which sees its own `finalizer` export.
-    pub(super) fn new(owner: Option<&str>) -> Self {
+    pub(super) fn new() -> Self {
         Self {
             places: BTreeMap::new(),
             placeholders: BTreeMap::new(),
@@ -576,6 +602,7 @@ impl<'d> Renderer<'d> {
             imports: String::new(),
             import_count: 0,
             imports_relative: false,
+            values_module: None,
             template_aliases: BTreeMap::new(),
             comparison_steps: std::cell::Cell::new(0),
             entries: Entries::default(),
@@ -583,13 +610,7 @@ impl<'d> Renderer<'d> {
             type_homes: BTreeMap::new(),
             value_homes: BTreeMap::new(),
             re_exporters: BTreeMap::new(),
-            owner: owner.map(str::to_string),
         }
-    }
-
-    /// [`hides_value`] for the compile's owner.
-    fn hides_value(&self, package: &str, key: &str) -> bool {
-        hides_value(self.owner.as_deref(), package, key)
     }
 
     pub(super) fn into_entries(self) -> Entries<'d> {
@@ -1066,13 +1087,16 @@ impl<'d> Renderer<'d> {
     /// of a private member is one class, a `switch` over an enum is
     /// exhaustive (I-876), and a name two stars give is one export.
     ///
-    /// A value's is its own package's, where that is one of them, else the
-    /// first that exports it. So is an enum's; another type's is first of all
-    /// one that exports it beside its package's value of the name, as a name is
-    /// one export, then one that exports it under an identifier, a class with
-    /// its value, as a message names a hidden one by a reserved name. Where the
-    /// module hides the type ([`Self::hide`]), the hidden declaration is the
-    /// one.
+    /// A value's is one that exports the value, not its type alone, and of
+    /// those its own package's, where that is one of them, else the first. A
+    /// value exported beside a type has one with that type, and one with none
+    /// where it is exported alone: an alias of an export is of all that the
+    /// export names. An enum's is its own package's or the first too; another
+    /// type's is first of all one that exports it beside its package's value of
+    /// the name, as a name is one export, then one that exports it under an
+    /// identifier, a class with its value, as a message names a hidden one by a
+    /// reserved name. Where the module hides the type ([`Self::hide`]), the
+    /// hidden declaration is the one.
     pub(super) fn choose_homes(
         &mut self,
         modules: &[(&'d PackageDeclaration, bool)],
@@ -1090,13 +1114,13 @@ impl<'d> Renderer<'d> {
             OtherPackage,
         }
         /// Keeps the home of the least rank, the first of those.
-        fn keep<'d, R: Ord>(
-            homes: &mut BTreeMap<&'d str, (R, Home<'d>)>,
-            mangled: &'d MangledName,
+        fn keep<'d, K: Ord, R: Ord>(
+            homes: &mut BTreeMap<K, (R, Home<'d>)>,
+            exported: K,
             rank: R,
             home: Home<'d>,
         ) {
-            match homes.entry(mangled.as_str()) {
+            match homes.entry(exported) {
                 btree_map::Entry::Vacant(entry) => {
                     entry.insert((rank, home));
                 }
@@ -1139,23 +1163,32 @@ impl<'d> Renderer<'d> {
                     declaration,
                     key,
                 };
-                keep(&mut types, &symbol.mangled_name, rank, home);
+                keep(&mut types, symbol.mangled_name.as_str(), rank, home);
             }
             // (A type-only package's module declares no value.)
             for (key, value) in declaration.values.iter().filter(|_| !types_only) {
-                if self.hides_value(package, key) {
-                    continue;
-                }
+                // (Under the own name of the type beside it, where there is
+                // one: the name its declaration gives it, which messages
+                // show.)
                 let rank = (
+                    value.type_only,
                     is_foreign(&value.mangled_name),
-                    !declaration.types.contains_key(key),
+                    declaration
+                        .types
+                        .get(key)
+                        .is_some_and(|symbol| own_name(symbol) != *key),
                 );
                 let home = Home {
                     file,
                     declaration,
                     key,
                 };
-                keep(&mut values, &value.mangled_name, rank, home);
+                keep(
+                    &mut values,
+                    exported_value(declaration, key, value),
+                    rank,
+                    home,
+                );
             }
         }
         self.type_homes = types
@@ -1164,7 +1197,7 @@ impl<'d> Renderer<'d> {
             .collect();
         self.value_homes = values
             .into_iter()
-            .map(|(mangled, (_, home))| (mangled, home))
+            .map(|(exported, (_, home))| (exported, home))
             .collect();
         for (file, (declaration, types_only)) in (first_file..).zip(modules) {
             if *types_only {
@@ -1200,12 +1233,14 @@ impl<'d> Renderer<'d> {
         symbol: &TypeSymbol,
     ) -> Option<Home<'d>> {
         let value = declaration.values.get(key)?;
-        let home = self.value_homes.get(value.mangled_name.as_str())?;
         // (Of any text: its module merges the type and the value.)
-        let paired = home.declaration.types.get(home.key);
-        (!home.is(file, key)
-            && paired.is_some_and(|paired| paired.mangled_name == symbol.mangled_name))
-        .then_some(*home)
+        let home = self.value_homes.get(&ExportedValue {
+            value: value.mangled_name.as_str(),
+            beside: Some(symbol.mangled_name.as_str()),
+        })?;
+        // (A type alone gives no value: a package test's module exports the
+        // value that its package's root exports so.)
+        (!home.is(file, key) && (value.type_only || home.gives_value())).then_some(*home)
     }
 
     /// The re-export by which the module of `declaration`, in `file`,
@@ -1229,7 +1264,7 @@ impl<'d> Renderer<'d> {
         if is_beside_value(declaration, key, types_only) {
             return self
                 .pair_home(file, declaration, key, symbol)
-                .map(|home| re_export(Some(home), false));
+                .map(|home| re_export(Some(home), exports_type_alone(declaration, key)));
         }
         // (Its own module exports an interface or an alias under a text by
         // the one declaration too: TypeScript takes two of one name, from
@@ -1428,7 +1463,7 @@ impl<'d> Renderer<'d> {
         let ctx = Context::global(file);
         let mut out = String::new();
         let package = prelude.package_name.as_str();
-        let values = global_values(prelude, host, |package, key| self.hides_value(package, key));
+        let values = global_values(prelude, host);
         for (key, symbol) in global_prelude_types(prelude) {
             self.record_entry(file, vec![key.to_string()], package, Symbol::Type(symbol))?;
             let beside_value = values.contains_key(key);
@@ -1461,13 +1496,14 @@ impl<'d> Renderer<'d> {
     pub(super) fn render_module(
         &mut self,
         plan: &ModulePlan<'d>,
-    ) -> Result<(String, ModuleForm), CompilerFailure> {
+    ) -> Result<RenderedModule, CompilerFailure> {
         let declaration = plan.declaration;
         let package = declaration.package_name.as_str();
         let ctx = Context::module(plan.file);
         self.imported.clear();
         self.imports.clear();
         self.imports_relative = false;
+        self.values_module = Some(String::new());
         let mut out = String::new();
         let re_exported: BTreeSet<&str> = plan.re_exports.iter().map(|one| one.key).collect();
         for (key, symbol) in module_types(declaration) {
@@ -1481,7 +1517,15 @@ impl<'d> Renderer<'d> {
             {
                 continue;
             }
-            self.type_declaration(&mut out, key, symbol, Scope::Exported, beside_value, &ctx)?;
+            // (Beside a value exported as a type alone, both are the module's
+            // own, which the value's export gives: declarations of one name
+            // are all exported or none is.)
+            let scope = if beside_value && exports_type_alone(declaration, key) {
+                Scope::Local
+            } else {
+                Scope::Exported
+            };
+            self.type_declaration(&mut out, key, symbol, scope, beside_value, &ctx)?;
         }
         for own in plan.own.values() {
             let name = own_name(own.symbol);
@@ -1545,12 +1589,13 @@ impl<'d> Renderer<'d> {
         }
         self.re_export(&mut out, plan.file, &plan.re_exports)?;
         if !plan.types_only {
-            self.values(
-                &mut out,
-                declaration,
-                Exporter::Package,
-                (&plan.re_exports, &ctx),
-            )?;
+            self.values(&mut out, declaration, (&plan.re_exports, &ctx))?;
+        }
+        let values = self.values_module.take().filter(|text| !text.is_empty());
+        if values.is_some() {
+            out.push_str("export type * from ");
+            names::string_literal(&mut out, &values_module_name(package));
+            out.push_str(";\n");
         }
         // Not an export context: only what is marked `export` is exported.
         let form = if super::is_ambient_module_name(package) && !self.imports_relative {
@@ -1571,7 +1616,11 @@ impl<'d> Renderer<'d> {
         if ambient {
             module.push_str("}\n");
         }
-        Ok((module, form))
+        Ok(RenderedModule {
+            text: module,
+            form,
+            values,
+        })
     }
 
     /// Plans the module file of `declaration`, a non-entry module of a
@@ -1603,12 +1652,12 @@ impl<'d> Renderer<'d> {
                 self.rehide(symbol);
             }
             let at = self.pair_home(file, declaration, key, symbol);
+            let value = declaration.values.get(key);
             types.push(ReExport {
                 key,
                 mangled: symbol.mangled_name.as_str(),
                 is_merged: at.is_none()
-                    && declaration.values.contains_key(key)
-                    && names::binding(key) != *key,
+                    && value.is_some_and(|value| value.type_only || names::binding(key) != *key),
                 at,
                 // (An interface or an alias with no value beside it here is
                 // exported as the type it is: its place may be an export
@@ -1616,7 +1665,7 @@ impl<'d> Renderer<'d> {
                 type_only: if is_value_type(symbol) {
                     symbol.type_only
                 } else {
-                    !declaration.values.contains_key(key)
+                    value.is_none_or(|value| value.type_only)
                 },
             });
         }
@@ -1702,62 +1751,78 @@ impl<'d> Renderer<'d> {
 
     /// Writes the values the module of `declaration` exports, each under
     /// its key: declared, or an alias of the export that declares it
-    /// ([`Self::choose_homes`]). One that `re_exports` holds a type of the
-    /// name of is that alias's too, or is declared beside the type.
+    /// ([`Self::choose_homes`]), as a type alone where the package exports it
+    /// so (`ValueSymbol::type_only`, CD-103). One that `re_exports` holds a
+    /// type of the name of is that alias's too, or is declared beside the
+    /// type.
     fn values(
         &mut self,
         out: &mut String,
         declaration: &'d PackageDeclaration,
-        exporter: Exporter,
         (re_exports, ctx): (&[ReExport<'d>], &Context),
     ) -> Result<(), CompilerFailure> {
         let package = declaration.package_name.as_str();
         let exported: BTreeSet<&str> = re_exports
             .iter()
-            .filter(|one| one.at.is_some() && !one.type_only)
+            .filter(|one| one.at.is_some())
             .map(|one| one.key)
             .collect();
         for (name, symbol) in &declaration.values {
-            if exporter == Exporter::Package && self.hides_value(package, name) {
-                continue;
-            }
             let local = names::binding(name);
-            self.record_entry(
-                ctx.file,
-                vec![local.clone()],
-                package,
-                Symbol::Value(symbol),
-            )?;
+            let path = vec![local.clone()];
+            self.charge(path_cost(&path))?;
+            if symbol.type_only {
+                self.entries
+                    .insert_local(ctx.file, path, package, Symbol::Value(symbol));
+            } else {
+                self.entries
+                    .insert(ctx.file, path, package, Symbol::Value(symbol));
+            }
             if exported.contains(name.as_str()) {
                 continue;
             }
             let home = self
                 .value_homes
-                .get(symbol.mangled_name.as_str())
+                .get(&exported_value(declaration, name, symbol))
                 .copied()
-                .filter(|home| !home.is(ctx.file, name) && !declaration.types.contains_key(name));
+                .filter(|home| !home.is(ctx.file, name) && !declaration.types.contains_key(name))
+                .filter(|home| symbol.type_only || home.gives_value());
             if let Some(home) = home {
                 self.within_budget(out.len())?;
+                // (No star gives a name `default`.)
+                if symbol.type_only
+                    && home.gives_value()
+                    && name != "default"
+                    && let Some(values) = &mut self.values_module
+                {
+                    let written = values.len();
+                    write_re_export(values, home, name);
+                    let line = values.len().saturating_sub(written);
+                    self.charge(line)?;
+                    continue;
+                }
                 let imported = self.local_of(home, ctx.file)?;
-                write_export(out, &imported, name, false);
+                write_export(out, &imported, name, symbol.type_only);
                 continue;
             }
-            let scope = if local == *name {
+            let scope = if local == *name && !symbol.type_only {
                 Scope::Exported
             } else {
                 Scope::Local
             };
             self.value_declaration(out, &local, symbol, scope, ctx)?;
-            export_alias(out, &local, name);
+            if symbol.type_only {
+                write_export(out, &local, name, true);
+            } else {
+                export_alias(out, &local, name);
+            }
         }
         Ok(())
     }
 
     /// The module file of `plan`: its types re-exported from their places
     /// ([`Self::re_export`]), its values declared as a package's are, every
-    /// one exported under its key. A test module hides no `finalizer`: only
-    /// a package's root module has one (upstream's test modules keep every
-    /// value).
+    /// one exported under its key.
     pub(super) fn render_test_module(
         &mut self,
         plan: &TestModulePlan<'d>,
@@ -1768,14 +1833,10 @@ impl<'d> Renderer<'d> {
         self.imported.clear();
         self.imports.clear();
         self.imports_relative = false;
+        self.values_module = None;
         let mut out = String::new();
         self.re_export(&mut out, plan.file, &plan.types)?;
-        self.values(
-            &mut out,
-            declaration,
-            Exporter::TestModule,
-            (&plan.types, &ctx),
-        )?;
+        self.values(&mut out, declaration, (&plan.types, &ctx))?;
         let mut module = String::from("export {};\n");
         module.push_str(&self.imports);
         module.push_str(&out);
@@ -4816,24 +4877,15 @@ pub(super) fn is_view_alias(key: &str, symbol: &TypeSymbol) -> bool {
 /// table, a later entry replacing an earlier one of the same name: the
 /// prelude's constructor bindings (a constant of an interface type) and
 /// [`PUBLIC_PRELUDE_VALUES`] by key, those by symbol name where the key is
-/// a dispatch key, then the host packages' functions; but the values
-/// `hidden` hides by package and key (a `finalizer`, which upstream hides
-/// from every consumer but the owner first), and the names a declaration
-/// cannot have.
+/// a dispatch key, then the host packages' functions, but a [`FINALIZER`];
+/// without the names a declaration cannot have.
 pub(super) fn global_values<'d>(
     prelude: &'d PackageDeclaration,
     host: &[&'d PackageDeclaration],
-    hidden: impl Fn(&str, &str) -> bool,
 ) -> BTreeMap<String, (&'d str, &'d ValueSymbol)> {
     let mut values: BTreeMap<String, (&'d str, &'d ValueSymbol)> = BTreeMap::new();
     let prelude_name = prelude.package_name.as_str();
-    let prelude_values = || {
-        prelude
-            .values
-            .iter()
-            .filter(|(key, _)| !hidden(prelude_name, key))
-    };
-    for (key, symbol) in prelude_values() {
+    for (key, symbol) in &prelude.values {
         let constructor_binding = matches!(
             &symbol.kind,
             ValueKind::Const {
@@ -4845,16 +4897,14 @@ pub(super) fn global_values<'d>(
             values.insert(key.clone(), (prelude_name, symbol));
         }
     }
-    for (key, symbol) in prelude_values() {
+    for (key, symbol) in &prelude.values {
         if *key != symbol.name && PUBLIC_PRELUDE_VALUES.contains(&symbol.name.as_str()) {
             values.insert(symbol.name.clone(), (prelude_name, symbol));
         }
     }
     for declaration in host {
         for (key, symbol) in &declaration.values {
-            if !hidden(&declaration.package_name, key)
-                && matches!(symbol.kind, ValueKind::Function { .. })
-            {
+            if key != FINALIZER && matches!(symbol.kind, ValueKind::Function { .. }) {
                 values.insert(key.clone(), (declaration.package_name.as_str(), symbol));
             }
         }
@@ -4863,14 +4913,6 @@ pub(super) fn global_values<'d>(
         names::binding(name) == *name && !super::internal::is_checkers_name(name)
     });
     values
-}
-
-/// Whether `package`'s value of `key` is hidden from a compile owned by
-/// `owner`: a `finalizer` export of any package but the owner
-/// (`PackageDeclaration::without_finalizer`, upstream's
-/// `infer_with_transitive_for_owner_checked`).
-pub(super) fn hides_value(owner: Option<&str>, package: &str, key: &str) -> bool {
-    key == FINALIZER && owner != Some(package)
 }
 
 /// A package's types at the top of its module: its exports, whatever text
@@ -4920,6 +4962,31 @@ fn exported_as_is(key: &str, symbol: &TypeSymbol, types_only: bool) -> bool {
 /// the key `key`: a class there is an interface beside it (D-703).
 fn is_beside_value(declaration: &PackageDeclaration, key: &str, types_only: bool) -> bool {
     !types_only && declaration.values.contains_key(key)
+}
+
+/// The value `value` that `declaration` exports under `key`, with the type
+/// it exports beside it.
+fn exported_value<'a>(
+    declaration: &'a PackageDeclaration,
+    key: &str,
+    value: &'a ValueSymbol,
+) -> ExportedValue<'a> {
+    ExportedValue {
+        value: value.mangled_name.as_str(),
+        beside: declaration
+            .types
+            .get(key)
+            .map(|symbol| symbol.mangled_name.as_str()),
+    }
+}
+
+/// Whether the module of `declaration` exports the value of the key `key`
+/// as a type alone, and so the type beside it.
+fn exports_type_alone(declaration: &PackageDeclaration, key: &str) -> bool {
+    declaration
+        .values
+        .get(key)
+        .is_some_and(|value| value.type_only)
 }
 
 /// The name a class or an enum is declared by, whatever a package exports
@@ -5029,6 +5096,17 @@ fn write_export(out: &mut String, local: &str, name: &str, type_only: bool) {
     out.push_str(" as ");
     names::export_name(out, name);
     out.push_str(" };\n");
+}
+
+/// `export { key as name } from "package";`, of the export `home`.
+fn write_re_export(out: &mut String, home: Home<'_>, name: &str) {
+    out.push_str("export { ");
+    names::export_name(out, home.key);
+    out.push_str(" as ");
+    names::export_name(out, name);
+    out.push_str(" } from ");
+    names::string_literal(out, &home.declaration.package_name);
+    out.push_str(";\n");
 }
 
 /// `export { local as "name" };` when a declaration exported as `local`

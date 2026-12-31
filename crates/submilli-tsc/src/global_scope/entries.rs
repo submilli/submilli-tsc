@@ -26,7 +26,8 @@ pub(crate) struct Entry<'d> {
     pub(crate) symbol: Symbol<'d>,
     /// Whether the declaration's name is one its module keeps to itself: a
     /// class or an enum exported under other names only (`export { C as D
-    /// }`), whose entries by those names no declaration binds.
+    /// }`), whose entries by those names no declaration binds, or a value
+    /// exported as a type alone (`export type { f }`).
     pub(crate) local: bool,
 }
 
