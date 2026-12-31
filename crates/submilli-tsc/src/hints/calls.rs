@@ -26,6 +26,7 @@ use crate::diagnostic::{Help, Related};
 use crate::prelude::{
     Node, SignatureFlags, SignatureId, SignatureKind, SyntaxKind, TypeFlags, TypeId,
 };
+use crate::quoting::code;
 use crate::sources::text_of;
 
 /// The codes of an argument count (`getArgumentArityError`).
@@ -33,6 +34,10 @@ const ARITY_CODES: [i32; 3] = [2554, 2555, 2575];
 
 /// The most overloads a TS2769 or a TS2575 writes.
 const OVERLOADS: usize = 8;
+
+/// The most members of the elements of a union's arrays that are written as one
+/// type.
+const ELEMENTS: u64 = 256;
 
 /// The call a diagnostic is about.
 struct Call {
@@ -156,6 +161,9 @@ impl Hinter<'_, '_, '_, '_> {
                     if !combined && members.is_none() && !spread {
                         helps.extend(self.parameter_note(signature, index, name.as_deref()));
                     }
+                    if members.is_some() && !spread {
+                        helps.extend(self.union_note(callee, signature, index));
+                    }
                     helps.extend(self.argument_diff(
                         call.node,
                         index,
@@ -170,6 +178,89 @@ impl Hinter<'_, '_, '_, '_> {
             _ => {}
         }
         Ok(helps)
+    }
+
+    /// Why an argument of the call of `callee` by the union `signature` of its
+    /// members' takes no value (DIA-008): each member's parameter is of
+    /// another type, of which no value is both.
+    fn union_note(
+        &mut self,
+        callee: Option<Node>,
+        signature: SignatureId,
+        index: usize,
+    ) -> Option<Help> {
+        let ast = self.ast;
+        let position = i32::try_from(index).ok()?;
+        let parameter = self.checker.get_type_at_position(signature, position);
+        if !self
+            .checker
+            .ty(parameter)
+            .flags
+            .intersects(TypeFlags::NEVER)
+        {
+            return None;
+        }
+        // The union: what the method is read of, else the callee itself.
+        let callee = skip_parentheses(ast, callee?);
+        let object = matches!(
+            callee.kind(ast),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        )
+        .then(|| callee.expression(ast));
+        let union = [object, Some(callee)]
+            .into_iter()
+            .flatten()
+            .find_map(|node| {
+                let ty = self.recorded_type(node)?;
+                let ty = self.checker.get_non_nullable_type(ty);
+                self.checker
+                    .ty(ty)
+                    .flags
+                    .intersects(TypeFlags::UNION)
+                    .then_some((node, ty))
+            });
+        let (node, ty) = union?;
+        let root = crate::ast::get_source_file_of_node(ast, node);
+        let value = self
+            .short_source(root, node)
+            .map_or_else(|| "the value".to_string(), code);
+        let shown = self.named_type(ty);
+        let repair = match self.array_of_each(ty) {
+            Some(array) => format!("declare it as one array of both, {}", code(array)),
+            None => "narrow it to one of them first, or declare it by one type that takes both"
+                .to_string(),
+        };
+        Some(Help::Note {
+            text: format!(
+                "{value} is {shown}: the argument must be one that each of these takes, and no value is (`never`): {repair}"
+            ),
+        })
+    }
+
+    /// The array of the elements of each of the arrays that the union `ty` is
+    /// of, as it is written.
+    fn array_of_each(&mut self, ty: TypeId) -> Option<String> {
+        let parts = self.checker.ty(ty).types().to_vec();
+        if !self.facts.charge_each(parts.len(), 64) {
+            return None;
+        }
+        let mut elements = Vec::with_capacity(parts.len());
+        let mut members: u64 = 0;
+        for part in parts {
+            if !self.checker.is_array_type(part) || self.checker.is_readonly_array_type(part) {
+                return None;
+            }
+            let element = self.checker.get_element_type_of_array_type(part);
+            members = members.saturating_add(self.union_size(element));
+            elements.push(element);
+        }
+        // (A type of more is not written out.)
+        if members > ELEMENTS || !self.facts.charge(members.saturating_mul(8)) {
+            return None;
+        }
+        let element = self.checker.get_union_type(&elements);
+        let array = self.checker.create_array_type(element);
+        super::repairs::scope::shown_type(self.checker, &mut self.work, array)
     }
 
     /// The call `diagnostic` reported at `at` is about.

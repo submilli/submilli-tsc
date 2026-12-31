@@ -220,3 +220,222 @@ function f(r: R): void { r.x = 1; }
 === 2540-module
 import * as session from "submilli:session";
 session.get = session.get;
+=== 2540-length: the length of an array that is read-only, and of a tuple
+function f(xs: readonly number[], pair: [number, number], fixed: readonly [1, 2]): void {
+  xs.length = 0;
+  pair.length = 1;
+  pair.length--;
+  fixed.length = 1;
+}
+function g(open: readonly [number, ...number[]]): void { open.length = 1; }
+=== 2540-length: not of a text, and none of an array that may be written
+function f(s: string, xs: number[]): void {
+  s.length = 1;
+  xs.length = 0;
+}
+=== 2540-union: the type that a test leaves is one that may be written
+class Hosted { readonly id: number = 1; }
+class Local { id: number = 1; }
+interface Square { kind: "square"; readonly side: number }
+interface Free { kind: "free"; side: number }
+interface Named { readonly name: string }
+interface Titled { name: string; title: string }
+function f(a: Hosted | Local, b: Square | Free, c: Named | Titled): void {
+  a.id = 2;
+  b.side = 2;
+  c.name = "x";
+}
+=== 2540-union: a class of its own fields is tested by instanceof
+class Hosted { readonly id: number = 1; host: string = ""; }
+class Local { id: number = 1; path: string = ""; }
+function f(a: Hosted | Local, all: (Hosted | Local)[]): void { a.id = 2; all[0].id = 2; }
+=== 2540-union: no test tells the types apart, or that of an array does
+function f(z: number[] | readonly number[], s: string | number[], a: { readonly x: number } | { x: number }): void {
+  z.length = 0; s.length = 0; a.x = 1;
+}
+function g(l: { length: number } | string): void { l.length = 1; }
+=== 2540-union: each type is the runtime's
+function f(m: Map<string, number> | Set<string>): void { m.size = 1; }
+=== 2540-union: each type is read-only
+interface A { readonly x: number }
+interface B { readonly x: number }
+function f(v: A | B): void { v.x = 1; }
+=== 2540-getter: whose getter it is
+class Box { get size(): number { return 1; } }
+const o = new class { get size(): number { return 1; } }();
+function f(b: Box): void { b.size = 2; o.size = 2; }
+=== 2349-union: an element for each array of a union
+function f(u: number[] | string[], v: readonly number[] | readonly string[]): void {
+  u.push(3);
+  v.includes(3);
+}
+=== 2345-never: not where the parameter itself is never
+function g(x: never): void {}
+g(3);
+=== 2454-clause: declared in another clause of the switch
+function f(k: number): number {
+  switch (k) {
+    case 1:
+      let x: number = 1;
+      return x;
+    default:
+      return x;
+  }
+}
+=== 2454-clause: a name around the switch has the same name
+const ratio = 1;
+function f(k: number): number {
+  switch (k) {
+    case 1:
+      const ratio = 2;
+      return ratio;
+    default:
+      return ratio;
+  }
+}
+=== 2454-clause: not of a `var`, which is the function's
+function f(k: number): number {
+  switch (k) { case 1: var v: number = 1; return v; default: return v; }
+}
+=== 2454-clause: not of a variable declared in the same clause
+function f(k: number, b: boolean): number {
+  switch (k) {
+    default:
+      let x: number;
+      if (b) { x = 1; }
+      return x;
+  }
+}
+=== 2488-class: made iterable by its method
+class Bag { items: number[] = [1]; }
+for (const x of new Bag()) { console.log(x); }
+const all = [...new Bag()];
+class Wrong { iterator(from: number): Iterator<number> { return [from].values(); } }
+for (const x of new Wrong()) { console.log(x); }
+=== 17009-arguments: read in the arguments of super
+class Base { v: number; constructor(x: number) { this.v = x; } }
+class A extends Base { w: number = 1; constructor() { super(this.w); } }
+class B extends Base { constructor() { super(super.toString().length); } }
+class C extends Base { w: number = 1; constructor() { console.log(this.w); super(1); } }
+=== 17009-catch: read after a call that threw
+class Base { v: number; constructor(x: number) { this.v = x; } }
+class A extends Base {
+  w: number = 1;
+  constructor() { try { super(1); } catch (e) { console.log(this.w); throw e; } }
+}
+class B extends Base {
+  w: number = 1;
+  constructor() { try { super(1); } finally { console.log(this.w); } }
+}
+=== 1121-bigint: an old octal bigint
+const a = 010n;
+const b = 010;
+=== 7008-modifier: a modifier alone on its line is a field's name
+class Q {
+  readonly
+  a: number = 1;
+  static
+  b: number = 1;
+}
+=== 7008-modifier: a modifier above an index signature
+type F = {
+  readonly
+  [k: string]: number
+};
+=== 7008-modifier: not where the member after it takes no such modifier
+class Q {
+  readonly
+  m(): number { return 1; }
+}
+interface I {
+  public
+  a: number
+}
+abstract class A {
+  private
+  static { console.log(1); }
+}
+abstract class B {
+  private
+  abstract b: number;
+}
+=== 7008-modifier: not of a field that has another name
+class Q { a; readonly; }
+=== 1005-modifier: a modifier alone on its line in the parameters
+class P {
+  constructor(readonly
+    x: number) {}
+}
+=== 2322-in: a value that `in` does not look in
+function f<T>(s: string, n: number, u: string | { a: number }, t: T): void {
+  console.log("a" in s, "a" in n, "a" in u, "a" in t);
+}
+=== 2322-in: a function, a type parameter and a bound of one
+function f<V, T extends string>(f: (() => void) | string, v: V | string, s: "x" | "y", t: T, g: (() => void) | { a: number } | null | string): void {
+  console.log("a" in f, "a" in v, "a" in s, "a" in t, "a" in g);
+}
+=== 2359-type: a primitive and a type parameter at the right of instanceof
+function f<T>(v: unknown): void { console.log(v instanceof string, v instanceof T); }
+=== 2359-type: an interface at the right of instanceof
+interface Shape { side: number }
+function f(v: unknown): void { if (v instanceof Shape) { console.log(1); } }
+=== 2339-unknown-chain: `?.` takes no more than null from an unknown
+function f(u: unknown): void { console.log(u?.length, u?.name, u?.[0]); }
+=== 2339-never: the tests before it leave no type
+function f(x: string | number): void {
+  if (typeof x === "string") { return; }
+  if (typeof x === "number") { return; }
+  console.log(x.length);
+}
+=== 2339-never: an intersection of two types that differ
+type N = { k: "a" } & { k: "b" };
+function f(n: N): void { console.log(n.k); }
+=== 2339-never: declared with no value
+function f(x: never, xs: never[]): void { console.log(x.a); for (const y of xs) { console.log(y.b); } }
+=== 2339-null: assigned by a callback, which TypeScript does not count
+interface Item { name: string }
+function f(xs: Item[]): void {
+  let best: Item | null = null;
+  xs.forEach((x) => { best = x; });
+  console.log(best?.name);
+  if (best !== null) { console.log(best.name); }
+}
+=== 2339-null: a chain that is always null
+function f(n: null, u: undefined): void { console.log(n?.a, u?.b); }
+=== 18047-closure: checked outside the function
+interface Box { v: string | null }
+declare function each(f: () => void): void;
+function f(x: string | null, b: Box): void {
+  if (x === null || b.v === null) { return; }
+  each(() => { console.log(x.length, b.v.length); });
+  const o = { read(): number { return x.length; } };
+  console.log(o.read());
+  x = null;
+}
+=== 18047-closure: not where nothing checks it outside
+declare function each(f: () => void): void;
+function f(x: string | null): void {
+  each(() => { console.log(x.length); });
+  if (x === null) { return; }
+  function g(): number { return x.length; }
+  console.log(g());
+  x = null;
+}
+=== 18047-write: assigned after its check
+interface Box { v: string | null }
+declare function next(): string | null;
+declare function other(): Box;
+function f(x: string | null, b: Box): void {
+  if (x === null || b.v === null) { return; }
+  x = next();
+  console.log(x.length);
+  b = other();
+  console.log(b.v.length);
+}
+=== 18047-write: not where nothing checked it, nor past a join
+declare function next(): string | null;
+function f(x: string | null, y: string | null): void {
+  x = next();
+  console.log(x.length);
+  if (y !== null) { while (true) { console.log(y.length); y = next(); } }
+}

@@ -13,7 +13,8 @@
 //! lacks, the fields whose types differ (expected and actual), and the
 //! fields a fresh object literal has that the target does not. An excess
 //! property (TS2353, TS2561) also gets its near miss and the target's
-//! fields.
+//! fields. A place that no declaration gives its type (`fixed_places`) says
+//! what it takes.
 
 use submilli_front_end::compiler_error::CompilerFailure;
 
@@ -64,6 +65,12 @@ impl Hinter<'_, '_, '_, '_> {
         self.checker.begin_query();
         if matches!(diagnostic.code, 2353 | 2561) {
             return self.excess(diagnostic, node, related);
+        }
+        if diagnostic.code == 2322
+            && diagnostic.submilli_rule.is_none()
+            && let Some(text) = self.fixed_place(node)
+        {
+            return Ok(vec![Help::Note { text }]);
         }
         let Some(checked) = self.checked_against(node) else {
             return Ok(Vec::new());

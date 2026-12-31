@@ -9,7 +9,9 @@
 //! expression (a narrowed reference's narrowed type), or the checker's
 //! type of the type node; without `null` and `undefined` (which the
 //! check removes before it reads a member), and its apparent type (a
-//! primitive's interface, a type parameter's constraint).
+//! primitive's interface, a type parameter's constraint). A receiver that
+//! has no value here, or one of type `unknown`, has no members to offer:
+//! `no_value` says why.
 
 use std::rc::Rc;
 
@@ -136,6 +138,11 @@ impl Hinter<'_, '_, '_, '_> {
         };
         let missing = text_of(node.text(ast));
         let receiver = self.reported_receiver(diagnostic, &access);
+        if let Some(at) = access.access
+            && let Some(text) = self.no_value(at.expression(ast), receiver)
+        {
+            return Ok(vec![Help::Note { text }]);
+        }
         let receiver = self.checker.get_non_nullable_type(receiver);
         // A receiver only the checker may name (`Symbol`'s, STC0027 says
         // so) has no members to offer.
@@ -328,6 +335,9 @@ impl Hinter<'_, '_, '_, '_> {
         let Some(receiver) = self.recorded_type(object) else {
             return Vec::new();
         };
+        if let Some(text) = self.no_value(object, receiver) {
+            return vec![Help::Note { text }];
+        }
         let receiver = self.checker.get_non_nullable_type(receiver);
         if self.checker_only(receiver) {
             return Vec::new();

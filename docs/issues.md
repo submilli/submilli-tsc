@@ -21722,3 +21722,34 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   given too.
 - Owner: HRD-002.
 - Status: open.
+
+## I-3116 — A `var` of no type beside an import of its name that resolves to nothing is an internal failure
+
+- Found by DIA-008's comparison of 19,608 programs (2026-12-31); its review base `fc4b9832c` gives the same.
+- Program: `var x; export { x }; import { x } from "./a"; x;`, each statement on its line, where there is no module `./a`
+  (TypeScript's case `reExportUndefined2.ts`, read as one file).
+- TypeScript (its case is of two files): TS2307 of `./a`. With `var x: number;` ours gives that.
+- Ours: "internal compiler failure during Infer: nil node dereference", so the program publishes nothing.
+- Owner: HRD-002, with the program as a test.
+- Status: open.
+
+## I-3117 — The repair of a member read-only in one type of a union spreads a value that may be a `string`
+
+- Found by DIA-008's second fix check (2026-12-31); its review base `fc4b9832c` gives the same spread, with a reason that was false (`Readonly<T>`).
+- Program: `function g(l: { length: number } | string): void { l.length = 1; }`.
+- TypeScript: TS2540, as ours. The help says "build a new value with the change, `{ ...l, length: next }`, or declare the value by the one type". The first
+  half, applied, is TS2698: a `string` cannot be spread. The second is right.
+- Fix: `read_only_in_some` (`hints/read_only.rs`) gives the spread only where every type of the union is an object type.
+- Owner: PRF-205, with the program in the golden.
+- Status: open.
+
+## I-3118 — A `const` before a function is advised where a callback inside that function assigns the variable
+
+- Found by DIA-008's second fix check (2026-12-31).
+- Program, of a `let x: string | null` that is checked before: `each(() => { if (b) { each(() => { x = "z"; }); } console.log(x.length); });`
+- TypeScript: TS18047 at `x.length`, as ours; its flow walk counts no assignment that a callback makes, so the hint does not see one either.
+- Ours: the note advises a `const` before the function, which holds the value from before the callback's assignment, or a check in the function, which is right.
+  Its reason (the function may run after the variable is assigned again) is true. The base has no such note.
+- Fix: `known_at` (`hints/earlier_checks.rs`) leaves out the `const` where a function inside the one that is walked assigns the variable.
+- Owner: PRF-205, with the program in the golden.
+- Status: open.

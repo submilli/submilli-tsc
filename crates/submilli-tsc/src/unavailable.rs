@@ -226,6 +226,9 @@ pub(crate) struct Reference {
     /// argument of the element access that is the use
     /// (`globalThis[k]`).
     pub(crate) holes: Vec<(i32, i32)>,
+    /// Whether the use is `[Symbol.iterator]`, a member's name, which a method's
+    /// own name replaces ([`USE_ITERATOR`]).
+    pub(crate) is_iterator: bool,
 }
 
 impl Reference {
@@ -248,6 +251,8 @@ impl Reference {
         )
         .with_note(if is_date(&self.name) {
             USE_TEMPORAL
+        } else if self.is_iterator {
+            USE_ITERATOR
         } else {
             HELP
         }))
@@ -257,6 +262,10 @@ impl Reference {
 /// The STC0027 help.
 pub(crate) const HELP: &str =
     "the runtime has no such global; the type checker declares it for its own use only";
+
+/// The help of `Symbol.iterator`: the method that `for…of` calls in its place
+/// (row `named-iterator-protocol`).
+pub(crate) const USE_ITERATOR: &str = "Submilli has no symbols: `for…of` calls the method `iterator()` of a value, so declare `iterator(): Iterator<T> { … }` in the place of `[Symbol.iterator]`";
 
 /// The help of a use of `Date` that is not `Date.UTC`: the runtime's
 /// replacement of it.
@@ -497,8 +506,15 @@ pub(crate) fn find(
                 } else {
                     expression
                 };
+                let is_iterator = name == "Symbol"
+                    && used.kind(ast) == SyntaxKind::PropertyAccessExpression
+                    && used.expression(ast) == expression
+                    && used.name(ast).text(ast) == "iterator"
+                    // (The name of a member; a call of one has another repair.)
+                    && used.parent(ast).kind(ast) == SyntaxKind::ComputedPropertyName;
                 found.push(Reference {
                     root,
+                    is_iterator,
                     start: token_starts.of(ast, node, root),
                     end: node.end(ast),
                     name,

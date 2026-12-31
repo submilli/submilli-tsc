@@ -251,7 +251,7 @@ const c = new C();
 c.n = 2;
 --- TS2540 Cannot assign to 'n' because it is a read-only property.
 (at) n
-[note] `n` has a getter alone: add a setter to the class, `set n(value: T) { … }`, or change the field it reads
+[note] `n` has a getter alone: add a setter to `C`, `set n(value: T) { … }`, or change the field it reads
 === assignment to the runtime's readonly member gets no edit
 const s = "a";
 s.length = 2;
@@ -856,7 +856,581 @@ function f(r: R): void { r.x = 1; }
 === 2540-module
 import * as session from "submilli:session";
 session.get = session.get;
-
 --- TS2540 Cannot assign to 'get' because it is a read-only property.
 (at) get
 [note] the runtime gives `get` its value: build a new value in place of writing to it
+=== 2540-length: the length of an array that is read-only, and of a tuple
+function f(xs: readonly number[], pair: [number, number], fixed: readonly [1, 2]): void {
+  xs.length = 0;
+  pair.length = 1;
+  pair.length--;
+  fixed.length = 1;
+}
+function g(open: readonly [number, ...number[]]): void { open.length = 1; }
+--- TS2540 Cannot assign to 'length' because it is a read-only property.
+(at) length
+[note] `readonly number[]` is `readonly`, and its `length` with it: take the elements to keep as a new array, `xs.slice(0, n)`, or declare it without `readonly`
+--- TS2322 Type '1' is not assignable to type '2'.
+(at) pair.length
+[note] `[number, number]` fixes the length of the tuple: take the elements to keep as an array, `pair.slice(0, n)`, or declare it as an array, `T[]`
+--- TS2540 Cannot assign to 'length' because it is a read-only property.
+(at) length
+[note] `readonly [1, 2]` fixes the length of the tuple: take the elements to keep as an array, `fixed.slice(0, n)`, or declare it as an array, `T[]`
+--- TS2540 Cannot assign to 'length' because it is a read-only property.
+(at) length
+[note] the type of `open` is `readonly`, and its `length` with it: take the elements to keep as a new array, `open.slice(0, n)`, or declare it without `readonly`
+--- STC0052 Rest elements in tuple types are deferred in this language profile.
+(at) [number, ...number[]]
+[note] this build of the compiler has the Cargo feature `tuple-rest` off: the runtime does not run rest elements of tuple types yet (`docs/divergences.md` §3)
+[note] use an object with an array field
+[rewrite] write an array, where the places of the elements tell nothing: `number[]`
+  applied: TS2540, TS2322, TS2540, TS2540, STC0069
+--- STC0069 The result of '--', of type 'number', is not assignable to the target's type '2' in this language profile.
+(at) pair.length--
+[note] declare the target with a type that holds the result (`number`), or compute the new value into a variable of its own
+=== 2540-length: not of a text, and none of an array that may be written
+function f(s: string, xs: number[]): void {
+  s.length = 1;
+  xs.length = 0;
+}
+--- TS2540 Cannot assign to 'length' because it is a read-only property.
+(at) length
+[note] the runtime gives `length` its value: build a new value in place of writing to it
+=== 2540-union: the type that a test leaves is one that may be written
+class Hosted { readonly id: number = 1; }
+class Local { id: number = 1; }
+interface Square { kind: "square"; readonly side: number }
+interface Free { kind: "free"; side: number }
+interface Named { readonly name: string }
+interface Titled { name: string; title: string }
+function f(a: Hosted | Local, b: Square | Free, c: Named | Titled): void {
+  a.id = 2;
+  b.side = 2;
+  c.name = "x";
+}
+--- TS2540 Cannot assign to 'id' because it is a read-only property.
+(at) id
+[note] `id` is read-only in `Hosted` and can be written in `Local`: narrow `a` to that one before the write, `if (a instanceof Local) { … }`
+--- TS2540 Cannot assign to 'side' because it is a read-only property.
+(at) side
+[note] `side` is read-only in `Square` and can be written in `Free`: narrow `b` to that one before the write, `if (b.kind === "free") { … }`
+--- TS2540 Cannot assign to 'name' because it is a read-only property.
+(at) name
+[note] `name` is read-only in `Named` and can be written in `Titled`: narrow `c` to that one before the write, `if ("title" in c) { … }`
+=== 2540-union: a class of its own fields is tested by instanceof
+class Hosted { readonly id: number = 1; host: string = ""; }
+class Local { id: number = 1; path: string = ""; }
+function f(a: Hosted | Local, all: (Hosted | Local)[]): void { a.id = 2; all[0].id = 2; }
+--- TS2540 Cannot assign to 'id' because it is a read-only property.
+(at) id
+[note] `id` is read-only in `Hosted` and can be written in `Local`: narrow `a` to that one before the write, `if (a instanceof Local) { … }`
+--- TS2540 Cannot assign to 'id' because it is a read-only property.
+(at) id
+[note] `id` is read-only in `Hosted` and can be written in `Local`: hold it first, `const value = all[0];`, and narrow `value` to that one before the write, `if (value instanceof Local) { … }`
+=== 2540-union: no test tells the types apart, or that of an array does
+function f(z: number[] | readonly number[], s: string | number[], a: { readonly x: number } | { x: number }): void {
+  z.length = 0; s.length = 0; a.x = 1;
+}
+function g(l: { length: number } | string): void { l.length = 1; }
+--- TS2540 Cannot assign to 'length' because it is a read-only property.
+(at) length
+[note] `length` is read-only in `readonly number[]` and can be written in `number[]`, and no test of their members tells the two apart: take the elements to keep as a new array, `z.slice(0, n)`, or declare the value by the one type
+--- TS2540 Cannot assign to 'length' because it is a read-only property.
+(at) length
+[note] `length` is read-only in `string` and can be written in `number[]`: narrow `s` to that one before the write, `if (Array.isArray(s)) { … }`
+--- TS2540 Cannot assign to 'x' because it is a read-only property.
+(at) x
+[note] `x` is read-only in `{ readonly x: number; }` and can be written in `{ x: number; }`, and no test of their members tells the two apart: build a new value with the change, `{ ...a, x: next }`, or declare the value by the one type
+--- TS2540 Cannot assign to 'length' because it is a read-only property.
+(at) length
+[note] `length` is read-only in `string` and can be written in `{ length: number; }`, and no test of their members tells the two apart: build a new value with the change, `{ ...l, length: next }`, or declare the value by the one type
+=== 2540-union: each type is the runtime's
+function f(m: Map<string, number> | Set<string>): void { m.size = 1; }
+--- TS2540 Cannot assign to 'size' because it is a read-only property.
+(at) size
+[note] the runtime gives `size` its value: build a new value in place of writing to it
+=== 2540-union: each type is read-only
+interface A { readonly x: number }
+interface B { readonly x: number }
+function f(v: A | B): void { v.x = 1; }
+--- TS2540 Cannot assign to 'x' because it is a read-only property.
+(at) x
+[note] `x` is read-only in each type of the union, so no test makes it writable: build a new value with the change, or remove `readonly` from each declaration (of a getter alone, add its setter)
+=== 2540-getter: whose getter it is
+class Box { get size(): number { return 1; } }
+const o = new class { get size(): number { return 1; } }();
+function f(b: Box): void { b.size = 2; o.size = 2; }
+--- TS2540 Cannot assign to 'size' because it is a read-only property.
+(at) size
+[note] `size` has a getter alone: add a setter to `Box`, `set size(value: T) { … }`, or change the field it reads
+--- TS2540 Cannot assign to 'size' because it is a read-only property.
+(at) size
+[note] `size` has a getter alone: add a setter to the class, `set size(value: T) { … }`, or change the field it reads
+--- STC0053 Class expressions and classes below the top level are deferred in this language profile.
+(at) class
+[note] this build of the compiler has the Cargo feature `nested-classes` off: the runtime does not run class expressions and nested classes yet (`docs/divergences.md` §3)
+[note] declare the class at the top level
+=== 2349-union: an element for each array of a union
+function f(u: number[] | string[], v: readonly number[] | readonly string[]): void {
+  u.push(3);
+  v.includes(3);
+}
+--- TS2345 Argument of type '3' is not assignable to parameter of type 'never'.
+(at) 3
+[signature] /** Appends `items` to the end of the array, in argument order. */
+push(...items: string[]): number
+[signature] /** Appends `items` to the end of the array, in argument order. */
+push(...items: number[]): number
+[note] `u` is `string[] | number[]`: the argument must be one that each of these takes, and no value is (`never`): declare it as one array of both, `(string | number)[]`
+--- TS2345 Argument of type '3' is not assignable to parameter of type 'never'.
+(at) 3
+[signature] includes(elem: string, fromIndex?: number | undefined): boolean
+[signature] includes(elem: number, fromIndex?: number | undefined): boolean
+[note] `v` is `readonly string[] | readonly number[]`: the argument must be one that each of these takes, and no value is (`never`): narrow it to one of them first, or declare it by one type that takes both
+=== 2345-never: not where the parameter itself is never
+function g(x: never): void {}
+g(3);
+--- TS2345 Argument of type '3' is not assignable to parameter of type 'never'.
+(at) 3
+[signature] g(x: never): void
+[note] this argument is passed to parameter `x` of `g`
+=== 2454-clause: declared in another clause of the switch
+function f(k: number): number {
+  switch (k) {
+    case 1:
+      let x: number = 1;
+      return x;
+    default:
+      return x;
+  }
+}
+--- TS2454 Variable 'x' is used before being assigned.
+(at) x
+[note] `x` is declared in another clause of this `switch`, which has not run where this one is entered: declare `x` by `let` before the `switch`, and assign it in the clauses
+=== 2454-clause: a name around the switch has the same name
+const ratio = 1;
+function f(k: number): number {
+  switch (k) {
+    case 1:
+      const ratio = 2;
+      return ratio;
+    default:
+      return ratio;
+  }
+}
+--- TS2454 Variable 'ratio' is used before being assigned.
+(at) ratio
+[note] `ratio` is declared in another clause of this `switch`, which has not run where this one is entered: to read the `ratio` from outside the `switch`, put the statements of the clause that declares this one in braces, `case …: { … }`
+=== 2454-clause: not of a `var`, which is the function's
+function f(k: number): number {
+  switch (k) { case 1: var v: number = 1; return v; default: return v; }
+}
+--- TS2454 Variable 'v' is used before being assigned.
+(at) v
+[note] assign `v` on every path before reading it, or declare it with `| undefined`
+--- STC0007 'var' declarations are excluded from this language profile.
+(at) var
+[note] use `let` or `const`
+[rewrite] declare it in its block, which holds every use: `let`
+  applied: TS2454
+=== 2454-clause: not of a variable declared in the same clause
+function f(k: number, b: boolean): number {
+  switch (k) {
+    default:
+      let x: number;
+      if (b) { x = 1; }
+      return x;
+  }
+}
+--- TS2454 Variable 'x' is used before being assigned.
+(at) x
+[note] assign `x` on every path before reading it, or declare it with `| undefined`
+[rewrite] give it the initial value `0`: ` = 0`
+  applied: no error
+[rewrite] declare it with `| undefined`: each read of `x` then handles `undefined`: ` | undefined`
+  applied: TS2322
+=== 2488-class: made iterable by its method
+class Bag { items: number[] = [1]; }
+for (const x of new Bag()) { console.log(x); }
+const all = [...new Bag()];
+class Wrong { iterator(from: number): Iterator<number> { return [from].values(); } }
+for (const x of new Wrong()) { console.log(x); }
+--- TS2488 Type 'Bag' must have a '[Symbol.iterator]()' method that returns an iterator.
+(at) new Bag()
+[note] loop over an array that the object holds, or make its class iterable: give it the method `iterator(): Iterator<T> { … }`, which is Submilli's name for `[Symbol.iterator]`
+--- TS2488 Type 'Bag' must have a '[Symbol.iterator]()' method that returns an iterator.
+(at) new Bag()
+[note] loop over an array that the object holds, or make its class iterable: give it the method `iterator(): Iterator<T> { … }`, which is Submilli's name for `[Symbol.iterator]`
+--- TS2488 Type 'Wrong' must have a '[Symbol.iterator]()' method that returns an iterator.
+(at) new Wrong()
+[note] `for…of` calls the method `iterator()` of the class: declare it with no parameter and no type parameter of its own, and have it return an `Iterator<T>`, `iterator(): Iterator<T> { … }`
+=== 17009-arguments: read in the arguments of super
+class Base { v: number; constructor(x: number) { this.v = x; } }
+class A extends Base { w: number = 1; constructor() { super(this.w); } }
+class B extends Base { constructor() { super(super.toString().length); } }
+class C extends Base { w: number = 1; constructor() { console.log(this.w); super(1); } }
+--- TS17009 'super' must be called before accessing 'this' in the constructor of a derived class.
+(at) this
+[note] the arguments of `super(…)` are made before the object is, so they cannot read `this`: pass a parameter of the constructor or another value, and set what depends on the object after the call
+--- TS17011 'super' must be called before accessing a property of 'super' in the constructor of a derived class.
+(at) super
+[note] the arguments of `super(…)` are made before the object is, so they cannot read `super.name`: pass a parameter of the constructor or another value, and set what depends on the object after the call
+--- TS17009 'super' must be called before accessing 'this' in the constructor of a derived class.
+(at) this
+[note] call `super(…)` before the first use of `this`: the parent's constructor makes the object
+=== 17009-catch: read after a call that threw
+class Base { v: number; constructor(x: number) { this.v = x; } }
+class A extends Base {
+  w: number = 1;
+  constructor() { try { super(1); } catch (e) { console.log(this.w); throw e; } }
+}
+class B extends Base {
+  w: number = 1;
+  constructor() { try { super(1); } finally { console.log(this.w); } }
+}
+--- TS17009 'super' must be called before accessing 'this' in the constructor of a derived class.
+(at) this
+[note] a `catch` or a `finally` also runs when the `super(…)` inside the `try` statement throws, and then there is no object yet: read `this` after the `try` statement
+--- TS17009 'super' must be called before accessing 'this' in the constructor of a derived class.
+(at) this
+[note] a `catch` or a `finally` also runs when the `super(…)` inside the `try` statement throws, and then there is no object yet: read `this` after the `try` statement
+=== 1121-bigint: an old octal bigint
+const a = 010n;
+const b = 010;
+--- TS1121 Octal literals are not allowed. Use the syntax '0o10'.
+(at) 010
+[note] write `0o10n`, or remove the leading zeros for a decimal `bigint`
+[rewrite] write the octal number as TypeScript does: `0o10`
+  applied: TS1121
+--- TS1005 ',' expected.
+(at) n
+[note] it may follow from the error before it on this line: repair that one first
+--- TS1121 Octal literals are not allowed. Use the syntax '0o10'.
+(at) 010
+[note] write `0o10`, or remove the leading zeros for a decimal number
+=== 7008-modifier: a modifier alone on its line is a field's name
+class Q {
+  readonly
+  a: number = 1;
+  static
+  b: number = 1;
+}
+--- TS7008 Member 'readonly' implicitly has an 'any' type.
+(at) readonly
+[note] `readonly` at the end of a line is the name of a member of its own: write it on the line of the member it modifies
+[rewrite] write `readonly` on the line of the member: `readonly a`
+  applied: no error
+=== 7008-modifier: a modifier above an index signature
+type F = {
+  readonly
+  [k: string]: number
+};
+--- TS7008 Member 'readonly' implicitly has an 'any' type.
+(at) readonly
+[note] `readonly` at the end of a line is the name of a member of its own: write it on the line of the member it modifies
+[rewrite] write `readonly` on the line of the member: `readonly [`
+  applied: no error
+=== 7008-modifier: not where the member after it takes no such modifier
+class Q {
+  readonly
+  m(): number { return 1; }
+}
+interface I {
+  public
+  a: number
+}
+abstract class A {
+  private
+  static { console.log(1); }
+}
+abstract class B {
+  private
+  abstract b: number;
+}
+--- TS7008 Member 'readonly' implicitly has an 'any' type.
+(at) readonly
+[note] write its type: `readonly: T`
+--- TS7008 Member 'public' implicitly has an 'any' type.
+(at) public
+[note] write its type: `public: T`
+--- TS7008 Member 'private' implicitly has an 'any' type.
+(at) private
+[note] write its type: `private: T`
+--- TS7008 Member 'private' implicitly has an 'any' type.
+(at) private
+[note] write its type: `private: T`
+=== 7008-modifier: not of a field that has another name
+class Q { a; readonly; }
+--- TS7008 Member 'a' implicitly has an 'any' type.
+(at) a
+[note] write its type: `a: T`
+--- TS7008 Member 'readonly' implicitly has an 'any' type.
+(at) readonly
+[note] write its type: `readonly: T`
+=== 1005-modifier: a modifier alone on its line in the parameters
+class P {
+  constructor(readonly
+    x: number) {}
+}
+--- TS1005 ',' expected.
+(at) x
+[note] `readonly` at the end of a line is the name of a parameter of its own: write it on the line of the parameter it modifies
+[rewrite] write `readonly` on the line of the parameter: `readonly x`
+  applied: no error
+=== 2322-in: a value that `in` does not look in
+function f<T>(s: string, n: number, u: string | { a: number }, t: T): void {
+  console.log("a" in s, "a" in n, "a" in u, "a" in t);
+}
+--- TS2322 Type 'string' is not assignable to type 'object'.
+(at) s
+[note] `in` looks for a key of an object, and a text has none: for a part of the text, write `s.includes(part)`
+--- TS2322 Type 'number' is not assignable to type 'object'.
+(at) n
+[note] `in` looks for a key of an object, and this value is none: test what it is with `typeof n`
+--- TS2322 Type 'string | { a: number; }' is not assignable to type 'object'.
+(at) u
+[note] `in` looks for a key of an object, and `u` may be none: test that first, `if (typeof u === "object") { … }`
+--- TS2322 Type 'T' is not assignable to type 'object'.
+(at) t
+[note] `in` looks for a key of an object, and the caller may choose another type: give the type parameter a bound, `T extends object`
+=== 2322-in: a function, a type parameter and a bound of one
+function f<V, T extends string>(f: (() => void) | string, v: V | string, s: "x" | "y", t: T, g: (() => void) | { a: number } | null | string): void {
+  console.log("a" in f, "a" in v, "a" in s, "a" in t, "a" in g);
+}
+--- TS2322 Type 'string | (() => void)' is not assignable to type 'object'.
+(at) f
+[note] `in` looks for a key of an object, and `f` may be none: test that first, `if (typeof f === "function") { … }`
+--- TS2322 Type 'string | V' is not assignable to type 'object'.
+(at) v
+[note] `in` looks for a key of an object, and `v` may be none: test that first, `if (typeof v === "object" && v !== null) { … }`
+--- TS2322 Type 'string' is not assignable to type 'object'.
+(at) s
+[note] `in` looks for a key of an object, and a text has none: for a part of the text, write `s.includes(part)`
+--- TS2322 Type 'T' is not assignable to type 'object'.
+(at) t
+[note] `in` looks for a key of an object, and a text has none: for a part of the text, write `t.includes(part)`
+--- TS2322 Type 'string | (() => void) | { a: number; }' is not assignable to type 'object'.
+(at) g
+[note] `in` looks for a key of an object, and `g` may be none: test that first, `if ((typeof g === "object" && g !== null) || typeof g === "function") { … }`
+--- TS18047 'g' is possibly 'null'.
+(at) g
+[rewrite] assert it is not `null` (checked: a `TypeError` at run time where it is): `g!`
+  applied: TS2322, TS2322, TS2322, TS2322, TS2322
+[rewrite] use a fallback where it is `null` (replace `fallback` with the value): `(g ?? fallback)`
+  applied: TS2322, TS2322, TS2322, TS2322, TS2304
+[note] or check it first: inside `if (g !== null) { … }` the check narrows `g`
+=== 2359-type: a primitive and a type parameter at the right of instanceof
+function f<T>(v: unknown): void { console.log(v instanceof string, v instanceof T); }
+--- TS2693 'string' only refers to a type, but is being used as a value here.
+(at) string
+[note] `instanceof` tests a class, and `string` is a primitive type: write `typeof v === "string"`
+--- TS2693 'T' only refers to a type, but is being used as a value here.
+(at) T
+[note] the type parameter `T` is gone at run time: take the test from the caller, by a parameter `is: (value: unknown) => value is T`, and write `is(v)`
+=== 2359-type: an interface at the right of instanceof
+interface Shape { side: number }
+function f(v: unknown): void { if (v instanceof Shape) { console.log(1); } }
+--- TS2693 'Shape' only refers to a type, but is being used as a value here.
+(at) Shape
+[note] write a class after `instanceof`: an interface or a type is gone at run time, so test a field of the value (`"name" in value`)
+=== 2339-unknown-chain: `?.` takes no more than null from an unknown
+function f(u: unknown): void { console.log(u?.length, u?.name, u?.[0]); }
+--- TS2339 Property 'length' does not exist on type '{}'.
+(at) length
+[note] narrow `u` before reading `length`: `if (typeof u === "string") { … }`, `if (Array.isArray(u)) { … }`, or for an object `if (typeof u === "object" && u !== null && "length" in u) { … }`
+--- TS2339 Property 'name' does not exist on type '{}'.
+(at) name
+[note] narrow `u` before reading `name`: `if (typeof u === "string") { … }`, `if (Array.isArray(u)) { … }`, or for an object `if (typeof u === "object" && u !== null && "name" in u) { … }`
+--- TS7053 Element implicitly has an 'any' type because expression of type '0' can't be used to index type '{}'.
+(at) u?.[0]
+[note] narrow `u` before this use: `if (Array.isArray(u)) { … }`
+=== 2339-never: the tests before it leave no type
+function f(x: string | number): void {
+  if (typeof x === "string") { return; }
+  if (typeof x === "number") { return; }
+  console.log(x.length);
+}
+--- TS2339 Property 'length' does not exist on type 'never'.
+(at) length
+[note] the type of `x` is `never` here: the tests and the assignments before this leave none of the types it is declared with, and TypeScript counts no assignment that a callback or a called function makes. Correct the test that rules out too much; or, where such an assignment gives the value, hold `x as string | number` in a `const` before the tests and test that
+=== 2339-never: an intersection of two types that differ
+type N = { k: "a" } & { k: "b" };
+function f(n: N): void { console.log(n.k); }
+--- TS2339 Property 'k' does not exist on type 'never'.
+(at) k
+[note] no value is of both types of an `A & B` whose members differ: declare it by `A | B`, or by the one type it has
+=== 2339-never: declared with no value
+function f(x: never, xs: never[]): void { console.log(x.a); for (const y of xs) { console.log(y.b); } }
+--- TS2339 Property 'a' does not exist on type 'never'.
+(at) a
+[note] the type of `x` is `never`, which no value has: correct the type where `x` is declared, or that of what gives it its value (the elements of an array, the result of a call)
+--- TS2339 Property 'b' does not exist on type 'never'.
+(at) b
+[note] the type of `y` is `never`, which no value has: correct the type where `y` is declared, or that of what gives it its value (the elements of an array, the result of a call)
+=== 2339-null: assigned by a callback, which TypeScript does not count
+interface Item { name: string }
+function f(xs: Item[]): void {
+  let best: Item | null = null;
+  xs.forEach((x) => { best = x; });
+  console.log(best?.name);
+  if (best !== null) { console.log(best.name); }
+}
+--- TS2339 Property 'name' does not exist on type 'never'.
+(at) name
+[note] TypeScript takes `best` as `null` here, by the assignments and the tests before this; it counts no assignment that a callback or a called function makes. Where one gives `best` its value, read it by its declared type, `(best as Item | null)?.`; else the `?.` reads no member, so give `best` another value first
+--- TS2339 Property 'name' does not exist on type 'never'.
+(at) name
+[note] the type of `best` is `never` here: the tests and the assignments before this leave none of the types it is declared with, and TypeScript counts no assignment that a callback or a called function makes. Correct the test that rules out too much; or, where such an assignment gives the value, hold `best as Item | null` in a `const` before the tests and test that
+=== 2339-null: a chain that is always null
+function f(n: null, u: undefined): void { console.log(n?.a, u?.b); }
+--- TS2339 Property 'a' does not exist on type 'never'.
+(at) a
+[note] the type of `n` is `null` alone, so the `?.` reads no member and gives `undefined`: remove the read, or declare `n` by a type that has a value
+--- TS2339 Property 'b' does not exist on type 'never'.
+(at) b
+[note] the type of `u` is `undefined` alone, so the `?.` reads no member and gives `undefined`: remove the read, or declare `u` by a type that has a value
+=== 18047-closure: checked outside the function
+interface Box { v: string | null }
+declare function each(f: () => void): void;
+function f(x: string | null, b: Box): void {
+  if (x === null || b.v === null) { return; }
+  each(() => { console.log(x.length, b.v.length); });
+  const o = { read(): number { return x.length; } };
+  console.log(o.read());
+  x = null;
+}
+--- TS18047 'x' is possibly 'null'.
+(at) x
+[note] what `x` is known to be outside this function (by a check, or by an assignment) does not hold in it, as it may run after the variable is assigned again: read `x` into a `const` before the function and use that here, or check `x` in the function itself
+[rewrite] read it only where it is not `null` (the read gives `undefined` where it is): `x?.`
+  applied: TS18047, TS18047, STC0032
+[rewrite] assert it is not `null` (checked: a `TypeError` at run time where it is): `x!`
+  applied: TS18047, TS18047, STC0032
+[rewrite] use `""` where it is `null`: `(x ?? "")`
+  applied: TS18047, TS18047, STC0032
+[note] or check it first: inside `if (x !== null) { … }` the check narrows `x`
+--- TS18047 'b.v' is possibly 'null'.
+(at) b.v
+[note] what `b.v` is known to be outside this function (by a check, or by an assignment) does not hold in it, as TypeScript takes a property in a function by the type it is declared with: read `b.v` into a `const` before the function and use that here, or check `b.v` in the function itself
+[rewrite] read it only where it is not `null` (the read gives `undefined` where it is): `b.v?.`
+  applied: TS18047, TS18047, STC0032
+[rewrite] assert it is not `null` (checked: a `TypeError` at run time where it is): `b.v!`
+  applied: TS18047, TS18047, STC0032
+[rewrite] use `""` where it is `null`: `(b.v ?? "")`
+  applied: TS18047, TS18047, STC0032
+[note] or check it first: inside `if (b.v !== null) { … }` the check narrows `b.v`
+--- TS18047 'x' is possibly 'null'.
+(at) x
+[note] what `x` is known to be outside this function (by a check, or by an assignment) does not hold in it, as it may run after the variable is assigned again: read `x` into a `const` before the function and use that here, or check `x` in the function itself
+[rewrite] assert it is not `null` (checked: a `TypeError` at run time where it is): `x!`
+  applied: TS18047, TS18047, STC0032
+[rewrite] use `""` where it is `null`: `(x ?? "")`
+  applied: TS18047, TS18047, STC0032
+[note] or check it first: inside `if (x !== null) { … }` the check narrows `x`
+--- STC0032 `declare` is not allowed in a script
+(at) declare
+[note] `declare` describes what something else provides, and nothing provides a script's: give the declaration its value without `declare`, or remove an ambient block (`declare global`, `declare module`)
+[rewrite] give it its body without `declare`: `function each(f: () => void): void { throw new Error("not implemented"); }`
+  applied: TS18047, TS18047, TS18047
+=== 18047-closure: not where nothing checks it outside
+declare function each(f: () => void): void;
+function f(x: string | null): void {
+  each(() => { console.log(x.length); });
+  if (x === null) { return; }
+  function g(): number { return x.length; }
+  console.log(g());
+  x = null;
+}
+--- TS18047 'x' is possibly 'null'.
+(at) x
+[rewrite] read it only where it is not `null` (the read gives `undefined` where it is): `x?.`
+  applied: TS18047, STC0032
+[rewrite] assert it is not `null` (checked: a `TypeError` at run time where it is): `x!`
+  applied: TS18047, STC0032
+[rewrite] use `""` where it is `null`: `(x ?? "")`
+  applied: TS18047, STC0032
+[note] or check it first: inside `if (x !== null) { … }` the check narrows `x`
+--- TS18047 'x' is possibly 'null'.
+(at) x
+[rewrite] assert it is not `null` (checked: a `TypeError` at run time where it is): `x!`
+  applied: TS18047, STC0032
+[rewrite] use `""` where it is `null`: `(x ?? "")`
+  applied: TS18047, STC0032
+[note] or check it first: inside `if (x !== null) { … }` the check narrows `x`
+--- STC0032 `declare` is not allowed in a script
+(at) declare
+[note] `declare` describes what something else provides, and nothing provides a script's: give the declaration its value without `declare`, or remove an ambient block (`declare global`, `declare module`)
+[rewrite] give it its body without `declare`: `function each(f: () => void): void { throw new Error("not implemented"); }`
+  applied: TS18047, TS18047
+=== 18047-write: assigned after its check
+interface Box { v: string | null }
+declare function next(): string | null;
+declare function other(): Box;
+function f(x: string | null, b: Box): void {
+  if (x === null || b.v === null) { return; }
+  x = next();
+  console.log(x.length);
+  b = other();
+  console.log(b.v.length);
+}
+--- TS18047 'x' is possibly 'null'.
+(at) x
+[note] what `x` is known to be before an assignment (by a check, or by an earlier one) does not hold after it: check `x` after the assignment
+[rewrite] read it only where it is not `null` (the read gives `undefined` where it is): `x?.`
+  applied: TS18047, STC0032, STC0032
+[rewrite] assert it is not `null` (checked: a `TypeError` at run time where it is): `x!`
+  applied: TS18047, STC0032, STC0032
+[rewrite] use `""` where it is `null`: `(x ?? "")`
+  applied: TS18047, STC0032, STC0032
+[note] or check it first: inside `if (x !== null) { … }` the check narrows `x`
+--- TS18047 'b.v' is possibly 'null'.
+(at) b.v
+[note] what `b.v` is known to be before an assignment (by a check, or by an earlier one) does not hold after it: check `b.v` after the assignment
+[rewrite] read it only where it is not `null` (the read gives `undefined` where it is): `b.v?.`
+  applied: TS18047, STC0032, STC0032
+[rewrite] assert it is not `null` (checked: a `TypeError` at run time where it is): `b.v!`
+  applied: TS18047, STC0032, STC0032
+[rewrite] use `""` where it is `null`: `(b.v ?? "")`
+  applied: TS18047, STC0032, STC0032
+[note] or check it first: inside `if (b.v !== null) { … }` the check narrows `b.v`
+--- STC0032 `declare` is not allowed in a script
+(at) declare
+[note] `declare` describes what something else provides, and nothing provides a script's: give the declaration its value without `declare`, or remove an ambient block (`declare global`, `declare module`)
+[rewrite] give it its body without `declare`: `function next(): string | null { throw new Error("not implemented"); }`
+  applied: TS18047, TS18047, STC0032
+--- STC0032 `declare` is not allowed in a script
+(at) declare
+[note] `declare` describes what something else provides, and nothing provides a script's: give the declaration its value without `declare`, or remove an ambient block (`declare global`, `declare module`)
+[rewrite] give it its body without `declare`: `function other(): Box { throw new Error("not implemented"); }`
+  applied: TS18047, TS18047, STC0032
+=== 18047-write: not where nothing checked it, nor past a join
+declare function next(): string | null;
+function f(x: string | null, y: string | null): void {
+  x = next();
+  console.log(x.length);
+  if (y !== null) { while (true) { console.log(y.length); y = next(); } }
+}
+
+--- TS18047 'x' is possibly 'null'.
+(at) x
+[rewrite] read it only where it is not `null` (the read gives `undefined` where it is): `x?.`
+  applied: TS18047, STC0032
+[rewrite] assert it is not `null` (checked: a `TypeError` at run time where it is): `x!`
+  applied: TS18047, STC0032
+[rewrite] use `""` where it is `null`: `(x ?? "")`
+  applied: TS18047, STC0032
+[note] or check it first: inside `if (x !== null) { … }` the check narrows `x`
+--- TS18047 'y' is possibly 'null'.
+(at) y
+[rewrite] read it only where it is not `null` (the read gives `undefined` where it is): `y?.`
+  applied: TS18047, STC0032
+[rewrite] assert it is not `null` (checked: a `TypeError` at run time where it is): `y!`
+  applied: TS18047, STC0032
+[rewrite] use `""` where it is `null`: `(y ?? "")`
+  applied: TS18047, STC0032
+[note] or check it first: inside `if (y !== null) { … }` the check narrows `y`
+--- STC0032 `declare` is not allowed in a script
+(at) declare
+[note] `declare` describes what something else provides, and nothing provides a script's: give the declaration its value without `declare`, or remove an ambient block (`declare global`, `declare module`)
+[rewrite] give it its body without `declare`: `function next(): string | null { throw new Error("not implemented"); }`
+  applied: TS18047, TS18047

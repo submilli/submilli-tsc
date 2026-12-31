@@ -73,14 +73,32 @@ pub(crate) fn left_by_the_walk(
         }
         _ => checker.get_control_flow_container(at),
     };
+    left_at(
+        checker,
+        node,
+        at.flow_node(ast),
+        container,
+        (member, member),
+    )
+}
+
+/// What the checker's flow walk leaves of the reference `node` at the flow node
+/// `flow`, from the start of the function `container`: of the type it is
+/// declared with, and of the one it has at that start.
+pub(crate) fn left_at(
+    checker: &mut Checker<'_>,
+    node: Node,
+    flow: FlowNodeId,
+    container: Node,
+    (declared, initial): (TypeId, TypeId),
+) -> TypeId {
     checker.begin_query();
     // (The check is over: a function it left out of its flow analysis
     // stays so, and no other becomes one.)
     let disabled = std::mem::replace(&mut checker.flow_analysis_disabled, false);
-    let left =
-        checker.get_flow_type_of_reference_ex(node, member, member, container, at.flow_node(ast));
+    let left = checker.get_flow_type_of_reference_ex(node, declared, initial, container, flow);
     let is_limited = std::mem::replace(&mut checker.flow_analysis_disabled, disabled);
-    if is_limited { member } else { left }
+    if is_limited { declared } else { left }
 }
 
 /// The function whose start the walk from the node `node` of `symbol` goes back

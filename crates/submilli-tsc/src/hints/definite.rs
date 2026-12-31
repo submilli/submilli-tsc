@@ -12,7 +12,9 @@
 //!   rewrites: an initial value and `| undefined` after the type (not
 //!   after a function, constructor or conditional type, which would take
 //!   it into their own, nor for a `const`, which takes its value only
-//!   there), with the declaration as a related location;
+//!   there), with the declaration as a related location. One that another
+//!   clause of the same `switch` declares is told so, as no value given there
+//!   reaches the read;
 //! - TS2564: an initial value after the property's type, and the
 //!   constructor's assignment in words (`this.name` on every path through
 //!   the constructor, or a constructor that assigns it).
@@ -25,7 +27,9 @@ use submilli_front_end::compiler_error::CompilerFailure;
 
 use super::Hinter;
 use crate::diagnostic::{Help, Related};
-use crate::prelude::{Checker, Node, ObjectFlags, SymbolFlags, SyntaxKind, TypeFlags, TypeId};
+use crate::prelude::{
+    Checker, Node, NodeFlags, ObjectFlags, SymbolFlags, SyntaxKind, TypeFlags, TypeId,
+};
 use crate::sources::text_of;
 use crate::type_parts::union_members;
 
@@ -101,6 +105,17 @@ impl Hinter<'_, '_, '_, '_> {
                 .get_export_symbol_of_value_symbol_if_exported(symbol);
             self.checker.sym(symbol).value_declaration
         };
+        if !declaration.is_nil()
+            && let Some(text) = self.of_another_clause(node, declaration, &name)
+        {
+            if let Some(span) = self.span_of(declaration.name(ast))? {
+                related.push(Related {
+                    span,
+                    message: format!("`{name}` is declared in this clause"),
+                });
+            }
+            return Ok(vec![Help::Note { text }]);
+        }
         // A `const` (or `using`) takes its value only where it is declared
         // (TS1155 without one), and `| undefined` repairs nothing there.
         let constant = !declaration.is_nil() && self.checker.is_var_const_like(declaration);
@@ -152,6 +167,48 @@ impl Hinter<'_, '_, '_, '_> {
             });
         }
         Ok(helps)
+    }
+
+    /// What to do where the clause of a `switch` that reads `node` is not the
+    /// one that declares it, `declaration` (DIA-008): no value given there
+    /// reaches the read, which another variable of the name may be meant by.
+    fn of_another_clause(&mut self, node: Node, declaration: Node, name: &str) -> Option<String> {
+        let ast = self.ast;
+        let list = self.around(declaration, |ast, at| {
+            at.kind(ast) == SyntaxKind::VariableDeclarationList
+        })?;
+        let clause = list.parent(ast).parent(ast);
+        // (A `var` is the function's.)
+        let is_scoped =
+            crate::ast::get_combined_node_flags(ast, list).intersects(NodeFlags::BLOCK_SCOPED);
+        if clause.is_nil()
+            || !is_scoped
+            || !matches!(
+                clause.kind(ast),
+                SyntaxKind::CaseClause | SyntaxKind::DefaultClause
+            )
+        {
+            return None;
+        }
+        let clauses = clause.parent(ast);
+        let reading = self.around(node, |ast, at| at.parent(ast) == clauses)?;
+        if reading == clause {
+            return None;
+        }
+        let statement = clauses.parent(ast);
+        let outer =
+            self.checker
+                .resolve_name(statement, name, SymbolFlags::VALUE, None, false, false);
+        let repair = if outer.is_nil() {
+            format!("declare `{name}` by `let` before the `switch`, and assign it in the clauses")
+        } else {
+            format!(
+                "to read the `{name}` from outside the `switch`, put the statements of the clause that declares this one in braces, `case …: {{ … }}`"
+            )
+        };
+        Some(format!(
+            "`{name}` is declared in another clause of this `switch`, which has not run where this one is entered: {repair}"
+        ))
     }
 
     /// The hints of TS2564 at `node`, the property's name.

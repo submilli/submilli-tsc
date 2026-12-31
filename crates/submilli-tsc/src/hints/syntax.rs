@@ -4,6 +4,8 @@
 //!
 //! - of a word or a token of another language (`def`, `elif`, `->`), what
 //!   TypeScript writes for it (`words`);
+//! - of a parameter that a modifier alone on its line names, where the
+//!   modifier goes;
 //! - else, of a message that names a token or a kind of token alone, how the
 //!   construct the parser was reading is written (`forms`);
 //! - else the code's note (`advice`).
@@ -34,7 +36,7 @@ use std::collections::BTreeMap;
 
 use submilli_front_end::compiler_error::CompilerFailure;
 
-use super::advice::{TextEdit, note, span_edit};
+use super::advice::{Joined, TextEdit, joined_modifier, note, span_edit};
 use super::rank::Work;
 use super::repairs::{Checked, nodes_holding};
 use crate::ast::Ast;
@@ -202,12 +204,44 @@ impl<'t> SyntaxError<'t> {
         if let Some((_, word)) = self.foreign(ast, node) {
             return Some(word.note.to_string());
         }
+        if let Some(joined) = self.modifier_alone(ast, node) {
+            return Some(joined.text);
+        }
+        if self.code == 1121
+            && let Some(octal) = self.args.first()
+            && self.text.get(self.end..)?.starts_with('n')
+        {
+            return Some(format!(
+                "write `{octal}n`, or remove the leading zeros for a decimal `bigint`"
+            ));
+        }
         if FORMED.contains(&self.code)
             && let Some(form) = self.construct(ast, node, work)
         {
             return Some(form.to_string());
         }
         note(self.code, self.args)
+    }
+
+    /// A parameter named by a modifier that is alone at the end of its line,
+    /// before an error that a `,` is missing, and the edit that joins it to
+    /// the parameter it was written for (DIA-008).
+    fn modifier_alone(&self, ast: &Ast, node: Option<Node>) -> Option<Joined> {
+        let node = node?;
+        let parameter = if node.kind(ast) == SyntaxKind::Parameter {
+            node
+        } else {
+            node.parent(ast)
+        };
+        let is_name = self.expected() == ","
+            && parameter.is_some()
+            && parameter.kind(ast) == SyntaxKind::Parameter
+            && parameter.parent(ast).kind(ast) == SyntaxKind::Constructor
+            && usize::try_from(parameter.name(ast).end(ast)) == Ok(self.before);
+        is_name
+            .then(|| joined_modifier(self.text, self.before, "parameter"))
+            .flatten()
+            .filter(|joined| joined.word != "static")
     }
 
     /// The form of the innermost construct around the token before the error
@@ -366,6 +400,9 @@ impl<'t> SyntaxError<'t> {
     fn edits(&self, ast: &Ast, root: Node, node: Option<Node>) -> Vec<TextEdit> {
         if let Some((start, word)) = self.foreign(ast, node) {
             return self.reworded(start, word).into_iter().collect();
+        }
+        if let Some(joined) = self.modifier_alone(ast, node) {
+            return vec![joined.edit];
         }
         if self.code == 1002 {
             return self.closed_string(ast, root, node);

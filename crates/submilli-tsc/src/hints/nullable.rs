@@ -28,6 +28,9 @@
 //!   property path, which the check narrows inside it; any other
 //!   expression is stored in a `const` first.
 //!
+//! Where the program checks the value and the check does not hold at the
+//! read, a note before the repairs says why (`earlier_checks`).
+//!
 //! The runtime's own fact for a read of `Map.get` is a note: it gives
 //! `undefined` for a key that is not there.
 
@@ -35,7 +38,7 @@ use submilli_front_end::compiler_error::CompilerFailure;
 
 use super::Hinter;
 use crate::ast::{is_entity_name_expression, skip_parentheses};
-use crate::diagnostic::Help;
+use crate::diagnostic::{Help, Related};
 use crate::prelude::{ContextFlags, Node, RefusedNarrowing, SyntaxKind, TypeFlags, TypeId};
 
 /// What a value may be that the check rejects.
@@ -83,6 +86,7 @@ impl Hinter<'_, '_, '_, '_> {
         diagnostic: &crate::prelude::Diagnostic,
         root: Node,
         node: Node,
+        related: &mut Vec<Related>,
     ) -> Result<Vec<Help>, CompilerFailure> {
         let ast = self.ast;
         let Some(nullish) = Nullish::of(diagnostic.code) else {
@@ -123,6 +127,7 @@ impl Hinter<'_, '_, '_, '_> {
         if let Some(note) = self.map_get_note(node) {
             helps.push(note);
         }
+        helps.extend(self.earlier_check(node, related)?);
         let Some(text) = text else {
             // Nothing to quote: the repairs in words.
             helps.push(Help::Note {

@@ -304,7 +304,8 @@ impl Hinter<'_, '_, '_, '_> {
         }
     }
 
-    fn fits(&mut self, source: TypeId, target: TypeId) -> bool {
+    /// Whether a value of the type `source` is one of the type `target`.
+    pub(super) fn fits(&mut self, source: TypeId, target: TypeId) -> bool {
         self.work.spend(RELATION);
         self.checker.is_type_assignable_to_exported(source, target)
     }

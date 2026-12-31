@@ -5,8 +5,7 @@
 //! - of any phase, the token the error is at, removed or rewritten
 //!   ([`span_edit`]): a modifier, a `?`, a `_`, the zeros of a number;
 //! - an assignment to a `const` (TS2588): `let` where it is declared;
-//! - an assignment to a read-only member (TS2540): what makes it so, the
-//!   `readonly` removed from a declaration of the program;
+//! - an assignment to a read-only member (TS2540, `read_only`);
 //! - type arguments of what takes none (TS2315, TS2558), removed;
 //! - a call of what is no function (TS2349, TS6234): the empty `()` removed;
 //! - a function tested for truth (TS2774), called; a class called (TS2348),
@@ -14,7 +13,11 @@
 //!   `implements`;
 //! - an operand of arithmetic that is a text (TS2362, TS2363): converted;
 //! - what `for…of` or a spread cannot read (TS2488): the values of an
-//!   object, the count of a number;
+//!   object, the count of a number, the method that makes a class iterable;
+//! - a member that a modifier alone on its line names (TS7008): joined to the
+//!   one after it;
+//! - a `this` before `super(…)` (TS17009, TS17011), where the call cannot be
+//!   moved before it;
 //! - a text the pin has a suggestion for (TS2820), written;
 //! - a class that lacks members of an interface (TS2420): the interface;
 //! - a spread of `a && { … }` (TS2698): `a ? { … } : {}` (I-772);
@@ -33,7 +36,8 @@ use crate::ast::{Ast, skip_parentheses};
 use crate::diagnostic::Help;
 use crate::frontend::diagnosticwriter::FileLike;
 use crate::prelude::{
-    FileText, ModifierFlags, Node, SignatureKind, SymbolId, SyntaxKind, TypeFlags,
+    FileText, Node, ObjectFlags, SignatureKind, SymbolFlags, SymbolId, SyntaxKind, TypeFlags,
+    TypeId,
 };
 use crate::scanner_util::{get_token_pos_of_node, skip_trivia};
 
@@ -43,7 +47,7 @@ pub(super) use notes::note;
 const ADVICE: u64 = 512;
 
 /// The most parents an advice reads for the construct an error is in.
-const AROUND: usize = 64;
+pub(super) const AROUND: usize = 64;
 
 /// One edit of a file's text, by the text's offsets.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,6 +130,61 @@ pub(super) fn span_edit(
     }
 }
 
+/// The words that modify a member or a parameter where they are on its line,
+/// and else are its name.
+const MODIFIERS: [&str; 5] = ["private", "protected", "public", "readonly", "static"];
+
+/// A modifier that is alone at the end of its line.
+pub(super) struct Joined {
+    /// The modifier.
+    pub(super) word: &'static str,
+    /// Why it is read as a name.
+    pub(super) text: String,
+    /// The edit that joins it to what it was written for.
+    pub(super) edit: TextEdit,
+}
+
+/// Of the modifier that ends at `end` of `text` and is alone at the end of its
+/// line, why it is read as a name (of a `what`) and the edit that joins it to
+/// what it was written for.
+pub(super) fn joined_modifier(text: &str, end: usize, what: &str) -> Option<Joined> {
+    let before = text.get(..end)?;
+    let word = MODIFIERS.iter().find(|word| {
+        before.strip_suffix(**word).is_some_and(|before| {
+            !before.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '#' | '.'))
+        })
+    })?;
+    let after = text.get(end..)?;
+    let rest = after.trim_start();
+    let space = after.get(..after.len().checked_sub(rest.len())?)?;
+    // (A name, a key in brackets or a private name follows a modifier.)
+    let is_member =
+        rest.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '$' | '#' | '[' | '"'));
+    let name = rest
+        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '#')))
+        .next()?;
+    let name = match rest.chars().next() {
+        Some('[') => "[",
+        Some('"') => "\"",
+        _ => name,
+    };
+    (space.contains(['\n', '\r']) && is_member).then(|| {
+        Joined {
+            word,
+            text: format!(
+                "`{word}` at the end of a line is the name of a {what} of its own: write it on the line of the {what} it modifies"
+            ),
+            // (With the name after it, so that the edit is seen to join them.)
+            edit: TextEdit {
+                start: end.saturating_sub(word.len()),
+                end: end.saturating_add(space.len()).saturating_add(name.len()),
+                text: format!("{word} {name}"),
+                label: format!("write `{word}` on the line of the {what}"),
+            },
+        }
+    })
+}
+
 fn is_word(token: &str) -> bool {
     !token.is_empty() && token.chars().all(|c| c.is_ascii_lowercase())
 }
@@ -169,8 +228,19 @@ impl Hinter<'_, '_, '_, '_> {
                 2540 => self.read_only(node)?,
                 2367 => self.typeof_texts(node),
                 2488 => self.not_iterable(diagnostic, node),
-                2571 | 18_046 => self.unknown_test(diagnostic, root, node),
+                2571 | 18_046 => {
+                    let name = diagnostic
+                        .message_args
+                        .first()
+                        .filter(|name| name.len() <= 60 && !name.contains('\n'))
+                        .map(|name| crate::sources::text_of(name));
+                    self.unknown_test(name, root, node)
+                }
                 2349 => self.no_value_left(node),
+                2693 if self.is_tested_class(node) => {
+                    self.tested_by_type(root, node).or_else(|| note(2359, &[]))
+                }
+                17_009 | 17_011 => self.before_super(code, node),
                 2558 if diagnostic.message_args.first().is_some_and(|n| n == "0") => {
                     Some("remove the type arguments: it declares no type parameter".to_string())
                 }
@@ -199,6 +269,7 @@ impl Hinter<'_, '_, '_, '_> {
             (2845, Some(node)) => self.is_nan(root, node)?,
             (2362 | 2363, Some(node)) => self.operand(diagnostic, root, node)?,
             (2488, Some(node)) => self.values_of(root, node)?,
+            (7008, Some(node)) => return self.modifier_alone(root, node, helps),
             (2820, Some(node)) => self.suggested(diagnostic, node)?,
             (2420, Some(node)) => self.implemented(diagnostic, node)?,
             _ => self.edit_of_span(diagnostic, root)?,
@@ -281,12 +352,12 @@ impl Hinter<'_, '_, '_, '_> {
         self.rewritten(root, edit.start, edit.end, edit.text, edit.label)
     }
 
-    fn text(&self, root: Node) -> FileText {
+    pub(super) fn text(&self, root: Node) -> FileText {
         FileLike::Source(root).text(self.ast)
     }
 
     /// The rewrite of the bytes from `start` to `end` of the file `root`.
-    fn rewritten(
+    pub(super) fn rewritten(
         &self,
         root: Node,
         start: usize,
@@ -319,7 +390,7 @@ impl Hinter<'_, '_, '_, '_> {
     }
 
     /// The nearest node around `node`, itself included, of which `is` holds.
-    fn around(&mut self, node: Node, is: impl Fn(&Ast, Node) -> bool) -> Option<Node> {
+    pub(super) fn around(&mut self, node: Node, is: impl Fn(&Ast, Node) -> bool) -> Option<Node> {
         let ast = self.ast;
         let mut at = node;
         for _ in 0..AROUND {
@@ -336,7 +407,7 @@ impl Hinter<'_, '_, '_, '_> {
     }
 
     /// The declaration the reference `node` reads, in a file of the program.
-    fn declared_at(&mut self, node: Node) -> Option<(SymbolId, Node)> {
+    pub(super) fn declared_at(&mut self, node: Node) -> Option<(SymbolId, Node)> {
         let ast = self.ast;
         if !matches!(
             node.kind(ast),
@@ -357,7 +428,7 @@ impl Hinter<'_, '_, '_, '_> {
     }
 
     /// The file of `declaration`, when it is one of the caller's.
-    fn caller_file(&self, declaration: Node) -> Option<Node> {
+    pub(super) fn caller_file(&self, declaration: Node) -> Option<Node> {
         let root = crate::ast::get_source_file_of_node(self.ast, declaration);
         (root.is_some() && self.files.is_source(root)).then_some(root)
     }
@@ -394,103 +465,6 @@ impl Hinter<'_, '_, '_, '_> {
             end,
             "let".to_string(),
             "declare it by `let`".to_string(),
-        )
-    }
-
-    /// TS2540: what makes the member `node` read-only.
-    fn read_only(&mut self, node: Node) -> Result<Option<String>, CompilerFailure> {
-        let ast = self.ast;
-        let name = crate::sources::text_of(node.text(ast));
-        let by_type = format!(
-            "the value is read by a type that makes each member read-only, as `Readonly<T>` does: build a new value with the change, `{{ ...value, {name}: next }}`, or declare it by `T` itself"
-        );
-        let Some((_, declaration)) = self.declared_at(node) else {
-            // (A member of a mapped type has no declaration of its own.)
-            let is_member = node.kind(ast) == SyntaxKind::Identifier
-                && self.checker.get_symbol_at_location(node, true).is_some();
-            return Ok(is_member.then_some(by_type));
-        };
-        if self.caller_file(declaration).is_none() {
-            return Ok(Some(format!(
-                "the runtime gives `{name}` its value: build a new value in place of writing to it"
-            )));
-        }
-        let is_static = crate::ast::has_syntactic_modifier(ast, declaration, ModifierFlags::STATIC);
-        Ok(match declaration.kind(ast) {
-            SyntaxKind::GetAccessor => Some(format!(
-                "`{name}` has a getter alone: add a setter to the class, `set {name}(value: T) {{ … }}`, or change the field it reads"
-            )),
-            SyntaxKind::EnumMember => Some(
-                "the members of an enum are fixed: hold the value that changes in a variable"
-                    .to_string(),
-            ),
-            SyntaxKind::PropertyDeclaration if is_static => Some(format!(
-                "a `static readonly` field is written where it is declared alone: remove `readonly` from the declaration of `{name}` if it changes"
-            )),
-            SyntaxKind::PropertyDeclaration | SyntaxKind::Parameter => Some(format!(
-                "a `readonly` field is assigned in the constructor of its own class alone: remove `readonly` from the declaration of `{name}` if it changes later"
-            )),
-            SyntaxKind::VariableDeclaration | SyntaxKind::FunctionDeclaration => Some(format!(
-                "a module's exports are read-only to the modules that import it: export a function from it that changes `{name}`, and call that"
-            )),
-            SyntaxKind::PropertyAssignment | SyntaxKind::ShorthandPropertyAssignment => {
-                Some(format!(
-                    "`as const` makes each member read-only: build a new value with the change, `{{ ...value, {name}: next }}`, or declare the value by a type of its own in place of `as const`"
-                ))
-            }
-            SyntaxKind::PropertySignature
-                if !crate::ast::has_syntactic_modifier(
-                    ast,
-                    declaration,
-                    ModifierFlags::READONLY,
-                ) =>
-            {
-                Some(by_type)
-            }
-            _ => None,
-        })
-    }
-
-    /// TS2540: the declaration of the member `node` without its `readonly`.
-    fn made_writable(&mut self, node: Node) -> Result<Option<Help>, CompilerFailure> {
-        let ast = self.ast;
-        let Some((_, declaration)) = self.declared_at(node) else {
-            return Ok(None);
-        };
-        let Some(root) = self.caller_file(declaration) else {
-            return Ok(None);
-        };
-        let modifiers = declaration.modifiers(ast);
-        let modifiers: Vec<Node> = modifiers.nodes(ast).iter().take(AROUND).collect();
-        // (A parameter of the constructor is a field by its modifier.)
-        if declaration.kind(ast) == SyntaxKind::Parameter && modifiers.len() < 2 {
-            return Ok(None);
-        }
-        let Some(readonly) = modifiers
-            .into_iter()
-            .find(|modifier| modifier.kind(ast) == SyntaxKind::ReadonlyKeyword)
-        else {
-            return Ok(None);
-        };
-        let start = get_token_pos_of_node(ast, readonly, root, false);
-        let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(readonly.end(ast)))
-        else {
-            return Ok(None);
-        };
-        // (The blanks after it, and no comment.)
-        let text = self.text(root);
-        let after = text.get(end..).unwrap_or("");
-        let end = end.saturating_add(
-            after
-                .len()
-                .saturating_sub(after.trim_start_matches([' ', '\t']).len()),
-        );
-        self.rewritten(
-            root,
-            start,
-            end,
-            String::new(),
-            "remove `readonly` from its declaration".to_string(),
         )
     }
 
@@ -634,7 +608,7 @@ impl Hinter<'_, '_, '_, '_> {
     }
 
     /// Whether `ty` has a signature that takes no argument.
-    pub(super) fn is_called_with_nothing(&mut self, ty: crate::prelude::TypeId) -> bool {
+    pub(super) fn is_called_with_nothing(&mut self, ty: TypeId) -> bool {
         let signatures = self.checker.get_signatures_of_type(ty, SignatureKind::CALL);
         self.work.spend(super::count(signatures.len()));
         signatures
@@ -666,6 +640,194 @@ impl Hinter<'_, '_, '_, '_> {
             "implements".to_string(),
             "implement the interface".to_string(),
         )
+    }
+
+    /// Whether `node` is what an `instanceof` tests for.
+    fn is_tested_class(&self, node: Node) -> bool {
+        let ast = self.ast;
+        let test = node.parent(ast);
+        test.is_some()
+            && test.kind(ast) == SyntaxKind::BinaryExpression
+            && test.operator_token(ast).kind(ast) == SyntaxKind::InstanceOfKeyword
+            && test.right(ast) == node
+    }
+
+    /// How a value is tested to be of `node`, the type at the right of an
+    /// `instanceof`, where that is a primitive or a type parameter.
+    fn tested_by_type(&mut self, root: Node, node: Node) -> Option<String> {
+        let ast = self.ast;
+        let value = self
+            .short_source(root, node.parent(ast).left(ast))
+            .unwrap_or_else(|| "value".to_string());
+        let name = crate::sources::text_of(node.text(ast));
+        match name.as_str() {
+            "string" | "number" | "boolean" | "bigint" | "symbol" => Some(format!(
+                "`instanceof` tests a class, and `{name}` is a primitive type: write `typeof {value} === \"{name}\"`"
+            )),
+            "object" => Some(format!(
+                "`instanceof` tests a class: write `typeof {value} === \"object\" && {value} !== null`"
+            )),
+            _ => {
+                let symbol =
+                    self.checker
+                        .resolve_name(node, &name, SymbolFlags::TYPE, None, false, false);
+                let is_parameter = symbol.is_some()
+                    && self
+                        .checker
+                        .sym(symbol)
+                        .flags
+                        .intersects(SymbolFlags::TYPE_PARAMETER);
+                is_parameter.then(|| {
+                    format!(
+                        "the type parameter `{name}` is gone at run time: take the test from the caller, by a parameter `is: (value: unknown) => value is {name}`, and write `is({value})`"
+                    )
+                })
+            }
+        }
+    }
+
+    /// TS17009 and TS17011 at `node`, a read of `this` or of a member of
+    /// `super` that no `super(…)` moved before it repairs: in the arguments of
+    /// that call, and in a `catch` or a `finally` around it.
+    fn before_super(&mut self, code: i32, node: Node) -> Option<String> {
+        let ast = self.ast;
+        let read = if code == 17_009 { "this" } else { "super.name" };
+        let mut child = node;
+        for _ in 0..AROUND {
+            self.work.spend(1);
+            let parent = child.parent(ast);
+            if parent.is_nil() || crate::ast::is_function_like(ast, parent) {
+                return None;
+            }
+            match parent.kind(ast) {
+                SyntaxKind::CallExpression
+                    if parent.expression(ast) != child
+                        && parent.expression(ast).kind(ast) == SyntaxKind::SuperKeyword =>
+                {
+                    return Some(format!(
+                        "the arguments of `super(…)` are made before the object is, so they cannot read `{read}`: pass a parameter of the constructor or another value, and set what depends on the object after the call"
+                    ));
+                }
+                SyntaxKind::TryStatement => {
+                    // (A `finally` is around the `catch` too.)
+                    let is_finally = parent.finally_block(ast) == child;
+                    let is_around = is_finally && self.calls_super(parent.catch_clause(ast))
+                        || parent.try_block(ast) != child
+                            && self.calls_super(parent.try_block(ast));
+                    if is_around {
+                        return Some(format!(
+                            "a `catch` or a `finally` also runs when the `super(…)` inside the `try` statement throws, and then there is no object yet: read `{read}` after the `try` statement"
+                        ));
+                    }
+                }
+                _ => {}
+            }
+            child = parent;
+        }
+        None
+    }
+
+    /// Whether `block` holds a `super(…)` that runs with it.
+    fn calls_super(&mut self, block: Node) -> bool {
+        let ast = self.ast;
+        let mut stack = vec![block];
+        while let Some(node) = stack.pop() {
+            if node.is_nil() || crate::ast::is_function_like(ast, node) {
+                continue;
+            }
+            if !self.work.charge(1) {
+                return false;
+            }
+            if node.kind(ast) == SyntaxKind::CallExpression
+                && node.expression(ast).kind(ast) == SyntaxKind::SuperKeyword
+            {
+                return true;
+            }
+            node.for_each_child(ast, |child| {
+                stack.push(child);
+                false
+            });
+        }
+        false
+    }
+
+    /// TS7008 of a member that is named by a modifier (`readonly`) at the end
+    /// of its line: it was meant for the member after it. The `helps` of any
+    /// other.
+    fn modifier_alone(
+        &mut self,
+        root: Node,
+        node: Node,
+        helps: Vec<Help>,
+    ) -> Result<Vec<Help>, CompilerFailure> {
+        let ast = self.ast;
+        let member = node.parent(ast);
+        let is_field = member.is_some()
+            && matches!(
+                member.kind(ast),
+                SyntaxKind::PropertyDeclaration | SyntaxKind::PropertySignature
+            )
+            && member.name(ast) == node
+            && member.type_(ast).is_nil();
+        let Ok(end) = usize::try_from(node.end(ast)) else {
+            return Ok(helps);
+        };
+        let text = self.text(root);
+        let joined = is_field
+            .then(|| joined_modifier(&text, end, "member"))
+            .flatten();
+        let Some(Joined { word, text, edit }) = joined else {
+            return Ok(helps);
+        };
+        if !self.takes_modifier(member, word) {
+            return Ok(helps);
+        }
+        let mut helps = vec![Help::Note { text }];
+        helps.extend(self.rewritten(root, edit.start, edit.end, edit.text, edit.label)?);
+        Ok(helps)
+    }
+
+    /// Whether the member after `member`, of the same class or type, may have
+    /// the modifier `word` before all it is written with.
+    fn takes_modifier(&mut self, member: Node, word: &str) -> bool {
+        let ast = self.ast;
+        let members = member.parent(ast).members(ast);
+        if !self.facts.charge_each(members.len(), 1) {
+            return false;
+        }
+        let Some(next) = members.iter().find(|next| next.pos(ast) >= member.end(ast)) else {
+            return false;
+        };
+        let of_class = member.kind(ast) == SyntaxKind::PropertyDeclaration;
+        let has = |flags| crate::ast::has_syntactic_modifier(ast, next, flags);
+        let is_private_name =
+            next.name(ast).is_some() && next.name(ast).kind(ast) == SyntaxKind::PrivateIdentifier;
+        match word {
+            "readonly" => {
+                matches!(
+                    next.kind(ast),
+                    SyntaxKind::PropertyDeclaration
+                        | SyntaxKind::PropertySignature
+                        | SyntaxKind::IndexSignature
+                ) && next.modifiers(ast).nodes(ast).is_empty()
+            }
+            "static" => {
+                of_class
+                    && next.kind(ast) != SyntaxKind::Constructor
+                    && next.modifiers(ast).nodes(ast).is_empty()
+            }
+            _ => {
+                of_class
+                    && !is_private_name
+                    && !has(crate::prelude::ModifierFlags::ACCESSIBILITY_MODIFIER)
+                    && !matches!(
+                        next.kind(ast),
+                        SyntaxKind::IndexSignature | SyntaxKind::ClassStaticBlockDeclaration
+                    )
+                    // (A private member has no other class to give it a body.)
+                    && !(word == "private" && has(crate::prelude::ModifierFlags::ABSTRACT))
+            }
+        }
     }
 
     /// TS2845: the comparison `node` with `NaN`, by `Number.isNaN`.
@@ -714,20 +876,15 @@ impl Hinter<'_, '_, '_, '_> {
             })
     }
 
-    /// TS18046 and TS2571: the test that gives the value `node` of type
-    /// `unknown` the type its use needs.
-    fn unknown_test(
+    /// The test that gives the value `node` of type `unknown` the type its
+    /// use needs: `name` is what a test narrows, where one does.
+    pub(super) fn unknown_test(
         &mut self,
-        diagnostic: &crate::prelude::Diagnostic,
+        name: Option<String>,
         root: Node,
         node: Node,
     ) -> Option<String> {
         let ast = self.ast;
-        let name = diagnostic
-            .message_args
-            .first()
-            .filter(|name| name.len() <= 60 && !name.contains('\n'))
-            .map(|name| crate::sources::text_of(name));
         let (name, held) = match name {
             Some(name) => (name, String::new()),
             // An expression that no test narrows is held first.
@@ -878,8 +1035,42 @@ impl Hinter<'_, '_, '_, '_> {
         if flags.intersects(TypeFlags::NUMBER_LIKE) {
             Some("a number has no items: count with `for (let i = 0; i < n; i++) { … }`, or make an array of the counts, `Array.from({ length: n }, (_, i) => i)`".to_string())
         } else {
-            None
+            self.made_iterable(ty)
         }
+    }
+
+    /// TS2488 of an instance of a class of the program: how the class is made
+    /// one that `for…of` reads, as TypeScript's message names a method that
+    /// Submilli has not (DIA-008).
+    fn made_iterable(&mut self, ty: TypeId) -> Option<String> {
+        let symbol = self.checker.ty(ty).symbol;
+        if symbol.is_nil()
+            || !self
+                .checker
+                .sym(symbol)
+                .flags
+                .intersects(SymbolFlags::CLASS)
+        {
+            return None;
+        }
+        let declaration = self.checker.sym(symbol).value_declaration;
+        if declaration.is_nil()
+            || self.caller_file(declaration).is_none()
+            || self
+                .checker
+                .ty(ty)
+                .object_flags
+                .intersects(ObjectFlags::ANONYMOUS)
+        {
+            return None;
+        }
+        let name = self.ast.names.find("iterator");
+        let own = name.map(|name| self.checker.get_property_of_type(ty, &name));
+        Some(if own.is_some_and(|own| own.is_some()) {
+            "`for…of` calls the method `iterator()` of the class: declare it with no parameter and no type parameter of its own, and have it return an `Iterator<T>`, `iterator(): Iterator<T> { … }`".to_string()
+        } else {
+            "loop over an array that the object holds, or make its class iterable: give it the method `iterator(): Iterator<T> { … }`, which is Submilli's name for `[Symbol.iterator]`".to_string()
+        })
     }
 
     /// TS2488 of an object of the program's own fields: its values.

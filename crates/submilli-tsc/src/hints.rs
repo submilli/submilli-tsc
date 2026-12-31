@@ -43,6 +43,13 @@
 //!   expression named, with the runtime-checked `!`, a `??` fallback and a
 //!   guard.
 //!
+//! - **Earlier checks** (`earlier_checks`, DIA-008): why a check that the
+//!   program makes of such a value does not hold at the read.
+//!
+//! - **Values of no member** (`no_value`, DIA-008), **places of a fixed
+//!   type** (`fixed_places`, DIA-008: a tuple's `length`, the right of `in`)
+//!   and **read-only members** (`read_only`, DIA-008).
+//!
 //! - **Conversions** (`conversions`, DIA-005): of an assignment's and an
 //!   argument's value that is no object, the conversion, the fallback or the
 //!   test that gives it the expected type.
@@ -62,7 +69,8 @@
 //!   elements of another type than `v`'s.
 //!
 //! All the hints of one program share one budget of work ([`WORK`],
-//! `rank::Work`, D-830): a program that spends it gets no more hints.
+//! `rank::Work`, D-830): a program that spends it gets no more hints. The
+//! notes of DIA-008 that walk have one of their own ([`FACTS`]).
 
 #![deny(
     clippy::unwrap_used,
@@ -91,6 +99,7 @@ mod calls;
 mod casts;
 mod conversions;
 mod definite;
+mod earlier_checks;
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -102,14 +111,17 @@ mod definite;
 mod evaluation;
 mod exports;
 mod filled_arrays;
+mod fixed_places;
 mod flow;
 mod lift;
 mod members;
 mod names;
 mod narrowing;
+mod no_value;
 mod nullable;
 mod packages;
 mod rank;
+mod read_only;
 mod rendered;
 mod repairs;
 mod repeats;
@@ -143,6 +155,15 @@ mod tests_calls;
     clippy::arithmetic_side_effects
 )]
 mod tests_checks;
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::arithmetic_side_effects
+)]
+mod tests_facts;
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -202,6 +223,11 @@ const CANDIDATES: usize = 20;
 /// The work all the hints of one program may do (D-830): about a tenth
 /// of a second.
 const WORK: u64 = 40_000_000;
+
+/// The work of the notes that say why a value is what it is at a read
+/// (`earlier_checks`, `read_only`, `calls`; DIA-008). It is apart from
+/// [`WORK`], so that a program that spends it keeps each error's repairs.
+const FACTS: u64 = 10_000_000;
 
 /// The codes of an unknown member: TS2339, TS2551 (with the pin's
 /// suggestion), TS2550 and TS2812 (with the pin's `lib` advice), TS2576
@@ -477,7 +503,9 @@ pub(crate) fn attach(
                     }
                     _ => Vec::new(),
                 },
-                (Some(Family::Nullable), Some(&node)) => hinter.nullable(diagnostic, root, node)?,
+                (Some(Family::Nullable), Some(&node)) => {
+                    hinter.nullable(diagnostic, root, node, &mut related)?
+                }
                 (Some(Family::Bounds), Some(&node)) => {
                     hinter.tuple_bounds(diagnostic, root, node)?
                 }
@@ -806,6 +834,8 @@ struct Hinter<'h, 'c, 'p, 'd> {
     /// The modules a relative specifier may name (`packages`).
     resolution: &'h Resolution,
     work: Work,
+    /// [`FACTS`].
+    facts: Work,
     /// The members of each receiver type, read once (`members`).
     members: FxHashMap<TypeId, Rc<[members::Member]>>,
     /// The lifted declaration of each declaration and side, made once
@@ -849,6 +879,7 @@ impl<'h, 'c, 'p, 'd> Hinter<'h, 'c, 'p, 'd> {
             scope,
             resolution,
             work: Work::new(WORK),
+            facts: Work::new(FACTS),
             members: FxHashMap::default(),
             lifted: FxHashMap::default(),
             starts: FxHashMap::default(),
