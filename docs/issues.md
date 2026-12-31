@@ -11776,7 +11776,8 @@ said:
   declaration does not say its constructor's count; either where the static's type does not take it
   (`static name = 1`, a literal's type); and a static method of either name called through a subclass,
   which JavaScript has as a string or a number. Each is STC0025 naming this note; in a base's static
-  member that runs on the subclass it is a `TypeError` of the run (row `class-own-name`).
+  member that runs on the subclass it is a `TypeError` of the run (row
+  `class-own-name`, O-919, dropped by the operator on 2026-12-31, D-1843: no rule is built).
 
 ## I-662 — The engine's authority analysis reads a member of an `AliasRef` as no structural property
 
@@ -17515,7 +17516,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   own `f` is TS2308. Two items stay, as the declaration has one form for two
   things: the call of `f` from `@t/m2` runs `@t/base`'s, as before, since a
   declaration writes `export type { f }` as it writes `export type *`, beside
-  which TypeScript accepts the call (CD-351, owner INT-464); and the interface
+  which TypeScript accepts the call (CD-351, rejected for now by the operator, D-1843; owner INT-464); and the interface
   `T0` and the type-only `T` (I-3177).
 - The other way round for a class, an enum and a value beside a type of its
   name: with `@t/base` `export interface M { x: number } export const M: M =
@@ -21478,7 +21479,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (`pattern_reads`' `unknown_property_read`; parity
   `1454_a_property_a_parameters_default_lacks.ts`). Where the property's own target is a pattern, it
   stays refused, owner INT-460. What an argument gives at another type is row
-  `default-lacks-property` (`Proposed`).
+  `default-lacks-property` (O-918), dropped by the operator on 2026-12-31 (D-1843): TypeScript's behavior is
+  kept, and the read throws a `TypeError`.
 
 ## I-2787 — A default that reads an earlier one whose value a rule rejects is refused beside the error
 
