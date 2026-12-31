@@ -67,7 +67,8 @@ impl Lowerer<'_, '_> {
     /// or a generic intersection's (`F & {}`, `NonNullable<F>`, the type of
     /// `g!`; `F & { tag?: 1 }`), which TypeScript calls through its
     /// apparent type, its base constraint's (I-213), or a generic indexed
-    /// access's (`c[k]()` of an `I[K]`, `K extends "m"`, I-363).
+    /// access's (`c[k]()` of an `I[K]`, `K extends "m"`, I-363), or a deferred
+    /// conditional type's (`Exclude<F, string>`, I-598).
     pub(super) fn is_generic_callee_type(&mut self, ty: TypeId) -> bool {
         self.checker
             .ty(ty)
@@ -75,6 +76,7 @@ impl Lowerer<'_, '_> {
             .intersects(TypeFlags::TYPE_PARAMETER)
             || self.is_generic_intersection(ty)
             || self.is_bounded_indexed_access(ty)
+            || self.is_bounded_conditional(ty)
     }
 
     /// The view of `value_ty`, the lowered type of a callee `at` of the

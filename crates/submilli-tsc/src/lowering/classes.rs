@@ -1161,7 +1161,11 @@ impl Lowerer<'_, '_> {
         if name.kind(ast) == SyntaxKind::PrivateIdentifier {
             return Some(crate::sources::literal_text(name.text(ast)));
         }
-        self.declared_member_name(member)
+        let name = self.declared_member_name(member)?;
+        if self.is_behind_own_data(member) {
+            return Some(super::inheritance::name_behind_own_data(&name));
+        }
+        Some(name)
     }
 
     /// The repair of the class's index signature `signature` (CD-024,
@@ -1669,8 +1673,9 @@ impl Lowerer<'_, '_> {
             in_static: true,
             running: None,
         });
-        let lowered =
-            self.lower_static_fields(statement, &class, script_type.name(), static_fields);
+        let lowered = self.lower_at_constraints((statement, statement), |lowerer| {
+            lowerer.lower_static_fields(statement, &class, script_type.name(), static_fields)
+        });
         self.class_context = around;
         lowered?;
         // Its outer binding, initialized once its static initialization
@@ -3138,12 +3143,19 @@ impl Lowerer<'_, '_> {
             if !is_static {
                 self.note_unreached_this(member);
             }
-            let built = self.lower_class_member(
-                script_type,
-                member,
-                (entry_fields, method_visibility, static_visibility),
-                &mut lowered,
-            );
+            let mut lower = |lowerer: &mut Self| {
+                lowerer.lower_class_member(
+                    script_type,
+                    member,
+                    (entry_fields, method_visibility, static_visibility),
+                    &mut lowered,
+                )
+            };
+            let built = if is_static {
+                self.lower_at_constraints((declaration, member), lower)
+            } else {
+                lower(self)
+            };
             self.class_context = around;
             built?;
         }
@@ -5042,6 +5054,9 @@ impl<'l> Lowerer<'l, '_> {
         if !self.is_class_value(left) {
             return Ok(());
         }
+        if self.is_of_refused_class(left) {
+            return Err(self.refused_elsewhere());
+        }
         let text = self.source_text(node);
         // Of the class itself (`C[k]` of its statics), or of its instance.
         let construct = if self.is_class_constructor(left) {
@@ -5050,6 +5065,28 @@ impl<'l> Lowerer<'l, '_> {
             format!("the element `{text}` of a class's instance")
         };
         Err(self.refuse(node, &construct))
+    }
+
+    /// Whether `left` is a class of the script (or its instance) whose
+    /// declaration was refused: for a member no name of its declares, an
+    /// index signature (`static [name: string]: number`) or one of a
+    /// computed name, which is what an access that names no member reads.
+    fn is_of_refused_class(&mut self, left: Node) -> bool {
+        let Some(ty) = self.expression_facts(left).map(|facts| facts.ty) else {
+            return false;
+        };
+        let symbol = self.checker.ty(ty).symbol;
+        let Some(script) = self.library.script() else {
+            return false;
+        };
+        !symbol.is_nil()
+            && self
+                .checker
+                .sym(symbol)
+                .declarations
+                .iter()
+                .filter_map(|class| script.of_declaration(*class))
+                .any(|class| class.is_refused())
     }
 
     /// Whether the checker's type of `left` is a class's constructor (the
@@ -5432,9 +5469,10 @@ impl<'l> Lowerer<'l, '_> {
         }
     }
 
-    /// Whether an anonymous object type among `parts`, of an intersection,
-    /// has the property `symbol`: a copy's, whose fields the class of the
-    /// value copied declares.
+    /// Whether an anonymous object type or a mapped type among `parts`, of an
+    /// intersection, has the property `symbol`: a copy's, whose fields the
+    /// class of the value copied declares, or a type over a class's instance
+    /// (`C & Readonly<Set<number>>`, I-598), whose value need not be one.
     fn is_field_of_copy(
         &mut self,
         parts: &[crate::prelude::TypeId],
@@ -5442,11 +5480,9 @@ impl<'l> Lowerer<'l, '_> {
     ) -> bool {
         let name = self.checker.sym(symbol).name;
         parts.iter().any(|&part| {
-            self.checker
-                .ty(part)
-                .object_flags
-                .intersects(crate::prelude::ObjectFlags::ANONYMOUS)
-                && self.checker.get_property_of_type(part, &name).is_some()
+            self.checker.ty(part).object_flags.intersects(
+                crate::prelude::ObjectFlags::ANONYMOUS | crate::prelude::ObjectFlags::MAPPED,
+            ) && self.checker.get_property_of_type(part, &name).is_some()
         })
     }
 
@@ -5884,13 +5920,12 @@ impl<'l> Lowerer<'l, '_> {
                     }),
                 })
             }
-            // A property that holds a function: its value called
-            // (`calls`).
+            // A property that holds a function, or a value of an interface
+            // with a call signature (`m.f(x)` of an `f: BooleanConstructor`,
+            // I-617): its value called (`calls`).
             ClassMemberKind::Field(..)
             | ClassMemberKind::StaticField(..)
-            | ClassMemberKind::StaticAccessor(..) => {
-                Some(self.lower_function_value_call(node, callee, None))
-            }
+            | ClassMemberKind::StaticAccessor(..) => Some(self.lower_value_call(node, callee)),
         }
     }
 }
@@ -6190,6 +6225,9 @@ impl Lowerer<'_, '_> {
     /// at the access, which the pin's TS2339 at its name covers.
     pub(super) fn refuse_undeclared_static_write(&mut self, node: Node) -> Stop {
         let ast = self.ast;
+        if self.is_of_refused_class(node.expression(ast)) {
+            return self.refused_elsewhere();
+        }
         let text = self.source_text(node);
         let construct = match node.kind(ast) {
             SyntaxKind::PropertyAccessExpression => {

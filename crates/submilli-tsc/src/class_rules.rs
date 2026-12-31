@@ -1442,6 +1442,65 @@ pub(crate) fn setter_reads_elsewhere(
         .modifier_flags(ast)
         .intersects(ModifierFlags::STATIC);
     hidden_by_setter(checker, ast, class, &name, is_static).is_some()
+        || own_data_property(checker, ast, property).is_some()
+}
+
+/// The property of a class of the global scope that JavaScript defines on
+/// each instance as its own data, `RegExp`'s `lastIndex`, where `property`
+/// is an accessor of the name that a class of the script below it declares:
+/// the accessor is on the class's prototype, behind the instance's own
+/// property, which every read and write of an instance's is of (I-629).
+/// `None` for any other property, one a class between declares as a field
+/// among them.
+pub(crate) fn own_data_property(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    property: SymbolId,
+) -> Option<SymbolId> {
+    let name = checker.sym(property).name.clone();
+    if !crate::global_scope::is_own_data_name(ast.names.text(&name)) {
+        return None;
+    }
+    let mut property = property;
+    // (Each accessor once: a defence, as `hidden_by_setter`'s.)
+    let mut seen = FxHashSet::default();
+    while seen.insert(property) {
+        let data = checker.sym(property);
+        let class = data.parent;
+        let declaration = data.declarations.first().copied()?;
+        let is_accessor = matches!(
+            declaration.kind(ast),
+            SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
+        );
+        let is_static = declaration
+            .modifier_flags(ast)
+            .intersects(ModifierFlags::STATIC);
+        if class.is_nil()
+            || !is_accessor
+            || is_static
+            || !crate::ast::is_class_like(ast, declaration.parent(ast))
+        {
+            return None;
+        }
+        let declared = checker.get_declared_type_of_symbol(class);
+        let is_class = checker
+            .ty(declared)
+            .object_flags
+            .intersects(ObjectFlags::CLASS);
+        if !is_class {
+            return None;
+        }
+        let base = *checker.get_base_types(declared).first()?;
+        let inherited = checker.get_property_of_type(base, &name);
+        if inherited.is_nil() {
+            return None;
+        }
+        if let Some(accessor) = checker.class_interface_accessor(inherited) {
+            return accessor.is_own_data.then_some(inherited);
+        }
+        property = inherited;
+    }
+    None
 }
 
 /// What the setter alone of the name `name` of the class `class`
@@ -1500,6 +1559,11 @@ fn hidden_by_setter(
                     .intersects(ModifierFlags::ABSTRACT)
             });
         let parent = data.parent;
+        // (An accessor behind an instance's own data property, `RegExp`'s
+        // `lastIndex`, is read by no instance: no setter hides it.)
+        if !is_static && own_data_property(checker, ast, inherited).is_some() {
+            return None;
+        }
         // (An auto-accessor, `accessor x`, has a getter too.)
         if class_declares(checker, ast, inherited, SyntaxKind::GetAccessor)
             || class_declares_auto_accessor(checker, ast, inherited)

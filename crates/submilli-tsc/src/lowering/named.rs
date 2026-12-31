@@ -843,7 +843,16 @@ impl<'l> Lowerer<'l, '_> {
                 Some(view)
             };
         }
-        if related.is_some() {
+        if let Some(resolved) = related {
+            // (The instance at a bound of every key, `keyof T` of a `T` that
+            // names none, reads its members by a symbol too, which the
+            // tree's object types hold no signature for: the members a name
+            // reads, by TypeScript's own keys of `t`.)
+            if self.is_indexed_by_symbol(resolved)
+                && let Some(known) = self.known_members_view(t)
+            {
+                return self.named_members_view(t, Some(known));
+            }
             return related;
         }
         // Of one type parameter whose bound is primitive, the application at
@@ -1101,7 +1110,11 @@ impl<'l> Lowerer<'l, '_> {
             );
         }
         for info in self.checker.get_index_infos_of_type(t).to_vec() {
-            keys.push(self.checker.index_info(info).key_type);
+            let key = self.checker.index_info(info).key_type;
+            // (No member is read by a symbol through this view.)
+            if !self.is_symbol_key(key) {
+                keys.push(key);
+            }
         }
         if keys.is_empty() {
             return None;
@@ -1111,6 +1124,22 @@ impl<'l> Lowerer<'l, '_> {
             .checker
             .get_type_alias_instantiation(pick, &[t, keys], None);
         self.related_view(t, view)
+    }
+
+    /// Whether the key type `key` of an index signature is of symbols.
+    fn is_symbol_key(&self, key: TypeId) -> bool {
+        self.checker
+            .ty(key)
+            .flags
+            .intersects(TypeFlags::ES_SYMBOL_LIKE)
+    }
+
+    /// Whether a value of `ty` is read by any symbol: an index signature's.
+    fn is_indexed_by_symbol(&mut self, ty: TypeId) -> bool {
+        let infos = self.checker.get_index_infos_of_type(ty).to_vec();
+        infos
+            .into_iter()
+            .any(|info| self.is_symbol_key(self.checker.index_info(info).key_type))
     }
 
     /// The view of the generic application `t`, where the checker relates
@@ -1216,17 +1245,11 @@ impl<'l> Lowerer<'l, '_> {
             {
                 return true;
             }
-            let alias = self.alias_of(current);
-            if let Some(alias) = &alias
-                && matches!(
-                    self.labelled_utility(alias.symbol),
-                    Some(Labelled::Required | Labelled::Readonly)
-                )
-                && let [argument] = alias.type_arguments.as_slice()
-            {
-                current = *argument;
+            if let Some(mapped) = self.mapped_as_it_is(current) {
+                current = mapped;
                 continue;
             }
+            let alias = self.alias_of(current);
             if keeping == Keeping::Some
                 && let Some(alias) = &alias
                 && matches!(
@@ -1238,21 +1261,72 @@ impl<'l> Lowerer<'l, '_> {
                 current = *argument;
                 continue;
             }
-            let optional = self.is_script_mapped_type(current)
-                && self
-                    .checker
-                    .get_mapped_type_modifiers(current)
-                    .intersects(crate::prelude::MappedTypeModifiers::INCLUDE_OPTIONAL);
-            let source = match keeping {
-                Keeping::Every => self.homomorphic_identity_source(current),
-                Keeping::Some => self.own_values_source(current),
-            };
-            match source {
-                Some(source) if !optional => current = source,
+            match self.own_values_source(current) {
+                Some(source) if keeping == Keeping::Some && !self.makes_optional(current) => {
+                    current = source;
+                }
                 Some(_) | None => return false,
             }
         }
         false
+    }
+
+    /// The type whose values the generic mapped type `t` types as they are:
+    /// `X` of the prelude's `Required<X>` and `Readonly<X>`, and of a
+    /// homomorphic mapped type of the script over it whose template is
+    /// `X[K]`, that has no `as` clause and no `?` modifier. `None` for any
+    /// other type.
+    fn mapped_as_it_is(&mut self, t: TypeId) -> Option<TypeId> {
+        if let Some(alias) = self.alias_of(t)
+            && matches!(
+                self.labelled_utility(alias.symbol),
+                Some(Labelled::Required | Labelled::Readonly)
+            )
+            && let [argument] = alias.type_arguments.as_slice()
+        {
+            return Some(*argument);
+        }
+        if self.makes_optional(t) {
+            return None;
+        }
+        self.homomorphic_identity_source(t)
+    }
+
+    /// [`Self::mapped_as_it_is`] of `t` until a type that is no such mapped
+    /// type (`t` itself, where it is none).
+    pub(super) fn innermost_mapped_as_it_is(&mut self, t: TypeId) -> TypeId {
+        let mut current = t;
+        for _ in 0..MAX_READ_DEPTH {
+            let Some(mapped) = self.mapped_as_it_is(current) else {
+                break;
+            };
+            current = mapped;
+        }
+        current
+    }
+
+    /// The type argument of `t`, an instance of an alias whose own body maps
+    /// that type parameter as it is ([`Self::mapped_as_it_is`]); `None` for
+    /// any other type.
+    pub(super) fn argument_mapped_as_it_is(&mut self, t: TypeId) -> Option<TypeId> {
+        let alias = self.alias_of(t)?;
+        let declared = self.checker.get_declared_type_of_symbol(alias.symbol);
+        let parameter = self.mapped_as_it_is(declared)?;
+        let position = self
+            .checker
+            .get_local_type_parameters_of_class_or_interface_or_type_alias(alias.symbol)
+            .iter()
+            .position(|own| *own == parameter)?;
+        alias.type_arguments.get(position).copied()
+    }
+
+    /// Whether `t` is a generic mapped type of the script of a `?` modifier.
+    fn makes_optional(&mut self, t: TypeId) -> bool {
+        self.is_script_mapped_type(t)
+            && self
+                .checker
+                .get_mapped_type_modifiers(t)
+                .intersects(crate::prelude::MappedTypeModifiers::INCLUDE_OPTIONAL)
     }
 
     /// The type `T` a generic mapped type of the script maps each property

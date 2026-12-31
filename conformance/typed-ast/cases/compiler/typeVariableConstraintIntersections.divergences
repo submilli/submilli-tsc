@@ -1,0 +1,30 @@
+types: 25 of 115 tsc entries compared, 6 differ
+
+line 83: { "one": option => option.s, "two": option => option.x + "," + option.y, }
+  tsc:  { one: (option: OptionOne & { kind: "one"; }) => string; two: (option: OptionTwo & { kind: "two"; }) => string; }
+  ours: { one: (arg0: { kind: "one"; s: string }) => string; two: (arg0: { kind: "two"; x: number; y: number }) => string }
+
+line 84: option => option.s
+  tsc:  (option: OptionOne & { kind: "one"; }) => string
+  ours: (arg0: { kind: "one"; s: string }) => string
+
+line 85: option => option.x + "," + option.y
+  tsc:  (option: OptionTwo & { kind: "two"; }) => string
+  ours: (arg0: { kind: "two"; x: number; y: number }) => string
+
+line 88: option
+  tsc:  Options & { kind: K; }
+  ours: { kind: "one" & K; s: string } | { kind: "two" & K; x: number; y: number }
+
+line 89: option
+  tsc:  Options & { kind: K; }
+  ours: { kind: "one" & K; s: string } | { kind: "two" & K; x: number; y: number }
+
+line 91: option
+  tsc:  Options & { kind: K; }
+  ours: { kind: "one" & K; s: string } | { kind: "two" & K; x: number; y: number }
+
+errors:
+line 41: ours: `declare` is not allowed in a script (tsc accepts)
+line 42: ours: `declare` is not allowed in a script (tsc accepts)
+line 43: ours: `declare` is not allowed in a script (tsc accepts)

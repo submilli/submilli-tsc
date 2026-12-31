@@ -3695,6 +3695,11 @@ impl Lowerer<'_, '_> {
             };
             let name = literal_text(self.ast.names.text(&self.checker.sym(parameter).name));
             let declared = self.checker.get_type_of_symbol(parameter);
+            let declared = if rest {
+                self.rest_base(declared)
+            } else {
+                declared
+            };
             let ty = self.lower_annotated_type_at(declared, heritage, None)?;
             // An optional parameter's type is written without the
             // `undefined` the checker adds, as the contract's `optional`
@@ -3757,7 +3762,8 @@ impl Lowerer<'_, '_> {
                 parameter.question_token(ast).is_some() || parameter.initializer(ast).is_some();
             let rest = parameter.dot_dot_dot_token(ast).is_some();
             let symbol = self.checker.get_symbol_of_declaration(parameter);
-            let declared = self.checker.get_type_of_symbol(symbol);
+            // (A rest parameter's as a call packs it, `rest_base`.)
+            let declared = self.slot_type(symbol);
             let mark = self.part_mark();
             let ty = match self.lower_annotated_type_at(
                 declared,
@@ -4493,6 +4499,12 @@ impl Lowerer<'_, '_> {
         self.synthesized_reference_as(t, &shown, walk)
             // (A defence: the reference names the alias just made.)
             .ok_or(NotLowered::Outside(Outside::Unexpressed(Cause::Unnamed)))
+    }
+
+    /// The body of the synthesized alias `mangled`, where it is known.
+    pub(super) fn synthesized_body(&self, mangled: &MangledName) -> Option<&Type> {
+        let index = self.synthesized_names.get(mangled)?;
+        self.synthesized.get(*index)?.body.as_ref()
     }
 
     /// Whether `ty` names an alias the lowering synthesized.

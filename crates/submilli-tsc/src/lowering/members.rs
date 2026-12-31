@@ -1072,6 +1072,12 @@ impl<'l> Lowerer<'l, '_> {
         {
             return stop;
         }
+        // A member of an `any`, beside the error where the `any` comes into
+        // the program (row `any-ban`), which is its root: of an `unknown`
+        // in its place TypeScript reads no member.
+        if why == NotOneInterface::ObjectType && self.is_of_any(node) {
+            return super::script::Stop::Covered;
+        }
         let of = match why {
             NotOneInterface::Union => "a union of types",
             // A member of a branded primitive's other part that the
@@ -1089,6 +1095,23 @@ impl<'l> Lowerer<'l, '_> {
         };
         let construct = format!("the member `{}` of {of}", self.source_text(node));
         self.refuse(node, &construct)
+    }
+
+    /// Whether the member access `node` reads an `any`, in a program that
+    /// the check before the lowering reported an error of.
+    fn is_of_any(&mut self, node: Node) -> bool {
+        matches!(
+            node.kind(self.ast),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) && self.covering().has_errors()
+            && self
+                .expression_facts(node.expression(self.ast))
+                .is_some_and(|facts| {
+                    self.checker
+                        .ty(facts.ty)
+                        .flags
+                        .intersects(crate::prelude::TypeFlags::ANY)
+                })
     }
 
     /// Whether the member or element access `node` reads, from a receiver

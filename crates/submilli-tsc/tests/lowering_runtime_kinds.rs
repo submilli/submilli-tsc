@@ -664,8 +664,7 @@ fn a_byte_array_held_at_a_record_of_wider_values_stores_the_number_of_the_value(
 #[test]
 fn the_elements_absent_from_a_literal_by_a_key_of_several_names_are_undefined() {
     // `(t || {})[k]`, `k: 0 | 1`: each name absent from the literal
-    // (parity 840). A pattern's read of it stays refused, as at the base
-    // (I-561). (PRF-021, D-935: the read's key `k` is row
+    // (parity 840), and so by a pattern's (I-561). (PRF-021, D-935: the read's key `k` is row
     // `generic-limits`' STC0077, the receiver a union with a tuple.)
     let source = "function f(t: [number, string] | undefined, k: 0 | 1): number | string | undefined {\n  return (t || {})[k];\n}\nfunction main(): number {\n  return 0;\n}\n";
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
@@ -679,13 +678,8 @@ fn the_elements_absent_from_a_literal_by_a_key_of_several_names_are_undefined() 
         .collect();
     assert_eq!(found, [("k", tuple_key("{} | [number, string]").as_str())]);
     assert_eq!(kind_tests(&typed_ast), (0, 1));
-    assert_eq!(
-        messages(
-            "function f(t?: [number, string]): number | undefined {\n  const { 0: a } = t || {};\n  return a;\n}\n"
-        ),
-        [not_lowered(
-            "the read of `0` in a pattern, of a value of the type `{} | [number, string]`"
-        )]
+    lowered(
+        "function f(t?: [number, string]): number | undefined {\n  const { 0: a } = t || {};\n  return a;\n}\n",
     );
 }
 
@@ -733,14 +727,32 @@ fn a_base_at_a_function_type_argument_is_tested_only_in_part() {
     );
 }
 
+/// For each view of a value as a regex match array in `typed_ast`, whether it
+/// is as a `RegExpMatchArray`.
+fn viewed_match_arrays(typed_ast: &TypedAst) -> Vec<bool> {
+    expressions(typed_ast)
+        .into_iter()
+        .filter_map(|e| match &e.kind {
+            TypedExprKind::Cast {
+                target_ty,
+                check: None,
+                ..
+            } if target_ty.is_regexp_match_array() => Some(
+                matches!(target_ty, Type::InterfaceRef { name, .. } if name == "RegExpMatchArray"),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
-fn values_beside_a_match_array_not_of_its_elements_stay_refused() {
+fn values_beside_a_match_array_not_of_its_elements_are_read_as_arrays() {
     // A match array's view holds strings: a tuple of other elements or an
-    // array of wider ones beside it is no value of the view (review
-    // round 2), refused as at the base; arrays of strings are viewed (an
-    // exec array's form, round 4, below). (PRF-021, D-935: the tuple's
-    // read by `i` is row `generic-limits`' STC0077, the write row
-    // `union-member-write`'s STC0075.)
+    // array of wider ones beside it is no value of the view: the group is
+    // viewed as an array of unknown elements (I-563); arrays of strings are
+    // viewed as match arrays. (PRF-021, D-935: the tuple's read by `i` is row
+    // `generic-limits`' STC0077 alone, the write row `union-member-write`'s
+    // STC0075 alone.)
     for (receiver, access, rule) in [
         (
             "[number, boolean] | RegExpMatchArray",
@@ -754,12 +766,12 @@ fn values_beside_a_match_array_not_of_its_elements_stay_refused() {
         ),
     ] {
         let source = format!("function f(x: {receiver}, i: number): unknown {{\n  {access}\n}}\n");
-        assert_eq!(
-            messages(&source),
-            [rule, not_lowered("the element `x[i]` of a union of types")],
-            "{receiver}"
-        );
+        assert_eq!(messages(&source), [rule], "{receiver}");
     }
+    let typed_ast = lowered(
+        "function f(x: (string | number)[] | RegExpMatchArray, i: number): unknown {\n  return x[i];\n}\n",
+    );
+    assert!(viewed_match_arrays(&typed_ast).is_empty());
     for receiver in [
         "string[] | RegExpMatchArray",
         "readonly string[] | RegExpMatchArray",
@@ -944,17 +956,15 @@ fn a_record_past_the_tuples_asked_of_leaves_every_record_read_by_name() {
 }
 
 #[test]
-fn exec_arrays_beside_other_arrays_stay_refused_and_match_arrays_view_them() {
+fn exec_arrays_beside_other_arrays_are_read_as_arrays_and_match_arrays_view_them() {
     // The run time tests an exec array's `index` and `input`: beside no
-    // `RegExpMatchArray`, a plain array is no value of its view (the rust
-    // review, round 4), refused as at the base; beside one, the view is
-    // the `RegExpMatchArray`, which every array of the group is.
-    assert_eq!(
-        messages(
-            "function f(x: RegExpExecArray | string[], i: number): string {\n  return x[i];\n}\n"
-        ),
-        [not_lowered("the element `x[i]` of a union of types")]
+    // `RegExpMatchArray`, a plain array is no value of its view, so the group
+    // is viewed as an array of unknown elements (I-563); beside one, the view
+    // is the `RegExpMatchArray`, which every array of the group is.
+    let typed_ast = lowered(
+        "function f(x: RegExpExecArray | string[], i: number): string {\n  return x[i];\n}\n",
     );
+    assert!(viewed_match_arrays(&typed_ast).is_empty());
     for receiver in [
         "RegExpMatchArray | RegExpExecArray",
         "RegExpExecArray | RegExpMatchArray",
@@ -963,17 +973,7 @@ fn exec_arrays_beside_other_arrays_stay_refused_and_match_arrays_view_them() {
         let typed_ast = lowered(&format!(
             "function f(x: {receiver}, i: number): string | undefined {{\n  return x[i];\n}}\n"
         ));
-        let views: Vec<bool> = expressions(&typed_ast)
-            .into_iter()
-            .filter_map(|e| match &e.kind {
-                TypedExprKind::Cast { target_ty, check: None, .. }
-                    if target_ty.is_regexp_match_array() =>
-                {
-                    Some(matches!(target_ty, Type::InterfaceRef { name, .. } if name == "RegExpMatchArray"))
-                }
-                _ => None,
-            })
-            .collect();
+        let views = viewed_match_arrays(&typed_ast);
         assert!(
             !views.is_empty() && views.iter().all(|is| *is),
             "{receiver}"

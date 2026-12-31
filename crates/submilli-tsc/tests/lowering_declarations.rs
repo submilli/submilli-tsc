@@ -1171,10 +1171,7 @@ fn an_enum_member_is_read_from_the_enums_name() {
     // From a value that holds the enum's object, which has no value in the
     // contract.
     let source = "enum E {\n  A = 1,\n}\nfunction id<T>(x: T): T {\n  return x;\n}\nfunction f(): number {\n  const a = id(E).A;\n  return 1;\n}\n";
-    assert_eq!(
-        refused(source),
-        [not_lowered("a `PropertyAccessExpression`")]
-    );
+    assert_eq!(refused(source), [not_lowered("the enum `E` as a value")]);
 }
 
 // ---------------------------------------------------------------------
@@ -1455,13 +1452,10 @@ fn an_alias_that_names_a_refused_alias_is_no_error_of_its_own() {
 
 #[test]
 fn an_enum_member_read_from_a_value_of_the_enums_type_is_refused() {
-    // `x` holds an object of the enum's members, which may be any such
-    // object: its read is a member of a script's object type (INT-019).
+    // `x` holds an object of the enum's members, which the contract has no
+    // form of: the enum as a value (row `enum-forms`, EXT-001).
     let source = "enum E {\n  A = 1,\n}\nfunction f(x: typeof E): number {\n  return x.A;\n}\n";
-    assert_eq!(
-        refused(source),
-        [not_lowered("a `PropertyAccessExpression`")]
-    );
+    assert_eq!(refused(source), [not_lowered("the enum `E` as a value")]);
 }
 
 #[test]

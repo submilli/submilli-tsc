@@ -65,7 +65,7 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 892_field_over_a_host_class_method.ts	SUB-2649	result	2	2\n
 893_json_of_a_host_class_subclass.ts	SUB-2599	result	1	1\n2\n
 894_field_over_a_host_class_accessor.ts	SUB-2649	result	1	1\n2\n3\n5\n
-896_last_index_of_a_regexp_subclass.ts	SUB-2650	result	2	2\n3\n
+896_last_index_of_a_regexp_subclass.ts	SUB-2650	result	2	2\n
 897_exec_of_a_regexp_subclass.ts	SUB-2651	result	2	2\n3\n
 900_field_over_an_abstract_setter_of_a_host_subclass.ts	SUB-2656	throws	TypeError: cannot assign to a property backed by a getter with no setter	(nothing)
 901_member_named_as_a_host_class_internal_slot.ts	SUB-2657	codegen	the member `[[MapData]]` of the class `Counted` has the name a private name's slot or an internal slot is stored under
@@ -121,3 +121,5 @@ packages/modules/overloaded_value_at_a_rest_type	SUB-1828	result	a/1,2 a/	(nothi
 1316_a_method_read_through_an_index_signature_by_an_element.ts	SUB-2816	result	TypeError: type mismatch: expected X & { [key: string]: number }, got array / TypeError: type mismatch: expected X & { [key: string]: number }, got array / TypeError: type mismatch: expected X & { [key: string]: number }, got array	(nothing)
 1397_inherited_members_of_empty_utilities.ts	SUB-2526	result	function,undefined / function3,undefinedundefined	(nothing)
 1451_a_loop_over_an_interface_over_an_array.ts	SUB-2877	throws	TypeError: Value is not callable	(nothing)
+1474_a_loop_over_a_rest_of_an_interface_over_a_tuple.ts	SUB-2877	throws	TypeError: Value is not callable	(nothing)
+1475_a_method_of_a_rest_of_an_interface_over_a_tuple.ts	SUB-2390	load	type mismatch: expected (ref $type), found (ref $type)

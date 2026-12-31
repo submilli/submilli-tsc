@@ -62,8 +62,8 @@ use submilli_front_end::narrowing::{
 use submilli_front_end::typed_ast::{
     ClosureBody, ExportKind, Intrinsic, PostfixTarget, TypedArrayElement, TypedClassAccessor,
     TypedClassDecl, TypedExprKind, TypedInterfaceMember, TypedObjectFieldOrigin,
-    TypedObjectFieldSource, TypedObjectMember, TypedParam, TypedStmtKind, TypedTypeDecl,
-    TypeofTagKind,
+    TypedObjectFieldSource, TypedObjectMember, TypedParam, TypedStmtKind, TypedTypeAliasDecl,
+    TypedTypeDecl, TypeofTagKind,
 };
 use submilli_front_end::types::{EnumValue, LiteralF64, TupleType};
 use submilli_front_end::{
@@ -176,6 +176,12 @@ pub(super) struct Externals {
     pub(super) class_parents: BTreeMap<MangledName, MangledName>,
     /// The count of type parameters of each class of `classes`.
     pub(super) class_generics: BTreeMap<MangledName, usize>,
+    /// The class's instance that bounds a generic form that is no type
+    /// parameter (`T & {}`, `O["s"]`), where a dispatch by class reads its
+    /// values so (`dispatch`'s `bound_instance`, I-598), by the temporary
+    /// that holds them: two functions' forms of one text have bounds of
+    /// their own.
+    pub(super) instance_bounds: BTreeMap<String, BTreeMap<Type, Type>>,
     /// The members of the global scope's enums read, by the enum's
     /// mangled name and the member's name, with their values.
     pub(super) enum_members: BTreeMap<(MangledName, String), EnumValue>,
@@ -487,6 +493,14 @@ pub(super) fn validate(
         chain_tests: BTreeSet::new(),
         kept_tests: BTreeMap::new(),
         present_chains: Vec::new(),
+        declared_aliases: typed_ast
+            .types
+            .iter()
+            .filter_map(|declaration| match declaration {
+                TypedTypeDecl::Alias(alias) => Some((declared_name(modules, declaration), alias)),
+                _ => None,
+            })
+            .collect(),
         narrow_bindings: BTreeSet::new(),
         updated: BTreeSet::new(),
         template_sites: BTreeSet::new(),
@@ -1504,6 +1518,8 @@ struct Validator<'t> {
     /// The held values of optional chains whose test proved them present,
     /// innermost last: the rest of a chain reads them viewed so.
     present_chains: Vec<&'t str>,
+    /// The type aliases the tree declares, by their mangled names.
+    declared_aliases: BTreeMap<MangledName, &'t TypedTypeAliasDecl>,
     /// The spans of the names the postfix updates the walk reached update
     /// (INT-020), which key `postfix_operand_types`.
     updated: BTreeSet<(u32, u32, u32)>,
@@ -3533,7 +3549,9 @@ impl<'t> Validator<'t> {
                             || views_function_at_arguments(&viewed.ty, target_ty));
                     if check.is_some()
                         || !of_viewed
-                        || !(is_generic_value(&viewed.ty) || as_function)
+                        || !(is_generic_value(&viewed.ty)
+                            || is_conditional_value(&viewed.ty)
+                            || as_function)
                         || *target_ty != expression.ty
                     {
                         return Err(invalid("a cast that is no callee's view"));
@@ -3640,6 +3658,19 @@ impl<'t> Validator<'t> {
                     // as itself: a value of TypeScript's `this & Other`, the
                     // class's instance refined by its part, I-476.)
                     let own = viewed.ty == *target_ty && matches!(target_ty, Type::Refined { .. });
+                    // (The instance its class's test proved, of a receiver
+                    // read through its bound: at the type arguments of every
+                    // value of that class, `Readonly<T> | Set<string>`.)
+                    let class_proven = matches!(
+                        target_ty,
+                        Type::Refined { original, ty }
+                            if **original == viewed.ty && matches!(**ty, Type::ClassRef { .. })
+                    ) && under_class_test
+                        && !class_unproven;
+                    // (One of the values themselves, an intersection with a
+                    // generic one, `T & { v: number }`, as the tree writes
+                    // it.)
+                    let is_member = is_part_of(&viewed.ty, target_ty);
                     // A test of the held receiver's kind of object admits
                     // the views of its values alone: an array's (a value of
                     // an object type that an array is, as `unknown[]`,
@@ -3660,6 +3691,8 @@ impl<'t> Validator<'t> {
                     if check.is_some()
                         || *target_ty != expression.ty
                         || !(own
+                            || class_proven
+                            || is_member
                             || holds(&viewed.ty, target_ty)
                             || kind_proven
                             || (is_kind_view(target_ty) && self.externals.kind_views.contains(&id)))
@@ -3669,6 +3702,17 @@ impl<'t> Validator<'t> {
                         || tested_otherwise
                     {
                         return Err(invalid("a cast that is no view of a held receiver"));
+                    }
+                } else if let TypedExprKind::LocalRef { ident, .. } = &viewed.kind
+                    && is_role(&ident.name, super::patterns::PATTERN_TEMPORARY)
+                    && self.externals.kind_views.contains(&id)
+                {
+                    // The view of a parameter's nested pattern's value, which
+                    // the tests around it proved of a kind, as that kind
+                    // (`pattern_reads`' `hidden_length`): with no check.
+                    let is_kind = is_kind_view(target_ty) || *target_ty == Type::String;
+                    if check.is_some() || *target_ty != expression.ty || !is_kind {
+                        return Err(invalid("a cast that is no view of a pattern's value"));
                     }
                 } else if let TypedExprKind::LocalRef { ident, .. } = &viewed.kind
                     && is_role(&ident.name, super::patterns::PATTERN_TEMPORARY)
@@ -3687,7 +3731,8 @@ impl<'t> Validator<'t> {
                     }
                 } else {
                     // The refinement of the value's own type, a type
-                    // parameter or a generic intersection, by its bound or
+                    // parameter, a generic intersection or a deferred
+                    // conditional type (I-598), by its bound or
                     // a part of it (INT-033), or a union that holds one by
                     // its members' views (`Omit<T, "v"> | Partial<U>`,
                     // I-462); or of an intersection by one of its parts
@@ -3698,6 +3743,7 @@ impl<'t> Validator<'t> {
                         || !of_viewed
                         || !(is_generic_value(viewed)
                             || holds_generic_value(viewed)
+                            || holds_conditional_value(viewed)
                             || views_part(viewed, target_ty)
                             || views_parts(viewed, target_ty))
                         || *target_ty != expression.ty
@@ -3873,7 +3919,8 @@ impl<'t> Validator<'t> {
                 if let TypedExprKind::LocalRef { ident, .. } = &read.kind
                     && is_role(&ident.name, super::chains::CHAIN_TEMPORARY)
                     && (!self.present_chains.contains(&ident.name.as_str())
-                        || !is_present_view(&read.ty, &expression.ty))
+                        || !(is_present_view(&read.ty, &expression.ty)
+                            || self.is_present_view_by_aliases(&read.ty, &expression.ty)))
                 {
                     return Err(invalid(
                         "a narrowed read that is no view of a chain's held value",
@@ -6377,7 +6424,7 @@ impl<'t> Validator<'t> {
         // (A held receiver of a type parameter's value, `T extends A | B`,
         // is an instance of what its bound's members are, I-443, each type
         // parameter among them through its own bound: `bound_members`.)
-        let flattened = self.bound_members(held_ty);
+        let flattened = self.bound_members(Some(held), held_ty);
         let members: Vec<&Type> = flattened.iter().collect();
         // Each member of the class itself holds what its type arguments are
         // in `target`'s (`unknown` holds any).
@@ -6556,7 +6603,7 @@ impl<'t> Validator<'t> {
         self.type_parameter_bounds.get(name.as_str())?;
         // (Only `NonNullable<F>` leaves out the bound's `null`, `undefined`
         // and `void`: a plain `F` of such a bound is no view of a function.)
-        let members = self.bound_members(&Type::TypeVar(name.clone()));
+        let members = self.bound_members(None, &Type::TypeVar(name.clone()));
         let nullish =
             |member: &Type| matches!(member.peel(), Type::Null | Type::Undefined | Type::Void);
         if !non_nullable && members.iter().any(nullish) {
@@ -6639,12 +6686,21 @@ impl<'t> Validator<'t> {
     /// its bound's members in turn, as TypeScript's `getBaseConstraintOfType`
     /// flattens them (`T` of `T extends U | C`, `U extends A | B`, is `A | B |
     /// C`); a type parameter of no bound stays. Each type parameter is
-    /// expanded once: the walk is linear in the bounds in scope.
-    fn bound_members(&self, ty: &Type) -> Vec<Type> {
+    /// expanded once: the walk is linear in the bounds in scope. Of the
+    /// values the temporary `held` holds, a generic form the lowering noted
+    /// is its bound's instance (`Externals`' `instance_bounds`).
+    fn bound_members(&self, held: Option<&str>, ty: &Type) -> Vec<Type> {
         // (A type that is neither a union nor a type parameter is its own
         // member, peeled, as a held type was read before.)
+        let instances = held.and_then(|held| self.externals.instance_bounds.get(held));
+        let instance = |ty: &Type| {
+            instances
+                .and_then(|instances| instances.get(unlabeled(ty)))
+                .unwrap_or(ty)
+                .clone()
+        };
         if !matches!(ty.peel(), Type::Union(_) | Type::TypeVar(_)) {
-            return vec![ty.peel().clone()];
+            return vec![instance(ty)];
         }
         let mut members = Vec::new();
         let mut expanded: BTreeSet<&str> = BTreeSet::new();
@@ -6660,7 +6716,7 @@ impl<'t> Validator<'t> {
                     }
                     None => members.push(next.clone()),
                 },
-                _ => members.push(next.clone()),
+                _ => members.push(instance(next)),
             }
         }
         members
@@ -7512,6 +7568,39 @@ impl<'t> Validator<'t> {
         )
     }
 
+    /// The body of the alias of the tree that `ty` names at the alias's own
+    /// type parameters, as a synthesized alias is named (D-1857).
+    fn alias_body(&self, ty: &Type) -> Option<&'t Type> {
+        let (Type::AliasRef { mangled, args, .. } | Type::Alias { mangled, args, .. }) = ty else {
+            return None;
+        };
+        let alias = self.declared_aliases.get(mangled)?;
+        super::one_type::is_at_own_parameters(&alias.generics.names, args).then_some(&alias.ty)
+    }
+
+    /// [`is_present_view`] of a view that writes out an alias which the held
+    /// value's type names, at any depth, or the other way round.
+    fn is_present_view_by_aliases(&self, whole: &Type, part: &Type) -> bool {
+        fn members(ty: &Type) -> Vec<&Type> {
+            match unlabeled(ty) {
+                Type::Union(members) => members.iter().collect(),
+                other => vec![other],
+            }
+        }
+        let mut compared: Vec<&Type> = members(whole)
+            .into_iter()
+            .filter(|member| !matches!(member.peel(), Type::Undefined | Type::Null | Type::Void))
+            .collect();
+        let held = compared.len();
+        compared.extend(members(part));
+        let classes = super::one_type::classes(&compared, &|ty| self.alias_body(ty));
+        let present: BTreeSet<usize> = classes.iter().take(held).copied().collect();
+        classes
+            .iter()
+            .skip(held)
+            .all(|class| present.contains(class))
+    }
+
     /// Whether the read `id` reads the reference `path` (INT-006,
     /// INT-030): the last step of its chain is the read's own (a field by
     /// its name or a number's, an element by any key), the one before it
@@ -8137,12 +8226,12 @@ fn is_packed_view(typed_ast: &TypedAst, viewed: &submilli_front_end::typed_ast::
 /// Whether the types `written` of a call's written arguments packed for a
 /// rest parameter of the tuple `declared` are its positions' (the
 /// lowering's `written_slots`): its first ones, as many as are written
-/// and no fewer than it requires; of a variadic tuple (`[string, ...U,
+/// and no fewer than a call of it writes (`required_arguments`); of a variadic tuple (`[string, ...U,
 /// boolean]`, INT-091), its prefix's first and its suffix's last, any
 /// between them the arguments' own (the variadic element's, which the
 /// checker held to the instance).
 pub(super) fn fills_declared_tuple(declared: &TupleType, written: &[Type]) -> bool {
-    if written.len() < declared.required_len() {
+    if written.len() < super::spreads::required_arguments(declared) {
         return false;
     }
     if !declared.is_variadic() {
@@ -8863,6 +8952,19 @@ fn class_parts(ty: &Type) -> Vec<(&MangledName, &[Type])> {
     found
 }
 
+/// Whether each member of `part` is a member of `whole`, aliases' labels
+/// aside: compared as the tree writes them, a refinement as itself.
+fn is_part_of(whole: &Type, part: &Type) -> bool {
+    fn members(ty: &Type) -> Vec<&Type> {
+        match unlabeled(ty) {
+            Type::Union(members) => members.iter().map(unlabeled).collect(),
+            other => vec![other],
+        }
+    }
+    let whole: BTreeSet<&Type> = members(whole).into_iter().collect();
+    members(part).iter().all(|member| whole.contains(member))
+}
+
 /// Whether `part`, the view of a dispatch's held receiver of the type
 /// `whole`, is a type the receiver holds: each member of `part` (a union's
 /// members, or the type itself, without aliases' labels) a member of
@@ -8923,12 +9025,14 @@ fn holds(whole: &Type, part: &Type) -> bool {
             return true;
         }
         // A refinement of a type parameter's values, or of a generic
-        // intersection's (INT-033), is to its bound's view or a part of
+        // intersection's (INT-033) or a deferred conditional type's
+        // (I-598), is to its bound's view or a part of
         // it, which the validator does not know; another's is to types the
         // receiver holds, as a plain view's.
         // (A union's generic intersection, `T & { e?: number }`, is one by
         // its unpeeled form: its refinement peels to the object part.)
         let refines_parameter = is_generic_value(original)
+            || holds_conditional_value(original)
             || members(original).iter().any(is_generic_value)
             || (holds_generic_value(original) && views_known_members(original, ty));
         return refines_parameter
@@ -8966,15 +9070,15 @@ pub(super) fn instantiated_parameter(ty: &Type) -> Option<(&String, bool)> {
 }
 
 /// Whether a value of `ty` is a conditional type's: one written, the
-/// prelude's `Extract` or `Exclude`, which the tree writes as the reference
+/// prelude's `Extract`, `Exclude` or `ReturnType`, which the tree writes as the reference
 /// to its alias where the checker left it generic, or one of these made
-/// non-nullable.
-fn is_conditional_value(ty: &Type) -> bool {
+/// non-nullable. One criterion, the lowering's and the validator's.
+pub(super) fn is_conditional_value(ty: &Type) -> bool {
     let is_conditional = |ty: &Type| match unlabeled(ty) {
         Type::Conditional { .. } => true,
-        Type::AliasRef { mangled, .. } => {
-            *mangled == mangle::prelude("Extract") || *mangled == mangle::prelude("Exclude")
-        }
+        Type::AliasRef { mangled, .. } => ["Extract", "Exclude", "ReturnType"]
+            .iter()
+            .any(|name| *mangled == mangle::prelude(name)),
         _ => false,
     };
     match unlabeled(ty) {
@@ -8984,6 +9088,15 @@ fn is_conditional_value(ty: &Type) -> bool {
         Type::Refined { original, ty } => is_empty_object(ty) && is_conditional(original),
         Type::Intersection(parts) => parts.iter().any(is_conditional),
         ty => is_conditional(ty),
+    }
+}
+
+/// Whether a member of the tree type `ty` is a deferred conditional type's
+/// ([`is_conditional_value`]), whose values a view reads through its bound.
+fn holds_conditional_value(ty: &Type) -> bool {
+    match unlabeled(ty) {
+        Type::Union(members) => members.iter().any(is_conditional_value),
+        ty => is_conditional_value(ty),
     }
 }
 

@@ -19,7 +19,9 @@
 //! The key's type holds the names, so its last name is read untested. A
 //! member of a built-in's value by such a key (`typeof m[k]` of a `Map`) is
 //! `keyed`'s chain over the held receiver; this module owns the members of
-//! a name, which nothing holds.
+//! a name, which nothing holds. A class of the script below a built-in's
+//! constructor (`this[k]`, `Day[k]`) is such a name too: a static of its own
+//! or of a class between them is read as a class's (`class_keys`).
 
 use submilli_front_end::narrowing::{BindingId, ReferencePath};
 use submilli_front_end::typed_ast::{Intrinsic, TypedExprKind};
@@ -47,6 +49,10 @@ enum NamedRead<'l> {
     /// (`Number.MAX_SAFE_INTEGER`), named by the interface off the
     /// built-in's name (a name with no operands around it).
     Constant(&'l submilli_front_end::TypeSymbol),
+    /// A static that a class of the script declares, of a receiver whose
+    /// other statics are a built-in's constructor's (`this[k]` of a `k:
+    /// "from" | "mine"`, or of a name a class below redeclares, I-1584).
+    ClassStatic(super::classes::ClassMember<'l>),
 }
 
 /// A member a name of a key of several names names.
@@ -146,6 +152,11 @@ impl<'l> Lowerer<'l, '_> {
                     ValueKind::Function { .. } => NamedRead::Function(value),
                     ValueKind::Let { .. } | ValueKind::Const { .. } => NamedRead::Value(value),
                 }
+            } else if self.is_host_receiver(left)
+                && let Some(member) = self.class_member_at(node, left, property)?
+                && member.is_static()
+            {
+                NamedRead::ClassStatic(member)
             } else {
                 match self.member_of_one_interface(left, property) {
                     Ok(Some(InterfaceMember {
@@ -342,6 +353,10 @@ impl<'l> Lowerer<'l, '_> {
                 self.lower_static_method_value_at(node, owner, name, declared)?
             }
             NamedRead::Value(value) => self.global_reference(value, name, member.ty.clone())?,
+            NamedRead::ClassStatic(found) => {
+                let left = node.expression(self.ast);
+                self.lower_class_member_read_named(node, left, name, found, declared)?
+            }
             NamedRead::Constant(owner) => {
                 self.named_constant_read(node, owner, name, member.ty.clone())?
             }

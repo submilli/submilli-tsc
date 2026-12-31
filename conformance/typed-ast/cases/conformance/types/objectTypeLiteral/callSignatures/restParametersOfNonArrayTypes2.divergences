@@ -1,0 +1,14 @@
+types: 1 of 66 tsc entries compared, 1 differ
+
+line 34: x
+  tsc:  MyThing2<string>
+  ours: string[]
+
+errors:
+line 4: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 8: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 20: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 25: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 35: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 47: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 52: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

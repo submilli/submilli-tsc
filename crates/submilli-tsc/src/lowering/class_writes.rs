@@ -31,7 +31,7 @@ use submilli_front_end::{Ident, Span, StmtId, Type};
 use super::classes::{ClassMember, ClassMemberKind, ClassReceiver, Holding};
 use super::dispatch::{Group, Reading, Temporary, Use};
 use super::script::{Lowerer, Step};
-use crate::prelude::{Node, SyntaxKind};
+use crate::prelude::{Node, SyntaxKind, TypeFlags};
 
 /// The groups of a write that the value's class decides
 /// ([`Lowerer::class_write`]).
@@ -109,10 +109,35 @@ impl<'l> Lowerer<'l, '_> {
         let Some(groups) = self.member_groups(left, &name.name, Use::Read) else {
             return Ok(None);
         };
-        if !is_class_write(&groups) {
+        if !is_class_write(&groups) || self.is_through_bound(left, &groups) {
             return Ok(None);
         }
         Ok(Some(ClassWrite { name, groups }))
+    }
+
+    /// Whether a value of `groups`, of the receiver `left`, is read through the
+    /// bound of a generic form of its type (`Box<string> | (T & {})`, `Box<string>
+    /// | Required<T>` of an interface that extends a class): a read alone is
+    /// (I-598). The write is a union's, which row `union-member-write` rejects.
+    fn is_through_bound(&mut self, left: Node, groups: &[Group<'l>]) -> bool {
+        let members = self
+            .expression_facts(left)
+            .map(|facts| facts.ty)
+            .map(|ty| self.union_members(ty))
+            .unwrap_or_default();
+        // (A type parameter's own bound is viewed as such, `class_group_write`.)
+        let mut bounds = Vec::new();
+        for member in &members {
+            let flags = self.checker.ty(*member).flags;
+            if flags.intersects(TypeFlags::TYPE_PARAMETER) {
+                bounds.push(self.checker.get_base_constraint_of_type(*member));
+            }
+        }
+        groups.iter().flat_map(|group| &group.types).any(|ty| {
+            self.is_read_through_bound(*ty)
+                || !members.contains(ty)
+                    && (self.is_interface_of_class(*ty) || !bounds.contains(ty))
+        })
     }
 
     /// The writes of the element access `node` by a key of several names
@@ -135,7 +160,7 @@ impl<'l> Lowerer<'l, '_> {
             let Some(groups) = self.member_groups(left, name, Use::Read) else {
                 return Ok(None);
             };
-            if !is_class_write(&groups) {
+            if !is_class_write(&groups) || self.is_through_bound(left, &groups) {
                 return Ok(None);
             }
             let name = Ident {
@@ -376,7 +401,7 @@ impl<'l> Lowerer<'l, '_> {
         if let Reading::Own { ty } = group.reading {
             return self.own_property_write(target, write, ty, receiver, assigned, span);
         }
-        let view = self.class_group_view(target, group)?;
+        let view = self.class_group_view(target, receiver, group)?;
         // An array's element at an array index (`u[0] = v` of an `A |
         // number[]`, I-467): stored by index, at the element's type, on the
         // group's values viewed through their bounds where a type

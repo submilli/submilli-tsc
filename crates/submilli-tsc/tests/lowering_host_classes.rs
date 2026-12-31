@@ -1170,12 +1170,9 @@ fn a_class_s_value_beside_an_inherited_static_stays_refused_or_the_checker_s() {
         ["Type 'string' is not assignable to type 'number'."]
     );
     // The names a key of several names may read, one of them redeclared by a
-    // class the static runs on (I-1584).
-    assert_eq!(
-        messages(
-            "class Day extends Temporal.PlainDate {\n  static f(k: \"from\" | \"fromJson\"): number {\n    return this[k](\"2020-01-02\").year;\n  }\n}\nclass Sub extends Day {\n  static override fromJson(v: unknown): Temporal.PlainDate {\n    return new Temporal.PlainDate(1999, 1, 1);\n  }\n}\nfunction main(): number { return Sub.f(\"from\"); }"
-        ),
-        [not_lowered("the element `this[k]` of a class")]
+    // class the static runs on (I-1584): each name is read as its own access.
+    lowered(
+        "class Day extends Temporal.PlainDate {\n  static f(k: \"from\" | \"fromJson\"): number {\n    return this[k](\"2020-01-02\").year;\n  }\n}\nclass Sub extends Day {\n  static override fromJson(v: unknown): Temporal.PlainDate {\n    return new Temporal.PlainDate(1999, 1, 1);\n  }\n}\nfunction main(): number { return Sub.f(\"from\"); }",
     );
 }
 

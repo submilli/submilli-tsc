@@ -26,13 +26,12 @@
 //!   a `break` of a clause ends, as the source's `switch` is.
 //! - **Scopes.** JavaScript's case block is one scope; the contract's case
 //!   bodies are a scope each, in which the back end binds what a clause
-//!   declares. A use of a name one clause declares from another clause,
-//!   or from a label, is refused ([`Lowerer::note_clause_scopes`], owner
-//!   INT-460): a variable's use may run before its declaration (a jump to
-//!   a later clause skips it), and a function, which JavaScript creates
-//!   where the case block starts, is bound in its clause alone; a member
-//!   of an enum a clause declares read outside it too (I-127, owner
-//!   EXT-001, which owns an enum's variable).
+//!   declares. A `switch` where a use of a name one clause declares stands
+//!   in another clause, or in a label, has the shared form (`guarded`):
+//!   its names are declared around it, a variable's each use tested for
+//!   its declaration having run (a jump to a later clause skips it). The
+//!   refusal of such a use in any other `switch`
+//!   ([`Lowerer::note_clause_scopes`]) is a defence.
 //! - **Exhaustiveness** (row `exhaustive-switch`, O-101; the engine's rule
 //!   reads it): a `switch` with no `default` whose cases TypeScript finds
 //!   match every value (`isExhaustiveSwitchStatement`) puts its
@@ -1147,9 +1146,9 @@ impl Lowerer<'_, '_> {
     }
 
     /// Where `node` uses `symbol`, a name a `case` clause declares, from
-    /// outside the clause's statements: the refusal (owner INT-460), which
-    /// for a member of an enum `member` names (I-127) is EXT-001's, the
-    /// owner of an enum's variable.
+    /// outside the clause's statements, in a `switch` that is not of the
+    /// shared form: a refusal, which is a defence (`guarded` finds each such
+    /// use, a member's of an enum, which `member` names, among them, I-127).
     pub(super) fn check_clause_scope(
         &mut self,
         node: Node,

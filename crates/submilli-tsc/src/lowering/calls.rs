@@ -59,7 +59,7 @@ use super::validate::MethodKey;
 use super::variadic_uses::TypeArgumentSite;
 use crate::prelude::{
     ElementFlags, Node, ObjectFlags, SignatureId, SymbolFlags, SyntaxKind, TupleElementInfo,
-    TypeFlags, TypeId, is_entity_name_expression,
+    TypeData, TypeFlags, TypeId, is_entity_name_expression,
 };
 use crate::quoting::shortened;
 use crate::sources::literal_text;
@@ -380,6 +380,20 @@ impl<'l> Lowerer<'l, '_> {
         match call {
             Ok(_) if left_behind => Err(self.refuse_kind(key)),
             call => call,
+        }
+    }
+
+    /// The call `node` of the member `callee` by a key that names an element
+    /// ([`Self::calls_class_method_by_index`]), the key run after the
+    /// receiver where it is no literal.
+    pub(super) fn lower_member_call_by_index(
+        &mut self,
+        node: Node,
+        callee: Node,
+    ) -> Step<(TypedExprKind, Type)> {
+        match self.member_key(callee)? {
+            Some((_, Some(_))) => self.lower_keyed_member_call(node, callee),
+            _ => self.lower_member_call(node, callee),
         }
     }
 
@@ -2225,6 +2239,7 @@ impl<'l> Lowerer<'l, '_> {
                     .flags
                     .intersects(TypeFlags::TYPE_PARAMETER)
                     || self.is_bounded_indexed_access(*ty)
+                    || self.is_bounded_conditional(*ty)
             });
         // (So is a utility type over a type parameter, I-429.)
         let utility = self.receiver_view_of(receiver);
@@ -2321,6 +2336,7 @@ impl<'l> Lowerer<'l, '_> {
                 self.is_primitive_generic_intersection(receiver)
                     || self.is_non_nullable_generic(*ty)
                     || self.is_bounded_indexed_access(*ty)
+                    || self.is_bounded_conditional(*ty)
                     || self.is_generic_union_of_arrays(*ty)
             })
         });
@@ -2501,8 +2517,27 @@ impl<'l> Lowerer<'l, '_> {
         receiver: Node,
         parameter: TypeId,
     ) -> Step<(ExprId, Type)> {
-        let bound = self.checker.get_base_constraint_of_type(parameter);
+        let bound = self.viewed_bound(parameter);
         self.lower_view_through(receiver, bound)
+    }
+
+    /// The bound a value of the type parameter `parameter` is viewed
+    /// through. A bound that is itself a type parameter (`U extends T`)
+    /// has its bound's members: the first bound that is none, which the
+    /// checker resolves. One that is a generic mapped type (`{ [P in K |
+    /// "id"]: string }`) is read through its own view, as a value of it is.
+    pub(super) fn viewed_bound(&mut self, parameter: TypeId) -> TypeId {
+        let bound = self.checker.get_base_constraint_of_type(parameter);
+        if bound.is_nil()
+            || !self
+                .checker
+                .ty(bound)
+                .object_flags
+                .intersects(ObjectFlags::MAPPED)
+        {
+            return bound;
+        }
+        self.utility_view(bound).unwrap_or(bound)
     }
 
     /// [`Self::lower_bound_view`] through the checker's type `bound`: the
@@ -2548,10 +2583,7 @@ impl<'l> Lowerer<'l, '_> {
         parameter: TypeId,
         value_ty: Type,
     ) -> Step<Type> {
-        // A bound that is itself a type parameter (`U extends T`) has its
-        // bound's members: the view is through the first bound that is
-        // none, which the checker resolves.
-        let bound = self.checker.get_base_constraint_of_type(parameter);
+        let bound = self.viewed_bound(parameter);
         self.refined_by(receiver, bound, value_ty)
     }
 
@@ -2622,6 +2654,23 @@ impl<'l> Lowerer<'l, '_> {
                 self.lower_type(ty),
                 Ok(Some(lowered)) if matches!(super::elements::unlabeled(&lowered), Type::IndexedAccess { .. })
             )
+    }
+
+    /// Whether the checker's type `ty` is a deferred conditional type (`T
+    /// extends string ? never : T`, `Extract<T, object>`) of an object's base
+    /// constraint, through which TypeScript reads its members as it does an
+    /// indexed access's ([`Self::is_bounded_indexed_access`], I-598), and the
+    /// tree writes it as one the validator knows (`Parameters<F>`, a rest
+    /// parameter's, is read as it is).
+    pub(super) fn is_bounded_conditional(&mut self, ty: TypeId) -> bool {
+        let conditional = TypeFlags::CONDITIONAL;
+        if !self.checker.ty(ty).flags.intersects(conditional) {
+            return false;
+        }
+        let bound = self.checker.get_base_constraint_of_type(ty);
+        !bound.is_nil()
+            && self.checker.ty(bound).flags.intersects(TypeFlags::OBJECT)
+            && matches!(self.lower_type(ty), Ok(Some(lowered)) if super::validate::is_conditional_value(&lowered))
     }
 
     /// A defence: the pin rejects type arguments to a callee of no type
@@ -2702,12 +2751,94 @@ impl<'l> Lowerer<'l, '_> {
         callee: &Callee<'_>,
         held: Option<&[super::dispatch::Temporary]>,
     ) -> Step<Vec<ExprId>> {
-        let bound = self.bind_packing_of(node, callee, held)?;
+        let bound = match self.facts_at_instance(node, callee) {
+            Some(facts) => {
+                let callee = Callee {
+                    params: callee.params,
+                    facts: &facts,
+                    packing: callee.packing.clone(),
+                    signature: callee.signature,
+                    generic_defaults: callee.generic_defaults,
+                };
+                self.bind_packing_of(node, &callee, held)?
+            }
+            None => self.bind_packing_of(node, callee, held)?,
+        };
         if callee.packing.has_rest() {
             let span = self.span(node)?;
             self.keep_rest_packed_call(span);
         }
         Ok(bound)
+    }
+
+    /// The facts of the callee's parameters at the instance the call `node`
+    /// is of, where a call of it may leave out arguments that its declared
+    /// parameters ask for: those of a type parameter the instance gives
+    /// `void` (`new Box<void>().put(2)` of a `put(a: number, b: T)`,
+    /// TypeScript's `getMinArgumentCount` of the instantiated signature).
+    /// `None` where the declared facts say it all.
+    fn facts_at_instance(&mut self, node: Node, callee: &Callee<'_>) -> Option<ParameterFacts> {
+        let ast = self.ast;
+        let facts = callee.facts;
+        let arguments = self.call_arguments(node);
+        let spread = arguments.iter().any(|argument| {
+            argument
+                .written()
+                .is_some_and(|written| written.kind(ast) == SyntaxKind::SpreadElement)
+        });
+        if !spread && arguments.len() >= facts.required {
+            return None;
+        }
+        let signature = callee.signature?;
+        let mut required = facts.required;
+        let mut undefined_when_omitted = facts.undefined_when_omitted.clone();
+        while let Some(last) = required.checked_sub(1)
+            && last < facts.fixed
+            && let Some(omitted) = undefined_when_omitted.get_mut(last)
+        {
+            let is_omittable = callee.params.get(last).is_some_and(Param::is_omittable);
+            if !*omitted && !is_omittable {
+                let ty = self
+                    .checker
+                    .get_type_at_position_exported(signature, i32::try_from(last).ok()?);
+                if !self.checker.maybe_type_of_kind(ty, TypeFlags::VOID) {
+                    break;
+                }
+                *omitted = true;
+            }
+            required = last;
+        }
+        (required < facts.required).then(|| ParameterFacts {
+            required,
+            undefined_when_omitted,
+            ..facts.clone()
+        })
+    }
+
+    /// Whether a call of `callee` with `count` written arguments leaves out an
+    /// element of its rest parameter's tuple that the declaration does not
+    /// write as `void` (`emit()` of an `emit(...a: [value: T])` at `void`):
+    /// the callee's body reads the element at the type parameter, as one that
+    /// is there, and the packed tuple holds none (D-1846, I-3328).
+    fn leaves_out_a_parameters_void(&mut self, callee: &Callee<'_>, count: usize) -> bool {
+        let (Packing::Tuple(tuple) | Packing::Viewed { tuple, .. }) = &callee.packing else {
+            return false;
+        };
+        let required = callee.facts.fixed.saturating_add(tuple.required_len());
+        let Some(signature) = callee.signature else {
+            return false;
+        };
+        let target = self.checker.sig(signature).target;
+        let declared = if target.is_nil() { signature } else { target };
+        (count.max(callee.facts.fixed)..required).any(|position| {
+            let Ok(position) = i32::try_from(position) else {
+                return true;
+            };
+            let ty = self
+                .checker
+                .get_type_at_position_exported(declared, position);
+            !self.checker.maybe_type_of_kind(ty, TypeFlags::VOID)
+        })
     }
 
     /// [`Self::bind_packing`]'s arguments.
@@ -2771,6 +2902,10 @@ impl<'l> Lowerer<'l, '_> {
                 return self.bind_cast_call_arguments(node, callee, held);
             }
             return Err(self.refuse_arity(node));
+        }
+        if self.leaves_out_a_parameters_void(callee, count) {
+            let construct = "a call that leaves out an element of its rest parameter that is `void` only at the call's type arguments";
+            return Err(self.refuse(node, construct));
         }
         let mut args = Vec::with_capacity(count);
         let packed_levels = super::spreads::packed_levels(packing);
@@ -3105,6 +3240,7 @@ impl<'l> Lowerer<'l, '_> {
             (Some(parameter), Some(arguments)) => {
                 self.checker.begin_query();
                 let rest_type = self.checker.get_type_of_symbol(parameter);
+                let rest_type = self.rest_base(rest_type);
                 !self.checker.is_type_assignable_to(arguments, rest_type)
             }
             (Some(_), None) => true,
@@ -3225,6 +3361,7 @@ impl<'l> Lowerer<'l, '_> {
         let arguments = self.arguments_tuple(node, index)?;
         self.checker.begin_query();
         let rest_type = self.checker.get_type_of_symbol(parameter);
+        let rest_type = self.rest_base(rest_type);
         let members = match &self.checker.ty(rest_type).data {
             crate::prelude::TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
             _ => return None,
@@ -3430,6 +3567,7 @@ impl<'l> Lowerer<'l, '_> {
         };
         self.checker.begin_query();
         let declared = self.checker.get_type_of_symbol(parameter);
+        let declared = self.rest_base(declared);
         let members = match &self.checker.ty(declared).data {
             crate::prelude::TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
             _ => return Ok(None),
@@ -3519,6 +3657,7 @@ impl<'l> Lowerer<'l, '_> {
         };
         self.checker.begin_query();
         let declared = self.checker.get_type_of_symbol(parameter);
+        let declared = self.rest_base(declared);
         let instance = if mapper.is_nil() {
             declared
         } else {
@@ -4013,7 +4152,8 @@ impl<'l> Lowerer<'l, '_> {
         let Some(parameter) = parameter else {
             return Err(self.refuse_kind(node));
         };
-        Ok(self.checker.get_type_of_symbol(parameter))
+        let declared = self.checker.get_type_of_symbol(parameter);
+        Ok(self.rest_base(declared))
     }
 
     /// The value an omitted argument of `param` has (upstream's
@@ -4310,6 +4450,71 @@ pub(super) fn is_member_rest(ty: &Type) -> bool {
 }
 
 impl Lowerer<'_, '_> {
+    /// The type the slot of a rest parameter of the checker's type `ty`
+    /// holds: of an interface over an array or a tuple (`interface L<T>
+    /// extends Array<T> {}`, `...x: L<string>`), that base, whose value is
+    /// what JavaScript packs, each read of the parameter viewed as the
+    /// interface (I-1974); of a union, of each member; any other type, itself.
+    pub(super) fn rest_base(&mut self, ty: TypeId) -> TypeId {
+        if let TypeData::Union(union) = &self.checker.ty(ty).data {
+            let members = union.union_or_intersection.types.to_vec();
+            let bases: Vec<TypeId> = members
+                .iter()
+                .map(|member| self.array_base(*member))
+                .collect();
+            return if bases == members {
+                ty
+            } else {
+                self.checker.get_union_type(&bases)
+            };
+        }
+        self.array_base(ty)
+    }
+
+    /// The array's or the tuple's type that the interface `ty` extends,
+    /// itself or through another, at `ty`'s type arguments; `ty` where it is
+    /// no such interface. (An interface's bases are acyclic, or the pin's
+    /// TS2310, which `seen` bounds.)
+    pub(super) fn array_base(&mut self, ty: TypeId) -> TypeId {
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut pending = vec![ty];
+        while let Some(next) = pending.pop() {
+            if self.checker.is_array_or_tuple_type(next) {
+                return next;
+            }
+            let target = match &self.checker.ty(next).data {
+                TypeData::TypeReference(reference) => reference.object.target,
+                _ => next,
+            };
+            let target = self.checker.ty(target);
+            let TypeData::Interface(interface) = &target.data else {
+                continue;
+            };
+            if target.object_flags.intersects(ObjectFlags::CLASS) || !seen.insert(target.id) {
+                continue;
+            }
+            let (target, parameters) = (target.id, interface.type_parameters().to_vec());
+            let bases = self.checker.get_base_types(target);
+            // (Only a reference has type arguments.)
+            let arguments = if parameters.is_empty() {
+                Vec::new()
+            } else {
+                self.checker.get_type_arguments(next).to_vec()
+            };
+            if arguments.len() < parameters.len() || parameters.is_empty() {
+                pending.extend(bases);
+                continue;
+            }
+            let arguments = arguments.get(..parameters.len()).unwrap_or_default();
+            self.checker.begin_query();
+            let mapper = self.checker.new_type_mapper(&parameters, arguments);
+            for base in bases {
+                pending.push(self.checker.instantiate_type(base, mapper));
+            }
+        }
+        ty
+    }
+
     /// Whether a rest parameter of the checker's type `t`, lowered to
     /// `lowered`, is one a call packs its arguments for: an array's or a
     /// tuple's ([`rest_packing_of`]), or a generic one ([`is_generic_rest`])

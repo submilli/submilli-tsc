@@ -3424,9 +3424,10 @@ pub(crate) fn flow_place(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> Fl
 /// (`checkBinaryLikeExpressionWorker`, `checkNonNullExpression`): the
 /// left operand of `??` and the operand of `!` without `null` and
 /// `undefined` (`getNonNullableType`), the left operand of `||` without
-/// its definitely falsy members (`removeDefinitelyFalsyTypes`), the left
-/// operand of `&&` its definitely falsy members only
-/// (`extractDefinitelyFalsyTypes`); parentheses and the other parts
+/// its definitely falsy members, `null` and `undefined` where it may be
+/// falsy (`removeDefinitelyFalsyTypes`, `getNonNullableType`: a type
+/// parameter's `T & {}`, I-927), the left operand of `&&` its definitely
+/// falsy members only (`extractDefinitelyFalsyTypes`); parentheses and the other parts
 /// (a branch, the right operand) pass it whole.
 fn flowing_part(checker: &mut Checker<'_>, ast: &Ast, node: Node, own: TypeId) -> TypeId {
     let mut part = own;
@@ -3441,7 +3442,12 @@ fn flowing_part(checker: &mut Checker<'_>, ast: &Ast, node: Node, own: TypeId) -
                     SyntaxKind::QuestionQuestionToken => {
                         part = checker.get_non_nullable_type(part);
                     }
-                    SyntaxKind::BarBarToken => part = checker.remove_definitely_falsy_types(part),
+                    SyntaxKind::BarBarToken => {
+                        if checker.has_type_facts(part, crate::prelude::TypeFacts::FALSY) {
+                            let truthy = checker.remove_definitely_falsy_types(part);
+                            part = checker.get_non_nullable_type(truthy);
+                        }
+                    }
                     SyntaxKind::AmpersandAmpersandToken => {
                         part = checker.extract_definitely_falsy_types(part);
                     }
@@ -3870,7 +3876,24 @@ pub(crate) fn slot_type(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> Opt
         if is_converted_at_its_root(checker, ast, whole) {
             return (own != whole).then_some(whole);
         }
-        return Some(if contextual.is_some() {
+        // (The right operand of a `||` or a `??` of no context is only typed in
+        // that of the left one's type, `getContextualTypeForBinaryOperand`,
+        // which is no place its value flows to: of a type parameter's, `a || b`
+        // of an `a: T`, it is no value of it, I-927.)
+        let is_left_generic =
+            contextual.is_some() && checker.maybe_type_of_kind(contextual, TypeFlags::INSTANTIABLE);
+        let mut outermost = parent;
+        while is_left_generic
+            && (is_value_wrapper(ast, outermost.parent(ast))
+                || is_part_of(ast, outermost.parent(ast), outermost))
+        {
+            outermost = outermost.parent(ast);
+        }
+        let is_uncontexted = is_left_generic
+            && checker
+                .get_contextual_type(outermost, ContextFlags::NONE)
+                .is_nil();
+        return Some(if contextual.is_some() && !is_uncontexted {
             contextual
         } else {
             whole

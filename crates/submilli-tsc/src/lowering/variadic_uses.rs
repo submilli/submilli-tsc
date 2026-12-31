@@ -82,6 +82,10 @@ const MIN_EXTRA: u64 = 1 << 16;
 /// See [`MIN_EXTRA`].
 const EXTRA_PER_NODE: u64 = 32;
 
+/// How many tuples and alias references [`Lowerer::standing_of`] climbs out of,
+/// each nested in the next (`N<N<N<A>>>`).
+const MAX_PLACE_CLIMB: usize = 64;
+
 /// How a type parameter is a variadic element beside fixed ones
 /// (`[string, ...A]`) in its declaration.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -115,11 +119,6 @@ impl VariadicUse {
             alias: place == TuplePlace::Alias,
             elsewhere: place == TuplePlace::Elsewhere,
         }
-    }
-
-    /// Only the alias's own tuple.
-    fn is_alias_alone(self) -> bool {
-        self.alias && !self.own_rest && !self.elsewhere
     }
 
     fn any(self) -> bool {
@@ -297,6 +296,9 @@ pub(super) struct VariadicUses {
     /// The declarations scanned, each with whether its read finished
     /// within its allowance.
     scanned_containers: rustc_hash::FxHashMap<Node, bool>,
+    /// Whether each alias's type parameter asked about is used in its tuple
+    /// alone ([`Lowerer::is_alias_tuples_alone`]).
+    aliases_alone: rustc_hash::FxHashMap<SymbolId, bool>,
     /// Each type parameter's answer, once read whole.
     answers: rustc_hash::FxHashMap<SymbolId, Uses>,
     /// The position of the type parameter that decides each alias's shape
@@ -593,26 +595,97 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// Whether `pass` is a rest parameter's type written through an alias
-    /// of a tuple (`...a: W<A>` of a `type W<U> = [string, ...U]`) that
-    /// uses the parameter it is passed to in that tuple alone: the use the
-    /// tuple written there would be, a signature's own rest or none, a
-    /// constructor's.
+    /// of a tuple (`...a: W<A>` of a `type W<U> = [string, ...U]`, or of a
+    /// `type W<U> = V<U>` of such a `V`, I-1884) that uses the parameter it is
+    /// passed to in that tuple alone: the use the tuple written there would
+    /// be, a signature's own rest or none, a constructor's.
     fn is_rests_alias(&mut self, pass: Pass) -> bool {
-        if !pass.whole
-            || !matches!(
+        pass.whole
+            && matches!(
                 pass.place,
                 TuplePlace::OwnRest | TuplePlace::ConstructorsRest
             )
-        {
-            return false;
+            && self.is_alias_tuples_alone(pass.to)
+    }
+
+    /// Whether the alias that declares the type parameter `symbol` uses it in
+    /// the tuple that is its whole type alone, its own or that of the aliases
+    /// it passes the parameter on to (each once). Kept for the program.
+    fn is_alias_tuples_alone(&mut self, symbol: SymbolId) -> bool {
+        if let Some(alone) = self.variadic_uses.aliases_alone.get(&symbol) {
+            return *alone;
         }
-        self.read_declarations(pass.to)
-            && self.variadic_uses.facts.get(&pass.to).is_some_and(|alias| {
-                alias.passed.is_empty()
-                    && !alias.uses.undecided
-                    && !alias.uses.whatever.any()
-                    && alias.uses.by_shape.is_alias_alone()
-            })
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut pending = vec![symbol];
+        let mut found = false;
+        let mut alone = true;
+        while alone && let Some(at) = pending.pop() {
+            if !seen.insert(at) {
+                continue;
+            }
+            if !self.read_declarations(at) {
+                alone = false;
+                break;
+            }
+            let Some(alias) = self.variadic_uses.facts.get(&at) else {
+                continue;
+            };
+            found |= alias.uses.by_shape.alias;
+            alone = !alias.uses.undecided
+                && !alias.uses.whatever.any()
+                && !alias.uses.by_shape.own_rest
+                && !alias.uses.by_shape.elsewhere
+                && alias
+                    .passed
+                    .iter()
+                    .all(|pass| pass.whole && pass.place == TuplePlace::Alias);
+            pending.extend(alias.passed.iter().map(|pass| pass.to));
+        }
+        let alone = alone && found;
+        self.variadic_uses.aliases_alone.insert(symbol, alone);
+        alone
+    }
+
+    /// Where the type node `tuple` stands in `container` ([`tuple_place`]):
+    /// a node spread as the one variadic element of a tuple (`[string,
+    /// ...V<A>]`), or passed to an alias as the argument that decides its
+    /// tuple (`N<N<A>>`), stands where that tuple or that alias's reference
+    /// does. Past [`MAX_PLACE_CLIMB`] steps, anywhere else (fail-safe).
+    fn standing_of(&mut self, tuple: Node, container: Node) -> TuplePlace {
+        let ast = self.ast;
+        let mut at = tuple;
+        for _ in 0..MAX_PLACE_CLIMB {
+            let place = tuple_place(ast, at, container);
+            if place != TuplePlace::Elsewhere {
+                return place;
+            }
+            let mut child = at;
+            let mut holder = at.parent(ast);
+            while matches!(
+                holder.kind(ast),
+                SyntaxKind::TypeOperator | SyntaxKind::ParenthesizedType
+            ) {
+                child = holder;
+                holder = holder.parent(ast);
+            }
+            if self.is_variadic_element(holder) {
+                holder = holder.parent(ast);
+            }
+            // (The holder's shape is decided by what `shaping_step` goes into:
+            // the node climbed from, or it is another's.)
+            let decided_by = match self.shaping_step(holder) {
+                ShapingStep::Into(next) => Some(next),
+                ShapingStep::Alias(alias) => self
+                    .shaping_index(alias)
+                    .and_then(|index| holder.type_arguments(ast).iter().nth(index)),
+                ShapingStep::Other => None,
+            };
+            if decided_by != Some(child) {
+                return TuplePlace::Elsewhere;
+            }
+            at = holder;
+        }
+        TuplePlace::Elsewhere
     }
 
     /// What the uses of `symbol` and of every parameter it reaches count
@@ -730,8 +803,8 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The facts of the type parameter `symbol`, each declaration of it
-    /// read; undecided where one is not a type parameter's declaration or
-    /// its read went past its allowance.
+    /// read; undecided where it has none, or a declaration's read went past
+    /// its allowance.
     fn facts_of(&mut self, symbol: SymbolId) -> Facts {
         if !self.read_declarations(symbol) {
             return Facts {
@@ -747,17 +820,26 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// Reads each declaration of the type parameter `symbol` that no walk
-    /// read yet: `false` where one is not a type parameter's declaration or
-    /// its read went past its allowance.
+    /// read yet: `false` where it has none, or a declaration's read went past
+    /// its allowance.
     fn read_declarations(&mut self, symbol: SymbolId) -> bool {
         if symbol.is_nil() {
             return false;
         }
-        let declarations = self.checker.sym(symbol).declarations.to_vec();
+        // (A value of its name in its scope shares its symbol: `<T>(T: T)`,
+        // `class C<data> { data: data; }`.)
+        let declarations: Vec<Node> = self
+            .checker
+            .sym(symbol)
+            .declarations
+            .iter()
+            .copied()
+            .filter(|declaration| declaration.kind(self.ast) == SyntaxKind::TypeParameter)
+            .collect();
+        if declarations.is_empty() {
+            return false;
+        }
         for declaration in declarations {
-            if declaration.kind(self.ast) != SyntaxKind::TypeParameter {
-                return false;
-            }
             let container = declaration.parent(self.ast);
             let finished = match self.variadic_uses.scanned_containers.get(&container) {
                 Some(finished) => *finished,
@@ -802,7 +884,7 @@ impl<'l> Lowerer<'l, '_> {
                 SyntaxKind::Block => continue,
                 SyntaxKind::TupleType => {
                     let elements = at.elements(ast).to_vec();
-                    let place = tuple_place(ast, at, container);
+                    let place = self.standing_of(at, container);
                     if elements.len() >= 2 && place != TuplePlace::ConstructorsRest {
                         for element in elements {
                             if self.is_variadic_element(element) {
@@ -959,7 +1041,7 @@ impl<'l> Lowerer<'l, '_> {
         } else {
             Vec::new()
         };
-        let place = tuple_place(ast, reference, container);
+        let place = self.standing_of(reference, container);
         for (index, argument, named) in passed {
             let receiver = targets
                 .get(index)

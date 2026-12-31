@@ -218,15 +218,10 @@ impl<'l> Lowerer<'l, '_> {
         let Some(script) = self.library.script() else {
             return;
         };
-        // The names that code run when called uses, where a class may need
-        // the global of whether it is defined (`outer_bindings`, I-425).
+        // What code run when called names, where a class may need the global
+        // of whether it is defined (`outer_bindings`, I-425).
         let ast = self.ast;
-        let used = script
-            .classes()
-            .any(|script_type| {
-                super::outer_bindings::needs_outer_guard(ast, script_type.declaration)
-            })
-            .then(|| super::outer_bindings::names_used_when_called(ast, self.modules.roots()));
+        let used = super::outer_bindings::OuterUses::of(ast, self.modules.roots());
         for script_type in script.classes() {
             let Some(entry) = script_type.built() else {
                 script_type.note_static_copies(BTreeMap::new());
@@ -241,16 +236,8 @@ impl<'l> Lowerer<'l, '_> {
             // The global of whether the class is defined (`outer_bindings`,
             // I-425).
             let guard = used
-                .as_ref()
-                .filter(|used| {
-                    super::outer_bindings::needs_outer_guard(ast, script_type.declaration)
-                        && super::outer_bindings::is_used_when_called(
-                            ast,
-                            script_type.declaration,
-                            used,
-                        )
-                })
-                .map(|_| static_names::marked(&entry.mangled_name, "", &[static_names::DEFINED]));
+                .is_guarded(ast, script_type.declaration)
+                .then(|| static_names::marked(&entry.mangled_name, "", &[static_names::DEFINED]));
             self.outer_guarded |= guard.is_some();
             script_type.note_outer_guard(guard);
         }
@@ -293,11 +280,14 @@ impl<'l> Lowerer<'l, '_> {
             let receivers = std::mem::take(&mut self.static_receivers);
             let reported = self.errors_reported();
             let mangled = function.clone();
-            let lowered = if super::auto_accessors::is_auto_accessor(self.ast, member) {
-                self.auto_accessor_function(owner, member, copied.half == Half::Getter, mangled)
-            } else {
-                self.lower_static_function(owner, member, mangled)
-            };
+            let lowered = self.lower_at_constraints((owner.declaration, member), |lowerer| {
+                if super::auto_accessors::is_auto_accessor(lowerer.ast, member) {
+                    let getter = copied.half == Half::Getter;
+                    lowerer.auto_accessor_function(owner, member, getter, mangled)
+                } else {
+                    lowerer.lower_static_function(owner, member, mangled)
+                }
+            });
             self.set_aside_copy_refusals(reported);
             self.static_receivers = receivers;
             self.class_context = around;

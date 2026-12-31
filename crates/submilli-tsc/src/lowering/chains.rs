@@ -520,12 +520,18 @@ impl Lowerer<'_, '_> {
                 if !self.tests_missing_read(top, end, value, &mut takes_missing)? {
                     continue;
                 }
-                missing.push((value, step));
-                tested.push(Tested::Value(value));
-                if asserted {
-                    marked.push(value);
+                // (Of an element beside a class's method, the call's dispatch
+                // does, below.)
+                if step.kind(ast) != SyntaxKind::CallExpression
+                    || !self.calls_class_method_by_index(value)
+                {
+                    missing.push((value, step));
+                    tested.push(Tested::Value(value));
+                    if asserted {
+                        marked.push(value);
+                    }
+                    continue;
                 }
-                continue;
             }
             // A call of a member some values of the receiver have as a
             // method and others hold in a field that may hold no function

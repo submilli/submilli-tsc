@@ -339,66 +339,60 @@ impl<'l> Lowerer<'l, '_> {
         if groups.len() > 1 && !self.join_built_in_values(&mut groups) {
             return Ok(None);
         }
-        if !self.views_hold_every_value(&groups) {
-            return Ok(None);
-        }
+        self.note_unheld_arrays(&mut groups);
         // (Objects are the last tag, so a group's test is made only where
         // another group of objects follows it: `dispatch`'s `chain`.)
         groups.sort_by_key(|(group, family)| (group.tag, *family));
         Ok(Some(groups.into_iter().map(|(group, ..)| group).collect()))
     }
 
-    /// Whether each group's view (`dispatch`'s `built_in_view`) holds
-    /// every value the group's test admits (an exec array's view, beside
-    /// no `RegExpMatchArray`, no other array), where values of one tag are
-    /// told apart by kind (review round 2): the arrays' view of a group
-    /// that holds a regex match array is the match array, whose elements
-    /// are its own (`string`), so every other array of the group must
-    /// have elements of that type (TypeScript's assignability of their
-    /// number-indexed types); where one has none, the group stays refused,
-    /// as at the base.
-    fn views_hold_every_value(&mut self, groups: &[(Group<'l>, Family)]) -> bool {
-        let number = self.checker.number_type;
-        let flags = crate::prelude::AccessFlags::EXPRESSION_POSITION;
+    /// Marks the arrays' group of `groups` that no view as one of its own
+    /// arrays holds ([`Group::admits`]: viewed as `unknown[]`, `dispatch`'s
+    /// `built_in_view`): one with a regex match array, whose elements are
+    /// strings, beside an array of other elements (TypeScript's
+    /// assignability of their number-indexed types), or, where the match
+    /// arrays are exec arrays alone, whose view the run time tests by its
+    /// `index` and `input`, beside any other array (I-563).
+    fn note_unheld_arrays(&mut self, groups: &mut [(Group<'l>, Family)]) {
         for (group, family) in groups {
-            match family {
-                Family::Arrays => {
-                    let mut match_element = None;
-                    let mut holds_match_array = false;
-                    let mut others = Vec::new();
-                    for value in &group.types {
-                        let holder = self.lowered_element_holder(*value).ok().flatten();
-                        if let Some(holder) = holder.filter(Type::is_regexp_match_array) {
-                            holds_match_array |= is_prelude_interface(&holder, "RegExpMatchArray");
-                            match_element = match_element
-                                .or_else(|| self.indexed_checker_type(*value, number, flags));
-                        } else {
-                            others.push(*value);
-                        }
-                    }
-                    let Some(match_element) = match_element else {
-                        continue;
-                    };
-                    // The view of exec arrays alone (`RegExpExecArray`) holds
-                    // no other array: the run time tests its `index` and
-                    // `input` (the rust review, round 4).
-                    if !holds_match_array && !others.is_empty() {
-                        return false;
-                    }
-                    for value in others {
-                        let Some(element) = self.indexed_checker_type(value, number, flags) else {
-                            return false;
-                        };
-                        self.checker.begin_query();
-                        if !self.checker.is_type_assignable_to(element, match_element) {
-                            return false;
-                        }
-                    }
-                }
-                Family::Named | Family::Bytes => {}
+            if matches!(family, Family::Arrays) && !self.match_array_holds_all(&group.types) {
+                group.admits = true;
             }
         }
-        true
+    }
+
+    /// Whether the view as the regex match array among the arrays `types`
+    /// holds each of them ([`Self::note_unheld_arrays`]); true where none of
+    /// them is one. One look a type.
+    fn match_array_holds_all(&mut self, types: &[TypeId]) -> bool {
+        let number = self.checker.number_type;
+        let flags = crate::prelude::AccessFlags::EXPRESSION_POSITION;
+        let mut match_element = None;
+        let mut holds_match_array = false;
+        let mut others = Vec::new();
+        for value in types {
+            let holder = self.lowered_element_holder(*value).ok().flatten();
+            if let Some(holder) = holder.filter(Type::is_regexp_match_array) {
+                holds_match_array |= is_prelude_interface(&holder, "RegExpMatchArray");
+                match_element =
+                    match_element.or_else(|| self.indexed_checker_type(*value, number, flags));
+            } else {
+                others.push(*value);
+            }
+        }
+        let Some(match_element) = match_element else {
+            return true;
+        };
+        if !holds_match_array && !others.is_empty() {
+            return false;
+        }
+        others.into_iter().all(|value| {
+            let Some(element) = self.indexed_checker_type(value, number, flags) else {
+                return false;
+            };
+            self.checker.begin_query();
+            self.checker.is_type_assignable_to(element, match_element)
+        })
     }
 
     /// Adds each value of an object type read by name that TypeScript lets
@@ -1724,27 +1718,27 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// Whether the receiver `left` is of a union with a type parameter (`T |
-    /// I`), whose values the tree reads by a key in no one way: a type
-    /// parameter's value may be any object, an array among them. (A generic
-    /// mapped type's or an intersection's values are plain objects, read
-    /// through a view, I-613.)
+    /// I`) or a type over one (`Readonly<T>`, `T["v"]`, I-3147), whose values
+    /// the tree reads by a key in no one way: such a value may be any object,
+    /// an array among them. (A generic tuple is read by index, and an
+    /// intersection with a mapped type through a view, I-613.)
     pub(super) fn is_union_with_type_parameter(&mut self, left: Node) -> bool {
         let receiver = super::expressions::skip_parentheses(self.ast, left);
-        self.expression_facts(receiver)
-            .is_some_and(|facts| self.is_type_parameter_union(facts.ty))
+        let recorded = self.expression_facts(receiver).map(|facts| facts.ty);
+        recorded.is_some_and(|ty| self.is_type_parameter_union(ty))
     }
 
     /// [`Self::is_union_with_type_parameter`] of a value of the checker's
     /// type `ty`.
-    pub(super) fn is_type_parameter_union(&self, ty: TypeId) -> bool {
+    pub(super) fn is_type_parameter_union(&mut self, ty: TypeId) -> bool {
         let TypeData::Union(union) = &self.checker.ty(ty).data else {
             return false;
         };
-        union.union_or_intersection.types.iter().any(|&member| {
-            self.checker
-                .ty(member)
-                .flags
-                .intersects(crate::prelude::TypeFlags::TYPE_PARAMETER)
+        let members = union.union_or_intersection.types.to_vec();
+        members.into_iter().any(|member| {
+            !self.has_mapped_part(member)
+                && self.checker.is_generic_object_type(member)
+                && !self.checker.is_tuple_type(member)
         })
     }
 
@@ -2013,11 +2007,13 @@ impl<'l> Lowerer<'l, '_> {
     /// of an `A | B` of a member `0`, `k: 0 | "x"`, or of a `K extends 0`,
     /// I-445): JavaScript reads the property of the number's name, its
     /// canonical text (`getPropertyNameFromType`), so each number is the
-    /// member of that name, as each string is; `None` for a key of no
-    /// number literal, or of another value (`number`, `${number}`), or a
-    /// receiver some value of which reads elements by index (an array's
-    /// numbers are its elements, the routes') or a name in another way
-    /// ([`Self::names_read_by_class`]). One lookup per name.
+    /// member of that name, as each string is, a number's name (`"0"`) among
+    /// them; `None` for a key of no number, or of another value (`number`,
+    /// `${number}`), or a receiver some value of which reads elements by
+    /// index (an array's numbers are its elements, the routes') or a name in
+    /// another way ([`Self::names_read_by_class`],
+    /// [`Self::names_read_beside_type_parameter`], I-3147). One lookup per
+    /// name.
     pub(super) fn number_names_by_class(
         &mut self,
         left: Node,
@@ -2045,7 +2041,9 @@ impl<'l> Lowerer<'l, '_> {
             let name = match &self.checker.ty(value).data {
                 TypeData::Literal(literal) => match literal.value.as_ref() {
                     Some(crate::prelude::LiteralValue::String(text)) => {
-                        crate::sources::literal_text(text)
+                        let text = crate::sources::literal_text(text);
+                        numbered |= crate::prelude::is_numeric_literal_name(&text);
+                        text
                     }
                     Some(crate::prelude::LiteralValue::Number(_)) => {
                         numbered = true;
@@ -2079,7 +2077,9 @@ impl<'l> Lowerer<'l, '_> {
                 }
             }
         }
-        Ok(self.names_read_by_class(left, &names).then_some(names))
+        Ok((self.names_read_by_class(left, &names)
+            || self.names_read_beside_type_parameter(left, &names))
+        .then_some(names))
     }
 
     /// The names of the values of the key `key` (by the checker's type of

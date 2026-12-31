@@ -659,6 +659,14 @@ fn class_interfaces(
 /// `RegExpAlloc`; I-629).
 const OWN_DATA_PROPERTIES: [(&str, &str); 1] = [("RegExp", "lastIndex")];
 
+/// Whether a class of the prelude has a data property of each instance's own
+/// of the name `name`.
+pub(crate) fn is_own_data_name(name: &str) -> bool {
+    OWN_DATA_PROPERTIES
+        .iter()
+        .any(|(_, property)| *property == name)
+}
+
 /// The accessors `accessors` of the class `class`, by name.
 fn class_interface(class: &MangledName, accessors: &[AccessorSig]) -> ClassInterface {
     let mut by_name: BTreeMap<String, ClassAccessor> = BTreeMap::new();

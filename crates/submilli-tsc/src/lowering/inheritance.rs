@@ -131,6 +131,15 @@ pub(super) struct SuperAccessor<'l> {
     setter: bool,
 }
 
+/// The name the tree's class holds an accessor of the property `name` by that
+/// is behind the instance's own data property of the name
+/// ([`Lowerer::is_behind_own_data`]): one that no read of an instance asks for
+/// (a class that declares it beside is refused, as one of two members of a
+/// name is).
+pub(super) fn name_behind_own_data(name: &str) -> String {
+    format!("{name} of the prototype")
+}
+
 /// The base a class's `extends` clause names: a class's entry.
 pub(super) struct ClassBase<'l> {
     /// The base's entry.
@@ -726,7 +735,13 @@ impl<'l> Lowerer<'l, '_> {
             // that gives a function): the call of the value its getter
             // gives (`SuperGet`, CD-021 (a)).
             Some((_, ClassMemberKind::Field(..))) if self.super_accessor(callee).is_some() => {
-                self.lower_function_value_call(node, callee, None)
+                // (As written: `super.f!()` is of the function.)
+                self.lower_function_value_call(node, node.expression(ast), None)
+            }
+            // An optional method of no body (`super.m && super.m()`), which
+            // no prototype has: the call of what `super.m` reads.
+            Some((_, ClassMemberKind::Field(..))) if self.is_absent_super_method(callee) => {
+                self.lower_function_value_call(node, node.expression(ast), None)
             }
             // A static of a built-in's constructor (`super.from(s)`).
             None if in_class && self.is_super_host_static(callee) => {
@@ -1051,11 +1066,24 @@ impl<'l> Lowerer<'l, '_> {
             return None;
         }
         let symbol = self.expression_facts(access)?.symbol?;
-        let member = self.class_member(symbol)?;
-        let ClassMemberKind::Field(name, _) = member.kind else {
-            return None;
+        // (`super.lastIndex` below an accessor of the name calls the accessor
+        // on the prototype, which the tree's class holds by another name.)
+        let behind = crate::class_rules::own_data_property(self.checker, ast, symbol).is_some();
+        let (owner, name) = if behind {
+            let (_, holder) = self.class_member_declaration(symbol)?;
+            let owner = self.library.script()?.of_declaration(holder)?.built()?;
+            (
+                owner,
+                name_behind_own_data(&self.member_symbol_name(symbol)),
+            )
+        } else {
+            let member = self.class_member(symbol)?;
+            let ClassMemberKind::Field(name, _) = member.kind else {
+                return None;
+            };
+            (member.owner, name.to_string())
         };
-        let TypeKind::Class { accessors, .. } = &member.owner.kind else {
+        let TypeKind::Class { accessors, .. } = &owner.kind else {
             return None;
         };
         // An abstract half defines nothing on the prototype (CD-030): of
@@ -1064,25 +1092,104 @@ impl<'l> Lowerer<'l, '_> {
         // member), and beside a concrete half
         // (the pin's TS2676) the abstract one is a half the class does
         // not have, as JavaScript's.
-        let (mut getter, mut setter) = (false, false);
+        let (mut getter, mut setter) = (None, None);
         for accessor in accessors
             .iter()
             .filter(|accessor| accessor.name() == name && !accessor.abstract_member())
         {
             match accessor {
-                submilli_front_end::AccessorSig::Getter { .. } => getter = true,
-                submilli_front_end::AccessorSig::Setter { .. } => setter = true,
+                submilli_front_end::AccessorSig::Getter { .. } => getter = Some(accessor.name()),
+                submilli_front_end::AccessorSig::Setter { .. } => setter = Some(accessor.name()),
             }
         }
-        if !(getter || setter) {
-            return None;
-        }
         Some(SuperAccessor {
-            owner: member.owner,
-            name,
-            getter,
-            setter,
+            owner,
+            name: getter.or(setter)?,
+            getter: getter.is_some(),
+            setter: setter.is_some(),
         })
+    }
+
+    /// Whether the accessor `member` of a class of the script is behind the
+    /// instance's own data property of its name (`get lastIndex()` of a
+    /// subclass of `RegExp`, [`crate::class_rules::own_data_property`]): no
+    /// read or write of an instance reaches it, only one through `super`, so
+    /// the tree's class holds it as [`name_behind_own_data`] (I-629).
+    pub(super) fn is_behind_own_data(&mut self, member: Node) -> bool {
+        if !matches!(
+            member.kind(self.ast),
+            SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
+        ) {
+            return false;
+        }
+        let symbol = self.checker.get_symbol_of_declaration(member);
+        !symbol.is_nil()
+            && crate::class_rules::own_data_property(self.checker, self.ast, symbol).is_some()
+    }
+
+    /// Whether the access `access` through `super`, in an instance's member
+    /// of a class, names an optional method of no body (`m?(): number`) of
+    /// its base: `super.m` reads the base's prototype, where none is (a class
+    /// above that gave it one would make the method required, the pin's
+    /// error, and a write of `prototype` is row `prototype-mutation`'s).
+    pub(super) fn is_absent_super_method(&mut self, access: Node) -> bool {
+        let ast = self.ast;
+        let in_instance = crate::class_rules::is_super_access(ast, access)
+            && !self.is_in_object_literal_method(access)
+            && self
+                .class_context
+                .as_ref()
+                .is_some_and(|context| !context.in_static)
+            && self.current_base().is_some()
+            && !crate::ast::is_assignment_target(ast, access)
+            && (access.kind(ast) != SyntaxKind::ElementAccessExpression
+                || crate::element_keys::is_literal_key(ast, access.argument_expression(ast)));
+        in_instance
+            && self
+                .expression_facts(access)
+                .and_then(|facts| facts.symbol)
+                .and_then(|symbol| self.class_member_declaration(symbol))
+                .is_some_and(|(declaration, _)| {
+                    super::classes::is_method_signature(ast, declaration)
+                })
+    }
+
+    /// The read `node` of an optional method that no prototype has
+    /// ([`Self::is_absent_super_method`]): `undefined`, or, where TypeScript
+    /// proved it a function (after a test, which fails, or by `!`, before a
+    /// call), the `TypeError` JavaScript's call of it throws.
+    pub(super) fn lower_absent_super_method(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        let ty = self.access_type(node, None)?;
+        let message = format!("{} is not a function", self.source_text(node));
+        if !ty.holds_undefined() {
+            return self.thrown_value(node, message, ty);
+        }
+        if self.starts_chain_at(node) {
+            // (The value a chain tests, `super.m?.()`, is of the type whose
+            // present part it calls.)
+            let span = self.span(node)?;
+            let (cond, then_, else_) = self.below(node, 1, |lowerer| {
+                let cond = lowerer.push_expr(TypedExprKind::Boolean(false), span, Type::Boolean)?;
+                let present = super::structures::without_undefined(ty.clone());
+                let (thrown, present) = lowerer.thrown_value(node, message, present)?;
+                let then_ = lowerer.push_expr(thrown, span, present)?;
+                let else_ = lowerer.push_expr(TypedExprKind::Undefined, span, Type::Undefined)?;
+                Ok((cond, then_, else_))
+            })?;
+            return Ok((TypedExprKind::Ternary { cond, then_, else_ }, ty));
+        }
+        Ok((TypedExprKind::Undefined, Type::Undefined))
+    }
+
+    /// Whether the access `node` is what an optional chain tests
+    /// (`super.m?.()`), in parentheses too.
+    fn starts_chain_at(&self, node: Node) -> bool {
+        let ast = self.ast;
+        let mut parent = node.parent(ast);
+        while parent.kind(ast) == SyntaxKind::ParenthesizedExpression {
+            parent = parent.parent(ast);
+        }
+        parent.question_dot_token(ast).is_some()
     }
 
     /// The name of the accessor the access `access` through `super` names,
@@ -1460,6 +1567,11 @@ impl<'l> Lowerer<'l, '_> {
         // An abstract setter defines nothing in JavaScript: the base's
         // getter stays the property's, as the contract's layout keeps it.
         if at.modifier_flags(ast).intersects(ModifierFlags::ABSTRACT) {
+            return Ok(());
+        }
+        // (No read of an instance asks for one behind its own data, and a read
+        // through `super` finds the halves its class declares, I-629.)
+        if self.is_behind_own_data(at) {
             return Ok(());
         }
         let declaration = at.parent(ast);

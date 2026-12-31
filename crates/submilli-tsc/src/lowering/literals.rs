@@ -137,6 +137,12 @@ impl Lowerer<'_, '_> {
             }
             return self.lower_object_by_name(node, written, ty);
         }
+        // A spread of a union of object types that makes one object type all
+        // the same (what each member copies over the earlier fields is of one
+        // type, I-1351) has no fields of its own to name: by name too.
+        if self.spreads_a_union(&written) {
+            return self.lower_object_by_name(node, written, ty);
+        }
         let fields = fields.clone();
         let has_spread = written
             .iter()
@@ -750,10 +756,22 @@ impl Lowerer<'_, '_> {
     /// built by name ([`Self::lower_object_by_name`]); here it is refused
     /// as a defence.
     fn spread_contribution(&mut self, node: Node) -> Step<BTreeMap<String, ObjectField>> {
-        let written = super::expressions::skip_parentheses(self.ast, node);
-        let Some(recorded) = self.expression_facts(written).map(|facts| facts.ty) else {
+        let Some(spread) = self.spread_type(node) else {
             return Err(self.refuse_kind(node));
         };
+        match self.lower_type_at(spread, node)? {
+            Type::Object { fields, .. } => Ok(fields),
+            _ => Err(self.refuse_spread(node)),
+        }
+    }
+
+    /// The type of a literal of the spread of the value `node` alone
+    /// (`getSpreadType`: an anonymous object type, lowered as itself, a
+    /// generic one a refinement, a union a union); `None` of a value the check
+    /// recorded no type of.
+    fn spread_type(&mut self, node: Node) -> Option<TypeId> {
+        let written = super::expressions::skip_parentheses(self.ast, node);
+        let recorded = self.expression_facts(written)?.ty;
         self.checker.begin_query();
         let reduced = self.checker.get_reduced_type(recorded);
         let empty = self.checker.empty_object_type;
@@ -764,12 +782,31 @@ impl Lowerer<'_, '_> {
             crate::prelude::ObjectFlags::NONE,
             false,
         );
-        // `getSpreadType` builds an anonymous object type, lowered as
-        // itself (a generic one is a refinement, a union a union).
-        match self.lower_type_at(spread, node)? {
-            Type::Object { fields, .. } => Ok(fields),
-            _ => Err(self.refuse_spread(node)),
+        Some(spread)
+    }
+
+    /// Whether a member of `written` spreads a value of a union whose spread
+    /// alone is of no one object type.
+    fn spreads_a_union(&mut self, written: &[Written]) -> bool {
+        for member in written {
+            let Written::Spread(spread) = member else {
+                continue;
+            };
+            let value = super::expressions::skip_parentheses(self.ast, *spread);
+            let is_union = self.expression_facts(value).is_some_and(|facts| {
+                let flags = self.checker.ty(facts.ty).flags;
+                flags.intersects(crate::prelude::TypeFlags::UNION)
+            });
+            // (Asked with no refusal: the value's own is the error of one of
+            // a type the lowering does not express.)
+            if is_union
+                && let Some(alone) = self.spread_type(*spread)
+                && matches!(self.lower_type(alone), Ok(Some(Type::Union(_))))
+            {
+                return true;
+            }
         }
+        false
     }
 
     fn refuse_spread(&mut self, node: Node) -> Stop {
@@ -807,10 +844,15 @@ impl Lowerer<'_, '_> {
         // parameter, which a copy is typed as): the copy is a plain object
         // of the instance's own fields, no instance of the class, which no
         // view makes it (row `this-spread`: its rule rejects it, O-158,
-        // `copy_rules`, and its error covers this refusal).
+        // `copy_rules`, and its error covers this refusal). So is a spread of
+        // a class's instance beside one of a type parameter's value (`{ ...t,
+        // ...new C() }`), which TypeScript types `T & C` though no method is
+        // lost (row `instance-beside-generic-spread`, `Proposed`, I-1377).
         if holds_class_instance(&ty) {
             let text = self.recorded_text(node);
-            return Err(self.refuse(node, &format!("an object literal of type `{text}`")));
+            let construct = format!("an object literal of type `{text}`");
+            let note = "TypeScript types the copy as an instance of the class, which a plain object is not (row `instance-beside-generic-spread`, owner PRF-357): copy the class's fields by name (`{ ...value, x: instance.x }`)";
+            return Err(self.refuse_with_note(node, &construct, note.to_string()));
         }
         self.lower_generic_object(node, written, ty)
     }

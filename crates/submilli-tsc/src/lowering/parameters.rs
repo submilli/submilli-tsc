@@ -604,8 +604,17 @@ impl Lowerer<'_, '_> {
             // its values.
             self.collect_shapes(&param.slot);
             self.bind_local(param.symbol, param.slot.clone());
-            if matches!(param.form, Form::Defaulted(_)) {
+            // (A rest parameter of an interface over an array is held as the
+            // array, `rest_base`.)
+            let is_based = param.form == Form::Rest && {
+                let declared = self.checker.get_type_of_symbol(param.symbol);
+                self.rest_base(declared) != declared
+            };
+            if matches!(param.form, Form::Defaulted(_)) || is_based {
                 self.widened_slots.insert(param.symbol);
+            }
+            if is_based {
+                self.based_rests.insert(param.symbol);
             }
             typed.push(typed_param(name, param));
         }

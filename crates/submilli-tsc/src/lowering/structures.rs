@@ -902,6 +902,7 @@ impl Lowerer<'_, '_> {
         let mut rest = None;
         if has_rest && let Some(last) = parameters.last() {
             let declared = self.checker.get_type_of_symbol(*last);
+            let declared = self.rest_base(declared);
             rest = match self.rest_tuple(declared) {
                 // A tuple of no rest element is the rest parameter it is,
                 // which holds what a call passes (INT-044, D-316): a call

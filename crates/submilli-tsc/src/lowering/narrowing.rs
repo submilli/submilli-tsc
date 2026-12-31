@@ -199,7 +199,7 @@ impl Lowerer<'_, '_> {
                         .symbol
                         .is_some_and(|symbol| self.widened_slots.contains(&symbol)) =>
             {
-                Ok(Some(facts.ty))
+                Ok((!self.is_read_as_its_base(node, facts.symbol)).then_some(facts.ty))
             }
             Some(declared) if declared == facts.ty => Ok(None),
             Some(_) => Ok(Some(facts.ty)),
@@ -217,12 +217,96 @@ impl Lowerer<'_, '_> {
             {
                 Ok(None)
             }
+            None if let Some(declared) = self.declared_after(facts.symbol, facts.ty) => {
+                let plain = declared == facts.ty
+                    && !facts
+                        .symbol
+                        .is_some_and(|symbol| self.widened_slots.contains(&symbol));
+                Ok((!plain).then_some(facts.ty))
+            }
             None => {
                 let name = self.source_text(node);
                 let note = format!("the type checker recorded no declared type for `{name}` here");
                 Err(self.refuse_with_note(node, &format!("the narrowing of `{name}`"), note))
             }
         }
+    }
+
+    /// Whether the read `node` of `symbol`, a rest parameter held as the base of
+    /// the interface it is declared at (`calls`' `rest_base`), takes only what
+    /// the base has: a member the interface does not declare, or its elements in
+    /// a loop or a spread. The interface's own view would add nothing, and the
+    /// pinned back end takes no method of it (row `array-base`).
+    fn is_read_as_its_base(&mut self, node: Node, symbol: Option<SymbolId>) -> bool {
+        let Some(symbol) = symbol.filter(|symbol| self.based_rests.contains(symbol)) else {
+            return false;
+        };
+        let ast = self.ast;
+        let mut read = node;
+        let mut user = read.parent(ast);
+        while user.kind(ast) == SyntaxKind::ParenthesizedExpression {
+            read = user;
+            user = read.parent(ast);
+        }
+        let declared = self.checker.get_type_of_symbol(symbol);
+        let base = self.rest_base(declared);
+        // (A union's members are read off its values' own types, `dispatch`,
+        // and a tuple's elements and `length` run through the interface.)
+        if !self.checker.is_array_type(base) {
+            return false;
+        }
+        let name = match user.kind(ast) {
+            SyntaxKind::SpreadElement => return true,
+            SyntaxKind::ForOfStatement | SyntaxKind::ForInStatement => {
+                return user.expression(ast) == read;
+            }
+            SyntaxKind::PropertyAccessExpression => user.name(ast),
+            SyntaxKind::ElementAccessExpression if user.expression(ast) == read => {
+                let argument = user.argument_expression(ast);
+                let is_name = matches!(
+                    argument.kind(ast),
+                    SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral
+                );
+                if !is_name {
+                    return self.recorded_facts(argument).is_some_and(|facts| {
+                        let flags = self.checker.ty(facts.ty).flags;
+                        flags.intersects(TypeFlags::NUMBER_LIKE)
+                    });
+                }
+                argument
+            }
+            _ => return false,
+        };
+        let Some(key) = ast.names.find(name.text(ast)) else {
+            return false;
+        };
+        let mut declaration_in = |ty| {
+            let member = self.checker.get_property_of_type(ty, &key);
+            member
+                .is_some()
+                .then(|| self.checker.sym(member).value_declaration)
+        };
+        declaration_in(base).is_some_and(|own| declaration_in(declared) == Some(own))
+    }
+
+    /// The type of the parameter `symbol` of no written type, read as `read`
+    /// before the check gave it its contextual type (a default's closure
+    /// that reads a later parameter, `(read = () => value, value = 7) =>
+    /// …`), which it has now: where the read is of it, whole or narrowed.
+    /// `None` for any other variable, and for a type the read is not of (a
+    /// failed call's candidate gave it another, I-143).
+    fn declared_after(&mut self, symbol: Option<SymbolId>, read: TypeId) -> Option<TypeId> {
+        let symbol = symbol?;
+        let declaration = self.checker.sym(symbol).value_declaration;
+        let untyped = !declaration.is_nil()
+            && declaration.kind(self.ast) == SyntaxKind::Parameter
+            && declaration.type_(self.ast).is_nil();
+        if !untyped {
+            return None;
+        }
+        self.checker.begin_query();
+        let declared = self.checker.get_type_of_symbol(symbol);
+        (declared == read || self.checker.is_type_assignable_to(read, declared)).then_some(declared)
     }
 
     /// The read `read` of the name `node`, of the declared type `declared`

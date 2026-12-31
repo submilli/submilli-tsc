@@ -1519,8 +1519,14 @@ fn a_rest_written_through_an_alias_or_readonly_is_the_signatures_own() {
         } else {
             ""
         };
+        // (Written at an array, the alias of another is the tuple it names; one
+        // that holds the parameter elsewhere is refused.)
         let array = format!("{alias}{function}{main}f<number[]>(\"b\", {first}...xs); }}\n");
-        assert!(refused_as_a_rest_tuple(&array), "{array}");
+        if first.is_empty() {
+            lowers_with_and_without_an_error(&array);
+        } else {
+            assert!(refused_as_a_rest_tuple(&array), "{array}");
+        }
     }
 }
 

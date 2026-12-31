@@ -1,0 +1,5 @@
+types: 21 of 58 tsc entries compared, 0 differ
+
+errors:
+line 34: ours: `Function` is not available in Submilli (tsc accepts)
+line 38: ours: The type 'any' is excluded from this language profile. (tsc accepts)

@@ -7753,8 +7753,9 @@ said:
   `Reading::Element` since INT-077 and INT-096); reading a tuple's
   numeric property as its element in `dispatch`' `reading_of` moved every
   union of tuples off its own route (INT-096's round 1, reverted).
-- Owner: INT-460 (D-1783; INT-098 before): a tuple's element beside a class's instance read by the
-  class's dispatch, its other values on their element route.
+- Closed by INT-460 (2026-12-31): a class's group reads the field by its name, the tuple's or the array's the element by its index
+  (`dispatch`' `reading_of`); a pattern's the same. Parity `1458_…`. The write of such an element is row
+  `union-member-write`'s (STC0075).
 
 ## I-513 — A const assertion of a literal holding a generic function is judged whole by STC0036's rule
 
@@ -7795,7 +7796,8 @@ said:
 - Ours: STC0025 "the method `0` of the class `A` read as a value" (a call,
   not a read; `a[0]()` of an `A`, `u[0]()` of a field's function and
   `u["m"]()` of an `A | { m(): number }` lower).
-- Owner: INT-460 (D-1783; INT-098 before): beside I-512.
+- Closed by INT-460 (2026-12-31): the method is called on the class's group, the element's function on the array's; the callee is read
+  before the arguments. Parity `1458_…`.
 
 ## I-516 — A tuple's `length` of an optional element read by a type parameter's key does not load
 
@@ -9696,7 +9698,8 @@ said:
   for the literal, D-668 (5)), where the pattern's indexed access gives
   no type of the literal; the write by a key name through the match
   array's view (`write_by_key_name`, D-668 (6)).
-- Owner: INT-460 (D-1783; INT-098 before).
+- Closed by INT-460 (2026-12-31): the pattern reads the literal's lack as `undefined` (parity `1459_…`); the write by a key name through
+  the union is rejected by row `union-member-write` (O-25, STC0075).
 
 ## I-563 — Arrays of other elements beside a regex match array
 
@@ -9717,7 +9720,8 @@ said:
   and the others read alike, as `unknown[]` at the union of the elements),
   or a run-time test that tells a match array from another array, which the
   contract at the pin has none of.
-- Owner: INT-460 (D-1783; INT-098 before).
+- Closed by INT-460 (2026-12-31): the group is viewed as an array of `unknown` elements, each cast to the read's type (parity `1459_…`);
+  the write is row `union-member-write`'s, a tuple's element by a key that is no literal row `generic-limits`'.
 
 ## I-564 — A record of an element's name past 64 beside arrays or byte arrays
 
@@ -9740,7 +9744,8 @@ said:
   of `any[]` to the record without its element-named members, and of `any`
   to each of those members' types (a relation the checker would have to
   answer, not the lowering), or a cheaper criterion of the checker's.
-- Owner: INT-460 (D-1783; INT-098 before).
+- Closed by INT-460 (2026-12-31): the reads lower (parity `1459_…`); the write the program makes is rejected by row
+  `union-member-write` (O-25, STC0075).
 
 ## I-562 — A byte array held at a record type alone is read and written as the record
 
@@ -10137,10 +10142,7 @@ said:
 - Ours: STC0025 "a `CallExpression`" (the arity check, `spreads`'
   `rest_arity`, counts the tuple's required elements, `void` among them,
   as the contract's tuple does).
-- Owner: INT-460 (D-1783; INT-098 before): the call packs only the written arguments (JavaScript's
-  `args` is `[]`, not `[undefined]`), so the rest's tuple is read with its leading `void` elements
-  optional, as TypeScript's arity reads them (`[void?, ...U]`, which the contract's tuple writes: an
-  optional prefix before its variadic element); a decision of its own, recorded where it is built.
+- Closed by INT-460 (2026-12-31, D-1846): the call packs the arguments it writes. Parity `1460_…`.
 
 ## I-585 — A caller's package declaration with a constrained `infer` publishes nothing
 
@@ -10474,8 +10476,12 @@ said:
   first try gave "a cast that is no view of a class's instance its test
   proved"), and a script interface extending a class is no class's
   instance to `class_of_symbol`.
-- Owner: INT-460 (D-1783; INT-098 before): the constraint of a generic form, and an interface
-  extending a class, read as the class's instance by the dispatch and the validator alike.
+- Closed by INT-460 (2026-12-31): the bound of each generic form (`T & {}`, `NoInfer<T>`, `O["s"]`, a deferred conditional type, `ReturnType<F>`) is the instance the dispatch and the validator read
+  (`bound_instance`, by the temporary that holds the value), and an interface that extends a class is read by its
+  own members, its class's among them. A read-only view of an instance (`Readonly<T>`, `Readonly<Set<number>>`) beside another
+  shares its view, for `instanceof` tells them not apart. Parity `1461_…`, `1462_…`, `1471_…`, `1472_…`, `1473_…`. What the validator still rejects is I-3330. A spread of such a value is row `generic-spread`'s
+  or `spread-built-in-instance`'s (STC0174, STC0037), a cast to `C & Readonly<Set<number>>` row `cast-targets`', a write
+  through such a union row `union-member-write`'s, and a method read as a value D-433's refusal.
 
 ## I-599 — A type parameter of an unresolved bound beside a class is refused beside TS2304
 
@@ -10833,7 +10839,7 @@ said:
   dispatch (a call and a construct signature) has no function type the
   call can take. A local or a package's constant of the type lowers
   (`const b: BooleanConstructor = Boolean; b(1)`). The base has it.
-- Owner: INT-460 (D-1783; INT-098 before).
+- Closed by INT-460 (2026-12-31): the field's value is called by its interface's static signature. Parity `1463_…`.
 
 ## I-618 — A read through the index signature of a package's interface is refused
 
@@ -11122,7 +11128,8 @@ said:
   `new R("a")`: JavaScript throws `TypeError: Cannot redefine property:
   lastIndex` (the constructor defined it as not configurable); the back end
   keeps both, and `r.lastIndex` is `0`. An accessor of the name in the
-  subclass stays a planned refusal (STC0025, owner INT-460).
+  subclass is held by another name of the tree since INT-460 (D-1852), so `g.lastIndex` above is `1`:
+  what is left upstream is `super.lastIndex`, and the field.
 - Proposed fix (upstream): `lastIndex` as the instance's own data field, not
   configurable.
 - Linear: SUB-2650 (filed 2026-12-06, the Submilli team's `interpreter`
@@ -11334,8 +11341,8 @@ said:
   class's declared type, whose `T` no static member has; the tree cannot
   name it there (before D-748 an internal failure, "a type names a type
   parameter outside its scope"). The bare test (`if (#v in o)`) lowers.
-- Owner: INT-460 (D-1783; INT-098 before): the narrowed read at the class's instance whose own type
-  parameters are each its constraint, as a static member sees any instance.
+- Closed by INT-460 (2026-12-31, D-1847): the instance is read at the class's constraints. Parity `1463_…`. A constraint that names a type
+  parameter of the class (`class Box<T extends { a: T[] }>`) is refused still: I-3331.
 
 ## I-644 — A package class whose only private member is an auto-accessor's storage renders `#private;`
 
@@ -11456,6 +11463,7 @@ said:
   base wrote no predicate of `this` and ran it (`true`).
 - Status: fixed by INT-461 (D-1857 lowers the intersection in the class's own body; a view of a class's `this` as the class
   itself is none). Test: `crates/submilli-tsc-contract-parity/tests/lowering/1464_*`.
+- INT-460 (2026-12-31) lowered it at the same time by the parts; its parity `1462_predicates_that_intersect_their_own_class.ts` holds under INT-461's form.
 
 ## I-650 — An export name holding `#` takes a class static's or a closure cache's mangled name
 
@@ -12763,8 +12771,8 @@ said:
   own form, which the checker's lookup does not find. The base refuses it
   too (pre-existing; the checker's property-name strings are the port's
   WTF-8-like bytes, in which a joined pair and its halves differ).
-- Owner: INT-460 (D-1783; INT-098 before): a name whose halves the checker holds apart, looked up by
-  the checker's own name.
+- Closed by INT-460 (2026-12-31): a key's halves are joined as the checker's names are. Parity `1468_…`. By the joined character
+  itself (`o["😀"]`) the read is the pin's own error (TS7053).
 
 ## I-710 — Upstream note: a checked cast of a `RegExp` to `{ global: true }` passes
 
@@ -16950,7 +16958,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepts it, `f("u")` is `"R"`.
 - Ours: STC0025, "this compiler cannot lower a value of the type `T | String` used
   as `number | String | NonNullable<T>`".
-- Owner: INT-460 (D-1783; INT-098 before).
+- Closed by INT-460 (2026-12-31): each value is tested by what it is. Parity `1464_…`.
 
 ## I-928 — A `for…of` head's nested pattern checks the iterated expression once for each level
 
@@ -16994,7 +17002,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepts it; the literal's index signature reads the `number`, so row
   `literal-computed-key` (O-147) is not of it.
 - Ours: STC0025, "a defaulted element by a key of the type …".
-- Owner: INT-460 (D-1783; INT-098 before).
+- Closed by INT-460 (2026-12-31): the key's name is read as its property, its number by the index signature. Parity `1468_…`.
 
 ## I-932 — A spread of a type parameter's intersection with a regex match gives strings
 
@@ -17717,7 +17725,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   object type asks the spread of the value alone for its fields
   (`spread_contribution`), which is a union. The literal of a union type is
   built by name and lowers.
-- Owner: INT-460 (D-1783; INT-098 before).
+- Closed by INT-460 (2026-12-31): the spread is of the one object type the members make. Parity `1466_…`.
 
 ## I-1352 — `Object.assign` of an instance onto an instance writes the source's methods in the back end
 
@@ -17914,7 +17922,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `0800ef05` too. The comment there says the error of a rule (`copy_rules`) covers the
   refusal: no rule rejects a spread of a value of the class's own type, which loses no member.
 - Fix: write the copy with the class's part as the object type of its fields.
-- Owner: INT-460 (D-1783; INT-098 before).
+- Decided by INT-460 (2026-12-31, D-1850): the fix gives a plain object at a class's type, so it is the operator's
+  question: row `instance-beside-generic-spread` (`Proposed`).
+- Owner: PRF-357.
 
 ## I-1434 — Upstream note: an array held at its intersection with an object type fails the cast to its named part
 
@@ -18099,7 +18109,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   NonNullable<T>`", before PRF-010 too; `o.v! * 2` and `n += o.v!` lower.
 - Fix: `refuse_step_of` reads each member of a union through its bound, as
   `step_views` does.
-- Owner: INT-460 (D-1783; INT-098 before).
+- Closed by INT-460 (2026-12-31): each member of the union is read through its bound. Parity `1464_…`. A `T` that may be a `bigint`
+  beside a `number` is row `update-write-soundness`' where it applies.
 
 ## I-1467 — Upstream: a generic interface that names itself at a type argument with a field no other code names fails in codegen
 
@@ -18394,7 +18405,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   several names lowers, as does `this[k]` of statics a script's class declares.
 - Fix: the choice by the key (`key_names`) takes a static of a script's class for one
   name beside a built-in constructor's for another.
-- Owner: INT-460 (D-1783; INT-098 before).
+- Closed by INT-460 (2026-12-31): each name is read as its own access of the class the static runs on.
+  Parity `1470_…`.
 
 ## I-1585 — The written arguments of a call are one list for a static member and its copies
 
@@ -19264,7 +19276,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `Lowerer::is_rests_alias`); through a second, or an instance passed to
   another, the use counts as one elsewhere, which is refused, never
   wrong.
-- Owner: INT-460 (D-1783; INT-098 before).
+- Closed by INT-460 (2026-12-31): an alias of an alias is opened to the tuple it names. Parity `1466_…`.
 
 ## I-1914 — A call of a guard in the value of a loop's flag had no predicate in the tree
 
@@ -19396,8 +19408,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   for an array, a tuple, or an alias of one).
 - The pinned back end takes no interface whose base is an array type (row `array-base`,
   SUB-2390), so the program does not run lowered either until that is fixed.
-- Owner: INT-460 (D-1783; INT-098 before): pack the arguments as the base takes them, an array of
-  its element type or its tuple, held at the interface.
+- Closed by INT-460 (2026-12-31, D-1849): the parameter is held as its interface's base. Parity `1466_…`. The methods and the loops of one
+  over a tuple are SUB-2390's and SUB-2877's (I-204, I-1707; parity `1474_…`, `1475_…`).
 
 ## I-2004 — A destructuring assignment from a literal that holds an assignment aliases at a wider member
 
@@ -19864,7 +19876,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `symbol`, which a program with `S` alone fixed leaves to `B`. Nothing to fix.
 - TypeScript: the fixed programs report what is named. Each program has the alias's error, so none is
   accepted.
-- Owner: INT-460 (D-1783; INT-098 before).
+- Owner: INT-483 (D-1845; INT-460 and INT-098 before).
 
 ## I-2125 — A recursive utility type written in a generic closure's signature
 
@@ -20224,7 +20236,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   - a cast to a function beside `S` is hidden: `{ k: K; p: S }` of an `interface K { m(): number }`, `s as
     unknown as (y: number) => S`, and `u as { m: (y: number) => void; p: S }` of a `const u: unknown = s`.
 - TypeScript: accepts the programs. Each has the alias's refusal, so none is accepted here.
-- Owner: INT-460 (D-1783; INT-098 before).
+- Owner: INT-483 (D-1845; INT-460 and INT-098 before).
 
 ## I-2218 — Many closures of one nested context, beside an error, take longer than the source
 
@@ -21492,7 +21504,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Closed by INT-098 (2026-12-31): the property is read through a view with one optional field more
   (`pattern_reads`' `unknown_property_read`; parity
   `1454_a_property_a_parameters_default_lacks.ts`). Where the property's own target is a pattern, it
-  stays refused, owner INT-460. What an argument gives at another type is row
+  stayed refused until INT-460 (D-1848), which lowers it, and the names a string, an array or a
+  function has (parity `1467_…`). What an argument gives at another type is row
   `default-lacks-property` (O-918), dropped by the operator on 2026-12-31 (D-1843): TypeScript's behavior is
   kept, and the read throws a `TypeError`.
 
@@ -21911,8 +21924,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `T["v"] | I` and a user's mapped type.
 - JavaScript: `2`. Ours: "TypeError: type mismatch: expected unknown[], got object", as I-601's `T | I` before INT-098.
 - Fix: `is_type_parameter_union` (`lowering/keyed.rs`) takes a bare type parameter alone; the other generic object types too.
-- Owner: INT-460.
-- Status: open.
+- Closed by INT-460 (2026-12-31): every generic object type beside the interface is read by name, a name that is a number's among them,
+  and in a pattern. Parity `1468_…`. The value of a `?.` read so, as an operand, is I-3330's fifth form.
 
 ## I-3148 — A recursive alias of a generic signature that names its own type parameter in its result is an internal failure
 
@@ -21962,8 +21975,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   above `class B extends A {}`. JavaScript reads `B` first and throws the `ReferenceError`, so `s` stays `""`. Ours runs `v`, then throws:
   `s` is `"v"`.
 - Fix: the guard of INT-121 (I-425) before the right side of a write, for a class's own name as well.
-- Owner: INT-460.
-- Status: open.
+- Closed by INT-460 (2026-12-31): a use of a class before it is defined reads its name where JavaScript does, before the right side, the
+  key and the arguments (`outer_bindings`' `OuterUses`). Parity `1465_…`.
 
 ## I-3176 — A type-only export of a value that holds `Array.from`'s or `Object.assign`'s type is not in the declaration
 
@@ -22364,6 +22377,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   set: <U,>(u: U) => box(u) }; }`; also `map: <U,>(f: (x: T) => U) => g(xs.map(f))`.
   TypeScript accepts each, and Node runs it. Ours: STC0025 of the first three, with the repair (declare an interface); of the fourth "type
   nesting exceeds the compiler limit of 512 levels". The class, or the declared interface, of these members lowers.
+- Also (INT-460's landing, 2026-12-31): a class or an interface whose generic method names an intersection with itself, `class A { v = 1;
+  n<K>(k: K): (A & { v: number }) | null { return this; } }`, and so as a parameter or in a callback's (`map<K>(f: (a: A & { v: number }) => K)`):
+  STC0025 at the type. JavaScript gives `1` for `new A().n(1)?.v`. INT-460's own form of I-648 lowered it before that row was rebased onto
+  INT-461; `main` never did.
 - Cause: D-1857's alias names its type parameters by their names where it is made, and a generic signature writes them by others. Written so all
   the same, the tree named an alias it did not declare, or passed the outer `T` for the signature's. Each `box<U>` is another type to the checker.
 - Owner: INT-488.
@@ -22399,3 +22416,122 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: name the declaration, and say to declare an interface for the type.
 - Owner: HRD-002, with I-3358.
 - Status: open.
+
+## I-3326 — A base's field read through `super` by a key is `undefined` at the field's type
+
+- Program (INT-460, 2026-12-31; the pin's `controlFlowSuperPropertyAccess` case and its probes): `class B { x = 1; } class D extends B {
+  m(): number { return super["x"]; } }`.
+- TypeScript: accepted, `number` (`super.x` is TS2855). JavaScript: `undefined`, as `B.prototype` has no `x`.
+- Ours: STC0025 "the member `super["x"]` of a base read through `super`", as at INT-460's base. Row `super-field-element` (`Proposed`,
+  D-1851).
+- Owner: PRF-358.
+
+## I-3327 — A key of many names off a mapped type of a class's instance beside another writes its fields out at each name
+
+- Program (found by INT-460's timing probes, 2026-12-31): `function f(o: Readonly<R<number>> | R<string>, k: keyof R<number>): number {
+  return o[k]; }` of a `class R<T>` of 800 fields.
+- Ours: right, in about 5 s (200 fields: 0.4 s), at INT-460's review base too; the `Readonly<T>` of a `T extends R<number>`, refused there, costs
+  the same. Each name's branch views the value as the object type of every field. `T | R<string>` and `R<boolean> | R<string>`, viewed as the
+  class, take 0.2 s.
+- Owner: HRD-002, with the other types written out at each use (D-204).
+
+## I-3328 — A rest element that is `void` only at the call's type arguments is not left out
+
+- Program (INT-460's behavior review, round 1, 2026-12-31): `class E<T> { emit(...a: [value: T]): number { return a.length; } }`,
+  `new E<void>().emit()`.
+- TypeScript: accepted. JavaScript: `0`; the body's `a[0]` is `undefined`.
+- Ours: STC0025 "a call that leaves out an element of its rest parameter that is `void` only at the call's type arguments", as a
+  `CallExpression` at INT-460's base. `emit(undefined)` lowers, and gives `1`.
+- Fix to weigh: the body is compiled for a tuple of one element, so the call's empty tuple needs the parameter declared with an
+  optional element at every instance, or a form of the contract.
+- Owner: INT-484 (D-1846).
+
+## I-3329 — TypeScript's `instanceof` drops the read-only view of an instance beside another
+
+- Program (INT-460's rust review, round 1, 2026-12-31): `class Box<V> { constructor(public v: V) {} } function f<T extends
+  Box<number>>(m: Readonly<T> | Box<string>): string { if (m instanceof Box) return `B${m.v}`; return "-"; }`, `f(new Box(1))`; the same of
+  `Required<T>`, and of `Sub | Required<T>` of a subclass.
+- TypeScript: accepted; `m` is a `Box<string>` in the branch. JavaScript: `B1`.
+- Ours: the read throws `TypeError: type mismatch: expected string, got number`, as at INT-460's base; the subclass's view, refused
+  there, fails its cast. Parity `1476_…`.
+- Row `instanceof-drops-view` (`Proposed`). Owner: PRF-359.
+
+## I-3330 — Five generic views beside other values are an internal failure
+
+- Programs (INT-460's rust review and its probes, 2026-12-31), each the same at INT-460's review base:
+  1. `class Box<V> { v: V; opt?: number; constructor(v: V) { this.v = v; } } class Oth { v = 9; } function f<T extends
+     Box<number>>(m: Required<T> | Oth): string { return `${m.v}`; }`: "a cast that is no view of a held receiver" (the utility of a class
+     with an optional member is written as the class's instance).
+  2. `function f<U extends number[]>(m: (() => number)[] | Readonly<U>): string { return typeof m[0]; }`: "an element read of a value no
+     element is read of".
+  3. `function f<T extends number[]>(m: (T & { zz?: number }) | Oth): unknown { return m[0]; }` of a `class Oth { 0 = 8; }`: "a field read
+     names no property of its receiver's type".
+  4. `type Q<T> = { readonly [K in keyof T]: T[K] }; function f<T extends number[]>(m: Q<[number, string?] | T>): string { return
+     `${m[0]}`; }`: as 2 (fix check 1).
+  5. `interface I { 0: string; 1: string } function f<T extends I>(m: Readonly<T> | I, k: 0 | 1): string { return `${m?.[k]}`; }`, and
+     `m?.[k] + "x"`: "a cast that is no operand's view through a bound" (fix check 1). `return m?.[k]` and `${m[k]}` lower.
+- TypeScript: accepted. JavaScript: the read's value.
+- Ours: one internal diagnostic (STC), nothing published. No program that ran is among them.
+- Owner: INT-484.
+
+## I-3331 — A brand check in a static member of a class whose constraint names its own type parameter is refused
+
+- Program (INT-460's rust review, round 1, 2026-12-31): `class Box<T extends { a: T[] }> { #v = 1; static p(o: object): number { return #v in
+  o ? o.#v : 0; } }`.
+- TypeScript: accepted. JavaScript: `1` of a `Box`, `0` of another object.
+- Ours: STC0025, as at INT-460's base: the constraint, which the instance is read at (D-1847), names a `T` a static member has none of.
+- Owner: INT-484.
+
+## I-3332 — Many classes whose intersections name each other nest past the type limit
+
+- Program (INT-460's rust review, round 1, 2026-12-31): classes `C_0` to `C_n`, each with a `m_j(): (C_j & { v: number; q_j?: number }) | null` for
+  each `j`.
+- Ours, by D-1857's aliases (INT-461), which took the place of INT-460's own form at its landing: right to 13 classes (12 take 0.3 s and 109 MB),
+  and refused from 14 ("type nesting exceeds the compiler limit of 512 levels"), as each alias's body is found inside the one before. TypeScript
+  accepts it. Refused at INT-460's base (I-648).
+- Fixed at that landing, both on `main` too: two such types, or one held in several structures, read through a `?.` or a `??` (`x.b()?.v`), were
+  an internal failure, as the held value's type names an alias that the view writes out, at some depth (the validator compares the two as one type,
+  `lowering/one_type.rs`); and a pattern's default of the class at such a slot (`const { p = new L() } = a`) was refused as a value that may hold a
+  generic function (`may_hold_generic` reads the alias's body). Test: `tests/lowering/1477_*` of the parity crate.
+- Owner: HRD-002, with I-3363.
+
+## I-3333 — The read-only views of many subclasses beside their base are grouped in more than linear time
+
+- Program (INT-460's rust review, fix check 1, 2026-12-31): classes `C1` to `Cn`, each `extends C0`, and `function f(m: C0 | Readonly<C1> | … |
+  Readonly<Cn>): number { return m.v; }`.
+- Ours: right. 100 classes 0.3 s, 200 1.0 s, 400 3.8 s (INT-460's base 0.07, 0.1 and 0.2 s, where each view was read by name); 400 classes of
+  which half are one chain of `extends` 37 s (1.3 s), whose module does not load at either. Each view looks for its class and its base's among
+  the groups (`dispatch`'s `mapped_instances`).
+- Owner: HRD-002 (D-204).
+
+## I-3334 — Reads by a number's name that INT-460 leaves refused
+
+- Programs (INT-460's reviews, fix check 1, 2026-12-31), each STC0025 at INT-460's base too:
+  1. `const { 0: z } = m` of an `m: Exclude<T, string>`, `T` of a bound with a member `0`;
+  2. `m[k]` of `k: "v" | 0` off `(T & { v: 1 | 2 }) | Oth`, a class `Oth` of a `v` and a `0`;
+  3. `const { [k]: v } = m` of `k: 0 | 1` off an `m: A | B` of two classes of a `0` and a `1`, off one class's instance, and off a
+     `this` (`m[k]` lowers).
+- TypeScript: accepted. JavaScript: the member's value.
+- Owner: INT-484.
+
+## I-3335 — A pattern's `length` of an indexed access whose values are strings is refused
+
+- Programs (INT-460's rust review, fix check 2, 2026-12-31): `interface I { a: string; b: string } function f<K extends keyof I>(m: I[K]):
+  number { const { length } = m; return length; }`; and of `class C { 0 = "c0"; 1 = "c1"; }` and a class `E` like it, `function f<T extends C, K
+  extends 0 | 1>(m: T | E, k: K) { const { [k]: { length } } = m; }`.
+- TypeScript: accepted. JavaScript: the string's length.
+- Ours: STC0025 "the read of `length` in a pattern, of a value of the type `I[K]`". At INT-460's base the first is an internal failure ("a cast
+  that is no view of a held receiver") and the second STC0025. `m.length` lowers.
+- Cause: the values of an `I[K]` are grouped as a `string` and as an object, though its base constraint has no object. Fix, tried and right
+  on eight forms, but found after INT-460's last fix check, so left out (D-1023): `patterns`' `property_read` drops the objects' group where
+  `is_access_of_primitives` holds, in place of its refusal.
+- Owner: INT-484.
+
+## I-3336 — A number's name off a type parameter's value beside an object of a number index signature alone traps
+
+- Program (INT-460's behavior review, fix check 2, 2026-12-31): `interface I { 0: string; 1: string } function f<T extends I>(m: T |
+  Record<number, string>, k: 0 | 1): string { return m[k]; }`; the same of `const { [k]: v } = m`.
+- TypeScript: accepted. JavaScript: the member's value.
+- Ours: `TypeError: type mismatch: expected unknown[], got object`, as at INT-460's base. A literal key, and an index signature beside a declared
+  `0`, are right.
+- Owner: INT-484.

@@ -417,7 +417,12 @@ impl<'l> Lowerer<'l, '_> {
         if receiver.kind(self.ast) != SyntaxKind::ThisKeyword {
             return Ok(None);
         }
-        let Some((host, running, member)) = self.host_static_named(receiver) else {
+        // (By the member asked for: a key of several names is asked for each,
+        // and the access names none.)
+        let Some((host, running)) = self.host_receiver(receiver) else {
+            return Ok(None);
+        };
+        let Some(member) = self.host_static(host, symbol) else {
             return Ok(None);
         };
         let MemberKind::Method(MemberKey::Named(name), sig) = member.kind else {

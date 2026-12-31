@@ -13,6 +13,7 @@ mod common;
 use std::fmt::Write as _;
 
 use common::typecheck_to_typed_ast;
+use submilli_front_end::typed_ast::TypedTypeDecl;
 use submilli_front_end::{Diagnostic, FileId, TypedAst};
 
 const FILE: FileId = FileId(4);
@@ -399,23 +400,51 @@ fn a_setter_alone_over_a_getter_of_a_class_rendered_as_an_interface_is_rejected(
         ));
     }
     // `lastIndex` is an instance's own data property, which no accessor of
-    // a class hides (row `regexp-last-index-accessor`): the lowering's
-    // planned refusal alone (owner INT-460).
-    let found = messages(
-        "class R extends RegExp {\n  set lastIndex(v: number) {}\n}\nfunction main(): number { return 0; }",
-    );
-    assert!(
-        matches!(found.as_slice(), [only] if only.contains("cannot lower the accessor `lastIndex`")),
-        "{found:?}"
-    );
-    // A setter above that is abstract defines nothing, and hides no more.
-    let found = messages(
-        "abstract class A extends RegExp {\n  abstract set lastIndex(v: number);\n}\nclass R extends A {\n  set lastIndex(v: number) {}\n}\nfunction main(): number { return 0; }",
-    );
-    assert!(
-        matches!(found.as_slice(), [only] if only.contains("cannot lower the accessor `lastIndex`")),
-        "{found:?}"
-    );
+    // a class hides (I-629): the class holds it by a name no source has, and a
+    // read of an instance's is the property's, no write-only one's.
+    for (source, own, behind) in [
+        (
+            "class R extends RegExp {\n  set lastIndex(v: number) {}\n}\nfunction main(): number { return new R(\"a\").lastIndex; }",
+            0,
+            1,
+        ),
+        (
+            "class R extends RegExp {\n  get lastIndex(): number { return 4; }\n  set lastIndex(v: number) {}\n}\nclass S extends R {\n  set lastIndex(v: number) {}\n}\nfunction main(): number { return new S(\"a\").lastIndex; }",
+            0,
+            3,
+        ),
+        // One above that is abstract defines nothing.
+        (
+            "abstract class A extends RegExp {\n  abstract set lastIndex(v: number);\n}\nclass R extends A {\n  set lastIndex(v: number) {}\n}\nfunction main(): number { return 0; }",
+            0,
+            2,
+        ),
+        // A class that extends no `RegExp` keeps its own.
+        (
+            "class R {\n  get lastIndex(): number { return 4; }\n  set lastIndex(v: number) {}\n}\nfunction main(): number { return new R().lastIndex; }",
+            2,
+            0,
+        ),
+    ] {
+        let typed_ast = lowered(source);
+        let names: Vec<&str> = typed_ast
+            .types
+            .iter()
+            .filter_map(|declaration| match declaration {
+                TypedTypeDecl::Class(class) => Some(&class.accessors),
+                _ => None,
+            })
+            .flatten()
+            .map(|accessor| accessor.name().name.as_str())
+            .collect();
+        let count = |of: &str| names.iter().filter(|name| **name == of).count();
+        assert_eq!(count("lastIndex"), own, "{source}{names:?}");
+        assert_eq!(
+            count("lastIndex of the prototype"),
+            behind,
+            "{source}{names:?}"
+        );
+    }
     // A method's name is the pin's error, no accessor's.
     let found = messages(
         "class R extends RegExp {\n  set exec(v: string) {}\n}\nfunction main(): number { return 0; }",

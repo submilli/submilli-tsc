@@ -198,6 +198,13 @@ impl Reading<'_> {
         )
     }
 
+    /// Whether a call of the member calls the function the group's values
+    /// hold there, in a field or in an element (`u[0]()` of an `A | (() =>
+    /// number)[]`, I-515), which is read before the arguments run.
+    fn holds_callee(&self) -> bool {
+        self.reads_field() || matches!(self, Reading::Element { .. })
+    }
+
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Reading::Field, Reading::Field)
@@ -341,6 +348,15 @@ impl Test<'_> {
     }
 }
 
+/// The read of the field `name` of `receiver`.
+fn field_access(receiver: ExprId, name: &Ident) -> TypedExprKind {
+    TypedExprKind::FieldAccess {
+        private_name: None,
+        receiver,
+        name: name.clone(),
+    }
+}
+
 /// How the values of one group read a member that two of them read as
 /// `one` and as `next`: that way where it is the same; of arrays (or byte
 /// arrays, `test`) that name one method, through a part of an
@@ -390,7 +406,12 @@ impl<'l> Lowerer<'l, '_> {
         // utility at the parameter's base constraint (`utility_view`,
         // I-429), which the receiver is viewed as.
         let receiver_ty = self.utility_view(receiver_ty).unwrap_or(receiver_ty);
+        // (Less the members no value is of, as TypeScript reads a member
+        // off the type, `getReducedApparentType`: `Options & { kind: "a" }`
+        // of a discriminated union is its one member of the kind.)
+        let receiver_ty = self.checker.get_reduced_type(receiver_ty);
         let apparent = self.checker.get_apparent_type_exported(receiver_ty);
+        let apparent = self.checker.get_reduced_type(apparent);
         let constituents: Vec<TypeId> = match &self.checker.ty(apparent).data {
             // (The `symbol` of `keyof T`'s constraint is no value of a
             // program, `narrowing`'s `without_key_symbol`; a declared one
@@ -566,6 +587,11 @@ impl<'l> Lowerer<'l, '_> {
         let by_class = several && !self.one_declaring_class(&values, name);
         let mut groups: Vec<Group<'l>> = Vec::new();
         let mut objects: Vec<(TypeId, Reading<'l>)> = Vec::new();
+        let mut mapped_instances: Vec<TypeId> = Vec::new();
+        // An element that its own numeric property names, a tuple's or a
+        // match array's, beside a class's instance (I-512).
+        let declared_element = super::elements::numeric_name_value(name)
+            .filter(|_| by_class && self.any_class_reads(&values, name));
         for (value, tag) in values {
             // (A type parameter's value whose bound is one class's instance,
             // `T extends Set<number>` beside a `Set<string>`: that class's
@@ -640,6 +666,15 @@ impl<'l> Lowerer<'l, '_> {
             }
             let reading = match found {
                 Some(reading) => reading,
+                None if tag == Tag::Object
+                    && let Some(index) = declared_element
+                    && self.declares_elements(value) =>
+                {
+                    Reading::Element {
+                        index,
+                        bytes: false,
+                    }
+                }
                 // A union's object literal of no such property, which
                 // TypeScript normalizes (`(options || {}).a`, D-665).
                 None if several && tag == Tag::Object => {
@@ -691,6 +726,9 @@ impl<'l> Lowerer<'l, '_> {
             // The objects of no class, in the union's order: how one group or
             // several read them is asked of them all (`object_groups`).
             if tag == Tag::Object {
+                if by_class {
+                    mapped_instances.extend(self.mapped_instance(value));
+                }
                 objects.push((value, reading));
                 continue;
             }
@@ -715,6 +753,44 @@ impl<'l> Lowerer<'l, '_> {
                 Some(_) => return None,
             }
         }
+        // A read-only view of a class's instance (`Readonly<Set<number>>`)
+        // may be the instance, which `instanceof` does not tell from one at
+        // other type arguments beside it (`Set<string>`): the class's group
+        // is viewed as holding both. (A value that is no instance is its
+        // object's.)
+        for instance in mapped_instances {
+            let Some((class, member)) = self.class_reading(instance, name) else {
+                continue;
+            };
+            let reading = Reading::Class(member);
+            let own = groups.iter_mut().find(|group| {
+                group
+                    .class()
+                    .is_some_and(|held| held.mangled_name == class.mangled_name)
+            });
+            if let Some(group) = own {
+                if group.reading.same(&reading) && !group.types.contains(&instance) {
+                    group.types.push(instance);
+                }
+                continue;
+            }
+            // (One of a class that extends another group's, whose `instanceof`
+            // it passes too: tested before it, `in_test_order`.)
+            let passes_another = groups.iter().any(|group| {
+                group
+                    .class()
+                    .is_some_and(|held| self.is_instance_extending(instance, held))
+            });
+            if passes_another {
+                groups.push(Group {
+                    tag: Tag::Object,
+                    test: Test::Class(class),
+                    types: vec![instance],
+                    reading,
+                    admits: false,
+                });
+            }
+        }
         let objects = self.object_groups(objects, used)?;
         // (An array that is an instance of a class too, which `instanceof`
         // narrowed one to beside another value it did: the class's test
@@ -729,6 +805,25 @@ impl<'l> Lowerer<'l, '_> {
         }
         groups.extend(objects);
         Some(self.in_test_order(groups))
+    }
+
+    /// Whether a value of `values` reads its member `name` through its
+    /// class ([`Self::class_reading`]): one look a value.
+    fn any_class_reads(&mut self, values: &[(TypeId, Tag)], name: &str) -> bool {
+        values.iter().any(|(value, tag)| {
+            let classed = self.bound_instance(*value).unwrap_or(*value);
+            *tag == Tag::Object && self.class_reading(classed, name).is_some()
+        })
+    }
+
+    /// Whether a value of `ty` (of a type variable, its bound's) is an array
+    /// whose type declares elements as properties: a tuple, or a regex match
+    /// array (its `0`).
+    fn declares_elements(&mut self, ty: TypeId) -> bool {
+        let apparent = self.checker.get_apparent_type_exported(ty);
+        self.checker.is_tuple_type_exported(apparent)
+            || matches!(self.lower_type_of_members(apparent),
+                Ok(Some(lowered)) if lowered.is_regexp_match_array())
     }
 
     /// The groups of the values `objects` of no class that a union's
@@ -1485,10 +1580,11 @@ impl<'l> Lowerer<'l, '_> {
                     .ty(ty)
                     .flags
                     .intersects(TypeFlags::TYPE_VARIABLE)
+                    || self.is_bounded_conditional(ty)
                 {
-                    self.checker.get_base_constraint_of_type(ty)
+                    self.viewed_bound(ty)
                 } else {
-                    ty
+                    self.interface_bound(ty).unwrap_or(ty)
                 };
                 if holder.is_nil() {
                     return None;
@@ -1517,6 +1613,20 @@ impl<'l> Lowerer<'l, '_> {
                                 .class_fields
                                 .insert((mangled.clone(), name.to_string()));
                         }
+                        Some(Reading::Field)
+                    }
+                    // A member an interface of the script inherits from a
+                    // class (`size` of an `interface M extends Map<K, V>`),
+                    // whose value is any object of its members: by name, a
+                    // method the function it finds, as the interface's own
+                    // (I-598).
+                    Ok(Some(lowered))
+                        if self.is_object_interface(&lowered)
+                            && matches!(lowered.peel(), Type::InterfaceRef { .. })
+                            && self
+                                .class_member(property)
+                                .is_some_and(|member| !member.is_static()) =>
+                    {
                         Some(Reading::Field)
                     }
                     // A field of a generic intersection that its base
@@ -1558,13 +1668,26 @@ impl<'l> Lowerer<'l, '_> {
         }
     }
 
-    /// Whether the interface `ty` extends a tuple, itself or by a base: its
-    /// base types are finite, and each is looked at once.
+    /// Whether the interface `ty` extends a tuple, itself or by a base.
     fn extends_tuple(&mut self, ty: TypeId) -> bool {
+        self.any_base(ty, |lowerer, base| lowerer.checker.is_tuple_type(base))
+    }
+
+    /// Whether the interface `ty` extends a class, itself or by a base.
+    fn extends_class(&mut self, ty: TypeId) -> bool {
+        self.any_base(ty, |lowerer, base| {
+            lowerer.instance_class_entry(base).is_some()
+        })
+    }
+
+    /// Whether `is` holds of the interface `ty` or of a type it extends, by
+    /// any number of bases: its base types are finite, and each is looked at
+    /// once.
+    fn any_base(&mut self, ty: TypeId, is: impl Fn(&mut Self, TypeId) -> bool) -> bool {
         let mut pending = vec![ty];
         let mut seen: rustc_hash::FxHashSet<TypeId> = rustc_hash::FxHashSet::default();
         while let Some(t) = pending.pop() {
-            if self.checker.is_tuple_type(t) {
+            if is(self, t) {
                 return true;
             }
             let t = match &self.checker.ty(t).data {
@@ -2327,14 +2450,16 @@ impl<'l> Lowerer<'l, '_> {
                 // A class's property that holds a function, read on the
                 // value viewed as the class's instance, then called; so is
                 // a narrowed `this`'s own property, on its view.
-                Reading::Class(_) | Reading::Own { .. } => GroupCall::Field,
+                // (So is the function an element holds, by its index.)
+                Reading::Class(_) | Reading::Own { .. } | Reading::Element { .. } => {
+                    GroupCall::Field
+                }
                 Reading::Absent => GroupCall::Absent,
                 Reading::Unreached => GroupCall::Unreached,
                 // A defence: a call's groups read methods or fields, or
                 // none (`reading_of`).
                 Reading::Interface(_)
                 | Reading::Part { .. }
-                | Reading::Element { .. }
                 | Reading::Indexed(_)
                 | Reading::Method(_) => {
                     return Err(self.refuse_kind(node));
@@ -2457,7 +2582,7 @@ impl<'l> Lowerer<'l, '_> {
         // as JavaScript reads a callee (`EvaluateCall`): held first.
         let callee_field = groups
             .iter()
-            .any(|group| group.reading.reads_field())
+            .any(|group| group.reading.holds_callee())
             .then(|| name.clone());
         let site = Site {
             node,
@@ -2916,6 +3041,38 @@ impl<'l> Lowerer<'l, '_> {
             && groups.iter().any(|group| group.reading.reads_field())
     }
 
+    /// Whether the callee `callee` is an element access by a key that names
+    /// an element (`u[0]()`), some values of whose receiver call it as a
+    /// class's method and any other as the function a field or an element
+    /// holds, by the groups a call of it is dispatched over (I-515): the
+    /// dispatch calls it, as it does a member of any other name.
+    pub(super) fn calls_class_method_by_index(&mut self, callee: Node) -> bool {
+        if !matches!(self.member_key(callee), Ok(Some(_))) {
+            return false;
+        }
+        let name = self.callee_member_text(callee);
+        if super::elements::numeric_name_value(&name).is_none() {
+            return false;
+        }
+        let left = callee.expression(self.ast);
+        let Some(groups) = self.member_groups(left, &name, Use::Call) else {
+            return false;
+        };
+        let class_method = |group: &Group<'l>| {
+            matches!(
+                group.reading,
+                Reading::Class(ClassMember {
+                    kind: ClassMemberKind::Method(..),
+                    ..
+                })
+            )
+        };
+        groups
+            .iter()
+            .all(|group| class_method(group) || group.reading.holds_callee())
+            && groups.iter().any(class_method)
+    }
+
     /// Whether some values of the receiver of the member `callee` call it
     /// as a method of an interface and others as a class's, and any other
     /// as the function a field holds (`o.at(0)` of a `number[] | A`,
@@ -2954,7 +3111,8 @@ impl<'l> Lowerer<'l, '_> {
 
     /// Whether the call `call` of a `?.` (`h.at?.(1)`) calls a member that
     /// some values of its receiver have as a method of an interface and
-    /// others hold in a field ([`Self::groups_call_methods_and_fields`]):
+    /// others hold in a field ([`Self::groups_call_methods_and_fields`]), or as
+    /// a class's method and others in an element (`u[0]?.()`, I-515):
     /// a method is no function a value holds that the `?.` could test, so
     /// the call's dispatch tests the field where its group reads it
     /// (`chains`, I-349).
@@ -2986,7 +3144,8 @@ impl<'l> Lowerer<'l, '_> {
         // `keyed_calls`.)
         (named && self.groups_call_methods_and_fields(callee))
             || (callee.kind(ast) == crate::prelude::SyntaxKind::ElementAccessExpression
-                && self.calls_key_name_fields(call, callee))
+                && (self.calls_key_name_fields(call, callee)
+                    || self.calls_class_method_by_index(callee)))
     }
 
     /// Whether the callee of the call `node` is under a non-null assertion
@@ -3795,7 +3954,7 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// [`Self::absence_test`] of the values of `group`, at the current
-    /// level: of a field's group, the held function tested for `null` too
+    /// level: of a field's or an element's group, the held function tested for `null` too
     /// where the checker's type of the field may be `null` (a type
     /// parameter's value whose bound holds it, which the tree's type does
     /// not name), as a chain's `absent_kinds` asks.
@@ -3805,7 +3964,7 @@ impl<'l> Lowerer<'l, '_> {
         group: &Group<'l>,
         (callee, name): (&Temporary, &str),
     ) -> Step<ExprId> {
-        if group.reading.reads_field() {
+        if group.reading.holds_callee() {
             let field = self.group_member_checker_type(node, &group.types, name)?;
             let null = self.checker.has_type_facts(field, TypeFacts::EQ_NULL);
             return self.held_nullish_test(node, callee, null);
@@ -3938,7 +4097,8 @@ impl<'l> Lowerer<'l, '_> {
             .flags
             .intersects(TypeFlags::TYPE_VARIABLE)
             || self.is_primitive_generic_intersection_type(checker_ty)
-            || self.non_nullable_generic_constraint(checker_ty).is_some();
+            || self.non_nullable_generic_constraint(checker_ty).is_some()
+            || self.is_bounded_conditional(checker_ty);
         // (A level below the declaration, as a written receiver's value.)
         let value = self.below(at, 1, |lowerer| lowerer.read_pattern_value(at, held))?;
         let receiver_ty = held.ty.clone();
@@ -4022,7 +4182,7 @@ impl<'l> Lowerer<'l, '_> {
         // class's whose property it is (`Reading::Class`).
         let field_types: Vec<TypeId> = groups
             .iter()
-            .filter(|group| group.reading.reads_field())
+            .filter(|group| group.reading.holds_callee())
             .flat_map(|group| group.types.iter().copied())
             .collect();
         if field_types.is_empty() {
@@ -4054,29 +4214,37 @@ impl<'l> Lowerer<'l, '_> {
                 groups,
                 &mut |lowerer, group, viewed| {
                     match (group.reading, viewed) {
-                        (reading, Some(viewed)) if reading.reads_field() => {
+                        (reading, Some(viewed)) if reading.holds_callee() => {
                             // (An own property's, of its view, `own_view`.)
                             let read_ty = match reading {
                                 Reading::Own { ty } => lowerer.own_property_type(node, ty)?.read(),
                                 _ => lowerer.group_member_type(node, &group.types, &name.name)?,
                             };
-                            match group.class() {
+                            let read = match (reading, group.class()) {
+                                (Reading::Element { index, .. }, _) => {
+                                    let span = lowerer.span(node)?;
+                                    let index = lowerer.below(node, 1, |lowerer| {
+                                        let index = TypedExprKind::Number(index);
+                                        lowerer.push_expr(index, span, Type::Number)
+                                    })?;
+                                    TypedExprKind::IndexAccess {
+                                        receiver: viewed,
+                                        index,
+                                    }
+                                }
                                 // A class's property, of the class whose instance
                                 // the view is, as the read's (`member_branch`).
-                                Some(class) => {
+                                (_, Some(class)) => {
                                     lowerer
                                         .externals
                                         .class_fields
                                         .insert((class.mangled_name.clone(), name.name.clone()));
+                                    field_access(viewed, name)
                                 }
-                                None => {
+                                (_, None) => {
                                     lowerer.externals.fields.insert(name.name.clone());
+                                    field_access(viewed, name)
                                 }
-                            }
-                            let read = TypedExprKind::FieldAccess {
-                                private_name: None,
-                                receiver: viewed,
-                                name: name.clone(),
                             };
                             if !asserted {
                                 return Ok((read, read_ty));
@@ -4557,8 +4725,14 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The type the values of a group of a write's or a read's dispatch by
     /// class are viewed as (`class_writes`, `branch`): of a class's group,
-    /// its instance; of the objects of no class, their union's type.
-    pub(super) fn class_group_view(&mut self, node: Node, group: &Group<'l>) -> Step<Type> {
+    /// its instance; of the objects of no class, their union's type. `held`
+    /// is the temporary that holds them.
+    pub(super) fn class_group_view(
+        &mut self,
+        node: Node,
+        held: &Temporary,
+        group: &Group<'l>,
+    ) -> Step<Type> {
         // Of a class's group of instances at several instantiations (a
         // generic class's, `C<number> | C<string>`, which `instanceof` does
         // not tell apart), the one instance of the class they are viewed
@@ -4570,14 +4744,17 @@ impl<'l> Lowerer<'l, '_> {
             for ty in &group.types {
                 // (A type parameter's value: its bound's instance, which the
                 // validator reads its values as.)
-                let ty = self.bound_instance(*ty).unwrap_or(*ty);
-                let Some(part) = self.class_part(ty, entry) else {
+                let instance = self.bound_instance(*ty);
+                let Some(part) = self.class_part(instance.unwrap_or(*ty), entry) else {
                     // A defence: a class's group holds its class's instances.
                     return Err(self.refuse_kind(node));
                 };
                 // (A read-only view of the class beside it, `ReadonlySet<T>
                 // | Set<U>`: the class's instance the view's values are.)
                 let part = self.instance_of_view(part, entry).unwrap_or(part);
+                if instance.is_some() {
+                    self.note_instance_bound(node, held, *ty, part)?;
+                }
                 if !parts.contains(&part) {
                     parts.push(part);
                 }
@@ -4605,22 +4782,130 @@ impl<'l> Lowerer<'l, '_> {
         self.lower_type_at(union, node)
     }
 
-    /// The bound of `ty`, a type parameter whose bound is one class's
-    /// instance (`T extends Set<number>`, `T extends D`): the type its
-    /// values are read as beside the class's other values in a dispatch by
-    /// class. `None` for any other type (a bound that is a union, an
-    /// object type, no bound).
+    /// The class's instance a value of `ty` is read as beside other values in
+    /// a dispatch by class, where `ty` is no class's own: the bound of a type
+    /// parameter (`T extends Set<number>`, `T extends D`) or of another
+    /// generic form (`T & {}`, `O["s"]`, `NoInfer<T>`, a deferred conditional
+    /// type, I-598). `None` for any other type (a bound that is a union, an
+    /// object type, no bound; an interface that extends a class, whose values
+    /// need not be its instances).
     pub(super) fn bound_instance(&mut self, ty: TypeId) -> Option<TypeId> {
-        if !self
+        let bound = self.generic_form_bound(ty)?;
+        self.instance_class_entry(bound).is_some().then_some(bound)
+    }
+
+    /// The class's instance that `ty` maps as it is (`Set<number>` of a
+    /// `Readonly<Set<number>>`, and of a `Q<Set<number>>` of the script's
+    /// `type Q<T> = { readonly [K in keyof T]: T[K] }`), or a generic form's
+    /// bound ([`Self::bound_instance`]) that it maps so (`Readonly<T>`, `T
+    /// extends Set<number>`); `None` for any other type.
+    fn mapped_instance(&mut self, ty: TypeId) -> Option<TypeId> {
+        let mut mapped = self.innermost_mapped_as_it_is(ty);
+        if let Some(argument) = self.argument_mapped_as_it_is(mapped) {
+            mapped = self.innermost_mapped_as_it_is(argument);
+        }
+        if mapped == ty {
+            return None;
+        }
+        let instance = self.bound_instance(mapped).unwrap_or(mapped);
+        self.instance_class_entry(instance)
+            .is_some()
+            .then_some(instance)
+    }
+
+    /// Whether `ty` is a generic form other than a type parameter, or a mapped
+    /// type of one, whose values a read takes through its bound
+    /// ([`Self::bound_instance`], [`Self::interface_bound`]).
+    pub(super) fn is_read_through_bound(&mut self, ty: TypeId) -> bool {
+        !self
             .checker
             .ty(ty)
             .flags
             .intersects(TypeFlags::TYPE_PARAMETER)
-        {
+            && self.generic_form_bound(ty).is_some()
+    }
+
+    /// The interface of the script a value of `ty` is read as beside other
+    /// values, where `ty` is a generic form that is no type parameter (`T &
+    /// {}`, `O["s"]`, `NoInfer<T>`) and its bound is an interface that extends
+    /// a class (`interface M extends Map<K, V>`, I-598), which declares no
+    /// member it inherits: the form's own tree type names none of them.
+    fn interface_bound(&mut self, ty: TypeId) -> Option<TypeId> {
+        let data = self.checker.ty(ty);
+        if data.flags.intersects(TypeFlags::TYPE_PARAMETER) {
+            return None;
+        }
+        // (`O["s"]`, `NoInfer<T>` and a deferred conditional type are written as
+        // no object type at all, `T & {}` as one of no member.)
+        let is_erased = data.flags.intersects(
+            TypeFlags::INDEXED_ACCESS | TypeFlags::SUBSTITUTION | TypeFlags::CONDITIONAL,
+        ) || self.is_non_nullable_generic(ty);
+        let bound = self.generic_form_bound(ty)?;
+        let is_object = |lowerer: &mut Self| {
+            let object = lowerer
+                .checker
+                .ty(bound)
+                .flags
+                .intersects(TypeFlags::OBJECT);
+            object
+                && lowerer.instance_class_entry(bound).is_none()
+                && !lowerer.checker.is_array_or_tuple_type(bound)
+        };
+        (self.is_interface_of_class(bound) || is_erased && is_object(self)).then_some(bound)
+    }
+
+    /// Whether `ty` is an interface that extends a class, itself or by a base,
+    /// and is no class's instance itself.
+    pub(super) fn is_interface_of_class(&mut self, ty: TypeId) -> bool {
+        let symbol = self.checker.ty(ty).symbol;
+        !symbol.is_nil()
+            && self
+                .checker
+                .sym(symbol)
+                .flags
+                .intersects(crate::prelude::SymbolFlags::INTERFACE)
+            && self.instance_class_entry(ty).is_none()
+            && self.extends_class(ty)
+    }
+
+    /// The base constraint of `ty`, a type parameter or another generic form
+    /// of an object (`T & {}`, `O["s"]`, `NoInfer<T>`, a deferred conditional
+    /// type), or of the one such a form is a mapped type of
+    /// (`Readonly<T>`, whose values are `T`'s); `None`
+    /// for any other type, or one of no bound.
+    fn generic_form_bound(&mut self, ty: TypeId) -> Option<TypeId> {
+        let ty = self.innermost_mapped_as_it_is(ty);
+        let data = self.checker.ty(ty);
+        let generic = data.flags.intersects(TypeFlags::INSTANTIABLE)
+            || matches!(data.data, TypeData::Intersection(_))
+                && self.checker.is_generic_object_type(ty);
+        if !generic {
             return None;
         }
         let bound = self.checker.get_base_constraint_of_type(ty);
-        (bound.is_some() && self.instance_class_entry(bound).is_some()).then_some(bound)
+        bound.is_some().then_some(bound)
+    }
+
+    /// Notes for the validator that the values of `ty`, a generic form, that
+    /// `held` holds are `instance`'s ([`Self::bound_instance`]). A type parameter's bound
+    /// it reads itself.
+    fn note_instance_bound(
+        &mut self,
+        node: Node,
+        held: &Temporary,
+        ty: TypeId,
+        instance: TypeId,
+    ) -> Step<()> {
+        let lowered = self.lower_type_at(ty, node)?;
+        if !matches!(lowered.peel(), Type::TypeVar(_)) {
+            let instance = self.lower_type_at(instance, node)?;
+            self.externals
+                .instance_bounds
+                .entry(held.name.name.clone())
+                .or_default()
+                .insert(super::elements::unlabeled(&lowered).clone(), instance);
+        }
+        Ok(())
     }
 
     /// The instance of the prelude's class `entry` that a value of `part`,
@@ -4695,7 +4980,7 @@ impl<'l> Lowerer<'l, '_> {
         // view, I-186) and the primitives that have no such member (whose
         // call is of `undefined`, I-184); the callee's read, only those
         // objects.
-        let field = group.reading.reads_field();
+        let field = group.reading.holds_callee();
         let absent = matches!(group.reading, Reading::Absent | Reading::Unreached);
         let needs_view = match site.used {
             // A primitive that has no such property gives `undefined` and
@@ -4764,12 +5049,17 @@ impl<'l> Lowerer<'l, '_> {
                             .flags
                             .intersects(TypeFlags::TYPE_PARAMETER)
                     });
+                let is_bounded = group
+                    .types
+                    .iter()
+                    .any(|ty| self.interface_bound(*ty).is_some());
                 let whole = match viewed {
                     Type::Refined { original, .. }
-                        if bound_view
-                            && around.is_some_and(|around| {
-                                self.generic_constraint(around).is_some()
-                            }) =>
+                        if is_bounded
+                            || bound_view
+                                && around.is_some_and(|around| {
+                                    self.generic_constraint(around).is_some()
+                                }) =>
                     {
                         *original
                     }
@@ -4787,6 +5077,16 @@ impl<'l> Lowerer<'l, '_> {
             // apart (INT-120), viewed as what the test proved them where
             // that view reads no element by index (`built_in_view`).
             Reading::Indexed(_) => self.elements_view(node, group, viewed),
+            // The arrays beside a class's instance whose union the tree reads no
+            // element of (`RegExpMatchArray | [number, string]`, I-512): as
+            // `Array.isArray` proves them, their elements at the type
+            // TypeScript gives them.
+            Reading::Element { bytes: false, .. }
+                if super::elements::indexing(&viewed)
+                    != Some(super::elements::Indexing::ByElement) =>
+            {
+                Ok(Type::Array(Box::new(Type::Unknown)))
+            }
             // The arrays or byte arrays of a call told apart by kind, whose
             // method the view calls (INT-131).
             _ if matches!(group.test, Test::Array | Test::Bytes) => {
@@ -4805,7 +5105,11 @@ impl<'l> Lowerer<'l, '_> {
             let holder = self.element_holder(*only);
             let part = self.indexed_part_of(holder).unwrap_or(holder);
             let lowered = self.lower_type_at(part, node)?;
-            self.refinement(node, viewed, lowered)?
+            if matches!(&viewed, Type::Refined { ty, .. } if **ty == lowered) {
+                viewed
+            } else {
+                self.refinement(node, viewed, lowered)?
+            }
         } else if let Some(elements) = self.generic_elements_view(group) {
             // (The values' own type, not its view through their bounds,
             // refined by what they read elements as.)
@@ -4991,7 +5295,7 @@ impl<'l> Lowerer<'l, '_> {
         // Instances of one class at several instantiations (I-362): the
         // class's one view of them (`class_group_view`).
         if group.class().is_some() && receiver.bound_view.is_none() {
-            return self.class_group_view(node, group);
+            return self.class_group_view(node, &receiver.temporary, group);
         }
         if receiver
             .checker_ty
@@ -5001,6 +5305,11 @@ impl<'l> Lowerer<'l, '_> {
                 .bound_view
                 .clone()
                 .unwrap_or_else(|| receiver.temporary.ty.clone()));
+        }
+        if group.class().is_some() && group.types.len() > 1 {
+            // (Of a receiver read through its bound, that view of the value.)
+            let instance = self.class_group_view(node, &receiver.temporary, group)?;
+            return self.refinement_within_limits(node, receiver.temporary.ty.clone(), instance);
         }
         let union = self.checker.get_union_type(&group.types);
         // A receiver of an alias holds its body's members as the body
@@ -5016,6 +5325,10 @@ impl<'l> Lowerer<'l, '_> {
         let (original, ty) = match &receiver.bound_view {
             Some(_) => (receiver.temporary.ty.clone(), group_ty),
             None => match self.group_bounds(node, group)? {
+                // (A form the tree writes as its bound already, `T & {}`.)
+                Some(bounds) if matches!(&group_ty, Type::Refined { ty, .. } if **ty == bounds) => {
+                    return Ok(group_ty);
+                }
                 Some(bounds) => (group_ty, bounds),
                 None => return Ok(group_ty),
             },
@@ -5024,20 +5337,18 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The type of `group`'s values with each type parameter as its bound,
-    /// as a member is read through a bound (`lower_receiver`); `None` where
-    /// the group holds no type parameter.
+    /// as a member is read through a bound (`lower_receiver`), and each other
+    /// generic form as the interface that bounds it
+    /// ([`Self::interface_bound`]); `None` where the group holds neither.
     pub(super) fn group_bounds(&mut self, node: Node, group: &Group<'l>) -> Step<Option<Type>> {
-        let has_parameter = group.types.iter().any(|ty| {
-            self.checker
-                .ty(*ty)
-                .flags
-                .intersects(TypeFlags::TYPE_PARAMETER)
-        });
-        if !has_parameter {
-            return Ok(None);
-        }
+        let mut has_parameter = false;
         let mut bounds = Vec::with_capacity(group.types.len());
         for ty in group.types.clone() {
+            if let Some(bound) = self.interface_bound(ty) {
+                has_parameter = true;
+                bounds.push(bound);
+                continue;
+            }
             if !self
                 .checker
                 .ty(ty)
@@ -5047,6 +5358,7 @@ impl<'l> Lowerer<'l, '_> {
                 bounds.push(ty);
                 continue;
             }
+            has_parameter = true;
             let bound = self.checker.get_base_constraint_of_type(ty);
             // A defence: the pin finds no member on a type
             // parameter of no bound (TS2339).
@@ -5060,6 +5372,9 @@ impl<'l> Lowerer<'l, '_> {
                 return Err(self.refuse_kind(node));
             }
             bounds.push(bound);
+        }
+        if !has_parameter {
+            return Ok(None);
         }
         let bounded = self.checker.get_union_type(&bounds);
         Ok(Some(self.lower_type_at(bounded, node)?))
@@ -5120,7 +5435,8 @@ impl<'l> Lowerer<'l, '_> {
         // tree's type only names.)
         if let Ok(view) = viewed
             && proof == Proof::Types
-            && matches!(group.test, Test::Array | Test::Bytes)
+            && (matches!(group.test, Test::Array | Test::Bytes)
+                || matches!(group.reading, Reading::Element { .. }))
         {
             self.externals.kind_views.insert(view);
         }
@@ -5363,7 +5679,7 @@ pub(super) fn group_method(reading: Reading<'_>, at: Node) -> Option<Method<'_>>
 }
 
 /// The flags of a primitive type, whose values have its run-time tag.
-const PRIMITIVE_FLAGS: TypeFlags = TypeFlags::STRING_LIKE
+pub(super) const PRIMITIVE_FLAGS: TypeFlags = TypeFlags::STRING_LIKE
     .union(TypeFlags::NUMBER_LIKE)
     .union(TypeFlags::BOOLEAN_LIKE)
     .union(TypeFlags::BIG_INT_LIKE);

@@ -215,6 +215,7 @@ impl Lowerer<'_, '_> {
                 .unwrap_or(checked),
             Some(_) => checked,
         };
+        let checked = self.without_no_infer(checked);
         // In source order: an annotation, then the initializer (a value
         // the checker rejected is a placeholder, INT-026).
         let ty = match annotation {
@@ -512,6 +513,18 @@ impl Lowerer<'_, '_> {
         {
             return Ok(Indexed::Stepped(stepped));
         }
+        // (An interface over an array, `interface J extends Array<number>`: its
+        // values are arrays, read by index as one of the base.)
+        let base = self.array_base(held.checked);
+        if between.is_some() && base != held.checked {
+            let ty = self.lower_type_at(base, pattern)?;
+            if is_read_by_element(&ty) {
+                let value = self.below(pattern, 1, |lowerer| {
+                    lowerer.read_pattern_value(pattern, held)
+                })?;
+                return Ok(Indexed::Whole(self.hold(pattern, value, ty, base, into)?));
+            }
+        }
         if let Some(between) = between {
             let text = self.type_text(held.checked);
             let construct = match between {
@@ -730,6 +743,30 @@ impl Lowerer<'_, '_> {
             })
     }
 
+    /// Whether the checker's type `ty` is an indexed access (`I[K]`) whose base
+    /// constraint holds primitives alone: no value of it is an object, though
+    /// its own type does not say so (I-3335).
+    fn is_access_of_primitives(&mut self, ty: TypeId) -> bool {
+        let access = TypeFlags::INDEXED_ACCESS;
+        if !self.checker.ty(ty).flags.intersects(access) {
+            return false;
+        }
+        let bound = self.checker.get_base_constraint_of_type(ty);
+        if bound.is_nil() {
+            return false;
+        }
+        let values = match &self.checker.ty(bound).data {
+            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+            _ => vec![bound],
+        };
+        values.into_iter().all(|value| {
+            self.checker
+                .ty(value)
+                .flags
+                .intersects(super::dispatch::PRIMITIVE_FLAGS)
+        })
+    }
+
     /// The read of the property `name` of the value `held` at `at`, its
     /// receiver two levels below the current one (a statement's value's):
     /// as the plain read of it reads, where the value's values read it
@@ -756,6 +793,13 @@ impl Lowerer<'_, '_> {
         }
         self.checker.begin_query();
         let groups = self.member_groups_of(held.checked, name, Use::Read);
+        // (The objects' group beside the primitive's holds no value, and its
+        // view is none the validator takes.)
+        if groups.as_ref().is_some_and(|groups| groups.len() > 1)
+            && self.is_access_of_primitives(held.checked)
+        {
+            return Err(self.refuse_unread(at, held, name));
+        }
         let span = self.span(at)?;
         let ident = Ident {
             name: name.to_string(),
@@ -1080,8 +1124,14 @@ impl Lowerer<'_, '_> {
         let read = match held.ty.peel() {
             // (A tuple's optional element past the value's own length is
             // no element of the rest, which a literal would hold.)
-            // (One of a variadic element is read as an array, below.)
-            Type::Tuple(tuple) if tuple.optional == 0 && !tuple.is_variadic() => {
+            // (One of a variadic element is read as an array, below, and so is
+            // one whose last elements take `void`, which the call that made it
+            // may have left out, D-1846.)
+            Type::Tuple(tuple)
+                if tuple.optional == 0
+                    && !tuple.is_variadic()
+                    && super::spreads::required_arguments(tuple) == tuple.elements.len() =>
+            {
                 let remaining: Vec<Type> = tuple.elements.iter().skip(index).cloned().collect();
                 let mut elements = Vec::with_capacity(remaining.len());
                 for (offset, ty) in remaining.iter().enumerate() {
@@ -1129,8 +1179,8 @@ impl Lowerer<'_, '_> {
                 let checked = self.rest_type(pattern_element, held, index)?;
                 self.slice_read(element, held, index, checked)?
             }
-            // A tuple with optional elements (whose value may hold fewer)
-            // or a variadic element, a union of arrays and tuples: the
+            // A tuple with optional elements or last ones of `void` (whose
+            // value may hold fewer) or a variadic element, a union of arrays and tuples: the
             // elements from the position
             // as `slice` gives them, an array of the value's elements,
             // which the binding views as TypeScript's rest type (INT-061,
@@ -1327,9 +1377,21 @@ impl Lowerer<'_, '_> {
             None if element.dot_dot_dot_token(ast).is_some() => {
                 self.checker.get_type_for_binding_element(element)
             }
-            None => self
-                .checker
-                .get_binding_element_type_from_parent_type(element, parent, false),
+            None => {
+                let of_parent = self
+                    .checker
+                    .get_binding_element_type_from_parent_type(element, parent, false);
+                // (Of a property the held value's type has none of, which
+                // TypeScript asked of the object literal, the type its read
+                // is at, its default's: `unknown_property_read`.)
+                if of_parent.is_some()
+                    && self.checker.ty(of_parent).flags.intersects(TypeFlags::ANY)
+                {
+                    self.checker.get_non_undefined_type(read.checked)
+                } else {
+                    of_parent
+                }
+            }
         };
         if target_checked.is_nil() {
             return Err(self.refuse_kind(element));
@@ -1830,7 +1892,7 @@ impl Lowerer<'_, '_> {
                 if self.is_prototype_method(member) && self.is_of_class(checked) {
                     let text = self.type_text(checked);
                     let construct = format!(
-                        "the read of `{name}` in a pattern, of a value of the type `{text}`"
+                        "the method `{name}` of a value of the type `{text}` read as a value"
                     );
                     if let Stop::Failed(failure) = self.refuse_syntax(element.node, &construct) {
                         return Err(Stop::Failed(failure));

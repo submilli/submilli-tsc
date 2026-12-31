@@ -69,7 +69,6 @@ struct PutAside {
     mapping: Vec<(TypeId, TypeId)>,
     mapper: Option<crate::prelude::MapperId>,
     bound_mappers: FxHashMap<Vec<TypeId>, Option<crate::prelude::MapperId>>,
-    retyped: Option<TypeId>,
 }
 
 impl Lowerer<'_, '_> {
@@ -219,15 +218,42 @@ impl Lowerer<'_, '_> {
         instance: &Instance,
         step: impl FnOnce(&mut Self) -> Step<R>,
     ) -> Step<R> {
-        let mut arguments = Vec::with_capacity(instance.arguments.len());
-        for argument in &instance.arguments {
+        let retyped = self.retyped.insert(node, instance.ty);
+        let instantiated = self.instantiated_calls.insert(node);
+        let bindings = (&*instance.parameters, &*instance.arguments);
+        let result = self.lower_at_arguments(node, bindings, step);
+        if instantiated {
+            self.instantiated_calls.remove(&node);
+        }
+        match retyped {
+            Some(before) => {
+                self.retyped.insert(node, before);
+            }
+            None => {
+                self.retyped.remove(&node);
+            }
+        }
+        result
+    }
+
+    /// What `step` gives with the type parameters `parameters` read as their
+    /// `arguments`, in what the lowering of `node` meets, with memos of its
+    /// own ([`Self::lower_at_instance`]).
+    fn lower_at_arguments<R>(
+        &mut self,
+        node: Node,
+        (parameters, instance): (&[TypeId], &[TypeId]),
+        step: impl FnOnce(&mut Self) -> Step<R>,
+    ) -> Step<R> {
+        let mut arguments = Vec::with_capacity(instance.len());
+        for argument in instance {
             let argument = self.at_instance(*argument);
             // (Refused here, at the call, where the tree has no type for it.)
             self.lower_type_at(argument, node)?;
             arguments.push(argument);
         }
         let mut mapping: Vec<(TypeId, TypeId)> =
-            instance.parameters.iter().copied().zip(arguments).collect();
+            parameters.iter().copied().zip(arguments).collect();
         mapping.extend(self.instance_mapping.iter().copied());
         let (sources, targets): (Vec<TypeId>, Vec<TypeId>) = mapping.iter().copied().unzip();
         let mapper =
@@ -237,8 +263,7 @@ impl Lowerer<'_, '_> {
             lowered_labels: std::mem::take(&mut self.lowered_labels),
             synthesized_by_type: std::mem::take(&mut self.synthesized_by_type),
             // (A name it has around the call is no name inside it.)
-            names: instance
-                .parameters
+            names: parameters
                 .iter()
                 .filter_map(|parameter| {
                     self.renamed_type_parameters
@@ -249,21 +274,8 @@ impl Lowerer<'_, '_> {
             mapping: std::mem::replace(&mut self.instance_mapping, mapping),
             mapper: std::mem::replace(&mut self.instance_mapper, mapper),
             bound_mappers: std::mem::take(&mut self.bound_instance_mappers),
-            retyped: self.retyped.insert(node, instance.ty),
         };
-        let instantiated = self.instantiated_calls.insert(node);
         let result = step(self);
-        if instantiated {
-            self.instantiated_calls.remove(&node);
-        }
-        match aside.retyped {
-            Some(before) => {
-                self.retyped.insert(node, before);
-            }
-            None => {
-                self.retyped.remove(&node);
-            }
-        }
         self.instance_mapping = aside.mapping;
         self.instance_mapper = aside.mapper;
         self.bound_instance_mappers = aside.bound_mappers;
@@ -274,6 +286,75 @@ impl Lowerer<'_, '_> {
         self.lowered_labels = aside.lowered_labels;
         self.synthesized_by_type = aside.synthesized_by_type;
         result
+    }
+
+    /// What `step` gives of the static member `member` of the class
+    /// `declaration`, or of the class itself where its static fields and
+    /// blocks run. Where one with type parameters of its own tests a value
+    /// for its private name (`#v in o`), TypeScript narrows the value to the
+    /// class's declared type, `Box<T>`, whose `T` no static member has: each
+    /// is read as its constraint there, `unknown` of none, as a static member
+    /// sees any instance (I-643, D-1847). One whose constraint names a type
+    /// parameter all the same is left, whose narrowed read is refused
+    /// (`narrowing`, D-748).
+    pub(super) fn lower_at_constraints<R>(
+        &mut self,
+        (declaration, member): (Node, Node),
+        step: impl FnOnce(&mut Self) -> Step<R>,
+    ) -> Step<R> {
+        let ast = self.ast;
+        let declared: Vec<Node> = declaration.type_parameters(ast).iter().collect();
+        if declared.is_empty() || !self.tests_a_brand(member) {
+            return step(self);
+        }
+        let mut parameters = Vec::with_capacity(declared.len());
+        let mut constraints = Vec::with_capacity(declared.len());
+        for parameter in declared {
+            let symbol = self.checker.get_symbol_of_declaration(parameter);
+            if symbol.is_nil() {
+                continue;
+            }
+            let parameter = self.checker.get_declared_type_of_symbol(symbol);
+            let constraint = self.checker.get_base_constraint_of_type(parameter);
+            parameters.push(parameter);
+            constraints.push(if constraint.is_nil() {
+                self.checker.unknown_type
+            } else {
+                constraint
+            });
+        }
+        let mapper = self.checker.new_type_mapper(&parameters, &constraints);
+        let mut read = (Vec::new(), Vec::new());
+        for (parameter, constraint) in parameters.into_iter().zip(constraints) {
+            let constraint = self.checker.instantiate_type(constraint, mapper);
+            let is_closed = matches!(self.lower_type(constraint), Ok(Some(lowered))
+                if submilli_front_end::type_size::free_type_vars(&lowered).is_empty());
+            if is_closed {
+                read.0.push(parameter);
+                read.1.push(constraint);
+            }
+        }
+        self.lower_at_arguments(member, (&read.0, &read.1), step)
+    }
+
+    /// Whether `node` holds a test of a value for a private name (`#v in o`):
+    /// one look at each of its nodes.
+    fn tests_a_brand(&self, node: Node) -> bool {
+        let ast = self.ast;
+        let mut pending = vec![node];
+        while let Some(at) = pending.pop() {
+            if at.kind(ast) == SyntaxKind::BinaryExpression
+                && at.operator_token(ast).kind(ast) == SyntaxKind::InKeyword
+                && at.left(ast).kind(ast) == SyntaxKind::PrivateIdentifier
+            {
+                return true;
+            }
+            at.for_each_child(ast, |child| {
+                pending.push(child);
+                false
+            });
+        }
+        false
     }
 
     /// The checker's type `t` at the instances of the higher-order calls

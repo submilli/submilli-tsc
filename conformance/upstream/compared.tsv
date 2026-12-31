@@ -55,7 +55,7 @@ typescript/es6/arrowFunction/emitArrowFunction.ts	14	16
 typescript/es6/arrowFunction/emitArrowFunctionES6.ts	14	16
 typescript/es6/arrowFunction/emitArrowFunctionThisCapturing.ts	7	8
 typescript/es6/arrowFunction/emitArrowFunctionWhenUsingArguments01.ts	12	13
-typescript/es6/destructuring/destructuringArrayBindingPatternAndAssignment2.ts	16	27
+typescript/es6/destructuring/destructuringArrayBindingPatternAndAssignment2.ts	19	27
 typescript/es6/destructuring/destructuringArrayBindingPatternAndAssignment3.ts	26	27
 typescript/es6/destructuring/destructuringControlFlow.ts	50	51
 typescript/es6/destructuring/destructuringParameterDeclaration1ES5.ts	30	40
@@ -346,4 +346,4 @@ typescript/written/numericSeparators.ts	0	13
 typescript/written/typeofBigint.ts	60	68
 typescript/written/undefinedExactOptionalProperties.ts	10	13
 typescript/written/undefinedSemantics.ts	69	85
-all	25289	28241
+all	25292	28241

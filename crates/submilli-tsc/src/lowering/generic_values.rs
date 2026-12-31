@@ -45,7 +45,7 @@
 //!   generic signature is received as one of its signatures:
 //!   `overload_sets`.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{ExprId, GenericParameters, Type};
 
@@ -272,7 +272,7 @@ impl Lowerer<'_, '_> {
         } else {
             literal_text(self.ast.names.text(&self.checker.sym(symbol).name))
         };
-        self.fresh_type_variable_name(&own, &rustc_hash::FxHashSet::default())
+        self.fresh_type_variable_name(&own, &FxHashSet::default())
     }
 
     /// What `step` gives with each of `parameters` written by its name of
@@ -708,7 +708,7 @@ impl Lowerer<'_, '_> {
     /// may.
     pub(super) fn may_hold_generic(&mut self, ty: &Type) -> bool {
         let mut named: Vec<Type> = Vec::new();
-        let mut aliases: Vec<&submilli_front_end::MangledName> = Vec::new();
+        let mut aliases: FxHashSet<&submilli_front_end::MangledName> = FxHashSet::default();
         let mut back_edges: Vec<&submilli_front_end::MangledName> = Vec::new();
         let mut pending = vec![ty];
         while let Some(part) = pending.pop() {
@@ -730,10 +730,18 @@ impl Lowerer<'_, '_> {
                     false
                 }
                 Type::Alias { mangled, .. } => {
-                    aliases.push(mangled);
+                    aliases.insert(mangled);
                     false
                 }
+                // (A synthesized alias, D-1857, is what its body is, walked
+                // once.)
                 Type::AliasRef { mangled, .. } => {
+                    if !aliases.contains(mangled)
+                        && let Some(body) = self.synthesized_body(mangled)
+                    {
+                        aliases.insert(mangled);
+                        pending.push(body);
+                    }
                     back_edges.push(mangled);
                     false
                 }
@@ -1387,7 +1395,7 @@ impl Lowerer<'_, '_> {
                 _ => vec![t],
             }
         };
-        let own: rustc_hash::FxHashSet<TypeId> = members(self, operand).into_iter().collect();
+        let own: FxHashSet<TypeId> = members(self, operand).into_iter().collect();
         let nothing = instance == operand
             || members(self, instance).into_iter().all(|member| {
                 own.contains(&member)

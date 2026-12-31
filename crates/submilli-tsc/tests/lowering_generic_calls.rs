@@ -2461,7 +2461,11 @@ fn a_predicate_of_this_outside_the_subset_is_its_types_refusal_once() {
             "{source}"
         );
     }
-    // Outside the class, the intersection lowers.
+    // An intersection with the class lowers, inside its own body (I-648) and
+    // outside.
+    lowered(
+        "class Opt {\n  v: number | undefined = 1;\n  isSome(): this is Opt & { v: number } {\n    return this.v !== undefined;\n  }\n}\n",
+    );
     lowered(
         "class Opt {\n  v: number | undefined = 1;\n}\nfunction isSome(o: Opt): o is Opt & { v: number } {\n  return o.v !== undefined;\n}\nfunction main(): number {\n  const o = new Opt();\n  return isSome(o) ? o.v + 1 : 0;\n}\n",
     );

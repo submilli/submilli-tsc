@@ -102,10 +102,10 @@ impl Packing {
             // A variadic tuple's (`[string, ...U]`) takes its fixed
             // elements and any number of the variadic one's (INT-091).
             Packing::Tuple(tuple) | Packing::Viewed { tuple, .. } if tuple.is_variadic() => {
-                (tuple.required_len(), None)
+                (required_arguments(tuple), None)
             }
             Packing::Tuple(tuple) | Packing::Viewed { tuple, .. } => {
-                (tuple.required_len(), Some(tuple.elements.len()))
+                (required_arguments(tuple), Some(tuple.elements.len()))
             }
         }
     }
@@ -137,6 +137,33 @@ impl Packing {
             Packing::None | Packing::Array(_) | Packing::Tuple(_) | Packing::Generic(_) => None,
         }
     }
+}
+
+/// The fewest arguments a call writes for a rest parameter of the tuple
+/// `tuple`: its required elements, less the last ones that accept `void`,
+/// which a call may leave out (TypeScript's `getMinArgumentCount`, `f()` of a
+/// `...args: [void, ...U]`, I-584). What JavaScript holds there is the
+/// arguments written, of no element for those left out (D-1846). (One with
+/// elements after its variadic one takes its last arguments as these, so
+/// leaves none out.)
+pub(super) fn required_arguments(tuple: &TupleType) -> usize {
+    let required = tuple.required_len();
+    if tuple.is_variadic() && tuple.suffix_len() > 0 {
+        return required;
+    }
+    let accepts_void = |ty: &Type| match ty.peel() {
+        Type::Void => true,
+        Type::Union(members) => members.iter().any(|member| *member.peel() == Type::Void),
+        _ => false,
+    };
+    let left_out = tuple
+        .elements
+        .iter()
+        .take(required)
+        .rev()
+        .take_while(|element| accepts_void(element))
+        .count();
+    required.saturating_sub(left_out)
 }
 
 /// The tuple of the elements of `tuple` that `count` written arguments

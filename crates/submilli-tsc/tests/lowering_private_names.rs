@@ -499,13 +499,6 @@ fn what_the_contract_has_no_form_for_is_refused_with_its_construct() {
             "class Bag<T> extends Set<T> {}\nfunction main(): string {\n  const u: unknown = new Bag<string>([\"s\"]);\n  const b = u as Bag<number>;\n  return String(b.size);\n}\n",
             "a cast to `Bag<number>`",
         ),
-        // A read a brand check narrows, in a static member of a generic
-        // class, to the class's declared type, whose parameter no static
-        // member has (D-748, I-643).
-        (
-            "class Box<T> {\n  #v: T;\n  constructor(v: T) {\n    this.#v = v;\n  }\n  static peek(o: object): unknown {\n    return #v in o ? o.#v : \"none\";\n  }\n}\nfunction main(): number {\n  return 0;\n}\n",
-            "the type `Box<T>`",
-        ),
     ];
     for (source, construct) in cases {
         let found = messages(source);
@@ -521,6 +514,12 @@ fn what_the_contract_has_no_form_for_is_refused_with_its_construct() {
     // static member lowers.
     lowered(
         "class Box<T> {\n  #v: T;\n  w: T;\n  constructor(v: T) {\n    this.#v = v;\n    this.w = v;\n  }\n  static peek(o: object): string {\n    return #v in o ? \"yes\" : \"no\";\n  }\n}\nfunction main(): number {\n  const u: unknown = new Box<number>(1);\n  return (u as Box<number>).w + Box.peek(u as Box<number>).length;\n}\n",
+    );
+    // A read a brand check narrows, in a static member of a generic class, to
+    // the class's declared type, whose parameter no static member has: read
+    // at the parameter's constraint (D-1847, I-643).
+    lowered(
+        "class Box<T> {\n  #v: T;\n  constructor(v: T) {\n    this.#v = v;\n  }\n  static peek(o: object): unknown {\n    return #v in o ? o.#v : \"none\";\n  }\n}\nfunction main(): number {\n  return 0;\n}\n",
     );
     // A readonly private field written in its constructor is its own
     // field's write (no lone getter's).

@@ -165,7 +165,7 @@ fn objects_of_no_class_beside_an_array_read_the_index_by_name_on_the_union() {
         [Type::Union(_)]
     ));
     // An element of a union of a class's instance and tuples by a key of a
-    // number: refused, as at the base. (Of a union of an index signature's
+    // number: read by what the value is (I-563). (Of a union of an index signature's
     // object and an array: the array told apart by `Array.isArray` since
     // INT-120, parity script 835.) (PRF-021, D-935: its key `k` is row
     // `generic-limits`' STC0077, the receiver a union with a tuple.)
@@ -181,10 +181,6 @@ fn objects_of_no_class_beside_an_array_read_the_index_by_name_on_the_union() {
             (
                 "k".to_string(),
                 "A value of type 'A | [number, number]', which may be a tuple, is indexed by a key that is no numeric literal; this language profile reads a tuple's element only by a numeric literal.".to_string()
-            ),
-            (
-                "u[k]".to_string(),
-                not_lowered("the element `u[k]` of a union of types")
             )
         ],
         "{source}"

@@ -2440,8 +2440,23 @@ impl Lowerer<'_, '_> {
     pub(super) fn slot_type(&mut self, symbol: SymbolId) -> TypeId {
         match self.ruled_out_slot(symbol) {
             Some(slot) => slot,
-            None => self.checker.get_type_of_symbol(symbol),
+            None => {
+                let ty = self.checker.get_type_of_symbol(symbol);
+                if self.is_rest_parameter(symbol) {
+                    self.rest_base(ty)
+                } else {
+                    ty
+                }
+            }
         }
+    }
+
+    /// Whether the variable `symbol` is a rest parameter.
+    fn is_rest_parameter(&self, symbol: SymbolId) -> bool {
+        let declaration = self.checker.sym(symbol).value_declaration;
+        declaration.is_some()
+            && declaration.kind(self.ast) == SyntaxKind::Parameter
+            && declaration.dot_dot_dot_token(self.ast).is_some()
     }
 }
 

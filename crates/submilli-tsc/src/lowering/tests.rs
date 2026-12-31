@@ -13451,6 +13451,35 @@ fn each_clause_of_an_optional_chains_held_form_is_held() {
 }
 
 #[test]
+fn the_view_of_a_held_value_may_write_out_the_alias_the_value_names() {
+    // `B & …`, which `A & …` holds, is named by its synthesized alias in the
+    // held value's type and written out in the view's (D-1857).
+    let source = "class A { v = 1; b(): (B & { r?: number }) | null { return null; } }\n\
+        class B { v = 2; a(): (A & { q?: number }) | null { return null; } }\n\
+        function f(x: A): number | undefined { return x.b()?.v; }";
+    let (typed_ast, externals) = lowered_tree(source);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    let (.., view) = chain_parts(&typed_ast);
+    assert!(matches!(
+        typed_ast.try_expr(view).unwrap().ty.peel(),
+        Type::Object { .. }
+    ));
+    // Another object type is no view of it.
+    assert_eq!(
+        defect_after(source, |t| {
+            let (.., view) = chain_parts(t);
+            let mut other = t.try_expr(view).unwrap().ty.clone();
+            let Type::Object { fields, .. } = &mut other else {
+                panic!("{other:?}");
+            };
+            fields.remove("r");
+            retype_view(t, view, other);
+        }),
+        "a narrowed read that is no view of a chain's held value"
+    );
+}
+
+#[test]
 fn a_narrowed_path_through_an_optional_chains_held_values_reads_them() {
     // After `delete o?.inner?.s`, the read `o?.inner?.s` is narrowed (to
     // `undefined`): its `Narrowed` path `o.inner.s` reads through the
@@ -14997,6 +15026,113 @@ fn renamed_class(ty: &Type, to: &str) -> Type {
         },
         other => other.clone(),
     }
+}
+
+#[test]
+fn a_view_through_a_bound_is_the_instance_the_class_test_proved() {
+    // A receiver read through its bound beside the class's other instance:
+    // the value refined to the class at both instances' type arguments.
+    const SOURCE: &str = "class Box<V> { constructor(readonly v: V) {} }\nclass Other<V> { constructor(readonly v: V) {} }\nfunction f<T extends Box<number>>(m: Readonly<T> | Box<string>): string { return `${m.v}`; }\nfunction main(): string { return f<Box<number>>(new Box(1)) + new Other(1).v; }\n";
+    const NO_VIEW: &str = "a cast that is no view of a held receiver";
+    let views = |t: &TypedAst| {
+        expression_ids(t, |e| {
+            matches!(&e.kind, TypedExprKind::Cast { target_ty: Type::Refined { ty, .. }, .. }
+                if matches!(&**ty, Type::ClassRef { name, .. } if name == "Box"))
+        })
+    };
+    let (typed_ast, externals) = lowered_tree(SOURCE);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    let [view] = views(&typed_ast)[..] else {
+        panic!("one view of the class");
+    };
+    let TypedExprKind::Cast { target_ty, .. } = &typed_ast.try_expr(view).unwrap().kind else {
+        panic!("a view");
+    };
+    let Type::Refined { original, ty } = target_ty.clone() else {
+        panic!("a refinement");
+    };
+    let Type::ClassRef { args, .. } = &*ty else {
+        panic!("a class's instance");
+    };
+    assert_eq!(
+        args.as_slice(),
+        [Type::Union(vec![Type::Number, Type::String])]
+    );
+    let viewed_as = |original: Type, ty: Type| {
+        let target = Type::Refined {
+            original: Box::new(original),
+            ty: Box::new(ty),
+        };
+        defect_after(SOURCE, |t| {
+            record_type(t, &target);
+            let cast = t.try_expr_mut(view).unwrap();
+            if let TypedExprKind::Cast { target_ty, .. } = &mut cast.kind {
+                *target_ty = target.clone();
+            }
+            cast.ty = target.clone();
+        })
+    };
+    assert_eq!(viewed_as((*original).clone(), (*ty).clone()), "valid");
+    // Of another type than the receiver's; of a class nothing proved.
+    assert_eq!(viewed_as(Type::Number, (*ty).clone()), NO_VIEW);
+    assert_eq!(
+        viewed_as((*original).clone(), renamed_class(&ty, "Other")),
+        NO_VIEW
+    );
+}
+
+#[test]
+fn a_generic_forms_bound_is_the_one_the_lowering_noted() {
+    // A form that is no type parameter: the tree does not say the class's
+    // instance that bounds it (`instance_bounds`).
+    const SOURCE: &str = "class C { n = 1; get size(): number { return this.n; } }\nfunction f<T extends C>(m: (T & {}) | Set<string>): number { return m.size; }\nfunction main(): number { return f(new C()); }\n";
+    let (typed_ast, mut externals) = lowered_tree(SOURCE);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    assert!(!externals.instance_bounds.is_empty());
+    // Another class than the bound's, and no note.
+    for bounds in externals.instance_bounds.values_mut() {
+        for bound in bounds.values_mut() {
+            *bound = renamed_class(bound, "Set");
+        }
+    }
+    assert_ne!(defect_with(&typed_ast, &externals), "valid");
+    externals.instance_bounds.clear();
+    assert_ne!(defect_with(&typed_ast, &externals), "valid");
+}
+
+#[test]
+fn a_nested_patterns_view_is_of_a_kind_with_its_note_and_no_check() {
+    const NO_VIEW: &str = "a cast that is no view of a pattern's value";
+    const SOURCE: &str = "function f({ q: { length = 1 } } = { q: {} }): number { return length; }\nfunction main(): number { return f({ q: [1, 2] }); }\n";
+    let (typed_ast, externals) = lowered_tree(SOURCE);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    let noted: Vec<ExprId> = externals.kind_views.iter().copied().collect();
+    assert!(!noted.is_empty());
+    for view in noted {
+        let changed = |change: &dyn Fn(&mut TypedExpr)| {
+            defect_after(SOURCE, |t| change(t.try_expr_mut(view).unwrap()))
+        };
+        assert_eq!(
+            changed(&|cast| {
+                if let TypedExprKind::Cast { target_ty, .. } = &mut cast.kind {
+                    *target_ty = Type::Number;
+                }
+                cast.ty = Type::Number;
+            }),
+            NO_VIEW
+        );
+        assert_eq!(
+            changed(&|cast| {
+                if let TypedExprKind::Cast { check, .. } = &mut cast.kind {
+                    *check = Some(Box::new(Type::String));
+                }
+            }),
+            NO_VIEW
+        );
+    }
+    let mut without = externals;
+    without.kind_views.clear();
+    assert_ne!(defect_with(&typed_ast, &without), "valid");
 }
 
 #[test]

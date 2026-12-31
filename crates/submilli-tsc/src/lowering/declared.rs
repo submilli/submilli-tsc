@@ -814,6 +814,7 @@ impl Hash for ParameterList<'_> {
 /// What a call reads of its callee's parameters before it reads its own
 /// arguments (`calls`, upstream's `bind_param_call_args`), each a walk of
 /// the parameters and of their types.
+#[derive(Clone)]
 pub(super) struct ParameterFacts {
     /// How many parameters come before the rest parameter: all of them
     /// where there is none.
@@ -1280,6 +1281,9 @@ impl<'l> Lowerer<'l, '_> {
         symbol: SymbolId,
     ) -> Option<super::classes::ClassMember<'l>> {
         let ast = self.ast;
+        // (An accessor behind the instance's own property: that property.)
+        let symbol =
+            crate::class_rules::own_data_property(self.checker, ast, symbol).unwrap_or(symbol);
         let name = self.member_symbol_name(symbol);
         let Some((declaration, holder)) = self.class_member_declaration(symbol) else {
             let (declaration, owner) = self.rendered_class_interface_member(symbol)?;
@@ -1417,7 +1421,15 @@ impl<'l> Lowerer<'l, '_> {
     /// accessor or a method.
     pub(super) fn class_member_declaration(&self, symbol: SymbolId) -> Option<(Node, Node)> {
         let ast = self.ast;
-        let declaration = self.checker.sym(symbol).declarations.first().copied()?;
+        // (Past a type parameter of the class of the member's name, which its
+        // symbol declares first: `class C<data> { data: data; }`.)
+        let declaration = self
+            .checker
+            .sym(symbol)
+            .declarations
+            .iter()
+            .copied()
+            .find(|declaration| declaration.kind(ast) != SyntaxKind::TypeParameter)?;
         let holder = match declaration.kind(ast) {
             SyntaxKind::Parameter => {
                 let constructor = declaration.parent(ast);

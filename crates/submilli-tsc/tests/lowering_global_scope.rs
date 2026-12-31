@@ -117,6 +117,20 @@ fn not_lowered(source: &str, needle: &str, construct: &str) -> Diagnostic {
     }
 }
 
+/// [`not_lowered`] of the method `name` of a value of the type `ty`, which a
+/// pattern's element at `needle` takes off its value unbound, with its note.
+fn method_off_a_value(source: &str, needle: &str, name: &str, ty: &str) -> Diagnostic {
+    let construct = format!("the method `{name}` of a value of the type `{ty}` read as a value");
+    let mut diagnostic = not_lowered(source, needle, &construct);
+    diagnostic.notes.push((
+        diagnostic.span,
+        format!(
+            "JavaScript's pattern takes `{name}` off its value unbound: a call of it runs the built-in on the receiver the call gives (with none, on `undefined`, where most built-ins throw `TypeError`), which the runtime's typed AST has no form for yet (the operator's decision on CD-020, owner EXT-001); call the method on the value where it is used"
+        ),
+    ));
+    diagnostic
+}
+
 /// The span of the first `needle` of `source`.
 fn span_of(source: &str, needle: &str) -> Span {
     let start = u32::try_from(source.find(needle).expect(needle)).unwrap();
@@ -650,19 +664,11 @@ fn a_key_of_several_names_off_a_type_parameters_value_beside_its_bounds_class_re
     // declaration and in a destructuring assignment (EXT-001), as by its
     // name; and the union of two type parameters of object bounds lowers
     // (I-601), with a lone one.
-    for (source, at, construct) in [
-        (
-            "function g<T extends { size: number; has: number }>(m: T | Set<string>, k: \"size\" | \"has\"): string {\n  const { [k]: v } = m;\n  return typeof v;\n}\n",
-            "[k]: v",
-            "a `BindingElement`",
-        ),
-        (
-            "function g<T extends { size: number; has: number }>(m: T | Set<string>, k: \"size\" | \"has\"): string {\n  let v: unknown;\n  ({ [k]: v } = m);\n  return typeof v;\n}\n",
-            "[k]: v",
-            "a `PropertyAssignment`",
-        ),
+    for source in [
+        "function g<T extends { size: number; has: number }>(m: T | Set<string>, k: \"size\" | \"has\"): string {\n  const { [k]: v } = m;\n  return typeof v;\n}\n",
+        "function g<T extends { size: number; has: number }>(m: T | Set<string>, k: \"size\" | \"has\"): string {\n  let v: unknown;\n  ({ [k]: v } = m);\n  return typeof v;\n}\n",
     ] {
-        let expected = not_lowered(source, at, construct);
+        let expected = method_off_a_value(source, "[k]: v", "has", "T | Set<string>");
         assert_eq!(refused(source), [expected], "{source}");
     }
     for parameters in [
@@ -694,7 +700,6 @@ fn a_computed_key_off_a_generic_intersection_with_a_built_in_class_reads_the_cla
     // A key naming a method keeps the class's method as a value: refused
     // as a script class's method in a pattern is (D-433, owner EXT-001),
     // in every pattern's form, not an internal failure (round 5).
-    let refusal = "the read of `has` in a pattern, of a value of the type `T & Set<number>`";
     for (pattern, at) in [
         ("const { [k]: v } = m;", "[k]: v"),
         ("let v: unknown;\n  ({ [k]: v } = m);", "[k]: v"),
@@ -706,11 +711,11 @@ fn a_computed_key_off_a_generic_intersection_with_a_built_in_class_reads_the_cla
         let source = format!(
             "function f<T>(m: T & Set<number>, k: \"size\" | \"has\"): void {{\n  {pattern}\n}}\n"
         );
-        let expected = not_lowered(&source, at, refusal);
+        let expected = method_off_a_value(&source, at, "has", "T & Set<number>");
         assert_eq!(refused(&source), [expected], "{source}");
     }
     let source = "function f<T>(k: \"size\" | \"has\", { [k]: v }: T & Set<number>): string {\n  return typeof v;\n}\n";
-    let expected = not_lowered(source, "[k]: v", refusal);
+    let expected = method_off_a_value(source, "[k]: v", "has", "T & Set<number>");
     assert_eq!(refused(source), [expected], "{source}");
 }
 

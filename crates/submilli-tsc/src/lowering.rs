@@ -158,6 +158,7 @@ mod module_set;
 mod named;
 mod narrowed_this;
 mod narrowing;
+mod one_type;
 mod operators;
 mod outer_bindings;
 mod overload_sets;

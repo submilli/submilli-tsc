@@ -1518,6 +1518,9 @@ impl Lowerer<'_, '_> {
                 // (A base's static field read in a static member, the
                 // base's property, `inheritance`.)
                 match self.super_accessor(node) {
+                    None if self.is_absent_super_method(node) => {
+                        self.lower_absent_super_method(node)?
+                    }
                     Some(accessor) => self.lower_narrowable_access(node, |lowerer, ty| {
                         lowerer.lower_super_get(node, accessor, ty)
                     })?,
@@ -2667,6 +2670,9 @@ impl Lowerer<'_, '_> {
             SyntaxKind::ElementAccessExpression if self.names_member_by_key_name(callee) => {
                 return self.lower_keyed_member_call(node, callee);
             }
+            SyntaxKind::ElementAccessExpression if self.calls_class_method_by_index(callee) => {
+                return self.lower_member_call_by_index(node, callee);
+            }
             // A method under non-null assertions is the method (`o.m!()`,
             // an optional method TypeScript is told is present):
             // JavaScript calls it with its receiver, and the call of an
@@ -2696,6 +2702,11 @@ impl Lowerer<'_, '_> {
                     && let Some(call) = self.lower_class_keyed_call(node, member)
                 {
                     return call;
+                }
+                if member.kind(ast) == SyntaxKind::ElementAccessExpression
+                    && self.calls_class_method_by_index(member)
+                {
+                    return self.lower_member_call_by_index(node, member);
                 }
                 let named = member.kind(ast) == SyntaxKind::PropertyAccessExpression
                     || (member.kind(ast) == SyntaxKind::ElementAccessExpression

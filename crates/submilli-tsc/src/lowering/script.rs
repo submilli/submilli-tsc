@@ -236,6 +236,9 @@ pub(super) struct Lowerer<'l, 'a> {
     /// default ran, and a `let` without an initializer whose type holds no
     /// `undefined` (`T | undefined` until it is assigned, INT-022).
     pub(super) widened_slots: FxHashSet<SymbolId>,
+    /// The rest parameters held as the base of the interface they are declared
+    /// at (`calls`' `rest_base`), whose members the base has are read off it.
+    pub(super) based_rests: FxHashSet<SymbolId>,
     /// The script's generic functions, by symbol.
     generic_functions: FxHashMap<SymbolId, Rc<GenericSignature>>,
     /// The signature of each of the script's functions of no type
@@ -1355,6 +1358,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             refused: FxHashSet::default(),
             refused_function_types: FxHashMap::default(),
             widened_slots: FxHashSet::default(),
+            based_rests: FxHashSet::default(),
             generic_functions: FxHashMap::default(),
             tuple_rest_functions: FxHashMap::default(),
             generic_valued_functions: FxHashMap::default(),
@@ -3369,6 +3373,17 @@ impl Lowerer<'_, '_> {
         self.read_facts(node, false)
     }
 
+    /// `ty`, or the `T` of the `NoInfer<T>` it is, which a narrowing may leave
+    /// of a union: the pin reads a value declared so as a `T`. (A mark's own
+    /// type is no mark: the pin makes none of one.)
+    pub(super) fn without_no_infer(&self, ty: TypeId) -> TypeId {
+        if self.checker.is_no_infer_type(ty) {
+            self.checker.ty(ty).as_substitution_type().base_type
+        } else {
+            ty
+        }
+    }
+
     fn read_facts(&self, node: Node, holds_ruled_out: bool) -> Option<ExpressionFacts> {
         let mut facts = self.checker.typed_facts().expression(node).copied()?;
         // A reference to an exported declaration resolves to its local
@@ -3445,6 +3460,7 @@ impl Lowerer<'_, '_> {
             facts.signature = Some(view.signature);
             facts.ty = view.ret;
         }
+        facts.ty = self.without_no_infer(facts.ty);
         Some(facts)
     }
 
@@ -4296,8 +4312,36 @@ impl Lowerer<'_, '_> {
             Ok(false) => {}
             Err(failure) => return Stop::Failed(failure),
         }
-        let construct = super::kind_phrase(node.kind(self.ast));
+        // An enum's object read off what holds it (`Def.E` of a `static E =
+        // E`), or a member of one: the enum as a value (row `enum-forms`).
+        let ast = self.ast;
+        let read = [
+            Some(node),
+            (node.kind(ast) == SyntaxKind::PropertyAccessExpression).then(|| node.expression(ast)),
+        ];
+        let held = read
+            .into_iter()
+            .flatten()
+            .find_map(|read| self.enum_object_of(read));
+        let construct = match held {
+            Some(name) => format!("the enum `{name}` as a value"),
+            None => super::kind_phrase(node.kind(ast)),
+        };
         self.refuse(node, &construct)
+    }
+
+    /// The name of the enum whose object the expression `node` gives.
+    fn enum_object_of(&mut self, node: Node) -> Option<String> {
+        let ty = self.expression_facts(node)?.ty;
+        let ty = self.checker.ty(ty);
+        if ty.symbol.is_nil() || !ty.flags.intersects(TypeFlags::OBJECT) {
+            return None;
+        }
+        let symbol = self.checker.sym(ty.symbol);
+        symbol
+            .flags
+            .intersects(crate::prelude::SymbolFlags::ENUM)
+            .then(|| literal_text(self.ast.names.text(&symbol.name)))
     }
 
     /// [`refuse`](Self::refuse) naming the checker's type `t`. A type that

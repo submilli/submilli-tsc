@@ -1,0 +1,41 @@
+types: 90 of 221 tsc entries compared, 10 differ
+
+line 115: problem
+  tsc:  b
+  ours: { name: string; type: "b" }
+
+line 118: problem
+  tsc:  c
+  ours: { other: string; type: "c" }
+
+line 127: x
+  tsc:  { type: 'number'; value: number; } & { type: 'number'; }
+  ours: { type: "number"; value: number }
+
+line 128: x
+  tsc:  { type: 'number'; value: number; } & { type: 'number'; }
+  ours: { type: "number"; value: number }
+
+line 129: x
+  tsc:  { type: 'number'; value: number; } & { type: 'number'; }
+  ours: { type: "number"; value: number }
+
+line 132: x
+  tsc:  { type: 'number'; value: number; } & { type: 'number'; }
+  ours: { type: "number"; value: number }
+
+line 136: x
+  tsc:  ({ type: 'number'; value: number; } & { type: 'number'; }) | ({ type: 'string'; value: string; } & { type: 'string'; })
+  ours: { type: "number"; value: number } | { type: "string"; value: string }
+
+line 137: x
+  tsc:  ({ type: 'number'; value: number; } & { type: 'number'; }) | ({ type: 'string'; value: string; } & { type: 'string'; })
+  ours: { type: "number"; value: number } | { type: "string"; value: string }
+
+line 138: x
+  tsc:  { type: 'number'; value: number; } & { type: 'number'; }
+  ours: { type: "number"; value: number }
+
+line 141: x
+  tsc:  { type: 'string'; value: string; } & { type: 'string'; }
+  ours: { type: "string"; value: string }

@@ -53,49 +53,99 @@ use super::keyed::{is_number_key, is_string_key};
 use super::patterns::{Declared, Held, PatternElement, Read};
 use super::script::{Lowerer, Step};
 use crate::absent_member_rules::LiteralMiss;
-use crate::prelude::{AccessFlags, Node, ObjectFlags, SyntaxKind, TypeData, TypeFlags, TypeId};
+use crate::prelude::{
+    AccessFlags, Node, ObjectFlags, SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId,
+};
 
-/// The members that JavaScript's values have and the prelude does not declare:
-/// a function's, a string's, a byte array's, a regular expression's, its
-/// match's, an error's and an iterator's.
-const UNDECLARED_MEMBERS: &[&str] = &[
-    "name",
-    "length",
-    "prototype",
-    "arguments",
-    "caller",
-    "apply",
-    "bind",
-    "call",
-    "anchor",
-    "big",
-    "blink",
-    "bold",
-    "fixed",
-    "fontcolor",
-    "fontsize",
-    "italics",
-    "link",
-    "small",
-    "strike",
-    "sub",
-    "sup",
-    "toLocaleLowerCase",
-    "toLocaleUpperCase",
-    "buffer",
-    "byteOffset",
-    "hasIndices",
-    "unicodeSets",
-    "compile",
-    "index",
-    "input",
-    "groups",
-    "indices",
-    "stack",
-    "drop",
-    "take",
-    "toArray",
+/// The members that JavaScript's functions, strings, byte arrays and arrays
+/// (a regular expression's match) have and the prelude does not declare.
+const UNDECLARED_MEMBERS: &[(ValueShape, &[&str])] = &[
+    (
+        ValueShape::Function,
+        &[
+            "name",
+            "length",
+            "prototype",
+            "arguments",
+            "caller",
+            "apply",
+            "bind",
+            "call",
+        ],
+    ),
+    (
+        ValueShape::String,
+        &[
+            "anchor",
+            "big",
+            "blink",
+            "bold",
+            "fixed",
+            "fontcolor",
+            "fontsize",
+            "italics",
+            "link",
+            "small",
+            "strike",
+            "sub",
+            "sup",
+            "toLocaleLowerCase",
+            "toLocaleUpperCase",
+        ],
+    ),
+    (ValueShape::Bytes, &["buffer", "byteOffset"]),
+    (ValueShape::Array, &["index", "input", "groups", "indices"]),
 ];
+
+/// The members that JavaScript's errors, regular expressions and iterators
+/// have and the prelude does not declare: objects, whose other members the
+/// prelude's class declares.
+const UNDECLARED_OBJECT_MEMBERS: &[(ObjectShape, &[&str])] = &[
+    (ObjectShape::Error, &["stack"]),
+    (
+        ObjectShape::RegExp,
+        &["hasIndices", "unicodeSets", "compile"],
+    ),
+    (ObjectShape::Iterator, &["drop", "take", "toArray"]),
+];
+
+/// An object with a member the prelude does not declare
+/// ([`UNDECLARED_OBJECT_MEMBERS`]).
+#[derive(Clone, Copy)]
+enum ObjectShape {
+    Error,
+    RegExp,
+    /// What has a `next`: no class of the prelude's is every iterator's.
+    Iterator,
+}
+
+/// What a value of an object type may be but a plain object or a class's
+/// instance, each with members no such type names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ValueShape {
+    Array,
+    Bytes,
+    Function,
+    String,
+    /// A number, a boolean or a bigint.
+    Scalar,
+}
+
+/// What a value of a [`ValueShape`] gives a name that TypeScript's type of
+/// it does not show.
+#[derive(Clone, Copy, PartialEq)]
+enum HiddenMember {
+    /// It has no member of the name.
+    None,
+    /// Its `length`, a number, where the name it binds holds one.
+    Length,
+    /// The element at the index, where it has one, at a type that nothing
+    /// proves the name's.
+    Element(f64),
+    /// A member at a type that is not the name's (a method, a function's
+    /// `name`, which the prelude does not declare).
+    Mistyped,
+}
 
 /// A key a pattern reads an element by, which `o[k]`'s route reads.
 #[derive(Clone, Copy)]
@@ -135,8 +185,21 @@ impl<'l> Lowerer<'l, '_> {
             .flags
             .intersects(TypeFlags::STRING_LITERAL | TypeFlags::NUMBER_LITERAL);
         if literal && self.checker.is_type_usable_as_property_name(key_type) {
-            let name =
-                crate::sources::literal_text(&self.checker.get_property_name_from_type(key_type));
+            let named = self.checker.get_property_name_from_type(key_type);
+            let name = crate::sources::literal_text(&named);
+            // (A name joined of two lone halves of a pair, `${"\ud83d"}${
+            // "\ude00"}`, is one the checker keeps apart: no lookup by the
+            // joined name finds it. Its value is read by the held key, I-709.)
+            if crate::sources::port_text(&name) != named {
+                let held_key = self.hold_key(key, expression, key_type, into)?;
+                let by = PatternKey::Held(&held_key, expression);
+                let defaulted = element.default.is_some();
+                let read = self.keyed_element_read(key, held, by, key_type, defaulted)?;
+                return Ok(ComputedKey::Read {
+                    read,
+                    key: held_key,
+                });
+            }
             if !crate::element_keys::is_literal_key(ast, expression) {
                 self.hold_key(key, expression, key_type, into)?;
             }
@@ -227,41 +290,43 @@ impl<'l> Lowerer<'l, '_> {
         // where JavaScript reads the property the key names, if the literal
         // has it: no tree is both (row `literal-computed-key`, `Proposed`,
         // rule 4; a refusal owned by the row, as D-271's).
-        if defaulted && self.is_literal_key_type(key_type) {
-            let names: Vec<TypeId> = match &self.checker.ty(key_type).data {
+        // The rest of a union of keys is read by the literal's index signature
+        // (`"a" | number` of `{ a: 1, [n]: 5 }`, I-931), or by none, which
+        // TypeScript reads as `undefined` too.
+        if defaulted && !self.checker.is_generic_index_type(key_type) {
+            let members: Vec<TypeId> = match &self.checker.ty(key_type).data {
                 TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
                 _ => vec![key_type],
             };
-            for literal in names {
-                let name = crate::sources::literal_text(
-                    &self.checker.get_property_name_from_type(literal),
-                );
-                let miss = self.literal_miss(held, &name);
-                if matches!(miss, LiteralMiss::Inherited | LiteralMiss::Spread) {
-                    return Err(self.refuse_literal_miss(at, held, &name, miss));
+            for member in members {
+                if self.is_literal_key_type(member) {
+                    let name = crate::sources::literal_text(
+                        &self.checker.get_property_name_from_type(member),
+                    );
+                    let miss = self.literal_miss(held, &name);
+                    if matches!(miss, LiteralMiss::Inherited | LiteralMiss::Spread) {
+                        return Err(self.refuse_literal_miss(at, held, &name, miss));
+                    }
+                } else if self
+                    .checker
+                    .ty(held.checked)
+                    .object_flags
+                    .intersects(ObjectFlags::OBJECT_LITERAL)
+                    && self
+                        .checker
+                        .get_applicable_index_info(held.checked, member)
+                        .is_nil()
+                {
+                    let (key_text, value_text) =
+                        (self.type_text(key_type), self.type_text(held.checked));
+                    return Err(self.refuse(
+                        at,
+                        &format!(
+                            "a defaulted element by a key of the type `{key_text}` of the object literal `{value_text}`, which TypeScript reads as `undefined`"
+                        ),
+                    ));
                 }
             }
-        }
-        if defaulted
-            && !self.is_literal_key_type(key_type)
-            && !self.checker.is_generic_index_type(key_type)
-            && self
-                .checker
-                .ty(held.checked)
-                .object_flags
-                .intersects(ObjectFlags::OBJECT_LITERAL)
-            && self
-                .checker
-                .get_applicable_index_info(held.checked, key_type)
-                .is_nil()
-        {
-            let (key_text, value_text) = (self.type_text(key_type), self.type_text(held.checked));
-            return Err(self.refuse(
-                at,
-                &format!(
-                    "a defaulted element by a key of the type `{key_text}` of the object literal `{value_text}`, which TypeScript reads as `undefined`"
-                ),
-            ));
         }
         // (A class's `this`, which the tree holds as the class's instance,
         // and a `this` held at an intersection, `this & D` of a subclass's
@@ -528,6 +593,9 @@ impl<'l> Lowerer<'l, '_> {
                 if matches!(group.reading, Reading::Unreached) {
                     return lowerer.unreached_read(at);
                 }
+                if matches!(group.reading, Reading::Absent) {
+                    return Ok((TypedExprKind::Undefined, Type::Undefined));
+                }
                 // A defence: a read's branch has its view, and an element's
                 // group reads by the key.
                 let (Some(receiver), Reading::Indexed(indexing)) = (viewed, group.reading) else {
@@ -602,6 +670,9 @@ impl<'l> Lowerer<'l, '_> {
             lowerer.dispatch(&site, &groups, &mut |lowerer, group, viewed| {
                 if matches!(group.reading, Reading::Unreached) {
                     return lowerer.unreached_read(at);
+                }
+                if matches!(group.reading, Reading::Absent) {
+                    return Ok((TypedExprKind::Undefined, Type::Undefined));
                 }
                 // A defence: a read's branch has its view, and an element's
                 // group reads by the key.
@@ -842,7 +913,8 @@ impl<'l> Lowerer<'l, '_> {
     /// element `at` names); the values that name elements, the element
     /// read by the key of their type ([`Self::keyed_element_read`]).
     /// `None` where the key names elements only, or the value reads none
-    /// by index.
+    /// by index, but for a union with a type parameter that holds no element
+    /// by index, whose numbers are members' names (I-3147).
     fn member_key_read(
         &mut self,
         at: Node,
@@ -854,7 +926,10 @@ impl<'l> Lowerer<'l, '_> {
         let PatternKey::Held(held_key, _) = key else {
             return Ok(None);
         };
-        if self.key_type_names_elements_only(key_type) {
+        // (Numbers alone name members too of a union with a type parameter that
+        // holds no element by index, `m[k]` of `k: 0 | 1`, I-3147.)
+        let elements_only = self.key_type_names_elements_only(key_type);
+        if elements_only && !self.is_type_parameter_union(held.checked) {
             return Ok(None);
         }
         let by_index =
@@ -866,6 +941,9 @@ impl<'l> Lowerer<'l, '_> {
                         .any(|group| matches!(group.reading, Reading::Indexed(Indexing::ByElement)))
                 })
             };
+        if elements_only && by_index {
+            return Ok(None);
+        }
         // A class's instance (or a union of them), whose members a key of
         // several names names (`class_keys`), read by the chain of their
         // names too.
@@ -1073,6 +1151,18 @@ impl<'l> Lowerer<'l, '_> {
         defaulted: bool,
     ) -> Step<Read> {
         let name = ident.name.clone();
+        if matches!(held.ty.peel(), Type::Never) && self.takes_apart_nothing(at) {
+            let never = self.checker.never_type;
+            let message = "no element of an empty array has a member".to_string();
+            let (kind, ty) = self.below(at, 1, |lowerer| {
+                lowerer.thrown_value(at, message, Type::Never)
+            })?;
+            return Ok(Read {
+                kind,
+                ty,
+                checked: never,
+            });
+        }
         let miss = if defaulted {
             self.literal_miss(held, &name)
         } else {
@@ -1097,10 +1187,14 @@ impl<'l> Lowerer<'l, '_> {
         // member's, `[0]`; beside other values, `A | number[]`, each
         // group reads it as the plain read does, the class's member and
         // the array's element by index, `dispatch`' `Reading::Element`,
-        // I-479.)
+        // I-479. So does the value of a type parameter whose bound is the
+        // class's instance, `T | number[]`, which the groups tell, I-512.)
+        let read_by_class =
+            |groups: &Vec<Group<'l>>| groups.iter().any(|group| group.class().is_some());
         if crate::prelude::is_numeric_literal_name(&name)
             && !self.reads_by_name(&held.ty)
             && !holds_class_instance(&held.ty)
+            && !groups.as_ref().is_some_and(read_by_class)
         {
             return self.numeric_read(at, held, &name, defaulted);
         }
@@ -1111,10 +1205,15 @@ impl<'l> Lowerer<'l, '_> {
             return Err(self.refuse_unread(at, held, &name));
         };
         let groups = self.methods_by_name(groups, &name);
-        if groups
-            .iter()
-            .any(|group| matches!(group.reading, Reading::Method(_)))
-        {
+        // (A class's method too, of a union of instances: `const { has } = m`
+        // of a `Map<K, V> | Set<K>`.)
+        if groups.iter().any(|group| match group.reading {
+            Reading::Method(_) => true,
+            Reading::Class(member) => {
+                matches!(member.kind, super::classes::ClassMemberKind::Method(..))
+            }
+            _ => false,
+        }) {
             return Err(self.refuse_kept_method(at, held, &name));
         }
         // A defaulted read through an index signature (no property
@@ -1217,6 +1316,36 @@ impl<'l> Lowerer<'l, '_> {
         Ok(Read { kind, ty, checked })
     }
 
+    /// Whether the pattern of the element `at` is what a `for…of` over an
+    /// array literal of no element (`for (const { a } of [])`) takes apart: it
+    /// takes none, so TypeScript's `never` is no value that its flow lost.
+    fn takes_apart_nothing(&self, at: Node) -> bool {
+        let ast = self.ast;
+        let mut head = at.parent(ast);
+        while matches!(
+            head.kind(ast),
+            SyntaxKind::ObjectBindingPattern
+                | SyntaxKind::ArrayBindingPattern
+                | SyntaxKind::BindingElement
+                | SyntaxKind::VariableDeclaration
+                | SyntaxKind::VariableDeclarationList
+                | SyntaxKind::ObjectLiteralExpression
+                | SyntaxKind::ArrayLiteralExpression
+                | SyntaxKind::PropertyAssignment
+                | SyntaxKind::ShorthandPropertyAssignment
+                | SyntaxKind::BinaryExpression
+                | SyntaxKind::ParenthesizedExpression
+        ) {
+            head = head.parent(ast);
+        }
+        if head.kind(ast) != SyntaxKind::ForOfStatement {
+            return false;
+        }
+        let iterated = super::expressions::skip_parentheses(ast, head.expression(ast));
+        iterated.kind(ast) == SyntaxKind::ArrayLiteralExpression
+            && iterated.elements(ast).is_empty()
+    }
+
     /// The read of the numeric name `name` of `held`, a value that reads
     /// elements by index somewhere (see [`Self::decided_read`]): one that
     /// is no array index reads no element of an array, a tuple or a
@@ -1232,7 +1361,7 @@ impl<'l> Lowerer<'l, '_> {
             return self.unindexed_read(at, held, name, defaulted);
         }
         let values = self.values_of(held.checked);
-        let Some(groups) = self
+        let Some(mut groups) = self
             .element_groups_of(at, values)?
             .filter(|groups| !groups.is_empty())
         else {
@@ -1252,20 +1381,18 @@ impl<'l> Lowerer<'l, '_> {
             });
         }
         // An object literal of no such member beside the values read by
-        // index (`const { 0: a } = t || {}`), which TypeScript normalizes
-        // and the pattern's indexed access does not: refused as the read
-        // of a value whose values read the name two ways was at the base
-        // (I-561).
-        if groups.iter().any(|group| {
-            group.tag == super::dispatch::Tag::Object
+        // index (`const { 0: a } = t || {}`), which TypeScript normalizes:
+        // `undefined` (`keyed`'s `read_absent_elements`, I-561).
+        for group in &mut groups {
+            if group.tag == Tag::Object
                 && matches!(group.reading, Reading::Indexed(Indexing::ByName))
-        }) && groups.iter().any(|group| {
-            group
-                .types
-                .iter()
-                .any(|value| self.is_literal_absent_member(*value, name))
-        }) {
-            return Err(self.refuse_unread(at, held, name));
+                && group
+                    .types
+                    .iter()
+                    .all(|value| self.is_literal_absent_member(*value, name))
+            {
+                group.reading = Reading::Absent;
+            }
         }
         let checked = self.element_type_of(at, held, name, defaulted)?;
         let ty = self.lower_type_at(checked, at)?;
@@ -1346,12 +1473,13 @@ impl<'l> Lowerer<'l, '_> {
     /// is read at the type of the name it binds, or finds nothing.
     ///
     /// A primitive, an array, a function or a byte array may be the value too
-    /// (a `string` is of `{}`, an array of `{ length: number }`): none but a
-    /// function that `Object.assign` gave one has a property that its own type
-    /// does not name, so it finds nothing there.
-    /// `None` for a name that one of them has (`length`), whose value the tree
-    /// reads in no one way, for a pattern nested there, or a value of another
-    /// type (INT-460).
+    /// (a `string` is of `{}`, an array of `{ length: number }`), which gives
+    /// the members of its own ([`Self::hidden_member`]): its `length`, a
+    /// number, is read where the name holds one; any other member throws a
+    /// `TypeError`, as the object's property at another type does (row
+    /// `default-lacks-property`, D-1848). A function that `Object.assign` gave
+    /// a property has it.
+    /// `None` for a value of another type than an object's.
     fn unknown_property_read(
         &mut self,
         at: Node,
@@ -1367,17 +1495,21 @@ impl<'l> Lowerer<'l, '_> {
         else {
             return Ok(None);
         };
-        if at.kind(ast) != SyntaxKind::BindingElement
-            || at.name(ast).kind(ast) != SyntaxKind::Identifier
-            || !more_indexes.is_empty()
-            || self.is_member_of_no_object(&ident.name)
-        {
+        if at.kind(ast) != SyntaxKind::BindingElement || !more_indexes.is_empty() {
             return Ok(None);
         }
-        // (A name's own type, its default's: the property has none.)
+        // (A name's own type, its default's: the property has none. A
+        // pattern there takes apart its default's, or a value of its type.)
         self.checker.begin_query();
-        let symbol = self.checker.get_symbol_of_declaration(at);
-        let element = self.checker.get_type_of_symbol(symbol);
+        let element = if at.name(ast).kind(ast) == SyntaxKind::Identifier {
+            let symbol = self.checker.get_symbol_of_declaration(at);
+            self.checker.get_type_of_symbol(symbol)
+        } else {
+            let Some(default) = self.expression_facts(at.initializer(ast)) else {
+                return Ok(None);
+            };
+            self.checker.get_widened_type(default.ty)
+        };
         let undefined = self.checker.undefined_type;
         let checked = self.checker.get_union_type(&[element, undefined]);
         let ty = self.lower_type_at(checked, at)?;
@@ -1402,7 +1534,7 @@ impl<'l> Lowerer<'l, '_> {
             more_indexes: Vec::new(),
         };
         self.externals.fields.insert(ident.name.clone());
-        let kind = self.read_of_object_alone(at, held, &ident.name, &ty, |lowerer| {
+        let kind = self.read_by_shape(at, held, &ident.name, &ty, |lowerer| {
             let span = lowerer.span(at)?;
             let value = lowerer.below(at, 2, |lowerer| lowerer.read_pattern_value(at, held))?;
             let receiver = lowerer.below(at, 1, |lowerer| {
@@ -1425,41 +1557,245 @@ impl<'l> Lowerer<'l, '_> {
         Ok(Some(Read { kind, ty, checked }))
     }
 
-    /// Whether a primitive, an array, a function or a byte array has a member
-    /// `name`, or an element (a numeric name); a regular expression's match is
-    /// an array of members of its own. So has any value the members of
-    /// JavaScript that the prelude does not declare: the runtime's value lacks
-    /// them, and the read would find nothing.
-    fn is_member_of_no_object(&mut self, name: &str) -> bool {
-        if crate::prelude::is_numeric_literal_name(name) || UNDECLARED_MEMBERS.contains(&name) {
-            return true;
+    /// What a value of the shape `shape` gives the name `name`, which binds a
+    /// value of the type `ty`.
+    fn hidden_member(&mut self, shape: ValueShape, name: &str, ty: &Type) -> HiddenMember {
+        if crate::prelude::is_numeric_literal_name(name) {
+            return match crate::element_keys::array_index(name) {
+                Some(index) if !matches!(shape, ValueShape::Function | ValueShape::Scalar) => {
+                    HiddenMember::Element(index)
+                }
+                _ => HiddenMember::None,
+            };
         }
-        let mut types = vec![
-            self.checker.string_type,
-            self.checker.number_type,
-            self.checker.boolean_type,
-            self.checker.bigint_type,
-            self.checker.global_function_type,
-            self.checker.global_array_type,
-        ];
-        types.extend(self.byte_array_type());
+        let types = match shape {
+            ValueShape::Array => vec![self.checker.global_array_type],
+            ValueShape::Bytes => self.byte_array_type().into_iter().collect(),
+            ValueShape::Function => vec![self.checker.global_function_type],
+            ValueShape::String => vec![self.checker.string_type],
+            ValueShape::Scalar => vec![
+                self.checker.number_type,
+                self.checker.boolean_type,
+                self.checker.bigint_type,
+            ],
+        };
+        if name == "length" && shape != ValueShape::Scalar && holds_number(ty) {
+            return HiddenMember::Length;
+        }
         let key = crate::sources::port_text(name);
-        types.into_iter().any(|ty| {
+        let has_member = types.into_iter().any(|ty| {
             let apparent = self.checker.get_apparent_type_exported(ty);
             self.checker
                 .get_property_of_type_exported(apparent, &key)
                 .is_some()
-        })
+        });
+        let is_undeclared = UNDECLARED_MEMBERS
+            .iter()
+            .any(|(of, names)| *of == shape && names.contains(&name));
+        if has_member || is_undeclared {
+            HiddenMember::Mistyped
+        } else {
+            HiddenMember::None
+        }
     }
 
-    /// What `read` gives of the value `held` where it is an object but an
-    /// array or a byte array, or a function with a property `name`, and
-    /// `undefined` where it is any other value, of the type `ty`: `typeof v ===
-    /// "object" ? Array.isArray(v) ? undefined : v instanceof Uint8Array ?
-    /// undefined : <read> : typeof v === "function" ? "<name>" in v ? <read> :
-    /// undefined : undefined`, unpushed, its parts below the current level, the
-    /// read's node three.
-    fn read_of_object_alone(
+    /// The value, at the current level, of the name `name` of `held`, which
+    /// the tests around it proved of the shape `shape`
+    /// ([`Self::hidden_member`]), its parts below.
+    fn hidden_read(
+        &mut self,
+        at: Node,
+        held: &Held,
+        (shape, name): (ValueShape, &str),
+        ty: &Type,
+    ) -> Step<ExprId> {
+        let span = self.span(at)?;
+        let thrown = |lowerer: &mut Self| {
+            let message = format!("the value's own `{name}` is not of the pattern's type");
+            let (kind, ty) = lowerer.thrown_value(at, message, ty.clone())?;
+            lowerer.push_expr(kind, span, ty)
+        };
+        match self.hidden_member(shape, name, ty) {
+            HiddenMember::None => self.push_expr(TypedExprKind::Undefined, span, Type::Undefined),
+            HiddenMember::Length => self.hidden_length(at, held, shape),
+            HiddenMember::Mistyped => thrown(self),
+            HiddenMember::Element(index) => {
+                let (cond, then_, else_) = self.below(at, 1, |lowerer| {
+                    let index = lowerer.below(at, 1, |lowerer| {
+                        let index = TypedExprKind::Number(index);
+                        lowerer.push_expr(index, span, Type::Number)
+                    })?;
+                    let length =
+                        lowerer.below(at, 1, |lowerer| lowerer.hidden_length(at, held, shape))?;
+                    let within = TypedExprKind::Binary {
+                        op: BinOp::Lt,
+                        lhs: index,
+                        rhs: length,
+                    };
+                    let within = lowerer.push_expr(within, span, Type::Boolean)?;
+                    let then_ = thrown(lowerer)?;
+                    let else_ =
+                        lowerer.push_expr(TypedExprKind::Undefined, span, Type::Undefined)?;
+                    Ok((within, then_, else_))
+                })?;
+                let read = TypedExprKind::Ternary { cond, then_, else_ };
+                self.push_expr(read, span, ty.clone())
+            }
+        }
+    }
+
+    /// The `length` of `held`, which the tests around it proved of the shape
+    /// `shape`, at the current level: read as the shape's own type reads it,
+    /// off the value viewed at that type, a level below.
+    fn hidden_length(&mut self, at: Node, held: &Held, shape: ValueShape) -> Step<ExprId> {
+        let span = self.span(at)?;
+        let (of, view) = match shape {
+            ValueShape::Array => (
+                Some(self.checker.global_array_type),
+                Some(Type::Array(Box::new(Type::Unknown))),
+            ),
+            ValueShape::Bytes => (self.byte_array_type(), Some(Type::Uint8Array)),
+            ValueShape::String => (Some(self.checker.string_type), Some(Type::String)),
+            // (As it is: a view as a function type holds the arity.)
+            ValueShape::Function => (Some(self.checker.global_function_type), None),
+            ValueShape::Scalar => (None, None),
+        };
+        let Some(of) = of else {
+            return Err(self.refuse_kind(at));
+        };
+        let apparent = self.checker.get_apparent_type_exported(of);
+        let length = self
+            .checker
+            .get_property_of_type_exported(apparent, "length");
+        // A defence: the prelude declares each one's `length`.
+        let Some(owner) = self.interface_member(length).map(|member| member.owner) else {
+            return Err(self.refuse_kind(at));
+        };
+        let receiver = self.below(at, 1, |lowerer| {
+            let Some(view) = view else {
+                return lowerer.read_pattern_value(at, held);
+            };
+            let value = lowerer.below(at, 1, |lowerer| lowerer.read_pattern_value(at, held))?;
+            let cast = TypedExprKind::Cast {
+                value,
+                target_ty: view.clone(),
+                check: None,
+            };
+            let cast = lowerer.push_expr(cast, span, view)?;
+            lowerer.externals.kind_views.insert(cast);
+            Ok(cast)
+        })?;
+        let name = Ident {
+            name: "length".to_string(),
+            span,
+        };
+        let Some(read) = self.interface_property_of(receiver, owner, name) else {
+            return Err(self.refuse_kind(at));
+        };
+        self.push_expr(read, span, Type::Number)
+    }
+
+    /// What `read` gives of the object `held`, no array of either kind, of the
+    /// type `ty`, pushed at the current level. Where `name` is one that an
+    /// object of a kind has in JavaScript and not in the prelude
+    /// ([`UNDECLARED_OBJECT_MEMBERS`]), `"<name>" in v ? <read> : <v is of the
+    /// kind> ? <throw> : undefined`: the default would be wrong in silence
+    /// (D-1848).
+    fn read_of_plain_object(
+        &mut self,
+        at: Node,
+        held: &Held,
+        name: &str,
+        ty: &Type,
+        read: &impl Fn(&mut Self) -> Step<TypedExprKind>,
+    ) -> Step<ExprId> {
+        let span = self.span(at)?;
+        let shape = UNDECLARED_OBJECT_MEMBERS
+            .iter()
+            .find(|(_, names)| names.contains(&name))
+            .map(|(shape, _)| *shape);
+        let Some(shape) = shape else {
+            let read = read(self)?;
+            return self.push_expr(read, span, ty.clone());
+        };
+        let of_kind = self.below(at, 1, |lowerer| {
+            let cond = lowerer.below(at, 1, |lowerer| lowerer.is_of_shape(at, held, shape))?;
+            let (then_, else_) = lowerer.below(at, 1, |lowerer| {
+                let message = format!("the value's own `{name}` is not of the pattern's type");
+                let (kind, thrown) = lowerer.thrown_value(at, message, ty.clone())?;
+                let then_ = lowerer.push_expr(kind, span, thrown)?;
+                let else_ = lowerer.push_expr(TypedExprKind::Undefined, span, Type::Undefined)?;
+                Ok((then_, else_))
+            })?;
+            let of_kind = TypedExprKind::Ternary { cond, then_, else_ };
+            lowerer.push_expr(of_kind, span, ty.clone())
+        })?;
+        let (cond, then_) = self.below(at, 1, |lowerer| {
+            let cond = lowerer.value_has_name(at, held, name)?;
+            let read = read(lowerer)?;
+            Ok((cond, lowerer.push_expr(read, span, ty.clone())?))
+        })?;
+        let read = TypedExprKind::Ternary {
+            cond,
+            then_,
+            else_: of_kind,
+        };
+        self.push_expr(read, span, ty.clone())
+    }
+
+    /// Whether the object `held` is of the shape `shape`, at the current level.
+    fn is_of_shape(&mut self, at: Node, held: &Held, shape: ObjectShape) -> Step<ExprId> {
+        let class = match shape {
+            ObjectShape::Error => "Error",
+            ObjectShape::RegExp => "RegExp",
+            ObjectShape::Iterator => return self.value_has_name(at, held, "next"),
+        };
+        let span = self.span(at)?;
+        let symbol = self.checker.get_global_symbol(
+            class,
+            crate::prelude::SymbolFlags::CLASS | crate::prelude::SymbolFlags::INTERFACE,
+            None,
+        );
+        if symbol.is_nil() {
+            return Err(self.refuse_kind(at));
+        }
+        let class = self.checker.get_declared_type_of_symbol(symbol);
+        self.note_global_class_of(class);
+        let class = self.lower_type_at(class, at)?.peel().clone();
+        let value = self.below(at, 1, |lowerer| lowerer.read_pattern_value(at, held))?;
+        self.push_expr(
+            TypedExprKind::InstanceOf { value, class },
+            span,
+            Type::Boolean,
+        )
+    }
+
+    /// `"<name>" in v` of the object `held`, at the current level.
+    fn value_has_name(&mut self, at: Node, held: &Held, name: &str) -> Step<ExprId> {
+        let span = self.span(at)?;
+        let (lhs, rhs) = self.below(at, 1, |lowerer| {
+            let key = TypedExprKind::String(name.to_string());
+            let key = lowerer.push_expr(key, span, Type::String)?;
+            Ok((key, lowerer.read_pattern_value(at, held)?))
+        })?;
+        let test = TypedExprKind::Binary {
+            op: BinOp::In,
+            lhs,
+            rhs,
+        };
+        self.push_expr(test, span, Type::Boolean)
+    }
+
+    /// The property `name` of the value `held`, of the type `ty`: what `read`
+    /// gives where it is an object but an array or a byte array, or a function
+    /// with a property `name`; any other value's own member
+    /// ([`Self::hidden_read`]): `typeof v === "object" ? Array.isArray(v) ?
+    /// <its own> : v instanceof Uint8Array ? <its own> : <read> : typeof v ===
+    /// "function" ? "<name>" in v ? <read> : <its own> : typeof v === "string"
+    /// ? <its own> : <its own>`, unpushed, its parts below the current level,
+    /// the read's node three. (A function's `length` is its own: `in` finds
+    /// it.)
+    fn read_by_shape(
         &mut self,
         at: Node,
         held: &Held,
@@ -1468,8 +1804,7 @@ impl<'l> Lowerer<'l, '_> {
         read: impl Fn(&mut Self) -> Step<TypedExprKind>,
     ) -> Step<TypedExprKind> {
         let span = self.span(at)?;
-        let absent =
-            |lowerer: &mut Self| lowerer.push_expr(TypedExprKind::Undefined, span, Type::Undefined);
+        let own = |lowerer: &mut Self, shape| lowerer.hidden_read(at, held, (shape, name), ty);
         let of_object = self.below(at, 3, |lowerer| {
             let value = lowerer.below(at, 1, |lowerer| lowerer.read_pattern_value(at, held))?;
             let test = TypedExprKind::InstanceOf {
@@ -1477,9 +1812,8 @@ impl<'l> Lowerer<'l, '_> {
                 class: Type::Uint8Array,
             };
             let cond = lowerer.push_expr(test, span, Type::Boolean)?;
-            let then_ = absent(lowerer)?;
-            let read = read(lowerer)?;
-            let else_ = lowerer.push_expr(read, span, ty.clone())?;
+            let then_ = own(lowerer, ValueShape::Bytes)?;
+            let else_ = lowerer.read_of_plain_object(at, held, name, ty, &read)?;
             Ok(TypedExprKind::Ternary { cond, then_, else_ })
         })?;
         let of_no_array = self.below(at, 2, |lowerer| {
@@ -1488,41 +1822,51 @@ impl<'l> Lowerer<'l, '_> {
                 Ok((call, lowerer.read_pattern_value(at, held)?))
             })?;
             let cond = lowerer.push_expr(call.of(value, span), span, Type::Boolean)?;
-            let then_ = absent(lowerer)?;
+            let then_ = own(lowerer, ValueShape::Array)?;
             let else_ = lowerer.push_expr(of_object, span, ty.clone())?;
             Ok(TypedExprKind::Ternary { cond, then_, else_ })
         })?;
-        let of_property = self.below(at, 3, |lowerer| {
-            let (key, value) = lowerer.below(at, 1, |lowerer| {
-                let key = TypedExprKind::String(name.to_string());
-                let key = lowerer.push_expr(key, span, Type::String)?;
-                Ok((key, lowerer.read_pattern_value(at, held)?))
-            })?;
-            let test = TypedExprKind::Binary {
-                op: BinOp::In,
-                lhs: key,
-                rhs: value,
-            };
-            let cond = lowerer.push_expr(test, span, Type::Boolean)?;
+        let hidden = self.hidden_member(ValueShape::Function, name, ty);
+        let of_function = self.below(at, 3, |lowerer| {
+            if hidden == HiddenMember::Length {
+                return own(lowerer, ValueShape::Function);
+            }
+            let cond = lowerer.value_has_name(at, held, name)?;
             let read = read(lowerer)?;
             let then_ = lowerer.push_expr(read, span, ty.clone())?;
-            let else_ = absent(lowerer)?;
-            Ok(TypedExprKind::Ternary { cond, then_, else_ })
+            let else_ = own(lowerer, ValueShape::Function)?;
+            lowerer.push_expr(
+                TypedExprKind::Ternary { cond, then_, else_ },
+                span,
+                ty.clone(),
+            )
         })?;
         let is_kind = |lowerer: &mut Self, tag| {
             let value = lowerer.below(at, 1, |lowerer| lowerer.read_pattern_value(at, held))?;
             lowerer.push_expr(TypedExprKind::TypeofTag { value, tag }, span, Type::Boolean)
         };
-        let of_function = self.below(at, 2, |lowerer| {
+        let of_primitive = self.below(at, 3, |lowerer| {
+            let cond = is_kind(lowerer, TypeofTagKind::String)?;
+            let then_ = own(lowerer, ValueShape::String)?;
+            let else_ = own(lowerer, ValueShape::Scalar)?;
+            lowerer.push_expr(
+                TypedExprKind::Ternary { cond, then_, else_ },
+                span,
+                ty.clone(),
+            )
+        })?;
+        let of_no_object = self.below(at, 2, |lowerer| {
             let cond = is_kind(lowerer, TypeofTagKind::Function)?;
-            let then_ = lowerer.push_expr(of_property, span, ty.clone())?;
-            let else_ = absent(lowerer)?;
-            Ok(TypedExprKind::Ternary { cond, then_, else_ })
+            Ok(TypedExprKind::Ternary {
+                cond,
+                then_: of_function,
+                else_: of_primitive,
+            })
         })?;
         self.below(at, 1, |lowerer| {
             let cond = is_kind(lowerer, TypeofTagKind::Object)?;
             let then_ = lowerer.push_expr(of_no_array, span, ty.clone())?;
-            let else_ = lowerer.push_expr(of_function, span, ty.clone())?;
+            let else_ = lowerer.push_expr(of_no_object, span, ty.clone())?;
             Ok(TypedExprKind::Ternary { cond, then_, else_ })
         })
     }
@@ -1598,16 +1942,52 @@ impl<'l> Lowerer<'l, '_> {
         })
     }
 
+    /// Whether the property `name` of a value of `ty` is a method of a class
+    /// the script declares (`const { m } = c`), off its value a function of
+    /// any `this` (row `class-values`).
+    fn is_method_of_class(&mut self, ty: TypeId, name: &str) -> bool {
+        self.property_named(ty, name)
+            .and_then(|property| self.class_member(property))
+            .is_some_and(|member| {
+                matches!(member.kind, super::classes::ClassMemberKind::Method(..))
+            })
+    }
+
+    /// The checker's property `name` of a value of `ty`.
+    fn property_named(&mut self, ty: TypeId, name: &str) -> Option<SymbolId> {
+        let apparent = self.checker.get_apparent_type_exported(ty);
+        let property = self
+            .checker
+            .get_property_of_type_exported(apparent, &crate::sources::port_text(name));
+        (!property.is_nil()).then_some(property)
+    }
+
     /// The STC0025 error of a read of `name` in a pattern of `held` that
     /// a value reads in no way the lowering knows (as its plain read is
     /// refused: a required brand, PRF-027).
     /// Of a held `this` narrowed to a class (TypeScript's `this & Other &
     /// …`) whose parts declare the name as methods only, the method read
     /// as a value ([`Self::refuse_kept_method`], I-476).
-    fn refuse_unread(&mut self, at: Node, held: &Held, name: &str) -> super::script::Stop {
+    pub(super) fn refuse_unread(
+        &mut self,
+        at: Node,
+        held: &Held,
+        name: &str,
+    ) -> super::script::Stop {
+        // (As `o.x` of such a value is.)
+        if matches!(held.ty.peel(), Type::Never) {
+            return self.refuse_of_never(at, at, "a member");
+        }
         let part = self.class_this_part(held.checked, name, false);
-        if matches!(part, Some(super::receivers::ClassThisPart::Method(_))) {
+        if matches!(part, Some(super::receivers::ClassThisPart::Method(_)))
+            || self.is_method_of_class(held.checked, name)
+        {
             return self.refuse_kept_method(at, held, name);
+        }
+        // (A member of a class refused at its declaration: that error's.)
+        let property = self.property_named(held.checked, name);
+        if property.is_some_and(|property| self.is_member_of_refused_class(property)) {
+            return self.refused_elsewhere();
         }
         let text = self.type_text(held.checked);
         self.refuse(
@@ -1664,6 +2044,15 @@ pub(super) fn is_generic(ty: &Type) -> bool {
         | Type::Conditional { .. }
         | Type::Mapped { .. } => true,
         Type::Intersection(parts) | Type::Union(parts) => parts.iter().any(is_generic),
+        _ => false,
+    }
+}
+
+/// Whether `ty`, or a member of it, is `number`.
+fn holds_number(ty: &Type) -> bool {
+    match ty {
+        Type::Number => true,
+        Type::Union(members) => members.contains(&Type::Number),
         _ => false,
     }
 }

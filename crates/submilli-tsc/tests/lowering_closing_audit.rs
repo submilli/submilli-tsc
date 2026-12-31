@@ -282,21 +282,22 @@ fn a_property_a_parameters_default_lacks_is_read_as_one_that_may_be_absent() {
             .count();
         assert_eq!(asked, 1, "{function}");
     }
-    // One the type has is read as it is; a nested pattern of one it has not
-    // stays refused (INT-460), and so does an inherited member.
+    // One the type has is read as it is.
     lowered(
         "function g({ q: { u, t = 0 } }: { q: { u: number; t?: number } } = { q: { u: 2 } }): number { return u + t; }",
     );
-    assert_eq!(
-        messages(
-            "function g({ q: { u, z: { w } = { w: 5 } } } = { q: { u: 1 } }): number { return w; }"
-        ),
-        [not_lowered(
-            "the read of `z` in a pattern, of a value of the type `{ u: number; }`"
-        )]
-    );
-    // A name that a string, an array or a function has, or an element: refused.
-    // So is a member of JavaScript's that the prelude leaves out (`call`).
+    // A nested pattern of one it has not takes apart the value or the default
+    // (I-2786), at every depth.
+    for function in [
+        "function g({ q: { u, z: { w } = { w: 5 } } } = { q: { u: 1 } }): number { return w; }",
+        "function g({ q: { u, z: { w: { x } } = { w: { x: 5 } } } } = { q: { u: 1 } }): number { return x; }",
+        "function g({ q: { u, z: [w] = [5] } } = { q: { u: 1 } }): number { return w; }",
+    ] {
+        lowered(function);
+    }
+    // A name that a string, an array or a function has, an element, or a
+    // member of JavaScript's that the prelude leaves out (`call`): read by
+    // the kind of value (D-1848; parity 1467).
     for name in [
         "length",
         "name",
@@ -311,15 +312,9 @@ fn a_property_a_parameters_default_lacks_is_read_as_one_that_may_be_absent() {
         "stack",
         "toArray",
     ] {
-        let source = format!("function g({{ q: {{ {name} = 0 }} }} = {{ q: {{}} }}): void {{}}");
-        let read = name.split(':').next().unwrap_or(name);
-        assert_eq!(
-            messages(&source),
-            [not_lowered(&format!(
-                "the read of `{read}` in a pattern, of a value of the type `{{}}`"
-            ))],
-            "{source}"
-        );
+        lowered(&format!(
+            "function g({{ q: {{ {name} = 0 }} }} = {{ q: {{}} }}): void {{}}"
+        ));
     }
     // The arrow function of it is TypeScript's TS2339.
     assert_eq!(

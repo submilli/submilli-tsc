@@ -14,7 +14,7 @@
 //! guards from where the class's declaration stands (`init_guard`): it has
 //! the inner binding alone. So a class of the top level whose static
 //! initialization may run code (a static block, or a static initializer
-//! that is not inert, [`needs_outer_guard`]) gets one more global of its
+//! that is not inert, [`initializes_by_code`]) gets one more global of its
 //! statics, `D.#<defined>`, the outer binding's state: declared `true`
 //! after its last static initializer, so that the back end guards it, and
 //! read before each use of the class's name that may run while the class
@@ -28,6 +28,12 @@
 //! read and the statement; the right operand of `instanceof` is read after
 //! its left (`Ternary` of the test, each arm the read and the test's
 //! answer). The back end's message names the class, as JavaScript's does.
+//!
+//! A class whose static initialization runs no code needs the global only
+//! where the back end's guard of the static comes too late: a write of its
+//! static in code that a statement above the class may call, `D.x = v()`,
+//! whose right side runs before the static's global is written, where
+//! JavaScript reads `D` first (I-3152, [`OuterUses::is_guarded`]).
 
 #![deny(
     clippy::unwrap_used,
@@ -64,16 +70,10 @@ pub(super) struct OuterUse {
     label: String,
 }
 
-/// Whether the class `declaration` needs the global of whether it is
-/// defined: a class declaration of the top level whose static
-/// initialization may run code, a static block or a static initializer
-/// that is not inert ([`is_inert`]).
-pub(super) fn needs_outer_guard(ast: &Ast, declaration: Node) -> bool {
-    if declaration.kind(ast) != SyntaxKind::ClassDeclaration
-        || declaration.parent(ast).kind(ast) != SyntaxKind::SourceFile
-    {
-        return false;
-    }
+/// Whether the static initialization of the class `declaration` may run
+/// code: a static block, or a static initializer that is not inert
+/// ([`is_inert`]).
+fn initializes_by_code(ast: &Ast, declaration: Node) -> bool {
     declaration
         .members(ast)
         .iter()
@@ -89,54 +89,176 @@ pub(super) fn needs_outer_guard(ast: &Ast, declaration: Node) -> bool {
         })
 }
 
-/// The identifiers of the script `root` in code that runs when called
-/// ([`runs_when_called`]), by their text: what [`needs_outer_guard`]'s
-/// class is used by, outside its body, where a use may need its guard. One
-/// walk of the script.
-pub(super) fn names_used_when_called(
-    ast: &Ast,
-    roots: impl IntoIterator<Item = Node>,
-) -> FxHashMap<String, Vec<Node>> {
-    let mut used: FxHashMap<String, Vec<Node>> = FxHashMap::default();
-    let mut pending: Vec<(Node, bool)> = roots.into_iter().map(|root| (root, false)).collect();
-    while let Some((node, called)) = pending.pop() {
-        if called && node.kind(ast) == SyntaxKind::Identifier {
-            used.entry(node.text(ast).to_string())
-                .or_default()
-                .push(node);
-        }
-        let below = called || is_called_code(ast, node);
-        node.for_each_child(ast, |child| {
-            pending.push((child, below));
-            false
-        });
-    }
-    used
+/// What code run when called ([`runs_when_called`]) uses by name, of which
+/// the classes that need the global of whether they are defined are told.
+pub(super) struct OuterUses {
+    /// The identifiers of such code, by their text.
+    named: FxHashMap<String, Vec<Node>>,
+    /// Where the first top-level statement that may run code starts, by its
+    /// source file. A class above it is defined before anything is called.
+    first_run: FxHashMap<Node, i32>,
 }
 
-/// Whether the class `declaration`, which [`needs_outer_guard`], is used by
-/// its name outside its body in code that runs when called (`used`, of
-/// [`names_used_when_called`]).
-pub(super) fn is_used_when_called(
-    ast: &Ast,
-    declaration: Node,
-    used: &FxHashMap<String, Vec<Node>>,
-) -> bool {
-    let name = declaration.name(ast);
-    if name.is_nil() {
+impl OuterUses {
+    /// The uses of the source files `roots`: one walk of each. (Nothing
+    /// calls a file's functions before its own statements run: row
+    /// `import-cycles`.)
+    pub(super) fn of(ast: &Ast, roots: impl IntoIterator<Item = Node>) -> Self {
+        let roots: Vec<Node> = roots.into_iter().collect();
+        let mut first_run = FxHashMap::default();
+        for &root in &roots {
+            let first = root
+                .statements(ast)
+                .iter()
+                .find(|&statement| runs_code(ast, statement));
+            if let Some(first) = first {
+                first_run.insert(root, first.pos(ast));
+            }
+        }
+        let mut named: FxHashMap<String, Vec<Node>> = FxHashMap::default();
+        let mut pending: Vec<(Node, bool)> = roots.into_iter().map(|root| (root, false)).collect();
+        while let Some((node, called)) = pending.pop() {
+            if called && node.kind(ast) == SyntaxKind::Identifier {
+                named
+                    .entry(node.text(ast).to_string())
+                    .or_default()
+                    .push(node);
+            }
+            let below = called || is_called_code(ast, node);
+            node.for_each_child(ast, |child| {
+                pending.push((child, below));
+                false
+            });
+        }
+        Self { named, first_run }
+    }
+
+    /// Whether the class `declaration` has the global of whether it is
+    /// defined: a class of the top level that code run when called names
+    /// outside its body, where its static initialization may run that code
+    /// ([`initializes_by_code`]), or where the code writes a static of it
+    /// with a value that runs code ([`is_written_by_code`]) and a statement
+    /// above the class may call it.
+    pub(super) fn is_guarded(&self, ast: &Ast, declaration: Node) -> bool {
+        let root = declaration.parent(ast);
+        if declaration.kind(ast) != SyntaxKind::ClassDeclaration
+            || root.kind(ast) != SyntaxKind::SourceFile
+            || declaration.name(ast).is_nil()
+        {
+            return false;
+        }
+        let Some(uses) = self.named.get(declaration.name(ast).text(ast)) else {
+            return false;
+        };
+        let mut outside = uses
+            .iter()
+            .filter(|&&ident| !crate::ast::is_node_descendant_of(ast, ident, declaration));
+        if initializes_by_code(ast, declaration) {
+            return outside.next().is_some();
+        }
+        self.first_run
+            .get(&root)
+            .is_some_and(|&first| first <= declaration.pos(ast))
+            && outside.any(|&ident| is_written_by_code(ast, ident))
+    }
+}
+
+/// Whether the top-level statement `statement` may call a function of the
+/// script: any but a declaration, a class whose definition runs no code
+/// and variables of inert initializers ([`is_inert`]).
+fn runs_code(ast: &Ast, statement: Node) -> bool {
+    match statement.kind(ast) {
+        SyntaxKind::FunctionDeclaration
+        | SyntaxKind::InterfaceDeclaration
+        | SyntaxKind::TypeAliasDeclaration
+        | SyntaxKind::ImportDeclaration
+        | SyntaxKind::ExportDeclaration
+        | SyntaxKind::EmptyStatement => false,
+        SyntaxKind::ClassDeclaration => {
+            initializes_by_code(ast, statement)
+                || statement.members(ast).iter().any(|member| {
+                    let name = member.name(ast);
+                    !name.is_nil() && name.kind(ast) == SyntaxKind::ComputedPropertyName
+                })
+                || crate::ast::get_extends_heritage_clause_elements(ast, statement)
+                    .iter()
+                    .any(|base| base.expression(ast).kind(ast) != SyntaxKind::Identifier)
+        }
+        SyntaxKind::VariableStatement => statement
+            .declaration_list(ast)
+            .declarations(ast)
+            .nodes(ast)
+            .iter()
+            .any(|declaration| {
+                let initializer = declaration.initializer(ast);
+                declaration.name(ast).kind(ast) != SyntaxKind::Identifier
+                    || !initializer.is_nil() && !is_inert(ast, initializer)
+            }),
+        _ => true,
+    }
+}
+
+/// Whether the class name `ident` is the class of a member the code
+/// writes, `D.x = v()` or `D[k()] = 1`, with a value or a key that runs
+/// code ([`is_inert`]).
+fn is_written_by_code(ast: &Ast, ident: Node) -> bool {
+    let receiver = outside_wrappers(ast, ident);
+    let member = receiver.parent(ast);
+    let key_runs = match member.kind(ast) {
+        SyntaxKind::PropertyAccessExpression => false,
+        SyntaxKind::ElementAccessExpression => !is_quiet(ast, member.argument_expression(ast)),
+        _ => return false,
+    };
+    if member.expression(ast) != receiver {
         return false;
     }
-    used.get(name.text(ast)).is_some_and(|uses| {
-        uses.iter()
-            .any(|&ident| !crate::ast::is_node_descendant_of(ast, ident, declaration))
-    })
+    let target = outside_wrappers(ast, member);
+    let write = target.parent(ast);
+    write.kind(ast) == SyntaxKind::BinaryExpression
+        && write.left(ast) == target
+        && write.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
+        && (key_runs || !is_quiet(ast, write.right(ast)))
+}
+
+/// `node` with the parentheses, assertions and `!` around it.
+fn outside_wrappers(ast: &Ast, node: Node) -> Node {
+    let mut current = node;
+    loop {
+        let parent = current.parent(ast);
+        match parent.kind(ast) {
+            SyntaxKind::ParenthesizedExpression
+            | SyntaxKind::AsExpression
+            | SyntaxKind::SatisfiesExpression
+            | SyntaxKind::TypeAssertionExpression
+            | SyntaxKind::NonNullExpression => current = parent,
+            _ => return current,
+        }
+    }
 }
 
 /// Whether evaluating the expression `node` runs no code of the script: a
 /// literal, a name, `this`, a function, an arrow function, a negated
 /// numeral, or an array or object literal of such values (no spread, no
-/// computed key). Iterative.
+/// computed key).
 fn is_inert(ast: &Ast, node: Node) -> bool {
+    runs_nothing(ast, node, Checks::Allowed)
+}
+
+/// [`is_inert`], and nothing in `node` may throw: no assertion and no `!`,
+/// which are checked where they run.
+fn is_quiet(ast: &Ast, node: Node) -> bool {
+    runs_nothing(ast, node, Checks::Counted)
+}
+
+/// Whether an assertion or a `!`, whose check may throw, counts as code.
+#[derive(Clone, Copy, PartialEq)]
+enum Checks {
+    Allowed,
+    Counted,
+}
+
+/// The walk of [`is_inert`] and [`is_quiet`]. Iterative.
+fn runs_nothing(ast: &Ast, node: Node, checks: Checks) -> bool {
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
         match node.kind(ast) {
@@ -152,6 +274,13 @@ fn is_inert(ast: &Ast, node: Node) -> bool {
             | SyntaxKind::ArrowFunction
             | SyntaxKind::FunctionExpression
             | SyntaxKind::OmittedExpression => {}
+            SyntaxKind::AsExpression
+            | SyntaxKind::TypeAssertionExpression
+            | SyntaxKind::NonNullExpression
+                if checks == Checks::Counted =>
+            {
+                return false;
+            }
             SyntaxKind::ParenthesizedExpression
             | SyntaxKind::AsExpression
             | SyntaxKind::SatisfiesExpression

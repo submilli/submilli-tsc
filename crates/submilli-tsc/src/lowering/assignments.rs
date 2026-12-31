@@ -723,7 +723,7 @@ impl Lowerer<'_, '_> {
             Some(StepKind::BigInt) => is_operand_of(&read, &Type::BigInt),
             None => false,
         };
-        if of_its_kind {
+        if of_its_kind || self.members_are_of_kind(target, result) {
             return Ok(());
         }
         let construct = format!(
@@ -732,6 +732,29 @@ impl Lowerer<'_, '_> {
             self.recorded_text(target)
         );
         Err(self.refuse(node, &construct))
+    }
+
+    /// Whether each member of the union the checker reads at `target` is of
+    /// the kind of the update's result `result` through its bound, as an
+    /// operator reads it (`o.v!++` of a `T | number`, whose member `T & {}`
+    /// is a number, I-1466). One look a member.
+    fn members_are_of_kind(&mut self, target: Node, result: &Type) -> bool {
+        let kind = match StepKind::of(result) {
+            Some(StepKind::Number) => TypeFlags::NUMBER_LIKE,
+            Some(StepKind::BigInt) => TypeFlags::BIG_INT_LIKE,
+            None => return false,
+        };
+        let Some(read) = self.expression_facts(target).map(|facts| facts.ty) else {
+            return false;
+        };
+        let TypeData::Union(union) = &self.checker.ty(read).data else {
+            return false;
+        };
+        let members = union.union_or_intersection.types.to_vec();
+        members.into_iter().all(|member| {
+            let bound = self.generic_constraint(member).unwrap_or(member);
+            self.checker.is_type_assignable_to_kind(bound, kind)
+        })
     }
 
     /// The one `++x` or `--x` adds or takes, of the kind of its result
@@ -817,11 +840,18 @@ impl Lowerer<'_, '_> {
         };
         // A type parameter's value is read through its bound, as an
         // operator reads it (`x++` of a `bigint | number | T`, `T extends
-        // number`: its numbers' view is `number`; I-193, INT-042).
-        let members: Vec<TypeId> = members
-            .into_iter()
-            .map(|member| self.bound_of_type_parameter(member))
-            .collect();
+        // number`: its numbers' view is `number`; I-193, INT-042), each
+        // member of a bound that is a union of its own kind (`T extends
+        // bigint | number`).
+        let mut bounds = Vec::with_capacity(members.len());
+        for member in members {
+            let bound = self.bound_of_type_parameter(member);
+            match &self.checker.ty(bound).data {
+                TypeData::Union(union) => bounds.extend(&union.union_or_intersection.types),
+                _ => bounds.push(bound),
+            }
+        }
+        let members = bounds;
         // TypeScript's own test of each member's kind (`maybeTypeOfKind`,
         // which `getUnaryResultType` asks): a branded bigint or number
         // (`bigint & { __b?: 1 }`) is of its primitive's kind.
@@ -850,8 +880,11 @@ impl Lowerer<'_, '_> {
     }
 
     /// The base constraint of `ty` where it is a type parameter that has
-    /// one; `ty` otherwise.
+    /// one, or a generic intersection (`T & {}`); `ty` otherwise.
     fn bound_of_type_parameter(&mut self, ty: TypeId) -> TypeId {
+        if self.is_generic_intersection(ty) {
+            return self.generic_constraint(ty).unwrap_or(ty);
+        }
         if !self
             .checker
             .ty(ty)
