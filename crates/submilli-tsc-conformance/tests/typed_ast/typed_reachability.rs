@@ -320,8 +320,13 @@ impl Reachable {
         // the conditional is the chain the source wrote, and its test and
         // arms, at the chain's span, are the lowering's.
         let chain = holder.is_some_and(|kind| matches!(kind, TypedExprKind::Ternary { .. }));
+        // (Ours.) A cast at the span of the call it is the callee of is the
+        // view the lowering calls a function's value at (`passed_arguments`):
+        // no callee the source writes has its call's span.
+        let view = matches!(expr.kind, TypedExprKind::Cast { .. })
+            && holder.is_some_and(|kind| matches!(kind, TypedExprKind::CallClosure { .. }));
         self.inner.insert(
-            if (parent.held_inner || piece || template || chain) && !part {
+            if (parent.held_inner || piece || template || chain || view) && !part {
                 id
             } else {
                 parent.id

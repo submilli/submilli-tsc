@@ -3261,6 +3261,8 @@ INT-030.
 
 ## I-221 — Upstream note: a call through a function type passes `undefined` for an omitted argument
 
+- Closed by INT-459 (2026-12-31, D-1833): no call of a function's value passes the `undefined` any more, so the four
+  scripts run as JavaScript and left the ledger; SUB-2115 is not needed by this compiler.
 - Program: `function g(f: (v?: string) => number): number { return f(); }
   g(Number);` and `const s: (v?: unknown) => string = String; s();`
   (found by INT-037's behavior review, round 1, 2026-11-19, through
@@ -10608,9 +10610,10 @@ said:
   synthetic `PROPERTY | TRANSIENT` symbol (no `METHOD`) where the parts
   give different symbols. Refused where the symbol is shared (`T &
   D<number>`, `T & Set<number>` of an unbounded `T`).
-- Owner: INT-459 (D-1783; INT-098 before): the guard reads a synthetic property through its sources
-  (each part's property), as `class_member` does.
-
+- Closed by INT-459 (D-1836): the guard reads a property the checker made of the parts' by these. Each program is
+  refused (STC0025, D-433, owner EXT-001), a call and a test of the method and a read of a field run
+  (parity `1460_methods_by_a_generic_key_off_an_intersection.ts`; `lowering_class_dispatch.rs`,
+  `a_method_kept_by_a_generic_key_off_an_intersection_is_refused`). What is left: I-3298.
 ## I-605 — An inherited member of a subclass's `this` narrowed to a union of classes fails internally
 
 - Program (found by INT-123's rust review, round 10, 2026-12-05; the
@@ -12780,6 +12783,8 @@ said:
 - Upstream issue: SUB-2689 (filed 2026-12-09, the Submilli team's
   `interpreter` project). Records: row `literal-field-host-value` (§12);
   parity `985_literal_field_test_of_a_host_value.ts`, in the ledger.
+- Also (INT-459, 2026-12-31): `(t as { source: number }).source` of `/a/`, and of a `{ source: T }` with `T = number`,
+  give the string `"a"` by the same test.
 
 ## I-711 — A checked cast to an object type naming a type parameter has no carriers per instantiation
 
@@ -12791,9 +12796,9 @@ said:
 - Ours: `TypeError: type mismatch`: an object type of a type parameter's
   member has no instance-wise test, where an interface's has its generic
   form (I-116). The base gives the same (only a shape test then).
-- Owner: INT-459 (D-1783; INT-098 before): an object type's carriers per instantiation, as an
-  interface's.
-
+- Closed by INT-459 (D-1835): a primitive, a function, an array or a byte array is tested at the members it may have, with
+  `unknown` for each type parameter, then each of them at its own type (`member_casts`). Parity
+  `1459_casts_to_an_object_type_of_a_type_parameter.ts`, both sides. What is left: I-3297.
 ## I-713 — The lowering of a long chain of derived classes grows faster than the chain
 
 - Program (found by PRF-012, 2026-12-09, a time probe of STC0042):
@@ -13895,6 +13900,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   test and both operands: `const e: {} = 0; h(e)` of `h(r: Record<string,
   unknown>)` returning `String(!r)` gives `"false"` (JavaScript `"true"`); parity
   `1193_falsy_primitive_at_an_intersection.ts` in the ledger, checks 5 and 8.
+- Since INT-459 (I-711) the same at a cast to an object type that names a type parameter, which threw for a string before:
+  `((u as { length: T }) || d).length` at `""` reads the empty string's `0` for `d`'s length; parity `1015`, check 12.
 - Cause: `emit_ref_truthiness` (`codegen/function_emitter/cast.rs`) tests
   the value's own truth for `Type::InterfaceRef` and `Void` only
   (SUB-1848's fix); every other object type is `AlwaysTruthy`.
@@ -18286,8 +18293,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Upstream issue: to file (this session has no Linear access). Records: row
   `captured-loop-variable-write` (§12). The parity script (the program above, `// result: 5`) and
   its ledger entry (`load`, the message above) wait for the issue's id.
-- Owner: INT-459 (to file it, then the script).
-
+- Still so at the contract pin (INT-459). The tree's test: `crates/submilli-tsc/tests/lowering_closing_audit.rs`,
+  `programs_of_the_upstream_notes_that_wait_for_an_issue_lower`.
+- Owner: INT-479 (the script and its entry, once the operator has filed the issue; D-1837).
 ## I-1555 — A use whose type TypeScript infers from a local that holds a stored read throws
 
 - Program (INT-147): `let G: number | undefined = 1; const xs: number[] = [];
@@ -19555,8 +19563,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   out, and the function packs it. The value of an overloaded function is called at the arguments
   the call writes (`overload_sets`' `overload_view`, D-1398), which gives JavaScript's count; a
   value of one signature could be viewed the same way.
-- Owner: INT-459 (D-1783; INT-098 before).
-
+- Closed by INT-459 (D-1833, D-1834): each call of a function's value passes the arguments it writes
+  (`passed_arguments`), and one with a spread what the list holds. Parity
+  `1457_calls_of_values_pass_the_written_arguments.ts`, `1458_calls_of_values_spread_what_they_hold.ts`. I-221 closes
+  with it. What is left: I-3296.
 ## I-2038 — The value of `Array.from` or `Object.assign` where the rules of its calls do not see it
 
 - Programs (INT-125's behavior review, round 1, 2026-12-28), each refused (STC0025) since D-1401,
@@ -20442,8 +20452,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   runtime change): the conversion of a value to a recursive alias goes by the alias's name, not by
   its body at each level. Upstream issue: to file (this session has no Linear access). Records: row
   `recursive-collection-alias` (§12); the parity script waits for the issue's id.
-- Owner: INT-459 (to file it, then the script).
-
+- Still so at the contract pin (INT-459). The tree's test: `crates/submilli-tsc/tests/lowering_closing_audit.rs`,
+  `programs_of_the_upstream_notes_that_wait_for_an_issue_lower`.
+- Owner: INT-479 (the script and its entry, once the operator has filed the issue; D-1837).
 ## I-2310 — Classes that stop each other through a static getter leave a broken tree where one is used
 
 - Programs (INT-116's rust review and generator, 2026-12-29; its base gives the same): `class C { static get s() { return
@@ -22161,4 +22172,76 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: no error. JavaScript: `"q"`.
 - Ours: "lowering: the typed AST is invalid: a narrowed read's path is not the reference its source reads", so the program publishes nothing.
 - Owner: INT-475, with the program as a test.
+
+## I-3296 — A spread into a function held by an object passes `undefined` for an element left out
+
+- Program (INT-459; its base gives the same): `function many(...xs: unknown[]): number { return xs.length; } const o: { f: (a: string,
+  b?: number) => number } = { f: many }; const t: [string, number?] = ["x"]; o.f(...t);`; the same of `o.f!(...t)` and `(o.f as F)(...t)`,
+  `r["k"]!(...t)` of a `Record`, `this.f(...t)`, `v.f(...t)` of a namespace import, a function that a getter gives, and `fs[0]?.(...t)` of a
+  list (the chain holds the list as the receiver).
+- JavaScript: `1`. Ours: `2`.
+- A call with a spread of a count that a run alone tells goes by `Object`'s call signature (D-1834), which passes no `this` (I-350), and
+  the function an object holds may be a built-in method that reads it (`{ slice }` of an array). So these calls keep the binding to the
+  type's parameters. A spread into a value a name, a call or a list's element (`fs[0]!(...t)`) gives is right.
+- Beside it, of the same cause (found by INT-459's fixes; its base gives the same): `(s.slice as (start?: number) => string)(...t)` of an
+  `s: { slice: (start?: number, end?: number) => string }` that is a string, with a `t: [number?]`, throws "Cannot read property of null or
+  undefined" for `"ello"`: a spread through a cast of fewer parameters calls the function with no receiver.
+- Fix: hold the receiver and give it to the call (`CallClosure.receiver`) of a view at each count the tuple may have, or the receiver
+  in the call of `Object`'s signature (a contract extension).
+- Owner: INT-480.
+- Status: open.
+
+## I-3297 — A cast to a type that holds an object type of a type parameter takes no string there
+
+- Programs (INT-459; its base gives the same), each of a `T = number`: `(t as { length: T }[])[0]` of `["abc"]`, `(t as { text: { length:
+  T } }).text` of `{ text: "abc" }`, `t as { length: T } | number` of `"abc"`, and an index signature of a `T` (`t as { [k: number]: T }` of
+  a string).
+- TypeScript: accepted, and `string` is a `{ length: number }`. JavaScript: the value.
+- Ours: `TypeError: type mismatch`: only a cast to such an object type itself, alone or beside `null` and `undefined`, goes by its members
+  (D-1835). Under another object the member is read off the script's own, whose getter a cast must not run.
+- The same of a member whose type has more than the 512 parts that are looked at for a type parameter (`{ length: T | 0 | 1 | … }`), and of a
+  function at a type with a member that no function of the library's has (`{ length: T; tag?: T }`: it may have one of the program's,
+  `Object.assign(f, { tag })`).
+- The same of a value of the host's (a match array, a `Temporal` value) that is of the type by its interface alone, and of an interface
+  (`L<T>`), whose cast row `cast-erased` refuses.
+- Fix: a runtime test keyed by the caller's type arguments (SUB-2152's), or a walk of the lists of a cast's type.
+- Owner: INT-480.
+- Status: open.
+
+## I-3298 — A class's method kept as a value by its name off an intersection lowers
+
+- Program (INT-459; its base gives the same): `class D { has(n: number): boolean { return n > 0; } } function f<T extends { has(n:
+  number): boolean }>(s: T & D): unknown { const g = s.has; return g; }`, and `s["has"]`.
+- TypeScript: accepted. JavaScript: the unbound method. Ours: the same (`typeof` is `"function"`), where D-433 refuses the method of a `D`
+  alone: the member is read as the interface's, whose part comes first.
+- It gives no wrong result that was found, so it is left as it is; EXT-001, which lifts the refusal, tests it with the others.
+- Owner: EXT-001.
+- Status: open.
+
+## I-3299 — A long chain of calls that leave arguments out meets the height limit sooner
+
+- Programs (INT-459's rust review, fix check 1): `f("x")("x")…` of `type F = (a: string, b?: number) => F` runs at the base up to 1,020
+  calls and is refused from 511, "lowered expression nesting exceeds the compiler limit of 1024 levels"; of a union or an intersection of
+  such functions (`((a: string, b?: number) => F) | ((a: string, b?: number, c?: string) => F)`) at the base up to 509 calls, refused from
+  340; and of a function a field holds, `new Bu().add(1).add(1)…` of `class Bu { add: (a?: number, b?: number) => Bu = … }`, at the base
+  up to 510 calls (where a function that counts its arguments is given too many), refused from 341.
+- JavaScript: each runs.
+- Each call views its callee at the arguments it passes (D-1833), a level of the tree more, which the contract's height counts.
+- Fix: one cast of a union's or an intersection's value to the function at the arguments, for the two there are, gives those their length
+  back; a call that says its count (a contract extension) would need no cast.
+- Owner: INT-480.
+- Status: open.
+
+## I-3300 — A cast to an object type takes an array whose element or own member is of another type
+
+- Programs (INT-459's fixes and its rust review; its base gives the same): `(t as { length: number; 0?: number })[0]` of `["x"]` is held as a
+  `number | undefined` and is `"x"`; `(t as { length: number; index?: string }).index` of a match array (`"xab".match(/a/)`) is `1`; the
+  same of a string's and a byte array's elements, and with a `T` for the member's type (`{ length: number; 0?: T }`).
+- TypeScript: accepted (a cast), and its assignability asks nothing of an optional member that the source's type does not declare.
+- JavaScript: the value; O-40's checked cast is to throw a `TypeError`.
+- The back end's test of the type takes each array whose interface fits it. A cast to a type that takes an array by what a type parameter is
+  (`{ length: T; 0?: U }`) tests each such member (D-1835), and is right.
+- Fix: the steps of `member_casts` for these members of any type, but for one whose type holds an object type of a type parameter
+  (`0?: { length: T }`, or a `T` that is one), which a test of its own takes no string at (I-3297).
+- Owner: INT-480.
 - Status: open.

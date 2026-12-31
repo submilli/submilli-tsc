@@ -53,6 +53,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rustc_hash::FxHashMap;
 use submilli_front_end::FieldNarrowingTest;
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_front_end::narrowing::{
@@ -184,6 +185,9 @@ pub(super) struct Externals {
     /// The casts a script wrote (`x as T`, `<T>x`; `casts`, INT-023):
     /// which no other form of `Cast` the lowering makes is.
     pub(super) casts: BTreeSet<ExprId>,
+    /// The views of a value cast by its members as the cast's type
+    /// (`member_casts`, I-711), with no check: its steps tested it.
+    pub(super) member_casts: BTreeSet<ExprId>,
     /// The casts of an operand to the operator's type, which the operand has
     /// (`stale_reads`' `lower_held_to_type`), with no check of the tree's:
     /// the back end tests the value where it may have changed since its type
@@ -477,6 +481,7 @@ pub(super) fn validate(
         held_list_calls: Vec::new(),
         held_operands: BTreeMap::new(),
         proven_tags: Vec::new(),
+        tested_steps: FxHashMap::default(),
         proven_classes: Vec::new(),
         proven_kinds: Vec::new(),
         chain_tests: BTreeSet::new(),
@@ -1472,6 +1477,9 @@ struct Validator<'t> {
     /// test's `then`), or that it is not (its `else`). A view in a branch
     /// is of the values its tests admit.
     proven_tags: Vec<(&'t str, TypeofTagKind, bool)>,
+    /// What the steps of each cast by members (`member_casts`) test of its
+    /// value, by the temporary that holds it.
+    tested_steps: FxHashMap<&'t str, super::member_casts::TestedSteps<'t>>,
     /// What the enclosing branches of dispatches and writes by class
     /// proved of their held receivers' classes (`dispatch`'s
     /// `Reading::Class`, `class_writes`, INT-065), innermost last: that it
@@ -3198,6 +3206,17 @@ impl<'t> Validator<'t> {
                     // (A type parameter's value is viewed through its bound,
                     // as any operand's.)
                     value_place = Place::Operand;
+                } else if self.externals.member_casts.contains(&id) {
+                    if check.is_some()
+                        || *target_ty != expression.ty
+                        || !super::member_casts::is_view_of_steps(viewed, target_ty, |held| {
+                            self.tested_steps.get(held)
+                        })
+                    {
+                        return Err(invalid(
+                            "a cast that is no view of a value tested by its members",
+                        ));
+                    }
                 } else if self.externals.casts.contains(&id) {
                     // (The right operand of an operator typed `false` or
                     // `true`, tested as any boolean: `conditions`'
@@ -3439,6 +3458,17 @@ impl<'t> Validator<'t> {
                     }
                     // (Its value the callee's, a view itself where the
                     // field's type is a union's or a type parameter's.)
+                    if matches!(viewed.kind, TypedExprKind::Cast { .. }) {
+                        value_place = Place::Callee;
+                    }
+                } else if place == Place::Callee && leaves_arguments_out(&viewed.ty, target_ty) {
+                    // The view of a function's value at the arguments of a
+                    // call that leaves some out (`passed_arguments`): with no check. Its value is
+                    // the callee's, a view itself where the function is a
+                    // part or the bound of what the callee is.
+                    if check.is_some() || *target_ty != expression.ty {
+                        return Err(invalid("a cast that is no view at a call's arguments"));
+                    }
                     if matches!(viewed.kind, TypedExprKind::Cast { .. }) {
                         value_place = Place::Callee;
                     }
@@ -6911,6 +6941,8 @@ impl<'t> Validator<'t> {
         // (`assignment_patterns`, INT-059), which the next statement, a
         // block of the pattern's statements, does.
         let mut destructured = false;
+        // The value a cast by members tests.
+        let mut cast: Option<(&str, &Type)> = None;
         for stmt in stmts {
             let statement = self.typed_ast.try_stmt(*stmt).map_err(arena)?;
             if std::mem::take(&mut destructured) {
@@ -6976,6 +7008,13 @@ impl<'t> Validator<'t> {
             // A guarded local's test between the held value and its write
             // (`guarded`, INT-072): the write still follows.
             if assigned.is_some() && self.is_guard_test(*stmt)? {
+                self.statement(*stmt, None)?;
+                continue;
+            }
+            // The tests of a value cast by its members (`member_casts`), which
+            // follow its declaration.
+            if let Some(held) = cast {
+                self.cast_steps(*stmt, held)?;
                 self.statement(*stmt, None)?;
                 continue;
             }
@@ -7045,6 +7084,9 @@ impl<'t> Validator<'t> {
                 self.held_temporaries.insert(&name.name, written);
             }
             after_receiver = is_held_receiver(&name.name);
+            if is_role(&name.name, super::member_casts::CAST_TEMPORARY) {
+                cast = Some((name.name.as_str(), ty));
+            }
             if is_role(&name.name, super::assignments::ASSIGNED_TEMPORARY) {
                 assigned = Some(name.name.as_str());
             } else if assigned.is_some() && !is_held_receiver(&name.name) {
@@ -7077,6 +7119,162 @@ impl<'t> Validator<'t> {
             ));
         }
         Ok(())
+    }
+
+    /// Notes what the statement `stmt` of a cast by members (`member_casts`)
+    /// tests of its value `held`: where it is a primitive, a function, an array
+    /// or a byte array, the value at one type, where it is not of it as it is
+    /// held (`held_ty`), then members of it; else the value at another type.
+    fn cast_steps(
+        &mut self,
+        stmt: StmtId,
+        (held, held_ty): (&'t str, &'t Type),
+    ) -> Result<(), CompilerFailure> {
+        let malformed = || invalid("a cast by members runs a statement that tests none");
+        let TypedStmtKind::If {
+            condition,
+            then_block,
+            else_block: Some(else_block),
+        } = &self.typed_ast.try_stmt(stmt).map_err(arena)?.kind
+        else {
+            return Err(malformed());
+        };
+        let takes_functions = self.takes_functions(*condition, held)?;
+        let [(value, whole)] = self.tests_of(*else_block)?[..] else {
+            return Err(malformed());
+        };
+        if !self.is_read_of(value, held)? {
+            return Err(malformed());
+        }
+        let mut carried = held_ty;
+        let mut members = BTreeMap::new();
+        for (position, (value, ty)) in self.tests_of(*then_block)?.into_iter().enumerate() {
+            if position == 0 && self.is_read_of(value, held)? {
+                carried = ty;
+            } else {
+                members.insert(self.member_of_held(value, held, carried)?, ty);
+            }
+        }
+        self.tested_steps.insert(
+            held,
+            super::member_casts::TestedSteps {
+                takes_functions,
+                carried,
+                members,
+                whole,
+            },
+        );
+        Ok(())
+    }
+
+    /// The values that the statements of the block `block` test, each at a type.
+    fn tests_of(&self, block: StmtId) -> Result<Vec<(ExprId, &'t Type)>, CompilerFailure> {
+        let malformed = || invalid("a cast by members runs a statement that tests none");
+        let TypedStmtKind::Block(tests) = &self.typed_ast.try_stmt(block).map_err(arena)?.kind
+        else {
+            return Err(malformed());
+        };
+        let mut tested = Vec::with_capacity(tests.len());
+        for test in tests {
+            let TypedStmtKind::Expr(test) = &self.typed_ast.try_stmt(*test).map_err(arena)?.kind
+            else {
+                return Err(malformed());
+            };
+            match &self.typed_ast.try_expr(*test).map_err(arena)?.kind {
+                TypedExprKind::Cast {
+                    value,
+                    target_ty,
+                    check: Some(_),
+                } => tested.push((*value, target_ty)),
+                _ => return Err(malformed()),
+            }
+        }
+        Ok(tested)
+    }
+
+    /// Whether a function passes the test `condition` of the value `held` of a
+    /// cast by members, which is one of its kind (`typeof`, `Array.isArray`,
+    /// `instanceof Uint8Array`), or one or another.
+    fn takes_functions(&self, condition: ExprId, held: &str) -> Result<bool, CompilerFailure> {
+        let malformed = || invalid("a cast by members is of values it does not test");
+        let mut takes_functions = false;
+        let mut next = Some(condition);
+        while let Some(condition) = next.take() {
+            let mut test = condition;
+            if let TypedExprKind::Ternary { cond, then_, else_ } =
+                &self.typed_ast.try_expr(condition).map_err(arena)?.kind
+            {
+                let then_ = &self.typed_ast.try_expr(*then_).map_err(arena)?.kind;
+                if !matches!(then_, TypedExprKind::Boolean(true)) {
+                    return Err(malformed());
+                }
+                test = *cond;
+                next = Some(*else_);
+            }
+            let tested = match &self.typed_ast.try_expr(test).map_err(arena)?.kind {
+                TypedExprKind::TypeofTag { value, tag } => {
+                    match tag {
+                        TypeofTagKind::Function => takes_functions = true,
+                        TypeofTagKind::String
+                        | TypeofTagKind::Number
+                        | TypeofTagKind::Boolean
+                        | TypeofTagKind::BigInt => {}
+                        _ => return Err(malformed()),
+                    }
+                    *value
+                }
+                TypedExprKind::InstanceOf {
+                    value,
+                    class: Type::Uint8Array,
+                } => *value,
+                TypedExprKind::GenericMethodCall {
+                    member: submilli_front_end::Member::Named(member),
+                    args,
+                    ..
+                } if member.name == super::dispatch::IS_ARRAY => match args[..] {
+                    [ref value] => value.expr,
+                    _ => return Err(malformed()),
+                },
+                _ => return Err(malformed()),
+            };
+            if !self.is_read_of(tested, held)? {
+                return Err(malformed());
+            }
+        }
+        Ok(takes_functions)
+    }
+
+    /// The member of the value `held` of a cast by members, viewed as `carried`,
+    /// that `read` reads.
+    fn member_of_held(
+        &self,
+        read: ExprId,
+        held: &str,
+        carried: &Type,
+    ) -> Result<&'t str, CompilerFailure> {
+        if let TypedExprKind::FieldAccess { receiver, name, .. } =
+            &self.typed_ast.try_expr(read).map_err(arena)?.kind
+        {
+            let viewed = self.typed_ast.try_expr(*receiver).map_err(arena)?;
+            let value = match &viewed.kind {
+                TypedExprKind::Cast {
+                    value, check: None, ..
+                } => *value,
+                _ => *receiver,
+            };
+            if viewed.ty == *carried && self.is_read_of(value, held)? {
+                return Ok(name.name.as_str());
+            }
+        }
+        Err(invalid("a cast by members tests no member of its value"))
+    }
+
+    /// Whether `read` is a read of the temporary `held`.
+    fn is_read_of(&self, read: ExprId, held: &str) -> Result<bool, CompilerFailure> {
+        Ok(matches!(
+            &self.typed_ast.try_expr(read).map_err(arena)?.kind,
+            TypedExprKind::LocalRef { ident, .. } if ident.name == held
+        ))
     }
 
     /// Whether the index `index` of an element read is the key the path's
@@ -8147,49 +8345,72 @@ fn views_function_at_arguments(whole: &Type, target: &Type) -> bool {
     let Type::Refined { original, ty } = target else {
         return false;
     };
-    let Type::Function {
-        generics,
-        params,
-        optional,
-        ret,
-        has_rest: false,
-        predicate,
-    } = &**ty
-    else {
-        return false;
-    };
-    let is_of = |part: &Type| {
-        let Type::Function {
+    **original == *whole
+        && matches!(unlabeled(whole.peel()), Type::Intersection(parts)
+            if parts.iter().filter(|part| matches!(part.peel(), Type::Function { .. })).count() > 1
+                && parts.iter().any(|part| is_at_arguments(part, ty)))
+}
+
+/// Whether `target` is the function type `function` at a call's arguments: of
+/// no rest parameter, its parameters the function's first ones, then elements
+/// of its rest parameter, and the function's otherwise.
+fn is_at_arguments(function: &Type, target: &Type) -> bool {
+    let (
+        Type::Function {
             generics: own_generics,
             params: own_params,
             optional: own_optional,
             ret: own_ret,
             has_rest,
             predicate: own_predicate,
-        } = part.peel()
-        else {
-            return false;
-        };
-        let (fixed, element) = match own_params.split_last() {
-            Some((rest, fixed)) if *has_rest => match rest.peel() {
-                Type::Array(element) => (fixed, Some(&**element)),
-                _ => return false,
-            },
-            _ => (own_params.as_slice(), None),
-        };
-        generics == own_generics
-            && ret == own_ret
-            && predicate == own_predicate
-            && *optional == own_optional.saturating_sub(fixed.len().saturating_sub(params.len()))
-            && params
-                .iter()
-                .enumerate()
-                .all(|(position, param)| fixed.get(position).or(element) == Some(param))
+        },
+        Type::Function {
+            generics,
+            params,
+            optional,
+            ret,
+            has_rest: false,
+            predicate,
+        },
+    ) = (function.peel(), target)
+    else {
+        return false;
     };
-    **original == *whole
-        && matches!(unlabeled(whole.peel()), Type::Intersection(parts)
-            if parts.iter().filter(|part| matches!(part.peel(), Type::Function { .. })).count() > 1
-                && parts.iter().any(is_of))
+    let (fixed, rest) = match own_params.split_last() {
+        Some((rest, fixed)) if *has_rest => (fixed, Some(rest)),
+        _ => (own_params.as_slice(), None),
+    };
+    let element = match rest.map(Type::peel) {
+        Some(Type::Array(element)) => Some(&**element),
+        _ => None,
+    };
+    generics == own_generics
+        && ret == own_ret
+        && predicate == own_predicate
+        && *optional == own_optional.saturating_sub(fixed.len().saturating_sub(params.len()))
+        && params
+            .iter()
+            .enumerate()
+            .all(|(position, param)| fixed.get(position).or(element) == Some(param))
+}
+
+/// Whether `target` views a value of the function type `function` at the
+/// arguments of a call that leaves some of its fixed parameters out
+/// (`passed_arguments`' `at_passed_arguments`).
+fn leaves_arguments_out(function: &Type, target: &Type) -> bool {
+    let (
+        Type::Function {
+            params: own_params,
+            has_rest,
+            ..
+        },
+        Type::Function { params, .. },
+    ) = (function.peel(), target)
+    else {
+        return false;
+    };
+    params.len() < own_params.len().saturating_sub(usize::from(*has_rest))
+        && is_at_arguments(function, target)
 }
 
 /// Whether a value of `ty`, or of a member of its union, is of an
@@ -8866,6 +9087,7 @@ fn is_temporary(name: &str) -> bool {
         super::chains::MISSING_TEMPORARY,
         super::chains::CALLED_TEMPORARY,
         super::ruled_out::ANY_TEMPORARY,
+        super::member_casts::CAST_TEMPORARY,
         super::static_copies::REDECLARED_TEMPORARY,
         super::narrowed_this::OWN_TEMPORARY,
         super::private_names::BRAND_TEMPORARY,

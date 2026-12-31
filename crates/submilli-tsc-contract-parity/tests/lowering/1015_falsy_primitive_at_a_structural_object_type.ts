@@ -52,6 +52,10 @@ function readonlyNot(o: Readonly<Number>): string {
 function partialOr(o: Partial<Number>, d: string): string {
   return String(o || d);
 }
+// (A cast to a type that names a type parameter takes a string, I-711.)
+function castOr<T>(u: unknown, d: string): string {
+  return String((u as { length: T }) || d);
+}
 export function main(): string {
   check(cond(0) === "f", 1);
   check(ternary(0) === "f", 2);
@@ -64,5 +68,6 @@ export function main(): string {
   check(partialOr(0, "d") === "d", 9);
   check(cond(1) === "t", 10);
   check(or("x", "d") === "x", 11);
+  check(castOr<number>("", "d") === "d", 12);
   return String(failed);
 }

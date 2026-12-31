@@ -7,7 +7,8 @@
 //! - A parameter's slot is the type TypeScript declares it with, and
 //!   `undefined` too where a call may leave it out (an optional or a
 //!   defaulted one, upstream's `widen_optional`): a call passes
-//!   `undefined` for an argument it leaves out (`calls`). Its
+//!   `undefined` for an argument it leaves out (`calls`; of a function's
+//!   value, none, which it reads as `undefined`: `passed_arguments`). Its
 //!   `TypedParam` is `optional` then, and a defaulted one's `default` is
 //!   `DefaultValue::Undefined` (upstream's `signatures`), so the default
 //!   runs in the callee, at each call, as JavaScript runs it. A rest

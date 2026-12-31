@@ -43,7 +43,7 @@ use submilli_front_end::package_declaration::is_internal_slot;
 use submilli_front_end::type_size::{
     TypeLimits, TypeTooLarge, for_each_child, map_children, measure, normalize_tuple,
 };
-use submilli_front_end::typed_ast::{InterfaceCarrier, InterfaceNarrowingTest};
+use submilli_front_end::typed_ast::{InterfaceCarrier, InterfaceNarrowingTest, TypeofTagKind};
 use submilli_front_end::{
     Dispatch, GenericParameters, IndexSignature, MangledName, MethodSig, ObjectField, Param, Type,
     TypeKind, TypeSymbol, mangle, split_index_signatures,
@@ -77,6 +77,10 @@ enum Family {
     Set,
     Map,
 }
+
+/// The prelude's interfaces of the arrays that have members of their own: those
+/// that a match of a regular expression gives.
+const MATCH_ARRAYS: [&str; 2] = ["RegExpMatchArray", "RegExpExecArray"];
 
 const FAMILIES: [Family; 8] = [
     Family::Number,
@@ -115,6 +119,25 @@ impl Family {
             Self::Set => 6,
             Self::Map => 7,
         }
+    }
+}
+
+/// The run-time test of the values of a carrier that is no object of the
+/// script's ([`Lowerer::carried_tests`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum CarriedTest {
+    /// `typeof`: a primitive's, or a function's.
+    Tag(TypeofTagKind),
+    /// `Array.isArray`.
+    Array,
+    /// `instanceof Uint8Array`.
+    Bytes,
+}
+
+impl CarriedTest {
+    /// Whether functions pass it.
+    pub(super) fn is_of_functions(self) -> bool {
+        self == Self::Tag(TypeofTagKind::Function)
     }
 }
 
@@ -575,22 +598,25 @@ impl<'l> Lowerer<'l, '_> {
     /// the global `Function`'s and `Object`'s and none of its own (so no
     /// weak type of other members, TS2559), is assignable to it.
     fn function_satisfies_instance(&mut self, instance: TypeId) -> bool {
-        let function = match self.interfaces.any_function {
-            Some(function) => function,
-            None => {
-                let signature = self.checker.any_signature;
-                let function = self.checker.new_anonymous_type(
-                    SymbolId::NIL,
-                    crate::prelude::SymbolTable::NIL,
-                    &[signature],
-                    &[],
-                    &[],
-                );
-                self.interfaces.any_function = Some(function);
-                function
-            }
-        };
+        let function = self.any_function();
         self.is_related(function, instance)
+    }
+
+    /// A function type of no member of its own, made once.
+    fn any_function(&mut self) -> TypeId {
+        if let Some(function) = self.interfaces.any_function {
+            return function;
+        }
+        let signature = self.checker.any_signature;
+        let function = self.checker.new_anonymous_type(
+            SymbolId::NIL,
+            crate::prelude::SymbolTable::NIL,
+            &[signature],
+            &[],
+            &[],
+        );
+        self.interfaces.any_function = Some(function);
+        function
     }
 
     /// Makes optional each required member of `members`, a test's of the
@@ -965,6 +991,67 @@ impl<'l> Lowerer<'l, '_> {
         hosts.iter().any(|host| {
             !std::ptr::eq(*host, entry) && required.iter().all(|name| self.has_member(host, name))
         })
+    }
+
+    /// Whether a value that is no object of the script's may have a member
+    /// `name` of its own kind's: the place of an element (`"0"`), or one that a
+    /// carrier family's interface declares, that of an array a match gives, or
+    /// the global `Function` or `Object`.
+    pub(super) fn is_member_of_carriers(&mut self, name: &str) -> bool {
+        if name.bytes().all(|byte| byte.is_ascii_digit()) {
+            return true;
+        }
+        let is_of_match = MATCH_ARRAYS.iter().any(|array| {
+            matches!(
+                self.library.prelude_type(array).map(|entry| &entry.kind),
+                Some(TypeKind::Interface { methods, properties, .. })
+                    if methods.contains_key(name) || properties.contains_key(name)
+            )
+        });
+        if is_of_match {
+            return true;
+        }
+        let is_of_family = self
+            .family_members()
+            .is_some_and(|families| families.iter().any(|members| members.contains_key(name)));
+        is_of_family || {
+            let function = self.any_function();
+            self.checker.begin_query();
+            let name = self.ast.names.intern(name);
+            !self.checker.get_property_of_type(function, &name).is_nil()
+        }
+    }
+
+    /// The tests of the values other than a script's object that the checker's
+    /// object type `target` takes by what a type parameter it names is: each
+    /// primitive's, the arrays', the byte arrays' and the functions' that
+    /// TypeScript relates to `open`, `target` with `unknown` for each, and not to
+    /// `target`, whose own test takes the others. (A set or a map is an instance
+    /// of its class, whose shape a test of the type reads.)
+    pub(super) fn carried_tests(&mut self, open: TypeId, target: TypeId) -> Vec<CarriedTest> {
+        let checker = &self.checker;
+        let mut carriers = vec![
+            (checker.string_type, CarriedTest::Tag(TypeofTagKind::String)),
+            (checker.number_type, CarriedTest::Tag(TypeofTagKind::Number)),
+            (
+                checker.boolean_type,
+                CarriedTest::Tag(TypeofTagKind::Boolean),
+            ),
+            (checker.bigint_type, CarriedTest::Tag(TypeofTagKind::BigInt)),
+            (checker.any_array_type, CarriedTest::Array),
+        ];
+        if let Some(bytes) = self.byte_array_type() {
+            carriers.push((bytes, CarriedTest::Bytes));
+        }
+        let function = self.any_function();
+        carriers.push((function, CarriedTest::Tag(TypeofTagKind::Function)));
+        carriers
+            .into_iter()
+            .filter(|(carrier, _)| {
+                self.is_related(*carrier, open) && !self.is_related(*carrier, target)
+            })
+            .map(|(_, test)| test)
+            .collect()
     }
 
     /// The interfaces of the global scope that the host represents

@@ -437,14 +437,14 @@ fn a_field_of_a_union_of_function_types_is_called_through_its_signature() {
 
 #[test]
 fn a_union_whose_signature_binds_arguments_binds_them_and_a_generic_one_is_refused() {
-    // An optional parameter left out is `undefined`, a rest parameter's
-    // arguments are packed (INT-037), through the union's signature and
-    // through `Object`'s call signature (`String`'s optional value).
+    // An optional parameter left out is no argument of a function's value
+    // (INT-459), a rest parameter's arguments are packed (INT-037), through
+    // the union's signature and through `Object`'s call signature (`String`'s optional value).
     for (source, call, form) in [
         (
             "function g(f: ((x?: number) => number) | ((x?: number) => string)): number | string {\n  return f();\n}\n",
             "f()",
-            "call (f as (arg0?: number) => number | string)(undefined): number | string",
+            "call ((f as (arg0?: number) => number | string) as () => number | string)(): number | string",
         ),
         (
             "function g(f: StringConstructor | ((s?: string) => string)): string {\n  return f();\n}\n",
@@ -1441,4 +1441,121 @@ fn a_value_of_a_type_parameter_bounded_by_an_intersection_of_function_types_is_c
             "{part}: {parts:#?}"
         );
     }
+}
+
+#[test]
+fn a_call_that_leaves_arguments_out_views_a_value_whose_function_may_count_them() {
+    // (INT-459, I-2037.) A function that the program writes with no rest
+    // parameter reads one left out as `undefined`, and is called at its own
+    // parameters by the name of its `const`.
+    let head = "type F = (a: string, b?: number) => number;\n";
+    for (body, call, form) in [
+        (
+            "function g(f: F): number {\n  return f(\"x\");\n}\n",
+            "f(\"x\")",
+            "call (f as (arg0: string) => number)(\"x\"): number",
+        ),
+        // Every argument is passed: no view.
+        (
+            "function g(f: F): number {\n  return f(\"x\", 1);\n}\n",
+            "f(\"x\", 1)",
+            "call f(\"x\", 1): number",
+        ),
+        (
+            "function g(): number {\n  const f = (a: string, b?: number): number => 1;\n  return f(\"x\");\n}\n",
+            "f(\"x\")",
+            "call f(\"x\", undefined): number",
+        ),
+        // A `let`, whose value another assignment may give, and a `const` of
+        // another value's.
+        (
+            "function g(): number {\n  let f = (a: string, b?: number): number => 1;\n  return f(\"x\");\n}\n",
+            "f(\"x\")",
+            "call (f as (arg0: string) => number)(\"x\"): number",
+        ),
+        (
+            "function g(h: F): number {\n  const f = h;\n  return f(\"x\");\n}\n",
+            "f(\"x\")",
+            "call (f as (arg0: string) => number)(\"x\"): number",
+        ),
+        // A spread whose length a run alone tells; one that fills the
+        // parameters, whose call is bound to them.
+        (
+            "function g(f: F, t: [string, number?]): number {\n  return f(...t);\n}\n",
+            "f(...t)",
+            "f.submilli:prelude#Object#<call>(",
+        ),
+        (
+            "function g(f: F, t: [string, number]): number {\n  return f(...t);\n}\n",
+            "f(...t)",
+            "call f(",
+        ),
+    ] {
+        let source = format!("{head}{body}");
+        assert_eq!(located(&source), [], "{source}");
+        let found = form_at(&source, call);
+        assert!(found.starts_with(form), "{source}: {found}");
+    }
+}
+
+/// `count` optional members of a type parameter `T`, of no library type's names.
+fn optional_members(count: usize) -> String {
+    use std::fmt::Write as _;
+    let mut members = String::new();
+    for index in 0..count {
+        write!(members, " m{index}?: T;").unwrap();
+    }
+    members
+}
+
+#[test]
+fn many_calls_and_casts_by_the_forms_of_a_value_are_lowered_in_bounded_time() {
+    // (INT-459.) Each call reads its own signature and arguments, and each
+    // cast its own type: 4,000 of each take about two seconds.
+    use std::fmt::Write as _;
+    let mut source = String::new();
+    for index in 0..4_000 {
+        writeln!(
+            source,
+            "function c{index}(g: (a?: number, b?: number) => number, t: [number?]): number {{ return g(1) + g(...t); }}\nfunction m{index}<T>(u: unknown): T {{ return (u as {{ length: T; a{index}?: T }}).length; }}"
+        )
+        .unwrap();
+    }
+    // Many casts to one type of many members, which test those alone that a
+    // string, an array or a function may have.
+    let members = optional_members(1_000);
+    writeln!(source, "type Many<T> = {{ length: T;{members} }};").unwrap();
+    for index in 0..1_000 {
+        writeln!(
+            source,
+            "function n{index}<T>(u: unknown): T {{ return (u as Many<T>).length; }}"
+        )
+        .unwrap();
+    }
+    let started = std::time::Instant::now();
+    assert_eq!(located(&source), []);
+    let elapsed = started.elapsed();
+    assert!(elapsed < std::time::Duration::from_secs(30), "{elapsed:?}");
+}
+
+#[test]
+fn a_cast_tests_by_member_what_a_value_of_no_object_may_have() {
+    // (I-711, INT-459.) A string, an array or a function has none of the
+    // members `m0` to `m99`: each is tested once, in the cast's whole type.
+    let of = |count: usize| {
+        let members = optional_members(count);
+        let source = format!(
+            "function f<T>(u: unknown): {{ length: T;{members} }} {{ return u as {{ length: T;{members} }}; }}"
+        );
+        let (typed_ast, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+        typed_ast.expr_ids().unwrap().count()
+    };
+    assert_eq!(of(100), of(1));
+    // One that they may have is read and tested.
+    let source =
+        "function f<T>(u: unknown): { length: T; at?: T } { return u as { length: T; at?: T }; }";
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    assert!(typed_ast.expr_ids().unwrap().count() > of(1));
 }

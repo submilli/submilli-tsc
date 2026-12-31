@@ -33,7 +33,8 @@ use submilli_front_end::typed_ast::TypedExprKind;
 use super::elements::Written;
 use super::script::{Lowerer, Step, Stop};
 use crate::prelude::{
-    ModifierFlags, Node, ObjectFlags, SymbolFlags, SymbolId, TypeData, TypeFlags, TypeId,
+    CheckFlags, ModifierFlags, Node, ObjectFlags, SymbolFlags, SymbolId, TypeData, TypeFlags,
+    TypeId,
 };
 
 impl Lowerer<'_, '_> {
@@ -307,7 +308,7 @@ impl Lowerer<'_, '_> {
         let text = |lowerer: &Self, symbol: SymbolId| {
             crate::sources::literal_text(lowerer.ast.names.text(&lowerer.checker.sym(symbol).name))
         };
-        for property in properties {
+        for property in self.declared_properties(properties) {
             if !self
                 .checker
                 .sym(property)
@@ -328,6 +329,29 @@ impl Lowerer<'_, '_> {
             }
         }
         None
+    }
+
+    /// `properties`, each that the checker made of the properties that the
+    /// parts of an intersection or a union give one name (`T & Set<number>`
+    /// of a `T extends Set<string>`), which says nothing of what they are, by
+    /// these (`getRootSymbols`), in the parts' order.
+    fn declared_properties(&mut self, properties: Vec<SymbolId>) -> Vec<SymbolId> {
+        let mut declared = Vec::with_capacity(properties.len());
+        let mut pending: Vec<SymbolId> = properties.into_iter().rev().collect();
+        while let Some(property) = pending.pop() {
+            let is_made = self
+                .checker
+                .sym(property)
+                .check_flags
+                .intersects(CheckFlags::SYNTHETIC);
+            if is_made {
+                let parts = self.checker.get_immediate_root_symbols(property);
+                pending.extend(parts.into_iter().rev());
+            } else {
+                declared.push(property);
+            }
+        }
+        declared
     }
 
     /// The write `node` (`c[k] = v`) of a class's instance by a key of a

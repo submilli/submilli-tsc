@@ -67,7 +67,7 @@ use crate::prelude::{
 const VIEW_LEVELS: u32 = 2;
 
 /// The prelude's `ArrayConstructor#isArray`, the test of an array.
-const IS_ARRAY: &str = "isArray";
+pub(super) const IS_ARRAY: &str = "isArray";
 
 /// What a member is used for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2415,12 +2415,11 @@ impl<'l> Lowerer<'l, '_> {
                     // A union of function types is called through the
                     // call's signature (`callees`, INT-042).
                     let signature = self.resolved_signature(node);
-                    let (callee_read, callee_ty) = self.view_as_signature(
-                        node,
-                        callee,
-                        (callee_read, callee_ty, reached),
-                        signature,
-                    )?;
+                    let ((callee_read, callee_ty), reached) =
+                        self.reach_view(reached, |lowerer| {
+                            let read = (callee_read, callee_ty, reached);
+                            lowerer.view_as_signature(node, callee, read, signature)
+                        })?;
                     // A value of an interface with a call signature (a
                     // function held at it, INT-053): through that.
                     if let Some(call) =
@@ -2428,6 +2427,8 @@ impl<'l> Lowerer<'l, '_> {
                     {
                         return Ok(call);
                     }
+                    let (callee_read, callee_ty) =
+                        self.at_passed_arguments(node, (callee_read, callee_ty), reached)?;
                     let kind =
                         self.closure_call(node, callee_read, &callee_ty, &name.name, None, None)?;
                     let ty = self.recorded_type(node)?;
@@ -2576,9 +2577,10 @@ impl<'l> Lowerer<'l, '_> {
             }
             (Some(_), Some(signature)) => {
                 let span = self.span(node)?;
-                let (view, viewed) =
-                    self.signature_view(node, span, (callee, reached), signature)?;
-                (view, viewed, 0)
+                let ((view, viewed), reached) = self.reach_view(reached, |lowerer| {
+                    lowerer.signature_view(node, span, (callee, reached), signature)
+                })?;
+                (view, viewed, reached)
             }
             (_, _) => (callee, field_ty, reached),
         };
@@ -2591,20 +2593,25 @@ impl<'l> Lowerer<'l, '_> {
             Some(signature) => Some(signature),
             None => self.union_member_call_signature(node, member),
         };
-        let (callee, callee_ty) =
-            self.view_as_signature(node, callee_node, (callee, field_ty, reached), signature)?;
+        let ((callee, callee_ty), reached) = self.reach_view(reached, |lowerer| {
+            let read = (callee, field_ty, reached);
+            lowerer.view_as_signature(node, callee_node, read, signature)
+        })?;
         // A value of an interface with a call signature (a
         // function held at it, INT-053): viewed as the group's
         // signature's function type, so that its call passes
         // the receiver (below; the interface's `MethodCall`
         // has no `this` to pass, I-271).
-        let (callee, callee_ty) =
-            self.interface_signature_view(node, (callee, callee_ty, reached), signature)?;
+        let ((callee, callee_ty), reached) = self.reach_view(reached, |lowerer| {
+            lowerer.interface_signature_view(node, (callee, callee_ty, reached), signature)
+        })?;
         // Through a cast that passes arguments past the member's
         // parameters (I-416): viewed as the cast's signature's function
         // type, which the member's is assignable to (the cast's view,
         // `casts`), so that its call passes every argument.
-        let (callee, callee_ty) = self.cast_field_view(node, (callee, callee_ty, reached))?;
+        let ((callee, callee_ty), reached) = self.reach_view(reached, |lowerer| {
+            lowerer.cast_field_view(node, (callee, callee_ty, reached))
+        })?;
         let Type::Function { generics, ret, .. } = callee_ty.peel() else {
             return Err(self.refuse_property_call(node, &name.name, &callee_ty));
         };
@@ -2619,6 +2626,7 @@ impl<'l> Lowerer<'l, '_> {
             return Err(self.refuse_kind(node));
         };
         let this = self.receiver_read(node, Some(&held_receiver))?;
+        let (callee, callee_ty) = self.at_passed_arguments(node, (callee, callee_ty), reached)?;
         let kind = self.closure_call(node, callee, &callee_ty, &name.name, Some(held), this)?;
         Ok((kind, call_ty))
     }
@@ -4337,21 +4345,25 @@ impl<'l> Lowerer<'l, '_> {
             Test::Tag => self.typeof_test(node, receiver, group.tag),
             Test::Class(_) => self.instance_test(node, receiver, group),
             Test::Array => self.array_test(node, receiver),
-            Test::Bytes => {
-                let span = self.span(node)?;
-                self.enter(node)?;
-                let value = self.read_temporary(span, receiver);
-                self.leave();
-                self.push_expr(
-                    TypedExprKind::InstanceOf {
-                        value: value?,
-                        class: Type::Uint8Array,
-                    },
-                    span,
-                    Type::Boolean,
-                )
-            }
+            Test::Bytes => self.bytes_test(node, receiver),
         }
+    }
+
+    /// `<temporary> instanceof Uint8Array` at the current level, the read of
+    /// the temporary one below it.
+    pub(super) fn bytes_test(&mut self, node: Node, receiver: &Temporary) -> Step<ExprId> {
+        let span = self.span(node)?;
+        self.enter(node)?;
+        let value = self.read_temporary(span, receiver);
+        self.leave();
+        self.push_expr(
+            TypedExprKind::InstanceOf {
+                value: value?,
+                class: Type::Uint8Array,
+            },
+            span,
+            Type::Boolean,
+        )
     }
 
     /// `typeof <temporary> === "<tag>"` at the current level, the read of
@@ -4362,15 +4374,23 @@ impl<'l> Lowerer<'l, '_> {
         receiver: &Temporary,
         tag: Tag,
     ) -> Step<ExprId> {
+        self.typeof_kind_test(node, receiver, tag.typeof_kind())
+    }
+
+    /// `typeof <temporary> === "<tag>"` at the current level, the read of the
+    /// temporary one below it.
+    pub(super) fn typeof_kind_test(
+        &mut self,
+        node: Node,
+        receiver: &Temporary,
+        tag: TypeofTagKind,
+    ) -> Step<ExprId> {
         let span = self.span(node)?;
         self.enter(node)?;
         let value = self.read_temporary(span, receiver);
         self.leave();
         self.push_expr(
-            TypedExprKind::TypeofTag {
-                value: value?,
-                tag: tag.typeof_kind(),
-            },
+            TypedExprKind::TypeofTag { value: value?, tag },
             span,
             Type::Boolean,
         )
@@ -4384,7 +4404,7 @@ impl<'l> Lowerer<'l, '_> {
     /// the span of the last byte of `node` (its `)`), no node's: the back
     /// end would read the call's held arguments at the test, before they
     /// are held.
-    fn array_test(&mut self, node: Node, receiver: &Temporary) -> Step<ExprId> {
+    pub(super) fn array_test(&mut self, node: Node, receiver: &Temporary) -> Step<ExprId> {
         let mut span = self.span(node)?;
         if matches!(
             node.kind(self.ast),

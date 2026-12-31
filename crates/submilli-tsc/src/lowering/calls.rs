@@ -26,8 +26,9 @@
 //!
 //! The arguments are one per parameter: an omitted one is its parameter's
 //! default, spliced, and the ones a rest parameter takes are packed into
-//! an array; the call's `authored_arguments` keep the written ones. A
-//! call's type and a rest parameter's element type are the checker's, of
+//! an array; the call's `authored_arguments` keep the written ones (a call
+//! of a function's value passes the written ones alone where it leaves some
+//! out, `passed_arguments`). A call's type and a rest parameter's element type are the checker's, of
 //! the signature the call resolved to (INT-005): TypeScript's reading of
 //! the declaration, at the receiver's type arguments.
 
@@ -567,9 +568,12 @@ impl<'l> Lowerer<'l, '_> {
         // A callee the checker typed through its error recovery (a
         // placeholder, INT-026) has no value to call.
         covered_view(&value_ty)?;
-        let (value, value_ty) =
-            self.view_function_part(node, callee, (value, value_ty, reached))?;
-        let (generics, params, optional, has_rest) = match self.read_type(callee, value_ty)? {
+        let ((value, value_ty), reached) = self.reach_view(reached, |lowerer| {
+            lowerer.view_function_part(node, callee, (value, value_ty, reached))
+        })?;
+        let value_ty = self.read_type(callee, value_ty)?;
+        let (value, value_ty) = self.at_passed_arguments(node, (value, value_ty), reached)?;
+        let (generics, params, optional, has_rest) = match value_ty {
             Type::Function {
                 generics,
                 params,

@@ -208,6 +208,7 @@ impl Lowerer<'_, '_> {
                 None => {}
             }
         } else if !matches!(callee_ty.peel(), Type::Union(members) if members.iter().any(is_overloaded))
+            && !self.spreads_an_unknown_count(node)?
         {
             return Ok(None);
         }
@@ -243,10 +244,7 @@ impl Lowerer<'_, '_> {
     /// rest parameter cannot say so ([`Self::overload_object_call`]).
     fn function_at_arguments(&mut self, node: Node, function: &Type) -> Option<Type> {
         let arguments = self.call_arguments(node);
-        let spread = arguments.iter().any(|argument| {
-            matches!(argument, Argument::Written(written)
-                if written.kind(self.ast) == SyntaxKind::SpreadElement)
-        });
+        let spread = arguments.iter().any(|argument| self.is_spread(argument));
         if spread || arguments.len() > MAX_CLOSURE_ARITY {
             return None;
         }

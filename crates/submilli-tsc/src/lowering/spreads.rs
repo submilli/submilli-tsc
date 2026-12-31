@@ -516,6 +516,32 @@ impl<'l> Lowerer<'l, '_> {
         }
     }
 
+    /// The fewest arguments that a run of a call of `arguments` passes: the
+    /// written ones and the required elements of the spread tuples, up to
+    /// the first spread whose length a run alone tells.
+    pub(super) fn certain_arguments(&mut self, arguments: &[Argument]) -> usize {
+        let mut count = 0usize;
+        for argument in arguments {
+            if !self.is_spread(argument) {
+                count = count.saturating_add(1);
+                continue;
+            }
+            let operand = argument.node().expression(self.ast);
+            let Some((_, flags)) = self.spread_tuple(operand) else {
+                break;
+            };
+            let required = flags
+                .iter()
+                .take_while(|flags| flags.intersects(ElementFlags::REQUIRED))
+                .count();
+            count = count.saturating_add(required);
+            if required < flags.len() {
+                break;
+            }
+        }
+        count
+    }
+
     /// The checker's type of a spread's operand `operand` and the flags of
     /// its elements, where it is of a tuple's type.
     fn spread_tuple(&mut self, operand: Node) -> Option<(TypeId, Vec<ElementFlags>)> {
@@ -994,7 +1020,7 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// Whether `argument` is written as a spread.
-    fn is_spread(&self, argument: &Argument) -> bool {
+    pub(super) fn is_spread(&self, argument: &Argument) -> bool {
         argument
             .written()
             .is_some_and(|written| written.kind(self.ast) == SyntaxKind::SpreadElement)

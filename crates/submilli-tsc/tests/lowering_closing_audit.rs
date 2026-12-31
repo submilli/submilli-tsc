@@ -473,3 +473,15 @@ fn long_chains_on_a_name_that_is_not_found_are_read_once() {
     let elapsed = start.elapsed();
     assert!(elapsed < Duration::from_secs(12), "{elapsed:?}");
 }
+
+#[test]
+fn programs_of_the_upstream_notes_that_wait_for_an_issue_lower() {
+    // I-1554 and I-2309, with the validator's acceptance: their parity scripts
+    // wait for the issues' ids (INT-479, D-219).
+    for source in [
+        "function run(ws: (number | undefined)[]): string {\n  for (let r of ws) {\n    r = 5;\n    const g = () => r;\n    return String(g() ?? 4);\n  }\n  return \"\";\n}\nfunction main(): string {\n  return run([undefined]);\n}\n",
+        "type A = Readonly<Set<A>>;\nfunction main(): number {\n  const a: A = new Set<A>();\n  return a.size;\n}\n",
+    ] {
+        lowered(source);
+    }
+}

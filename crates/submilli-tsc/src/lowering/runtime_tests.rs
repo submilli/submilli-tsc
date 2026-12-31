@@ -598,7 +598,10 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// `limited`, or the failure of the limit it met.
-    fn limited<T>(&mut self, limited: impl FnOnce(&mut Self) -> Result<T, TypeLimit>) -> Step<T> {
+    pub(super) fn limited<T>(
+        &mut self,
+        limited: impl FnOnce(&mut Self) -> Result<T, TypeLimit>,
+    ) -> Step<T> {
         limited(self).map_err(|exceeded| Stop::Failed(exceeded.into_failure(None)))
     }
 }

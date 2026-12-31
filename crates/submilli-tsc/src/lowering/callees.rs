@@ -131,7 +131,7 @@ impl Lowerer<'_, '_> {
         }
         if let Some(callee_ty) = self.callee_type(callee)
             && matches!(callee_ty.peel(), Type::Union(_))
-            && !is_union_of_functions(&callee_ty)
+            && (!is_union_of_functions(&callee_ty) || self.spreads_an_unknown_count(node)?)
         {
             let lowered = match resolved {
                 Some(signature) => self.lower_signature_type(signature, node)?,
@@ -165,8 +165,10 @@ impl Lowerer<'_, '_> {
             self.retyped.remove(registered);
         }
         let ((value, value_ty), reached) = lowered?;
-        let (value, value_ty) =
-            self.view_as_signature(node, callee, (value, value_ty, reached), resolved)?;
+        let ((value, value_ty), reached) = self.reach_view(reached, |lowerer| {
+            lowerer.view_as_signature(node, callee, (value, value_ty, reached), resolved)
+        })?;
+        let (value, value_ty) = self.at_passed_arguments(node, (value, value_ty), reached)?;
         let (generics, params, optional, has_rest) = match value_ty.peel() {
             // (A generic function type is written as the whole type of a
             // value only: a union's signature and a bound with type
@@ -264,7 +266,10 @@ impl Lowerer<'_, '_> {
             return Err(super::script::Stop::Covered);
         }
         let span = self.span(callee)?;
-        let (view, function) = self.signature_view(node, span, (value, reached), signature)?;
+        let ((view, function), reached) = self.reach_view(reached, |lowerer| {
+            lowerer.signature_view(node, span, (value, reached), signature)
+        })?;
+        let (view, function) = self.at_passed_arguments(node, (view, function), reached)?;
         // A defence: a signature's view is of a function type.
         let Type::Function {
             generics,

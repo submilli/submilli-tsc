@@ -668,3 +668,52 @@ fn a_union_of_many_classes_and_a_long_chain_lower_in_bounded_time() {
     );
     assert_eq!(tested(&typed_ast), ["Z"]);
 }
+
+#[test]
+fn a_method_kept_by_a_generic_key_off_an_intersection_is_refused() {
+    // (I-604, D-1836.) Each part gives the name a property of its own, which
+    // the checker makes one of: a class's method is one still.
+    for (parts, bound, key, method, class) in [
+        ("T & Set<number>", "Set<number>", "has", "has", "Set"),
+        (
+            "T & Map<string, number>",
+            "ReadonlyMap<string, number>",
+            "get",
+            "get",
+            "Map",
+        ),
+        ("T & D<string>", "D<number>", "has", "has", "D"),
+        (
+            "T & D<number>",
+            "{ has(n: number): boolean }",
+            "has",
+            "has",
+            "D",
+        ),
+    ] {
+        let source = format!(
+            "class D<X> {{\n  n = 1;\n  has(x: X): boolean {{\n    return x === x;\n  }}\n}}\nfunction f<K extends \"{key}\", T extends {bound}>(s: {parts}, k: K): unknown {{\n  const g = s[k];\n  return g;\n}}\n"
+        );
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        let found: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(
+            found,
+            [format!(
+                "this compiler cannot lower the method `{method}` of the class `{class}` read as a value to the runtime's typed AST yet"
+            )],
+            "{source}"
+        );
+    }
+    // A field; a method of no class; a method called, and tested.
+    for body in [
+        "function f<K extends \"n\", T extends { n: number }>(s: T & D, k: K): unknown {\n  const g = s[k];\n  return g;\n}\n",
+        "function f<K extends \"has\", T extends { has(n: number): boolean }>(s: T & { has(n: number): boolean }, k: K): unknown {\n  const g = s[k];\n  return g;\n}\n",
+        "function f<K extends \"has\", T extends { has(n: number): boolean }>(s: T & D, k: K): boolean {\n  return s[k] ? s[k](1) : false;\n}\n",
+    ] {
+        let source = format!(
+            "class D {{\n  n = 1;\n  has(n: number): boolean {{\n    return n > 0;\n  }}\n}}\n{body}"
+        );
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        assert_eq!(diagnostics, [], "{source}");
+    }
+}

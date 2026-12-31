@@ -2751,19 +2751,22 @@ impl Lowerer<'_, '_> {
         }
         // The callee first: a function whose declaration was refused is
         // that error's, and its call no second one (I-113).
-        let binding = self.reference(callee)?;
+        // A function is named by the `Call`.
+        let mangled = match self.reference(callee)? {
+            Binding::Function(mangled) => mangled,
+            Binding::Local(..) | Binding::Global(..) => {
+                return self.lower_held_function_call(node, callee, held);
+            }
+        };
         // A function whose rest parameter is of a tuple's type takes the
         // tuple (INT-044, D-315), where its type reads the tuple's
         // elements as parameters; one whose parameter or result is of a
         // generic function type (INT-038, INT-049) is called so too. Each
         // is called by its declaration's signature.
-        let own = match &binding {
-            Binding::Function(_) => self
-                .expression_facts(callee)
-                .and_then(|facts| facts.symbol)
-                .and_then(|symbol| self.declared_signature_function(symbol)),
-            _ => None,
-        };
+        let own = self
+            .expression_facts(callee)
+            .and_then(|facts| facts.symbol)
+            .and_then(|symbol| self.declared_signature_function(symbol));
         let (generics, params, optional, has_rest) = match own {
             Some(own) => (
                 GenericParameters::default(),
@@ -2772,13 +2775,8 @@ impl Lowerer<'_, '_> {
                 own.has_rest,
             ),
             None => {
-                let callee_ty = match (&binding, held) {
-                    (Binding::Local(..) | Binding::Global(..), Some(held)) => held,
-                    _ => self.recorded_type(callee)?,
-                };
-                // The callee's type is the one TypeScript reads it as (an
-                // alias's label is the function type it names); its
-                // parameters bind the arguments (INT-037: an omitted one
+                let callee_ty = self.recorded_type(callee)?;
+                // Its parameters bind the arguments (INT-037: an omitted one
                 // `undefined`, the rest's packed into its array).
                 let Type::Function {
                     generics,
@@ -2798,29 +2796,6 @@ impl Lowerer<'_, '_> {
         if generics.is_empty() && !node.type_arguments(ast).is_empty() {
             return Err(self.refuse_kind(node));
         }
-        // A function is named by the `Call`.
-        let mangled = match binding {
-            Binding::Function(mangled) => mangled,
-            // The variable's read, narrowed where the checker narrowed it, is
-            // the callee of a `CallClosure`. A value of a generic function type
-            // is called at the type arguments the checker resolved the call at
-            // (INT-038).
-            Binding::Local(..) | Binding::Global(..) => {
-                let callee = self.lower_expression(callee)?.0;
-                let ValueCall {
-                    args,
-                    ty,
-                    type_args,
-                } = self.bind_value_call(node, (&params, optional, has_rest), &generics)?;
-                let kind = TypedExprKind::CallClosure {
-                    callee,
-                    receiver: None,
-                    args,
-                    type_args,
-                };
-                return Ok((kind, ty));
-            }
-        };
         let args = self.bind_named_function(node, &params, optional, has_rest, &generics.names)?;
         let result_ty = self.recorded_type(node)?;
         let kind = TypedExprKind::Call {
@@ -2829,6 +2804,60 @@ impl Lowerer<'_, '_> {
             type_predicate: self.own_call_predicate(node)?,
         };
         Ok((kind, result_ty))
+    }
+
+    /// The call `node` of the variable `callee`, which holds a function of the
+    /// type `held` (its own where that is not known): a `CallClosure` of its
+    /// read, narrowed where the checker narrowed it, by the type TypeScript
+    /// reads it as (an alias's label is the function type it names), whose
+    /// parameters bind the arguments (INT-037). A value of a generic function
+    /// type is called at the type arguments the checker resolved the call at
+    /// (INT-038).
+    fn lower_held_function_call(
+        &mut self,
+        node: Node,
+        callee: Node,
+        held: Option<Type>,
+    ) -> Step<(TypedExprKind, Type)> {
+        let held = match held {
+            Some(held) => held,
+            None => self.recorded_type(callee)?,
+        };
+        let held = self.read_type(callee, held)?;
+        if let Some(call) = self.overload_object_call(node, callee, None)? {
+            return Ok(call);
+        }
+        // A defence: the pin rejects type arguments to a function of none
+        // (TS2558).
+        if matches!(&held, Type::Function { generics, .. } if generics.is_empty())
+            && !node.type_arguments(self.ast).is_empty()
+        {
+            return Err(self.refuse_kind(node));
+        }
+        let ((value, _), reached) = self.reach(|lowerer| lowerer.lower_expression(callee))?;
+        let (value, function) = self.at_passed_arguments(node, (value, held), reached)?;
+        let Type::Function {
+            generics,
+            params,
+            optional,
+            has_rest,
+            ..
+        } = function
+        else {
+            return Err(self.refuse_kind(node));
+        };
+        let ValueCall {
+            args,
+            ty,
+            type_args,
+        } = self.bind_value_call(node, (&params, optional, has_rest), &generics)?;
+        let kind = TypedExprKind::CallClosure {
+            callee: value,
+            receiver: None,
+            args,
+            type_args,
+        };
+        Ok((kind, ty))
     }
 
     /// The arguments of the call `node` of a function by its name

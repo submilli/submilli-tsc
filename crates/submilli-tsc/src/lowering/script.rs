@@ -3586,6 +3586,18 @@ impl Lowerer<'_, '_> {
         checked
     }
 
+    /// Runs `view`, which may put a view above a value entered `reached` levels
+    /// below the current one ([`Self::sink`]), and gives with its result how
+    /// many the value it gives is: a level more for a view it made.
+    pub(super) fn reach_view<T>(
+        &mut self,
+        reached: u32,
+        view: impl FnOnce(&mut Self) -> Step<T>,
+    ) -> Step<(T, u32)> {
+        let (viewed, under) = self.reach(view)?;
+        Ok((viewed, reached.max(under)))
+    }
+
     // ------------------------------------------------------------------
     // Refusals (STC0025, D-157)
     // ------------------------------------------------------------------

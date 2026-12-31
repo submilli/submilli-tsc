@@ -132,14 +132,15 @@ impl Lowerer<'_, '_> {
             return Err(stop);
         }
         let mark = self.part_mark();
-        let (value, value_ty) = match self.lower_expression(written) {
-            Err(Stop::Covered) => return Err(self.refuse_written_cast_type(node)),
-            Err(Stop::Refused) if self.is_rooted_since(mark) => {
-                return Err(self.refuse_cast_past_rooted(node));
-            }
-            lowered => lowered?,
-        };
-        self.cast_value(node, written, value, value_ty)
+        let ((value, value_ty), reached) =
+            match self.reach(|lowerer| lowerer.lower_expression(written)) {
+                Err(Stop::Covered) => return Err(self.refuse_written_cast_type(node)),
+                Err(Stop::Refused) if self.is_rooted_since(mark) => {
+                    return Err(self.refuse_cast_past_rooted(node));
+                }
+                lowered => lowered?,
+            };
+        self.cast_value(node, written, (value, value_ty, reached))
     }
 
     /// The stop of the cast `node` whose operand stopped at a use rooted at
@@ -245,8 +246,7 @@ impl Lowerer<'_, '_> {
         &mut self,
         node: Node,
         operand: Node,
-        value: ExprId,
-        value_ty: Type,
+        (value, value_ty, reached): (ExprId, Type, u32),
     ) -> Step<(ExprId, Type)> {
         self.missing_facts.decided_casts.insert(node);
         let facts = self.checker.typed_facts();
@@ -308,6 +308,13 @@ impl Lowerer<'_, '_> {
             };
             if !is_proven && let Some(untested) = self.untested_part(&tested) {
                 return Err(self.refuse_untested_cast(node, target, untested));
+            }
+            if !is_proven && tested == target_ty {
+                let of = (value, &value_ty, reached);
+                if let Some(cast) = self.cast_by_members(node, of, (target, &target_ty))? {
+                    self.hold_value(node);
+                    return Ok((cast, target_ty));
+                }
             }
             check = Some(Box::new(self.cast_check(&tested)));
         }
@@ -468,9 +475,9 @@ impl Lowerer<'_, '_> {
     ) -> Step<(ExprId, Type)> {
         let initializer = declaration.initializer(self.ast);
         self.enter(declaration)?;
-        let lowered = self.lower_expression(initializer);
+        let lowered = self.reach(|lowerer| lowerer.lower_expression(initializer));
         self.leave();
-        let (value, value_ty) = lowered?;
+        let ((value, value_ty), reached) = lowered?;
         if value_ty == *target_ty || value_ty == Type::Error {
             return Ok((value, value_ty));
         }
@@ -483,6 +490,12 @@ impl Lowerer<'_, '_> {
                 self.type_text(declared)
             );
             return Err(self.refuse_untested(annotation, what, untested));
+        }
+        if tested == *target_ty {
+            let of = (value, &value_ty, reached);
+            if let Some(cast) = self.cast_by_members(initializer, of, (declared, target_ty))? {
+                return Ok((cast, target_ty.clone()));
+            }
         }
         let check = Some(Box::new(self.cast_check(&tested)));
         let span = self.span(initializer)?;
@@ -978,7 +991,7 @@ impl Lowerer<'_, '_> {
     /// The type a checked cast to `target` tests its value against
     /// ([`check_of`]). The values of each enum it names are kept for the
     /// validator, which knows the script's own alone.
-    fn cast_check(&mut self, target: &Type) -> Type {
+    pub(super) fn cast_check(&mut self, target: &Type) -> Type {
         check_of(target, &mut |of| {
             let (Type::NumberEnum { mangled, .. } | Type::StringEnum { mangled, .. }) = of else {
                 return None;

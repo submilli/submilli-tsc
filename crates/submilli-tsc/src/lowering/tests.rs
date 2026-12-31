@@ -20738,3 +20738,224 @@ fn the_view_of_an_intersection_with_an_interface_callee_is_its_function_type_alo
     assert_ne!(viewed(signature(), Some(Box::new(Type::Number))), "valid");
     assert_ne!(viewed(Type::Number, None), "valid");
 }
+
+/// The parts of the tree of a cast by members (`member_casts`): its `If`'s test,
+/// and the statements that test a value where it holds and where it does not.
+fn cast_by_members(t: &TypedAst) -> (ExprId, [StmtId; 2]) {
+    let steps = statement_ids(t, |s| {
+        matches!(
+            s,
+            TypedStmtKind::If {
+                else_block: Some(_),
+                ..
+            }
+        )
+    })[0];
+    match &t.try_stmt(steps).unwrap().kind {
+        TypedStmtKind::If {
+            condition,
+            then_block,
+            else_block: Some(else_block),
+        } => (*condition, [*then_block, *else_block]),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The statements of the block `block`.
+fn block_mut(t: &mut TypedAst, block: StmtId) -> &mut Vec<StmtId> {
+    match &mut t.try_stmt_mut(block).unwrap().kind {
+        TypedStmtKind::Block(stmts) => stmts,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Makes the test of the statement `position` of the block `block` one at the
+/// type that the statement `other` of the block `of` tests.
+fn test_as(t: &mut TypedAst, (block, position): (StmtId, usize), (of, other): (StmtId, usize)) {
+    let mut test_of = |block: StmtId, position: usize| {
+        let stmt = block_mut(t, block)[position];
+        match t.try_stmt(stmt).unwrap().kind {
+            TypedStmtKind::Expr(test) => test,
+            ref other => panic!("{other:?}"),
+        }
+    };
+    let (test, other) = (test_of(block, position), test_of(of, other));
+    let ty = t.try_expr(other).unwrap().ty.clone();
+    let test = t.try_expr_mut(test).unwrap();
+    test.ty = ty.clone();
+    if let TypedExprKind::Cast {
+        target_ty, check, ..
+    } = &mut test.kind
+    {
+        *target_ty = ty.clone();
+        *check = Some(Box::new(ty));
+    }
+}
+
+#[test]
+fn a_cast_by_members_tests_each_member_and_the_whole_type() {
+    // (`member_casts`, I-711.) The view of the held value is right for what
+    // its steps test alone.
+    let source = "function f<T, U>(t: unknown): { length: T; byteLength: U } { return t as { length: T; byteLength: U }; }";
+    let (tree, externals) = lowered_tree(source);
+    // (The views the two members are read off, and the result's.)
+    assert_eq!(externals.member_casts.len(), 3);
+    let (_, [members, _]) = cast_by_members(&tree);
+    assert!(
+        matches!(&tree.try_stmt(members).unwrap().kind, TypedStmtKind::Block(tests) if tests.len() == 3)
+    );
+    let not_a_view = "a cast that is no view of a value tested by its members";
+    // A member's test left out; a member's and the whole type's at another
+    // type.
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, [members, _]) = cast_by_members(t);
+            block_mut(t, members).pop();
+        }),
+        not_a_view
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, [members, _]) = cast_by_members(t);
+            test_as(t, (members, 1), (members, 2));
+        }),
+        not_a_view
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, [members, whole]) = cast_by_members(t);
+            test_as(t, (whole, 0), (members, 0));
+        }),
+        not_a_view
+    );
+    // No test of the whole type; a statement that is no test, and a test with
+    // no check.
+    let no_test = "a cast by members runs a statement that tests none";
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, [_, whole]) = cast_by_members(t);
+            block_mut(t, whole).clear();
+        }),
+        no_test
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, [members, _]) = cast_by_members(t);
+            let test = block_mut(t, members)[0];
+            t.try_stmt_mut(test).unwrap().kind = TypedStmtKind::Block(Vec::new());
+        }),
+        no_test
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let unchecked = expression_ids(t, |e| {
+                matches!(&e.kind, TypedExprKind::Cast { value, check: Some(_), .. }
+                    if matches!(t.try_expr(*value).unwrap().kind, TypedExprKind::FieldAccess { .. }))
+            })[0];
+            if let TypedExprKind::Cast { check, .. } = &mut t.try_expr_mut(unchecked).unwrap().kind
+            {
+                *check = None;
+            }
+        }),
+        no_test
+    );
+    // A test of what is no member of the held value.
+    assert_eq!(
+        defect_after(source, |t| {
+            let read =
+                expression_ids(t, |e| matches!(e.kind, TypedExprKind::FieldAccess { .. }))[0];
+            t.try_expr_mut(read).unwrap().kind = TypedExprKind::Undefined;
+        }),
+        "a cast by members tests no member of its value"
+    );
+}
+
+#[test]
+fn a_cast_by_members_reads_the_values_it_tests_the_kind_of() {
+    // (`member_casts`, I-711.) The members are read where the held value is of
+    // one of the kinds that its test tells.
+    let source =
+        "function f<T>(t: unknown): { length: T; a?: T } { return t as { length: T; a?: T }; }";
+    let untested = "a cast by members is of values it does not test";
+    assert_eq!(
+        defect_after(source, |t| {
+            let (condition, _) = cast_by_members(t);
+            t.try_expr_mut(condition).unwrap().kind = TypedExprKind::Boolean(true);
+        }),
+        untested
+    );
+    // An object, whose getter a read of its member may run.
+    let tests = |t: &TypedAst| {
+        expression_ids(t, |e| {
+            matches!(
+                e.kind,
+                TypedExprKind::TypeofTag {
+                    tag: TypeofTagKind::String,
+                    ..
+                }
+            )
+        })[0]
+    };
+    let with_tag = |of: TypeofTagKind| {
+        defect_after(source, |t| {
+            let test = tests(t);
+            if let TypedExprKind::TypeofTag { tag, .. } = &mut t.try_expr_mut(test).unwrap().kind {
+                *tag = of;
+            }
+        })
+    };
+    assert_eq!(with_tag(TypeofTagKind::Object), untested);
+    // A function, which may have the member that the first test leaves out.
+    assert_eq!(
+        with_tag(TypeofTagKind::Function),
+        "a cast that is no view of a value tested by its members"
+    );
+    // The kind of another value.
+    assert_eq!(
+        defect_after(source, |t| {
+            let test = tests(t);
+            let TypedExprKind::TypeofTag { value, .. } = t.try_expr(test).unwrap().kind else {
+                panic!("a test");
+            };
+            t.try_expr_mut(value).unwrap().kind = TypedExprKind::Undefined;
+        }),
+        untested
+    );
+}
+
+#[test]
+fn a_callees_view_at_the_passed_arguments_is_the_functions_own() {
+    // (`passed_arguments`, I-2037.)
+    let source = "function h(k: (a: string) => string): string { return k(\"x\"); } function f(g: (a: string, b?: number) => number): number { return g(\"x\"); }";
+    let view = |t: &TypedAst| {
+        expression_ids(t, |e| {
+            matches!(e.kind, TypedExprKind::Cast { check: None, .. })
+        })[0]
+    };
+    // With a check; of another result.
+    assert_eq!(
+        defect_after(source, |t| {
+            let view = view(t);
+            let checked = t.try_expr(view).unwrap().ty.clone();
+            if let TypedExprKind::Cast { check, .. } = &mut t.try_expr_mut(view).unwrap().kind {
+                *check = Some(Box::new(checked));
+            }
+        }),
+        "a cast that is no view at a call's arguments"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let view = view(t);
+            let node = t.try_expr_mut(view).unwrap();
+            let TypedExprKind::Cast { target_ty, .. } = &mut node.kind else {
+                panic!("a cast");
+            };
+            let Type::Function { ret, .. } = target_ty else {
+                panic!("a function type");
+            };
+            **ret = Type::String;
+            node.ty = target_ty.clone();
+        }),
+        "a cast that is no callee's view"
+    );
+}

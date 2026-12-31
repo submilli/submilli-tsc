@@ -409,7 +409,9 @@ fn a_closures_defaults_run_before_its_body_and_an_expression_body_is_returned() 
             ..
         }
     ));
-    assert_eq!(calls(&t, "call"), ["call f(undefined, []: number[])"]);
+    // (A function of a rest parameter counts its arguments: the call passes
+    // the written ones alone, INT-459.)
+    assert_eq!(calls(&t, "call"), ["call (f as () => number)()"]);
 }
 
 #[test]
@@ -433,7 +435,10 @@ fn a_nested_functions_placeholder_has_its_parameters() {
     // The placeholder runs nothing; the closure initializes its
     // parameters.
     assert_eq!(t.parameter_default_prologues.len(), 1);
-    assert_eq!(calls(&t, "call"), ["call f(2, undefined, []: number[])"]);
+    assert_eq!(
+        calls(&t, "call"),
+        ["call (f as (arg0: number) => number)(2)"]
+    );
 }
 
 #[test]
@@ -479,6 +484,8 @@ fn a_call_passes_undefined_for_an_omitted_argument_and_packs_the_rest() {
 
 #[test]
 fn a_function_value_and_a_propertys_function_bind_their_arguments() {
+    // A value whose function the call does not name may count its arguments,
+    // so it is called at the written ones (INT-459).
     let source = "type F = (a: number, b?: number) => number;\ninterface Box { f: (a: number, ...more: number[]) => number; }\nfunction main(): number {\n  const g: F = (a, b) => b === undefined ? a : a * b;\n  const box: Box = { f: (a, ...more) => a + more.length };\n  return g(3) + box.f(1, 7, 8);\n}\n";
     let t = lowered(source);
     assert_eq!(
@@ -490,7 +497,10 @@ fn a_function_value_and_a_propertys_function_bind_their_arguments() {
     let t = lowered(source);
     assert_eq!(
         calls(&t, "call"),
-        ["call <IndexAccess>(undefined)", "call closure(undefined)"]
+        [
+            "call (<IndexAccess> as () => number)()",
+            "call closure(undefined)"
+        ]
     );
 }
 
@@ -520,8 +530,8 @@ fn a_unions_and_a_bounds_signature_bind_arguments() {
     assert_eq!(
         calls(&t, "call"),
         [
-            "call (f as (arg0: number, arg1?: number) => number | string)(1, undefined)",
-            "call (f as F & A)(2, undefined)",
+            "call ((f as (arg0: number, arg1?: number) => number | string) as (arg0: number) => number | string)(1)",
+            "call ((f as F & A) as (arg0: number) => number)(2)",
         ]
     );
 }

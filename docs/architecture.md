@@ -581,7 +581,11 @@ what a call reads of its callee's parameters once per declaration
 kind the back end reads (`Call` of a package's function, `MethodCall` or
 `GenericMethodCall` with the declaring interface, `IntrinsicCall`,
 `GenericCall` of a script's generic function), with the omitted arguments
-spliced from the parameters' defaults and the rest arguments packed.
+spliced from the parameters' defaults and the rest arguments packed. A call
+of a function's value whose function may count its arguments passes the
+written ones alone (`passed_arguments`, D-1833, D-1834). A checked cast to an
+object type that names a type parameter tests a value that is no object of the
+script's by its members (`member_casts`, D-1835).
 Since INT-036 (D-291) it lowers the generic and type-guard members of
 packages too: a package's generic function and its generic class's
 constructor are a `GenericCall` (`function_call`), a method with type

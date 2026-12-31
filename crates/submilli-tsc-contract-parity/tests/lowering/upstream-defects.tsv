@@ -46,10 +46,7 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 # 459: since `e319ffe7` the back end tests a type parameter's
 # runtime type argument at a `Cast` of no check of an erased value (I-868,
 # SUB-2465's fix).
-383_omitted_argument_through_a_function_type.ts	SUB-2115	result	1	1\n2\n3\n
-385_rest_closure_at_an_optional_type.ts	SUB-2115	result	1	1\n2\n
 386_fixed_function_in_a_dispatched_rest_field.ts	SUB-1828	throws	TypeError: type mismatch: expected (arg0: number, ...arg1: number[]) => number, got function	(nothing)
-420_tuple_rest_function_at_an_optional_type.ts	SUB-2115	result	1	1\n
 424_fixed_function_in_a_dispatched_tuple_rest_field.ts	SUB-1828	throws	TypeError: type mismatch: expected (...arg0: [number, number]) => number, got function	(nothing)
 459_rest_parameter_of_a_type_parameter_in_its_scope.ts	SUB-2465	throws	type mismatch: expected T & number[], got array	(nothing)
 485_written_method_of_a_built_in_at_the_script_interface.ts	SUB-2357	throws	TypeError: Cannot set property 'join' of a built-in value	(nothing)
@@ -76,7 +73,7 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 944_brand_check_before_the_field_is_defined.ts	SUB-2618	result	true true	(nothing)
 985_literal_field_test_of_a_host_value.ts	SUB-2689	result	1	1\n
 986_required_object_member_of_a_structural_value.ts	SUB-2526	result	1	1\n
-1015_falsy_primitive_at_a_structural_object_type.ts	SUB-2762	result	1	1\n2\n3\n4\n5\n6\n7\n8\n9\n
+1015_falsy_primitive_at_a_structural_object_type.ts	SUB-2762	result	1	1\n2\n3\n4\n5\n6\n7\n8\n9\n12\n
 1091_stale_read_of_a_class_reads_another_classs_field.ts	SUB-2824	result	d	(nothing)
 1092_stale_read_of_an_error_reads_another_classs_field.ts	SUB-2824	throws	out of bounds array access	(nothing)
 1102_a_local_assigned_by_a_switch_over_a_stale_value.ts	SUB-2829	throws	cast failure	(nothing)
@@ -87,7 +84,6 @@ packages/modules/reserved_export_names	SUB-2677	load	duplicate export name `@t/f
 1149_regular_expression_classes_and_angles.ts	SUB-2847	result	1	1\n2\n3\n4\n5\n6\n7\n8\n
 1152_a_regular_expression_of_a_large_count.ts	SUB-2849	throws	SyntaxError	(nothing)
 1153_the_elements_of_an_array_like.ts	SUB-2850	result	,|	(nothing)
-1172_date_utc_held_with_arguments_left_out.ts	SUB-2115	result	1	1\n2\n3\n
 1187_object_assign_onto_a_primitive.ts	SUB-2855	throws	TypeError: Object.assign target must be an object; primitive wrappers are unsupported	(nothing)
 1188_object_assign_of_an_instance_onto_an_instance.ts	SUB-2129	result	9:1	(nothing)
 1201_elements_beside_an_index_signature.ts	SUB-2816	throws	type mismatch: expected NumericKeyX & NumericKeyR, got array	(nothing)

@@ -936,11 +936,11 @@ fn a_call_of_any_expression_of_a_function_type_calls_its_value() {
             .all(|(_, e)| !matches!(e.kind, TypedExprKind::CallClosure { .. }))
     );
     // A function type whose calls bind their arguments (INT-037): an
-    // omitted optional argument is `undefined`, the rest's are packed.
+    // omitted optional argument is none (INT-459), the rest's are packed.
     for (source, args) in [
         (
             "function make(): (a?: number) => number { return make(); }\nfunction main(): number { return make()(); }",
-            "undefined",
+            "",
         ),
         (
             "function make(): (a?: number) => number { return make(); }\nfunction main(): number { return make()(1); }",

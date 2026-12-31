@@ -991,26 +991,27 @@ fn a_tuples_rest_of_no_required_element_after_an_omittable_parameter_may_be_left
     // TypeScript's fewest arguments are the declaration's where the tuple
     // has no required element (`getMinArgumentCount`; review round 2): of a
     // function, a closure and a function type.
-    for (source, prefix) in [
+    // (A value that a rest parameter's function may be is called at the
+    // written arguments, INT-459.)
+    for (source, prefix, call) in [
         (
             "function f(a: number, b: number = 9, ...r: [string?]): number {\n  return a;\n}\nfunction main(): number {\n  return f(1);\n}\n",
             "f",
+            "f(1, undefined, <>)",
         ),
         (
             "function main(): number {\n  const c = (a: number, b?: number, ...r: [string?]): number => a;\n  return c(1);\n}\n",
-            "c",
+            "(c",
+            "(c as (arg0: number) => number)(1)",
         ),
         (
             "function main(h: (a: number, b?: number, ...r: [string?]) => number): number {\n  return h(1);\n}\n",
-            "h",
+            "(h",
+            "(h as (arg0: number) => number)(1)",
         ),
     ] {
         let t = lowered(source);
-        assert_eq!(
-            calls(&t, prefix),
-            [format!("{prefix}(1, undefined, <>)")],
-            "{source}"
-        );
+        assert_eq!(calls(&t, prefix), [call], "{source}");
     }
 }
 
@@ -1021,9 +1022,14 @@ fn a_dispatched_groups_call_of_no_argument_shares_its_calls_authored_arguments()
     // call keeps its written arguments (reads of the held ones) under the
     // span both groups' calls share. The group of no argument has nothing
     // of its own to evaluate from them: they are the other group's.
-    let source = "type O = { trim(x?: number, y?: number): string };\nfunction main(v: string | O): string {\n  return v.trim(1);\n}\n";
+    let source = "interface O { trim(x?: number, y?: number): string }\nfunction main(v: string | O): string {\n  return v.trim(1);\n}\n";
     let t = lowered(source);
     assert_eq!(authored(&t).len(), 1, "{source}");
+    // A function held in a field is called at the written argument alone
+    // (INT-459), so its call keeps none.
+    let source = "type O = { trim(x?: number, y?: number): string };\nfunction main(v: string | O): string {\n  return v.trim(1);\n}\n";
+    let t = lowered(source);
+    assert_eq!(authored(&t).len(), 0, "{source}");
     // With a spread too, into each group's positions.
     let source = "type O = { trim(x?: number, y?: number): string };\nfunction main(v: string | O, t: [number]): string {\n  return v.trim(...t);\n}\n";
     let t = lowered(source);

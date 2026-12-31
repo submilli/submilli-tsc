@@ -4977,6 +4977,136 @@ fn int130s_forms_are_within_the_contracts_height_and_run_at_it() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+/// A view of a call that leaves arguments out, or a cast by members (INT-459),
+/// under `k` additions, by `form`: the function `f` of `parameters` returns
+/// `inner`, called with `arguments`. A `K` of `inner` is where the additions are
+/// instead, under the value cast.
+fn int459_shape(form: &str, k: usize) -> String {
+    let function = "(...xs: unknown[]) => 7 + xs.length";
+    let of_field = format!("{{ m: {function} }}");
+    let text = "\"1234567\"".to_string();
+    let (parameters, inner, arguments) = match form {
+        "function" => ("(p: (a?: number) => number)", "p()", function.to_string()),
+        "union" => (
+            "(p: ((a?: string) => number) | ((a?: string, b?: number) => number))",
+            "p()",
+            function.to_string(),
+        ),
+        "intersection" => (
+            "(p: ((a?: number) => number) & { tag?: number })",
+            "p()",
+            function.to_string(),
+        ),
+        "interface" => ("(o: { m?: Called })", "o.m?.()!", of_field),
+        "dispatched" => (
+            "(o: { m: (a?: string) => number } | { m: (a?: string, b?: number) => number; z: 1 })",
+            "o.m()",
+            of_field,
+        ),
+        "cast" => (
+            "<T extends number>(u: unknown)",
+            "(u as { length: T }).length",
+            text,
+        ),
+        "cast-null" => (
+            "<T extends number>(u: unknown)",
+            "(u as { length: T } | null)!.length",
+            text,
+        ),
+        "cast-value" => (
+            "<T extends number>(u: string)",
+            "((u + K) as unknown as { length: T }).length",
+            "\"123456\"".to_string(),
+        ),
+        _ => (
+            "<T extends number>(u: string)",
+            "parsed.length",
+            "\"12345\"".to_string(),
+        ),
+    };
+    let (open, close) = ("0 + (".repeat(k), ")".repeat(k));
+    let (before, value) = match form {
+        "cast-value" => (
+            String::new(),
+            inner.replace('K', &format!("({open}7{close})")),
+        ),
+        "annotated" => (
+            format!(
+                "const parsed: {{ length: T }} = JSON.parse(\"\\\"\" + u + ({open}10{close}) + \"\\\"\");\n  "
+            ),
+            inner.to_string(),
+        ),
+        _ => (String::new(), format!("{open}{inner}{close}")),
+    };
+    format!(
+        "// result: 7\ninterface Called {{\n  (a?: number): number;\n}}\nfunction f{parameters}: number {{\n  {before}return {value};\n}}\nfunction main(): number {{\n  return f({arguments});\n}}\n"
+    )
+}
+
+/// INT-459's forms: the shape of [`int459_shape`] and the most additions our
+/// lowering takes (the contract's measure holds there), each run there.
+const INT459_HEIGHTS: [(&str, usize); 9] = [
+    ("function", 1019),
+    ("union", 1018),
+    ("intersection", 1018),
+    ("interface", 1014),
+    ("dispatched", 1017),
+    ("cast", 1012),
+    ("cast-null", 1011),
+    ("cast-value", 1014),
+    ("annotated", 1015),
+];
+
+#[test]
+fn int459s_forms_are_within_the_contracts_height_and_run_at_it() {
+    let failures = on_big_stack(move || {
+        let runtime = Runtime::new();
+        let stdlib = stdlib();
+        let mut failures = Vec::new();
+        for (form, ours) in INT459_HEIGHTS {
+            if !is_only(&refused(&int459_shape(form, ours)), "Ok([])") {
+                failures.push(format!("{form}: ours refuses {ours}"));
+            }
+            if let Some(measured) = contract_measure(&int459_shape(form, ours)) {
+                failures.push(format!(
+                    "{form}: the contract's measure at {ours}: {measured}"
+                ));
+            }
+            if !is_only(&refused(&int459_shape(form, ours + 1)), TYPED_HEIGHT) {
+                failures.push(format!("{form}: ours takes {}", ours + 1));
+            }
+            match run_ours(&int459_shape(form, ours), "limit.ts", &runtime, &stdlib) {
+                Ok(run @ Run::Ran(_)) if run.value() == Some("7") => {}
+                other => failures.push(format!(
+                    "{form} at {ours}: {}",
+                    format!("{other:?}").chars().take(600).collect::<String>()
+                )),
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn many_casts_by_many_members_run() {
+    // (I-711.) A cast tests by member what a string may have alone, so that
+    // one of a type of many members takes few locals more than any other.
+    let members: String = (0..200).map(|index| format!(" m{index}?: T;")).collect();
+    let reads = vec!["(u as Many<T>).length"; 20].join(", ");
+    let source = format!(
+        "// result: 60\ntype Many<T> = {{ length: T;{members} }};\nfunction f<T>(u: unknown): T[] {{\n  return [{reads}];\n}}\nfunction main(): number {{\n  return f<number>(\"abc\").reduce((sum, length) => sum + length, 0);\n}}\n"
+    );
+    let ran = on_big_stack(move || {
+        let runtime = Runtime::new();
+        match run_ours(&source, "limit.ts", &runtime, &stdlib()) {
+            Ok(run @ Run::Ran(_)) => run.value().map(str::to_string),
+            other => Some(format!("{other:?}").chars().take(600).collect()),
+        }
+    });
+    assert_eq!(ran.as_deref(), Some("60"));
+}
+
 /// A package of a root module and a module `z` it does not import (or does,
 /// `evaluated`), whose last statement adds `k` reads of `x`.
 fn package_chain(k: usize, evaluated: bool) -> Vec<(contract::ModulePath, String)> {
