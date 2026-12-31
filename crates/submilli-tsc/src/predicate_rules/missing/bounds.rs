@@ -282,7 +282,7 @@ pub(super) fn outermost_of(ast: &Ast, node: Node) -> Option<Node> {
 }
 
 /// What the path `node` starts from: a name, `this`, or another expression.
-pub(super) fn root_of(ast: &Ast, node: Node) -> Node {
+pub(in crate::predicate_rules) fn root_of(ast: &Ast, node: Node) -> Node {
     let mut root = past_casts(ast, node);
     while is_access_expression(ast, root) {
         root = past_casts(ast, root.expression(ast));

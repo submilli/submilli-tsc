@@ -47,6 +47,7 @@ use super::missing::{
     Added, Answers, Apart, Ends, Fields, Given, Held, Hidden, Implicit, Lacks, Lengths,
     OwnShortened, Reached, Runs, Shortened, Shorteners, Steps, Stores, Unshown,
 };
+use super::stale::Stale;
 use super::throws::Within;
 use crate::ast::{
     Ast, get_class_extends_heritage_element, get_combined_modifier_flags, get_containing_function,
@@ -309,6 +310,11 @@ pub(super) struct Writers {
     pub(super) no_number: FxHashSet<SymbolId>,
     /// Whether a name of any number is told to be no `NaN` where something is read.
     pub(super) numbers_told: FxHashMap<(Node, SymbolId), bool>,
+    /// The condition that each call that stands alone asserts, if it is followed
+    /// (`asserted`).
+    pub(super) asserted: FxHashMap<Node, Option<Node>>,
+    /// What the conditions asserted anywhere test that may change since (`stale`).
+    pub(super) stale: Option<Rc<Stale>>,
     /// The values that each such variable is given.
     pub(super) given: FxHashMap<SymbolId, Option<Rc<[Added]>>>,
     pub(super) least: Answers,

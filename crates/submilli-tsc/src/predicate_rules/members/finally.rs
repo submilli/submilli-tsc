@@ -104,6 +104,9 @@ impl Rules<'_, '_, '_> {
         if let Some(&(before, ..)) = members.conditions.get(&at) {
             return vec![(before, past.clone())];
         }
+        if let Some(ways) = members.asserted.get(&at) {
+            return ways.iter().map(|&way| (way, past.clone())).collect();
+        }
         let ast = self.ast;
         let data = at.get_flow(ast);
         if data.flags.intersects(FlowFlags::REDUCE_LABEL) {

@@ -86,7 +86,7 @@ declare const JSON: {
     readonly parse: (text: string) => unknown;
     readonly stringify: (value: unknown, replacer?: null | undefined, space?: number | string | null | undefined) => string;
 };
-declare function assert(condition: boolean, message?: string): void;
+declare function assert(condition: boolean, message?: string): asserts condition;
 // Global types the pin's checker loads by name for constructs it checks:
 // `TemplateStringsArray` for a tagged template, `ImportMeta` for
 // `import.meta`, `ImportAttributes` for an import's `with { … }`

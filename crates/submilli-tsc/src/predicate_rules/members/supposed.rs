@@ -213,7 +213,10 @@ impl Rules<'_, '_, '_> {
     fn before(&self, members: &Members, at: FlowNodeId) -> Vec<FlowNodeId> {
         match members.conditions.get(&at) {
             Some(&(before, ..)) => vec![before],
-            None => self.flows_before(at),
+            None => match members.asserted.get(&at) {
+                Some(ways) => ways.clone(),
+                None => self.flows_before(at),
+            },
         }
     }
 

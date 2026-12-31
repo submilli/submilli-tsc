@@ -25,7 +25,8 @@ function main(): number {
   check(parse("3") === 3, 6);
   const byKey = JSON["parse"];
   check(byKey === parse && byKey("[4]") !== null, 8);
-  const ok = assert;
+  // (An assertion is called by a name of a written type, TS2775: PRF-134.)
+  const ok: typeof assert = assert;
   ok(true);
   ok(lines.length === 3, "three lines");
   check(typeof ok === "function", 7);

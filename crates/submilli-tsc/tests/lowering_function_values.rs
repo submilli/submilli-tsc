@@ -332,7 +332,7 @@ fn an_intrinsic_is_a_function_of_the_tree_that_calls_it() {
     // Two reads of `JSON.parse` name one function; each intrinsic has its
     // own, of its parameters, returning (or, `assert`'s, running) its call.
     let typed_ast = lowered(&program(
-        "  const a = JSON.parse;\n  const b = JSON.parse;\n  const s = JSON.stringify;\n  const t = assert;\n  t(a === b);\n  return s(a(\"1\")).length;",
+        "  const a = JSON.parse;\n  const b = JSON.parse;\n  const s = JSON.stringify;\n  const t: typeof assert = assert;\n  t(a === b);\n  return s(a(\"1\")).length;",
     ));
     let refs = function_refs(&typed_ast);
     assert_eq!(refs.len(), 4);

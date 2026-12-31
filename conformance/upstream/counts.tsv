@@ -13,8 +13,8 @@ snapshots	pass	39
 snapshots	accepted	2
 snapshots	differs	4
 test262	cases	714
-test262	pass	705
-test262	rejected	8
+test262	pass	703
+test262	rejected	10
 test262	differs	1
 typescript	cases	995
 typescript	pass	826
@@ -111,7 +111,7 @@ reason	row setter-only-read	1
 reason	row setter-over-getter	1
 reason	row spread-built-in-instance	2
 reason	row spread-position-shift	1
-reason	row stable-predicate-reference	13
+reason	row stable-predicate-reference	14
 reason	row suppression-directives	4
 reason	row this-outside-class	9
 reason	row throw-error-only	1
@@ -126,4 +126,4 @@ reason	row user-predicates	4
 reason	row void-member-narrowing	4
 reason	row void-position	7
 reason	row writable-member-invariance	48
-reason	typescript	204
+reason	typescript	206

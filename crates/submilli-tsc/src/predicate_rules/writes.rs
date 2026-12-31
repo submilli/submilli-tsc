@@ -1572,7 +1572,7 @@ impl Rules<'_, '_, '_> {
     /// expression holds, and one that has no node of its own right past it.
     /// `switches` are those of the tests of the `switch`es that were met.
     fn levels_at(
-        &self,
+        &mut self,
         undone: &Writes,
         at: FlowNodeId,
         switches: &mut FxHashMap<Node, Levels>,
@@ -1604,6 +1604,14 @@ impl Rules<'_, '_, '_> {
         }
         if data.node.is_nil() {
             return from;
+        }
+        // (Of a condition that a call asserts, what writes before it gives its result
+        // is before the test, as where an `if` asks it.)
+        if let Some(condition) = self.condition_asserted(data) {
+            let of_call = highest(&|write| {
+                self.holds(data.node, write.at) && !self.holds(condition, write.at)
+            });
+            return from.max(of_call).max(self.levels_within(undone, condition));
         }
         if flags.intersects(FlowFlags::CONDITION | FlowFlags::CALL) {
             return from.max(self.levels_within(undone, data.node));

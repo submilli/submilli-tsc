@@ -16422,7 +16422,13 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   by an index that is no name or literal (`isNarrowableReference`), so no way tells its outcome. Repair, which the proof
   follows: `const e = v[ks[i]]; if (typeof e !== "string") …`, or a name of the key. And a list of an object's keys, entries or
   values that is given to a call or to another name. *Why:* what may change it is not known.
-- **The prelude's `assert(…)`**: CD-147, an assertion in the prelude since INT-446 (SUB-2884); the guards that rest on it are PRF-134's.
+- **Where `assert(c)` tells less than `if (!(c)) throw …`** (PRF-134, D-1802): `for (const k in v) { assert(!(Object.hasOwn(v, k) && typeof
+  v[k] !== "string")); }` (STC0082); `assert(!isT(v)); return false;` of a guard that calls what writes the value (STC0083);
+  `assert(!(!(v.o && v.o.n)?.includes("a")))` (STC0084); a `forEach` whose function asserts (STC0082, as one that throws);
+  a call that writes a member before the same condition tests it (`assert(clear(v) && typeof v.a === "string")`, STC0082, and
+  `assert(pop(xs) && xs.length > 3)`, STC0083). And past a function of
+  the program that `asserts c`: a path (STC0079, row `stable-predicate-reference`) and a `find` past a `some` (STC0083). *Why:* the condition is one
+  test, past all that the call runs, where an `if` has a way for each part. Repair: the `if`.
 - **A `forEach` that assigns a flag in a `try` whose `catch` may run** (D-1555), though it throws on or returns,
   and one past a `break` that something else than the flag or the elements decides. *Why:* its call may have
   ended early, or not run, and the flow graph joins the ways there.
@@ -16458,7 +16464,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   own flow ends what was told of `v.u`; of the others, `w` may be the object of the other place: owner PRF-214 (D-1568).
 - STC0083, rightly: `function has<K extends string>(o: unknown, k: K): o is Record<K,
   unknown>`: `K` may be a union, of which `k` is one name.
-- Owner: PRF-313; which object a write is of, PRF-214; `assert`, PRF-134.
+- Owner: PRF-313; which object a write is of, PRF-214.
 
 ## I-901 — The predicate rules take a flow walk for each question of a long or nested guard
 
@@ -16489,6 +16495,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
     followed, where 50 were; 16 flags given one another in a loop, 20 such guards 0.5 s for 0.1 s.
   - 800 names, 800 `return`s and 200 tests between (67 KB): 60 s, before PRF-169 and with it, as
     a walk by a name's supposed outcome (`supposing_name`) pays for none of its nodes.
+  - PRF-134: N `for (const e of v.xs)` loops beside N assertions in one guard, as the conditions asserted are
+    read for each loop's element: 250 of each 0.58 s (0.33 s with `throw`), 500 2.1 s (1.1 s), and 1,000
+    refused in 0.6 s.
   (N guards that name a value of a union of M inferred guards kept N × M
   entries until PRF-035 removed the question, D-1119.)
 - Ours: the time and memory above; no hang.
@@ -21912,4 +21921,72 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - To fix it, the declaration would have to list its stars: a contract row, for
   graphs no program is known to write.
 - Owner: none; taken up if a real package shows it.
+- Status: open.
+
+## I-3206 — A generic list spread in an argument whose left side always holds is an internal failure
+
+- Found by PRF-134's search (2026-12-31); its review base `175b64e47` fails the same.
+- Program:
+
+  ```ts
+  function chk(c: boolean): void { }
+  function spread<T>(items: T[], names: string[], ok: true): string {
+    const all = names ?? [...items];
+    chk(ok || [...[items]]);
+    return all.join();
+  }
+  function beside(state: "open" | "closed", verbose: boolean, on: true, n: number): string {
+    const quiet = state || (verbose && `unknown ${state}`);
+    return String(quiet);
+  }
+  ```
+
+- TypeScript: no error. With a `chk` that `asserts c`, with the prelude's `assert`, and with `const z: boolean = ok || [...[items]]`, it compiles here too.
+- Ours: "lowering: the typed AST is invalid: a type names a type parameter outside its scope", so the program publishes nothing. Without `beside` it compiles:
+  its `state || …` is a second operator whose left side always holds.
+- Owner: INT-467, with the program as a test.
+- Status: open.
+
+## I-3207 — A guard that returns what TypeScript types `never` by a stale test is accepted
+
+- Found by PRF-134's reviews (2026-12-31); its review base `175b64e47` accepts it too.
+- Program:
+
+  ```ts
+  class D { open = false; go(): void { this.open = true; } }
+  export function f(v: unknown): v is string {
+    const d = new D();
+    if (d.open) throw new Error("a");
+    d.go();
+    if (!d.open) throw new Error("b");
+    return d.open;
+  }
+  ```
+
+  And a `let done = false` that a closure sets between the two tests.
+- TypeScript: no error (it holds a written guard to nothing); `f(1)` is `true`, so row `user-predicates` refuses it: STC0082 at `d.open`.
+- Ours: accepted. The type of `d.open` there is `never`, as no call takes back what TypeScript tells of a member, and `exits` (`predicate_rules.rs`) takes a
+  `return` of `never` for one that never completes. With `assert(!d.open)` and `assert(d.open)` it is refused (D-1802).
+- Fix: `stale.rs` follows the tests of asserted conditions alone; it takes those of each `if` that ends its way too.
+- Owner: PRF-341, with the programs as tests.
+- Status: open.
+
+## I-3208 — A copy past a stale test and a fresh one in a `switch (true)` is refused
+
+- Found by PRF-134's last fix check (2026-12-31); its review base accepts it.
+- Program, of `class P { n = 1; }` and a `chk(c: boolean, m?: string): asserts c`:
+
+  ```ts
+  export function f<T extends object>(v: T, q: T): T {
+    chk(!(v instanceof P), String(v = q));
+    switch (true) { case v instanceof P: throw new Error("x"); default: }
+    return Object.assign({}, v);
+  }
+  ```
+
+- TypeScript: no error, and no value is of `P` at the copy: the `case` tests the new `v`.
+- Ours: STC0037 at `v`. A name that one call tests and then writes is told by the walk of the copies alone (`EachTest`), which reads no `switch (true)`; TypeScript's own
+  walk, which does, is not trusted for the name (D-1802). With `if (v instanceof P) throw …` for the `switch` it is accepted.
+- Fix: `EachTest` reads the tests of a `switch (true)`.
+- Owner: PRF-341, with the program as a test.
 - Status: open.

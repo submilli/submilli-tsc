@@ -1,0 +1,6 @@
+# The statics of a package that it, its dependent and their subclasses write,
+# each read anew after the write (PRF-134): upstream's two fixtures of them
+# (`static_field_written_across_package`, `static_mutable_cross_package`)
+# read a static past an assertion of its last value, which TypeScript holds.
+@test/lib   lib   -
+main        app   @test/lib   root

@@ -144,7 +144,10 @@ pub(super) struct Members {
     reads: FxHashMap<Path, Vec<Node>>,
     /// The conditions asked apart, by the flow node made of each: the flow
     /// before it, the tested expression and its outcome.
-    conditions: FxHashMap<FlowNodeId, (FlowNodeId, Node, bool)>,
+    conditions: Conditions,
+    /// The ways of the condition that a call asserts, by the call's flow node:
+    /// what is right before it (`asserted`).
+    asserted: Asserted,
     /// The names of the value whose type a cast says.
     cast: FxHashSet<SymbolId>,
     /// The paths of which an `every` is called that only a cast says is an
@@ -207,6 +210,23 @@ pub(super) struct Members {
     /// whether that is asked now.
     aside: usize,
     is_aside: bool,
+}
+
+/// The conditions asked apart, by the flow node made of each: the flow before
+/// it, the tested expression and its outcome.
+pub(super) type Conditions = FxHashMap<FlowNodeId, (FlowNodeId, Node, bool)>;
+
+/// The ways of the conditions that calls assert, by each call's flow node.
+pub(super) type Asserted = FxHashMap<FlowNodeId, Vec<FlowNodeId>>;
+
+/// What the proof of a value lends to that of a part of it in the same function,
+/// an element that a loop names, and has back.
+pub(super) struct Shared<'e> {
+    /// What the body's writes undo.
+    pub(super) undone: Writes,
+    /// The calls of `every` that narrow an array.
+    pub(super) everies: &'e [(Node, Node)],
+    pub(super) conditions: Conditions,
 }
 
 /// What leaves the value not shown to be of its type.
@@ -312,15 +332,13 @@ impl Members {
 }
 
 impl Rules<'_, '_, '_> {
-    /// What the body of `function` reads of `subject`, of which `undone` is
-    /// what its writes undo and `everies` the calls of `every` that narrow an
-    /// array.
+    /// What the body of `function` reads of `subject`, with what the proof
+    /// that asks about it lends.
     pub(super) fn members_of(
         &mut self,
         function: Node,
         subject: &Subject,
-        undone: Writes,
-        everies: &[(Node, Node)],
+        shared: Shared<'_>,
     ) -> Members {
         let ast = self.ast;
         let parameter = subject
@@ -346,11 +364,12 @@ impl Rules<'_, '_, '_> {
             names: Names::default(),
             paths: FxHashMap::default(),
             reads: FxHashMap::default(),
-            conditions: FxHashMap::default(),
+            conditions: shared.conditions,
+            asserted: Asserted::default(),
             cast: FxHashSet::default(),
             unfounded: FxHashSet::default(),
             copies: FxHashMap::default(),
-            everies: everies.to_vec(),
+            everies: shared.everies.to_vec(),
             loops: Vec::new(),
             lists: Lists::default(),
             asks_loops: false,
@@ -367,7 +386,7 @@ impl Rules<'_, '_, '_> {
             given_names: Vec::new(),
             unshown_element: None,
             are_two_unshown: false,
-            undone,
+            undone: shared.undone,
             floor: Level::May,
             apart: WAYS,
             joined: false,
@@ -434,8 +453,40 @@ impl Rules<'_, '_, '_> {
         members.given = self.members_given(&members, &stale, &mut replacing);
         members.lists = self.lists_named(&members, &lists);
         members.loops = self.loops_over(&members, &loops);
+        members.asserted = self.ways_asserted(&mut members);
         self.note_unfounded(&mut members);
         members
+    }
+
+    /// The ways of each condition that a call of the body asserts, by which a walk
+    /// back passes its tests.
+    fn ways_asserted(&mut self, members: &mut Members) -> Asserted {
+        let ast = self.ast;
+        let mut asserted = Asserted::default();
+        let steps = members.renew(None);
+        // (By the writes that any question counts: the ways are for all of them.)
+        let floor = std::mem::replace(&mut members.floor, Level::Touches);
+        let exits = self.exits(members.function, members.subject.flag);
+        let mut met: FxHashSet<FlowNodeId> = FxHashSet::default();
+        let mut stack: Vec<FlowNodeId> = exits.iter().map(|exit| exit.flow).collect();
+        while let Some(at) = stack.pop() {
+            if at.is_nil() || !met.insert(at) {
+                continue;
+            }
+            let data = at.get_flow(ast);
+            if let Some(condition) = self.condition_asserted(data) {
+                let ways = self.ways(members, data.antecedent, condition, true, 0);
+                asserted.insert(at, ways);
+            }
+            stack.extend(self.flows_before(at));
+        }
+        members.floor = floor;
+        members.joined = false;
+        members.renew(Some(steps));
+        if !self.pay(met.len() / 16) {
+            asserted.clear();
+        }
+        asserted
     }
 
     /// The names of members that were given their value of another name's (`const
@@ -2486,8 +2537,8 @@ impl Rules<'_, '_, '_> {
 }
 
 /// The ways that the flow node `flow` joins, where it is a label of a branch
-/// (`if (a || b) return true`): each of its antecedents, and theirs, up to a
-/// write; past [`WAYS`], the label for all.
+/// (`if (a || b) return true`) or a call that asserts (`assert(a || b)`): each of
+/// its antecedents, and theirs, up to a write; past [`WAYS`], the label for all.
 fn ways_joined(ast: &Ast, flow: FlowNodeId, members: &Members) -> Vec<FlowNodeId> {
     let mut met: FxHashSet<FlowNodeId> = FxHashSet::default();
     let mut ways = Vec::new();
@@ -2505,13 +2556,17 @@ fn ways_joined(ast: &Ast, flow: FlowNodeId, members: &Members) -> Vec<FlowNodeId
             continue;
         }
         let data = at.get_flow(ast);
+        let joined = match members.asserted.get(&at) {
+            Some(asserted) => asserted.as_slice(),
+            None if data.flags.intersects(FlowFlags::BRANCH_LABEL) => data.antecedents.as_slice(),
+            None => &[],
+        };
         // (A call may give a name that is supposed its outcome.)
-        if data.flags.intersects(FlowFlags::BRANCH_LABEL)
-            && !data.antecedents.is_empty()
+        if !joined.is_empty()
             && !members.undone.cuts(at, members.floor)
             && !members.supposed.iter().any(|one| one.ends_at(at))
         {
-            stack.extend(data.antecedents.iter().copied());
+            stack.extend(joined.iter().copied());
         } else {
             ways.push(at);
         }

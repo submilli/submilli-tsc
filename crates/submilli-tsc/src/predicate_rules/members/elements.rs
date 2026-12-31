@@ -51,7 +51,7 @@ use super::assigned::{Flag, Tally, counted, filter_of, is_method, past_marks};
 use super::indexed::{Indexed, Turning};
 use super::lists::{By, Over, past_casts, second_assigned};
 use super::pairs::uses_of;
-use super::{Asked, Members, Unshown, past_negations};
+use super::{Asked, Members, Shared, Unshown, past_negations};
 use crate::ast::{
     Ast, get_containing_function, get_function_flags, is_assignment_target, is_function_like,
     is_node_descendant_of, is_optional_chain, skip_parentheses,
@@ -1159,10 +1159,14 @@ impl Rules<'_, '_, '_> {
                     declared: self.element_at(members, gone_over),
                     flag: members.subject.flag,
                 };
-                let undone = std::mem::take(&mut members.undone);
-                let mut inner =
-                    self.members_of(members.function, &subject, undone, &members.everies);
+                let shared = Shared {
+                    undone: std::mem::take(&mut members.undone),
+                    everies: &members.everies,
+                    conditions: std::mem::take(&mut members.conditions),
+                };
+                let mut inner = self.members_of(members.function, &subject, shared);
                 members.undone = std::mem::take(&mut inner.undone);
+                members.conditions = std::mem::take(&mut inner.conditions);
                 inner.given_at = Some(given_at);
                 inner.turn = is_indexed.then_some(given_at);
                 Box::new(inner)

@@ -66,7 +66,7 @@ mod trusted;
 mod unseen;
 mod wider;
 
-pub(super) use bounds::{Apart, Held, OwnShortened, Shortened, Shorteners};
+pub(super) use bounds::{Apart, Held, OwnShortened, Shortened, Shorteners, root_of};
 pub(super) use hidden::{Hidden, Unshown};
 pub(super) use lacks::{Given, Lacks};
 pub(super) use least::{Added, Answers, Ends};
@@ -85,6 +85,7 @@ use bounds::{Part, Row};
 use super::Rules;
 use super::members::{past_casts, past_marks, past_negations, turned_over, uses_of, write_of};
 use super::throws::Within;
+use crate::asserted::tests_asserted;
 use crate::ast::{
     Ast, for_each_return_statement, get_containing_function, get_function_flags,
     get_immediately_invoked_function_expression, is_access_expression, is_assignment_target,
@@ -835,8 +836,11 @@ impl Rules<'_, '_, '_> {
             if at.get_flow(ast).flags.intersects(FlowFlags::UNREACHABLE) {
                 continue;
             }
-            let passed = self.passed_at(at);
-            match passed.and_then(|passed| tells(self, passed)) {
+            let (passed, told) = match self.passed_at(at) {
+                Some(passed) => (Some(passed), tells(self, passed)),
+                None => self.told_by_asserted(at, tells).unzip(),
+            };
+            match told {
                 // (What is told before a function that is run again is of its first run.)
                 Some(true)
                     if !is_kept
@@ -853,6 +857,27 @@ impl Rules<'_, '_, '_> {
             }
         }
         true
+    }
+
+    /// What `tells` says of a test of the condition that the call whose flow node is
+    /// `at` asserts, with the test: nothing where it says something of the call itself.
+    fn told_by_asserted(
+        &mut self,
+        at: FlowNodeId,
+        tells: &mut dyn FnMut(&mut Self, Passed) -> Option<bool>,
+    ) -> Option<(Passed, bool)> {
+        let ast = self.ast;
+        let data = at.get_flow(ast);
+        let condition = self.condition_asserted(data)?;
+        // (The call is run past its condition, and has a flow node of its own before.)
+        if tells(self, Passed::Called(data.node)).is_some() {
+            return None;
+        }
+        let tests = tests_asserted(ast, condition);
+        tests.into_iter().rev().find_map(|(test, outcome)| {
+            let passed = Passed::Test(test, outcome);
+            tells(self, passed).map(|told| (passed, told))
+        })
     }
 
     /// Whether the flow node `at` is the start of a function.

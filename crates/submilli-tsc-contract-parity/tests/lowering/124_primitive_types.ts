@@ -20,8 +20,8 @@ function nullable(x: number | null): string {
   return String(x);
 }
 function never(): never {
+  // (Nothing runs past `assert(false)`: PRF-134.)
   assert(false, "never returns");
-  return never();
 }
 function anything(x: object | undefined, y: {} | undefined, z: unknown): string {
   return String(z);

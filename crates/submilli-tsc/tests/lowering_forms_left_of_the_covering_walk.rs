@@ -35,6 +35,38 @@ fn a_narrowing_through_a_finally_is_told_as_once_fixed() {
 }
 
 #[test]
+fn a_condition_that_a_call_asserts_is_told_as_once_fixed() {
+    // The predicate stands in the condition of the prelude's `assert`, or of a
+    // function that asserts one, alone or beside another test (PRF-134).
+    as_fixed(&[
+        (
+            "function isK(u: unknown): u is keyof «Nope¦{ a: 1 }» { return true; } function g(u: unknown) { assert(isK(u)); const o = [u]; }",
+            &[],
+        ),
+        (
+            "function isK(u: unknown): u is keyof «Nope¦{ a: 1 }» { return true; } function chk(c: boolean): asserts c { if (!c) throw new Error('no'); } function g(u: unknown) { chk(isK(u)); const o = [u]; }",
+            &[],
+        ),
+        (
+            "function isK(u: unknown): u is keyof «Nope¦{ a: 1 }» { return true; } function g(u: unknown) { assert(typeof u === 'string' || isK(u)); const o = [u]; }",
+            &[],
+        ),
+        (
+            "function isK(u: unknown): u is keyof «Nope¦{ a: 1 }» { return true; } function chk(c: boolean): asserts c { if (!c) throw new Error('no'); } function g(u: unknown) { chk(typeof u === 'string' || isK(u)); const o = [u]; }",
+            &[],
+        ),
+        (
+            "function isK(u: unknown): u is keyof «Nope¦{ a: 1 }» { return true; } function g(u: unknown) { assert(!isK(u)); const o = [u, $Y]; }",
+            &["$Y"],
+        ),
+        (
+            "function isK(u: unknown): u is keyof «Nope¦{ a: 1 }» { return true; } function chk(c: boolean): asserts c { if (!c) throw new Error('no'); } function g(u: unknown) { chk(isK(u)); const o = [u, $Y]; const p = [u]; }",
+            &["[u, $Y]"],
+        ),
+    ]);
+}
+
+#[test]
 fn a_predicate_called_as_a_member_or_of_an_element_guards_its_argument() {
     // A predicate of a member, a parameter or a name, one of an element or of a
     // member by its key, and an assertion.

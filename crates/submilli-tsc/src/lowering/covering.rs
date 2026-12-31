@@ -117,6 +117,7 @@ use submilli_front_end::{Severity, Span};
 
 use crate::diagnostic::{Code, Diagnostic, Stc};
 
+use crate::asserted::condition_asserted;
 use crate::ast::Ast;
 use crate::ast::{is_type_node, skip_parentheses};
 use crate::prelude::{
@@ -3554,8 +3555,16 @@ impl GuardWalk<'_> {
                 }
             } else if flags.intersects(FlowFlags::CALL) {
                 // (An assertion's call narrows where it is a statement; a
-                // predicate's narrows only in a condition.)
+                // predicate's narrows only in a condition, that of an `if` or
+                // the one that a call asserts.)
                 positive = self.call_classes(checker, rep, data.node, true);
+                if let Some(condition) = condition_asserted(checker, ast, data) {
+                    let reference = (rep, declaration, constant);
+                    let classes =
+                        self.condition_classes(ast, checker, reference, condition, true)?;
+                    tests = classes.is_some();
+                    positive = classes.unwrap_or_default();
+                }
                 next.push(data.antecedent);
             } else if flags.intersects(FlowFlags::SUBMILLI_LEFT_WAY) {
                 // (The way of a left operand that is falsy: no call of a
@@ -4106,6 +4115,8 @@ impl OtherWays<'_> {
         let (failed, tests, assume) = if data.flags.intersects(FlowFlags::SWITCH_CLAUSE) {
             let clause = clause_tests(ast, flow);
             (clause.failed, clause.met, true)
+        } else if let Some(condition) = condition_asserted(checker, ast, data) {
+            (Vec::new(), vec![condition], true)
         } else {
             let assume = data.flags.intersects(FlowFlags::TRUE_CONDITION);
             (Vec::new(), vec![data.node], assume)

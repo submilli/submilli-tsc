@@ -4145,8 +4145,8 @@ others are byte for byte the same.
   and `<T>(...items: T[]): T[]` beside its construct ones (SUB-2823), run by
   `ArrayConstructor#<call>`.
 - `assert` is `asserts condition` (CD-147, SUB-2884: `AssertsTruthy` of its first
-  parameter). The internal file's own `assert` stands in its place and stays
-  `void`, so nothing narrows by it until PRF-134.
+  parameter). The internal file's own `assert` stands in its place and
+  asserts too, so a read past it is narrowed (PRF-134, D-1802).
 - The arrays a host function only reads are `readonly` (SUB-2773): the parameters
   and fields of `submilli:code`, `csv`, `embedding`, `git`, `http`, `human`, `llm`
   and `ws`, and `Uint8Array`'s `new` and `fromArray`. A field stays writable

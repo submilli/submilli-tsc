@@ -63,6 +63,7 @@
 
 mod members;
 mod missing;
+mod stale;
 mod throws;
 mod writers;
 mod writes;
@@ -72,10 +73,11 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
 
-use members::{Flag, Members, Tests, Told, Unshown};
+use members::{Conditions, Flag, Members, Shared, Tests, Told, Unshown};
 use writers::{PRIMITIVE, Thrower, Writers, is_host_module};
 use writes::{Around, Guards, Ways, Writes};
 
+use crate::asserted::condition_asserted;
 use crate::ast::{
     Ast, for_each_return_statement, get_this_parameter, is_block, is_class_like, is_function_like,
     is_node_descendant_of, is_static, skip_parentheses,
@@ -84,8 +86,8 @@ use crate::diagnostic::{Diagnostic, Stc};
 use crate::frontend::diagnosticwriter::FileLike;
 use crate::global_scope::is_library_file;
 use crate::prelude::{
-    Checker, FlowFlags, FlowNodeId, Node, ObjectFlags, SignatureKind, SymbolFlags, SymbolId,
-    SyntaxKind, TypeFacts, TypeFlags, TypeId, TypePredicateId, TypePredicateKind,
+    Checker, FlowFlags, FlowNode, FlowNodeId, Name, Node, ObjectFlags, SignatureKind, SymbolFlags,
+    SymbolId, SyntaxKind, TypeFacts, TypeFlags, TypeId, TypePredicateId, TypePredicateKind,
     get_flow_node_of_node,
 };
 use crate::program::{CheckerPool, Program, source_files};
@@ -668,7 +670,12 @@ impl Rules<'_, '_, '_> {
             ..
         } = proof;
         members.get_or_insert_with(|| {
-            self.members_of(function, subject, std::mem::take(undone), &tests.everies)
+            let shared = Shared {
+                undone: std::mem::take(undone),
+                everies: &tests.everies,
+                conditions: Conditions::default(),
+            };
+            self.members_of(function, subject, shared)
         })
     }
 
@@ -765,12 +772,8 @@ impl Rules<'_, '_, '_> {
         }
         exits.retain(|exit| {
             let completes = exit.value.is_none_or(|value| {
-                self.checker
-                    .typed_facts()
-                    .expression(value)
-                    .is_none_or(|facts| {
-                        !self.checker.ty(facts.ty).flags.intersects(TypeFlags::NEVER)
-                    })
+                let facts = self.checker.typed_facts().expression(value);
+                facts.is_none_or(|facts| !self.is_never(facts.ty)) || self.is_stale_never(value)
             });
             completes && (exit.flow.is_nil() || self.checker.is_reachable_flow_node(exit.flow))
         });
@@ -786,6 +789,19 @@ impl Rules<'_, '_, '_> {
         } else {
             flow
         }
+    }
+
+    /// [`condition_asserted`] of the flow node `data`, which each walk asks again.
+    fn condition_asserted(&mut self, data: &FlowNode) -> Option<Node> {
+        if !data.flags.intersects(FlowFlags::CALL) {
+            return None;
+        }
+        if let Some(&known) = self.writers.asserted.get(&data.node) {
+            return known;
+        }
+        let condition = condition_asserted(self.checker, self.ast, data);
+        self.writers.asserted.insert(data.node, condition);
+        condition
     }
 
     /// Takes `cost` off the program's allowance, if so much is left.

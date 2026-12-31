@@ -1079,7 +1079,7 @@ export function g(v: unknown): v is U {
 //// STC0083: a member that a type parameter names
 export function has<K extends string>(o: unknown, k: K): o is Record<K, unknown> { return typeof o === "object" && o !== null && k in o; }
 
-//// STC0082: the prelude's `assert`, which is no assertion
+//// ok: the prelude's `assert` (CD-147, PRF-134)
 export function g(v: unknown): v is string { assert(typeof v === "string"); return true; }
 
 "#,

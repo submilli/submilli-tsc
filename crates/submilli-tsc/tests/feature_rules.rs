@@ -905,7 +905,10 @@ fn an_intrinsic_read_as_a_value_is_rejected_with_the_feature_off() {
             "const check = true ? assert : null;\nconsole.log(check === null);",
             "assert",
         ),
-        ("const o = { assert };\no.assert(true);", "assert"),
+        (
+            "const o: { assert: (ok: boolean) => void } = { assert };\no.assert(true);",
+            "assert",
+        ),
         ("console.log(typeof JSON.parse);", "JSON.parse"),
         ("console.log(JSON.parse.length);", "JSON.parse"),
     ] {

@@ -41,6 +41,7 @@ use rustc_hash::FxHashMap;
 use super::const_value;
 use super::fields::name_accessed;
 use super::guards::{ReadParameter, is_told_by_class, parameter_position};
+use crate::asserted::condition_asserted;
 use crate::ast::{
     Ast, for_each_return_statement, is_access_expression, is_function_like, skip_outer_expressions,
     skip_parentheses,
@@ -222,31 +223,63 @@ impl Tests {
         within: usize,
     ) -> Visit {
         let flags = data.flags;
+        let is_kept = tested.is_lasting || self.is_plain_assert(asker, data.node);
+        let asserted = if is_kept {
+            condition_asserted(asker.checker, asker.ast, data)
+        } else {
+            None
+        };
         let gives_another = if flags.intersects(FlowFlags::START) {
             true
         } else if flags.intersects(FlowFlags::ASSIGNMENT) {
             is_write_of(asker, tested, data)
         } else {
-            !tested.is_lasting
+            !is_kept
                 && (call_node_antecedent(data).is_some()
                     || flags.intersects(FlowFlags::CALL | FlowFlags::ARRAY_MUTATION))
         };
         if gives_another {
             return Visit::Found;
         }
-        let is_test = flags.intersects(FlowFlags::CONDITION)
+        let is_condition = flags.intersects(FlowFlags::CONDITION)
             && !flags.intersects(FlowFlags::SUBMILLI_LEFT_WAY)
             && data.node.is_some();
-        let outcome = flags.intersects(FlowFlags::TRUE_CONDITION);
+        let test = if is_condition {
+            Some((data.node, flags.intersects(FlowFlags::TRUE_CONDITION)))
+        } else {
+            asserted.map(|condition| (condition, true))
+        };
         if flags.intersects(FlowFlags::UNREACHABLE)
             || flags.intersects(FlowFlags::SWITCH_CLAUSE)
                 && self.is_in_no_clause(asker, tested, ty, data)
-            || is_test && self.excludes(asker, walks, tested, ty, (data.node, outcome), within)
+            || test.is_some_and(|test| self.excludes(asker, walks, tested, ty, test, within))
         {
             Visit::Stop
         } else {
             Visit::Past
         }
+    }
+
+    /// Whether `call` is one of the prelude's `assert` that runs nothing of the
+    /// program and writes nothing, so a path has the value past it that it had.
+    fn is_plain_assert(&mut self, asker: &mut Asker<'_, '_, '_>, call: Node) -> bool {
+        let ast = asker.ast;
+        if call.is_nil()
+            || call.kind(ast) != SyntaxKind::CallExpression
+            || call.parent(ast).kind(ast) != SyntaxKind::ExpressionStatement
+        {
+            return false;
+        }
+        let signature = asker.checker.get_effects_signature(call);
+        if signature.is_nil() {
+            return false;
+        }
+        let function = asker.checker.sig(signature).declaration;
+        is_of_prelude(asker.checker, function)
+            && !call
+                .arguments(ast)
+                .iter()
+                .any(|argument| self.holds(asker, argument).effect)
     }
 
     /// Whether the condition `test`, an expression and its outcome, is so of no

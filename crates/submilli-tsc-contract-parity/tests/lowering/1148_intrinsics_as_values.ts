@@ -25,7 +25,9 @@ function main(): number {
   const stringify = JSON["stringify"];
   check(stringify([1, "a"]) === '[1,"a"]', 2);
   check(["1", "[2]"].map((text) => apply(JSON.parse, text)).length === 2, 3);
-  const o = { read: JSON.parse, test: assert };
+  // (`assert` asserts, so what it is called through has a written type,
+  // TS2775: PRF-134.)
+  const o: { read: Parse; test: (ok: boolean) => void } = { read: JSON.parse, test: assert };
   o.test(true);
   check(o.read("true") === true, 4);
   check(parser()("null") === null, 5);

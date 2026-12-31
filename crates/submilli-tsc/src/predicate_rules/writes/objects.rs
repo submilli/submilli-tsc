@@ -36,8 +36,10 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Act, Effect, Key, Levels, PRIMITIVE, Place, Slots, Writes, is_index};
+use crate::asserted::tests_asserted;
 use crate::ast::{Ast, is_access_expression, skip_parentheses};
 use crate::predicate_rules::Rules;
+use crate::predicate_rules::members::past_negations;
 use crate::prelude::{
     FlowFlags, FlowNodeId, Name, Node, SymbolFlags, SyntaxKind, TypeData, TypeFlags, TypeId,
 };
@@ -330,19 +332,28 @@ impl Rules<'_, '_, '_> {
     fn is_never_taken(&mut self, at: FlowNodeId) -> bool {
         let ast = self.ast;
         let data = at.get_flow(ast);
+        if let Some(condition) = self.condition_asserted(data) {
+            let tests = tests_asserted(ast, condition);
+            return tests
+                .into_iter()
+                .any(|(tested, outcome)| self.is_never_so(tested, outcome));
+        }
         if !data.flags.intersects(FlowFlags::CONDITION)
             || data.flags.intersects(FlowFlags::SUBMILLI_LEFT_WAY)
         {
             return false;
         }
-        let mut outcome = data.flags.intersects(FlowFlags::TRUE_CONDITION);
-        let mut tested = skip_parentheses(ast, data.node);
-        while tested.kind(ast) == SyntaxKind::PrefixUnaryExpression
-            && tested.operator(ast) == SyntaxKind::ExclamationToken
-        {
-            tested = skip_parentheses(ast, tested.operand(ast));
-            outcome = !outcome;
-        }
+        let outcome = data.flags.intersects(FlowFlags::TRUE_CONDITION);
+        self.is_never_so(data.node, outcome)
+    }
+
+    /// Whether the test `tested` never has the outcome `outcome`: a `const` that is
+    /// written the other.
+    fn is_never_so(&mut self, tested: Node, outcome: bool) -> bool {
+        let ast = self.ast;
+        let (tested, Some(outcome)) = past_negations(ast, tested, Some(outcome)) else {
+            return false;
+        };
         if tested.kind(ast) != SyntaxKind::Identifier {
             return false;
         }

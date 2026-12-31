@@ -44,6 +44,7 @@ use super::bounds::{Array, Part, Row, Taken};
 use super::lengths::Far;
 use super::runs::Runs;
 use super::{Case, Passed, What, equality, function_around, sides};
+use crate::asserted::tests_asserted;
 use crate::ast::{
     Ast, is_assignment_target, is_iteration_statement, is_node_descendant_of, is_optional_chain,
     skip_parentheses,
@@ -736,25 +737,57 @@ impl Rules<'_, '_, '_> {
             if steps % 16 == 1 && !self.pay(1) {
                 return false;
             }
-            let before = match self.passed_at(at) {
-                Some(passed) => {
-                    let before = self.asked_before(row, (at, function), passed, demand, asking);
-                    let is_told = !matches!(before, Ok(Some(before)) if before == demand);
-                    if is_told && !self.is_told_for(row, passed, demand) {
-                        return false;
-                    }
-                    match before {
-                        Ok(Some(before)) => before,
-                        Ok(None) => continue,
-                        Err(Untold) => return false,
-                    }
-                }
-                None => demand,
+            let passed = match self.passed_at(at) {
+                Some(passed) => vec![passed],
+                None => self.passed_asserted(row, (at, function), demand, asking),
             };
-            let flows = self.flows_before(at).into_iter();
-            stack.extend(flows.map(|flow| ((flow, function), before)));
+            let mut before = Some(demand);
+            for passed in passed {
+                let Some(demand) = before else {
+                    break;
+                };
+                let asked = self.asked_before(row, (at, function), passed, demand, asking);
+                let is_told = !matches!(asked, Ok(Some(asked)) if asked == demand);
+                if is_told && !self.is_told_for(row, passed, demand) {
+                    return false;
+                }
+                before = match asked {
+                    Ok(asked) => asked,
+                    Err(Untold) => return false,
+                };
+            }
+            if let Some(before) = before {
+                let flows = self.flows_before(at).into_iter();
+                stack.extend(flows.map(|flow| ((flow, function), before)));
+            }
         }
         true
+    }
+
+    /// The tests of the condition that the call whose flow node is `at` asserts, the last
+    /// first: none where the call itself asks for another `demand` before it, which its own
+    /// flow node says.
+    fn passed_asserted(
+        &mut self,
+        row: &Row,
+        (at, function): At,
+        demand: Demand,
+        nested: Nested,
+    ) -> Vec<Passed> {
+        let ast = self.ast;
+        let data = at.get_flow(ast);
+        let Some(condition) = self.condition_asserted(data) else {
+            return Vec::new();
+        };
+        let called = Passed::Called(data.node);
+        let before = self.asked_before(row, (at, function), called, demand, nested);
+        if !matches!(before, Ok(Some(before)) if before == demand) {
+            return Vec::new();
+        }
+        let tests = tests_asserted(ast, condition).into_iter().rev();
+        tests
+            .map(|(test, outcome)| Passed::Test(test, outcome))
+            .collect()
     }
 
     /// Whether what `passed` tells of `demand` is so where `row` is read, by what no flow

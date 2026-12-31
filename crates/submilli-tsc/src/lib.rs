@@ -56,6 +56,7 @@
 mod absent_member_rules;
 mod any_rules;
 mod array_rules;
+mod asserted;
 #[cfg(test)]
 mod asserted_write_hook_tests;
 mod bindings;

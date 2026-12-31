@@ -51,6 +51,7 @@ use super::built_ins::mapped_from;
 use super::const_value;
 use super::each_test::{EachTest, Tested};
 use super::fields::{Fields, field_of_this, name_accessed};
+use crate::asserted::{names_written_past_their_test, outermost_around};
 use crate::ast::{
     Ast, is_access_expression, is_function_like, is_this_parameter, skip_outer_expressions,
     skip_parentheses,
@@ -411,6 +412,8 @@ pub(super) struct Guards {
     /// The types that the type predicates called in a function say a value is
     /// of, by the function; none where one of its calls has no signature.
     claimed: FxHashMap<Node, Option<Rc<[TypeId]>>>,
+    /// The names that the arguments of those calls write, by the same.
+    written: FxHashMap<Node, Option<FxHashSet<SymbolId>>>,
 }
 
 impl Default for Guards {
@@ -423,6 +426,7 @@ impl Default for Guards {
             each: EachTest::default(),
             known: FxHashMap::default(),
             claimed: FxHashMap::default(),
+            written: FxHashMap::default(),
         }
     }
 }
@@ -612,6 +616,13 @@ impl Guards {
             return false;
         };
         self.walks_left = left;
+        // (The walk takes a test for one after all the call's arguments: `assert(!(v
+        // instanceof P), String(v = q))` tells nothing of the new `v`.)
+        if let Some(symbol) = tested.symbol
+            && self.is_written_past_its_test(checker, ast, (tested.read, symbol))
+        {
+            return false;
+        }
         let left = left_by_the_walk(checker, ast, (tested.read, tested.symbol), read, ty);
         checker.ty(left).flags.intersects(TypeFlags::NEVER)
             && !self.is_taken_by_shape(checker, ast, read, ty)
@@ -649,22 +660,31 @@ impl Guards {
         ast: &Ast,
         at: Node,
     ) -> Option<Rc<[TypeId]>> {
-        let (mut function, mut last) = (None, at);
-        let mut around = at.parent(ast);
-        while around.is_some() {
-            if is_function_like(ast, around) {
-                function = Some(around);
-            }
-            last = around;
-            around = around.parent(ast);
-        }
-        let outermost = function.unwrap_or(last);
+        let outermost = outermost_around(ast, at);
         if let Some(known) = self.claimed.get(&outermost) {
             return known.clone();
         }
         let found = types_claimed_in(checker, ast, outermost);
         self.claimed.insert(outermost, found.clone());
         found
+    }
+
+    /// Whether the call of a type predicate in the outermost function around the
+    /// name `read`, of `symbol`, may both test and write it.
+    fn is_written_past_its_test(
+        &mut self,
+        checker: &mut Checker<'_>,
+        ast: &Ast,
+        (read, symbol): (Node, SymbolId),
+    ) -> bool {
+        let outermost = outermost_around(ast, read);
+        let written = self
+            .written
+            .entry(outermost)
+            .or_insert_with(|| names_written_past_their_test(checker, ast, outermost));
+        written
+            .as_ref()
+            .is_none_or(|written| written.contains(&symbol))
     }
 }
 
