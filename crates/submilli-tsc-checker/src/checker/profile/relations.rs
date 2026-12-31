@@ -131,6 +131,7 @@
     clippy::cast_precision_loss
 )]
 
+use super::empty_arrays::EmptyArrays;
 use super::iterable_members::Redeclared;
 use super::literal_members::Read;
 use super::member_variance::{INDEX_VARIANCE, SpineEntry, UNWIDENED_LITERAL, ValueHold};
@@ -179,8 +180,8 @@ struct OrientationMark {
 
 impl OrientationMark {
     /// The mark of the pairs related with the functions of the set `number`
-    /// (below 2^19) known (D-1006, `StrictCheck::sure`): an answer for that
-    /// set alone. The bits 2 to 20 of a plain key.
+    /// (below 2^18) known (D-1006, `StrictCheck::sure`): an answer for that
+    /// set alone. The bits 2 to 19 of a plain key.
     const fn of_set(number: u32) -> Self {
         Self {
             state: number << 2,
@@ -262,12 +263,19 @@ const HELD_SOURCE: OrientationMark = OrientationMark {
     hash: 0xa409_3822_299f_31d0,
 };
 
-/// A pair of a run whose site writes the empty array literal, with no
-/// value written elsewhere (D-933, `StrictCheck::wrote_empty_array`): the
-/// literal's type is exempt from O-33 there, so no answer for another run.
+/// A pair of a run whose site writes the empty array literals of its value
+/// (D-933, D-1966, `StrictCheck::empty_arrays`): the literal's type is exempt
+/// from O-20 and O-33 there, so no answer for another run.
 const WROTE_EMPTY_ARRAY: OrientationMark = OrientationMark {
     state: 1 << 25,
     hash: 0xbe54_66cf_34e9_0c6c,
+};
+
+/// A pair of two types with no value (`EmptyArrays::Unasked`), whose empty arrays
+/// relate as TypeScript's, so no answer for a run of a value.
+const NO_VALUE: OrientationMark = OrientationMark {
+    state: 1 << 20,
+    hash: 0x5a27_1c93_e6f0_4b8d,
 };
 
 /// A pair related with no predicate compared (`StrictCheck::trusts_guards`):
@@ -366,7 +374,7 @@ pub(super) struct SavedSite {
     sure: Option<super::sure_functions::Sure>,
     known_function: Option<TypeId>,
     written: Vec<(Node, Node)>,
-    wrote_empty_array: bool,
+    empty_arrays: EmptyArrays,
 }
 
 /// A relation that held in a call's applicability check
@@ -649,8 +657,10 @@ pub struct StrictCheck {
     /// Whether the spine below each site's value holds a part held
     /// elsewhere too (`value_hold`).
     pub(super) spine_holds: FxHashMap<Node, super::member_variance::SpineHold>,
-    /// Whether the site's value writes the empty array literal (`[]`).
-    pub(super) wrote_empty_array: bool,
+    /// Where the empty array literals of the site's value are written.
+    pub(super) empty_arrays: EmptyArrays,
+    /// By type: whether a part of it is an empty array literal's (`empty_arrays`).
+    pub(super) holding_empty_arrays: FxHashMap<TypeId, bool>,
     /// Whether each function declaration's returns are all literals
     /// written there (`returns_only_literals`, D-933).
     pub(super) literal_returns: FxHashMap<Node, bool>,
@@ -730,10 +740,11 @@ pub struct StrictCheck {
     /// and a resolution it starts, of a function's return type from its
     /// body, note their own).
     pub(super) absorbing_held: Option<(Node, usize)>,
-    /// The function whose returns are being united, with the node being
+    /// The node that the union being made is noted at, a function whose returns are
+    /// united or the name of a pattern that has a default, with the node being
     /// checked and the depth of type resolutions where they are
-    /// ([`Checker::uniting_returns`]).
-    pub(super) uniting_returns: Option<(Node, (Node, usize))>,
+    /// ([`Checker::uniting_at`]).
+    pub(super) uniting_at: Option<(Node, (Node, usize))>,
     /// The join of a reference's types that is being made
     /// (`Checker::join_ways`, I-882).
     pub(super) joining: Option<super::absorbed::Joining>,
@@ -796,6 +807,8 @@ pub struct StrictCheck {
     pub(super) joint_types: super::joint_types::JointTypes,
     /// The parameters that `profile::only_read` told.
     pub(super) only_read: super::only_read::OnlyRead,
+    /// The copies of the generic mapped types that are only read (`mapped_views`).
+    pub(super) mapped_copies: super::mapped_views::MappedCopies,
     /// What `profile::sure_functions` found of the program's functions.
     pub(super) functions: super::sure_functions::SureFunctions,
     /// What the sites ask of the unions that dropped a member
@@ -1184,7 +1197,8 @@ impl Default for StrictCheck {
             spine_tops: FxHashMap::default(),
             spine_facts: FxHashMap::default(),
             spine_holds: FxHashMap::default(),
-            wrote_empty_array: false,
+            empty_arrays: EmptyArrays::default(),
+            holding_empty_arrays: FxHashMap::default(),
             literal_returns: FxHashMap::default(),
             named: super::named_types::NamedTypes::default(),
             assignment_targets: FxHashMap::default(),
@@ -1204,7 +1218,7 @@ impl Default for StrictCheck {
             interface_heritage: None,
             absorbing: Vec::new(),
             absorbing_held: None,
-            uniting_returns: None,
+            uniting_at: None,
             evolving_reads: FxHashMap::default(),
             joining: None,
             joins_held: FxHashMap::default(),
@@ -1221,6 +1235,7 @@ impl Default for StrictCheck {
             read_once: super::read_once::ReadOnce::default(),
             joint_types: super::joint_types::JointTypes::default(),
             only_read: super::only_read::OnlyRead::default(),
+            mapped_copies: super::mapped_views::MappedCopies::default(),
             fresh: super::fresh_values::FreshValues::default(),
             pattern_values: super::pattern_values::PatternValues::default(),
             shared_parts: super::shared_parts::SharedParts::default(),
@@ -1510,10 +1525,11 @@ impl Checker<'_> {
         } else {
             key
         };
-        let key = if self.strict_check.wrote_empty_array && !self.strict_check.aliased {
-            Self::marked_key(key, WROTE_EMPTY_ARRAY)
-        } else {
-            key
+        let key = match self.strict_check.empty_arrays {
+            _ if self.strict_check.aliased => key,
+            EmptyArrays::Here => Self::marked_key(key, WROTE_EMPTY_ARRAY),
+            EmptyArrays::Unasked => Self::marked_key(key, NO_VALUE),
+            EmptyArrays::Elsewhere | EmptyArrays::Both => key,
         };
         let held = self.is_of_held_source(source)
             || !self.strict_check.written.is_empty()
@@ -1575,7 +1591,7 @@ impl Checker<'_> {
     /// resolve no members the pin's have not
     /// ([`Checker::hook_unresolved_members`]). A run of what a value holds
     /// now ([`RunOf::Reading`]), or at a place that writes none of it
-    /// ([`RunOf::OnlyRead`]), relates no place back but an empty array's there, and one of
+    /// ([`RunOf::OnlyRead`]), relates no place back, and one of
     /// [`RunOf::ReadingMembers`] an index signature's alone.
     pub(super) fn relate_back(
         &mut self,
@@ -1589,8 +1605,7 @@ impl Checker<'_> {
         let is_held = match self.strict_check.places_held {
             PlacesHeld::All => true,
             PlacesHeld::Indexes => row == INDEX_VARIANCE,
-            PlacesHeld::None => false,
-            PlacesHeld::NoneWritten => self.is_empty_array_seen_as_another(held, view),
+            PlacesHeld::None | PlacesHeld::NoneWritten => false,
         };
         if held == view || !is_held {
             return Ternary::TRUE;
@@ -1628,20 +1643,6 @@ impl Checker<'_> {
             .run
             .merge_scoped(before, related != Ternary::FALSE);
         related
-    }
-
-    /// Whether `held` is of an empty array literal's type and `view` of an array's: such
-    /// a type is of an array of anything, so another place may have put there what
-    /// `view`'s reader does not take (`const o = { a: [] }`, given to a function that
-    /// writes `o.a`, I-3538).
-    pub(super) fn is_empty_array_seen_as_another(&mut self, held: TypeId, view: TypeId) -> bool {
-        self.union_members(held)
-            .into_iter()
-            .any(|member| self.is_empty_array_literal_type(member))
-            && self
-                .union_members(view)
-                .into_iter()
-                .any(|member| self.is_array_or_tuple_type(member))
     }
 
     /// Whether the running relation is of a place that writes nothing of the
@@ -2314,10 +2315,12 @@ impl Checker<'_> {
         let (error_node, expr, head_message) = place;
         // (The pin relates a pattern's target as its own value, and a loop's
         // variable by the value looped over. A target's default is an
-        // assignment, whose site's value is no part of the pattern's.)
+        // assignment, whose site's value is no part of the pattern's. An
+        // arrow function's body is related as its own value too, D-1971.)
         let parent = error_node.parent(self.ast);
+        let is_returned = parent.is_some() && parent.kind(self.ast) == SyntaxKind::ArrowFunction;
         let takes_a_part = kind == RelationKind::Assignable
-            && (expr == error_node
+            && (expr == error_node && !is_returned
                 || parent.is_some() && parent.kind(self.ast) == SyntaxKind::ForOfStatement);
         if !takes_a_part {
             let outcome =
@@ -2347,6 +2350,12 @@ impl Checker<'_> {
                 _ => Outcome::Held,
             };
         }
+        // (The rest of an object pattern is a copy, `mapped_views`.)
+        let pair = if parent.is_some() && parent.kind(self.ast) == SyntaxKind::SpreadAssignment {
+            (self.copy_of_mapped(pair.0).unwrap_or(pair.0), pair.1)
+        } else {
+            pair
+        };
         // (A part that another place holds is related by its own type first, then
         // by the type at which all that hold it do.)
         let known = match self.sharing_of(error_node) {
@@ -5364,7 +5373,7 @@ impl Checker<'_> {
             sure: check.sure.take(),
             known_function: check.known_function.take(),
             written: std::mem::take(&mut check.written),
-            wrote_empty_array: std::mem::take(&mut check.wrote_empty_array),
+            empty_arrays: std::mem::take(&mut check.empty_arrays),
         }
     }
 
@@ -5383,7 +5392,7 @@ impl Checker<'_> {
         check.sure = saved.sure;
         check.known_function = saved.known_function;
         check.written = saved.written;
-        check.wrote_empty_array = saved.wrote_empty_array;
+        check.empty_arrays = saved.empty_arrays;
     }
 
     /// Whether the strict check measures a generic type's variances
@@ -5592,6 +5601,7 @@ mod tests {
             IN_FRESH_INSTANCE,
             HELD_SOURCE,
             WROTE_EMPTY_ARRAY,
+            NO_VALUE,
             TRUSTED_GUARDS,
             NAMED_CASTS,
         ];
@@ -5600,5 +5610,31 @@ mod tests {
         low.sort_unstable();
         low.dedup();
         assert_eq!(low.len(), marks.len());
+    }
+
+    /// The marks that a run of one other may have besides have each a bit of its own
+    /// in a plain key, which no set's number has.
+    #[test]
+    fn each_orientation_mark_has_its_own_state() {
+        let alone = [
+            KNOWN_FUNCTION,
+            VALUE_AT_SOURCE,
+            VALUE_AT_TARGET,
+            ALIASED_VALUE,
+            FLOWING_VALUE,
+            BELOW_ASSIGNMENT,
+            UNHOOKED,
+            PIN_SIGNATURES,
+            IN_FRESH_INSTANCE,
+            HELD_SOURCE,
+            WROTE_EMPTY_ARRAY,
+            NO_VALUE,
+        ];
+        let mut met = OrientationMark::of_set(super::super::sure_functions::SETS - 1).state | 0b11;
+        for mark in alone {
+            assert_eq!(mark.state.count_ones(), 1);
+            assert_eq!(met & mark.state, 0);
+            met |= mark.state;
+        }
     }
 }

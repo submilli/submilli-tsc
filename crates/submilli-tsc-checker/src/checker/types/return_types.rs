@@ -255,9 +255,9 @@ impl<'a> Checker<'a> {
             // Return a union of the return expression types.
             // SUBMILLI INTERVENTION (D-1392): what this union drops is noted
             // at the function, whose returns are its operands, and not at
-            // the node that asked for its return type first (`uniting_returns`,
+            // the node that asked for its return type first (`uniting_at`,
             // `profile::absorbed`); Go: checker/checker.go:getReturnTypeFromBody
-            return_type = self.uniting_returns(fn_, |c| {
+            return_type = self.uniting_at(fn_, |c| {
                 c.get_union_type_ex(&types, UnionReduction::SUBTYPE, None, TypeId::NIL)
             });
         }

@@ -294,7 +294,9 @@ messages that name the wrong thing get a `Note`:
   another value's class (I-784): which, and the union to declare; of a function's, with the `return` that gives it where the
   error is at an object literal written elsewhere (D-1392);
 - a type predicate of `filter` and its like to a narrower writable shape: the row that
-  rejects the guard's own type, and the intersection to write (I-911).
+  rejects the guard's own type, and the intersection to write (I-911);
+- an array of TypeScript's `never[]`, a `[]` for which no type is written, that several uses
+  hold: the type to declare where it is written, in place of the row's note (PRF-388, D-1970).
 
 One fault is one error (D-1420, `src/hints/repeats.rs`): an error of a row that says
 again what another of the same row, code and message says is dropped: the value of an

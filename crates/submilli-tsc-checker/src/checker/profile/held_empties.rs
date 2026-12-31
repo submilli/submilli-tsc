@@ -11,14 +11,14 @@
 //! So where a site relates a value whose type has such an array, this module
 //! follows the value back to where it is written ([`Checker::empties_of`]):
 //! names of variables with no written type that nothing assigns again, their
-//! patterns, members, literals, the ways out of an expression, spreads and the
-//! functions that a call surely runs. What it finds are the places of the
-//! assignments there, by the part of the value that each holds.
+//! patterns, members, literals, the ways out of an expression, spreads, the
+//! functions that a call surely runs, and the arguments that one gives back. What
+//! it finds are the places of the assignments there, by the part of the value that
+//! each holds.
 //!
 //! What it does not own: an assignment that is the site's value itself, whose
 //! place the site relates (`relations`); an array read element by element, at
-//! `never`; and one that a call of any other function gives back, or a generic one's,
-//! which infers a `never[]` (I-3596).
+//! `never`; and one that a call of any other function gives back (I-3596).
 //!
 //! SUBMILLI INTERVENTION (D-231): this module is Submilli's, a part of the
 //! profile hooks' module, with no counterpart in the pin; Go: none.
@@ -79,6 +79,13 @@ pub(super) struct HeldPart {
     /// where that reads it by a name, a member or a call: where the value is an assignment too,
     /// the site of the one or the other relates the two places.
     is_told_there: bool,
+}
+
+impl HeldPart {
+    /// The type of the place, where it holds the whole of the value.
+    pub(super) fn whole_place(&self) -> Option<TypeId> {
+        (self.way.is_empty() && !self.is_copied).then_some(self.place)
+    }
 }
 
 /// What the sites of a program asked.
@@ -308,8 +315,13 @@ impl Checker<'_> {
             if self.is_type_assignable_to(element, into) {
                 return None;
             }
-            // (Of two types that TypeScript relates neither way, the array's own at the site.)
-            return Some(self.pair_assigned(place, own, slot).unwrap_or((own, slot)));
+            // (Of two types that TypeScript relates neither way, the array's own at the site; at
+            // one that only reads, which takes that, the array's own at the place.)
+            let pair = self.pair_assigned(place, own, slot).unwrap_or((own, slot));
+            if self.is_held_as(pair.0, pair.1) {
+                return self.pair_apart(place, own, slot);
+            }
+            return Some(pair);
         }
         self.pair_apart(place, own, slot)
     }
@@ -442,7 +454,7 @@ impl Checker<'_> {
     }
 
     /// The places that hold an empty array of `value`, a site's.
-    fn empties_at(&mut self, value: Node) -> Vec<HeldPart> {
+    pub(super) fn empties_at(&mut self, value: Node) -> Vec<HeldPart> {
         // (Those that are followed by themselves, each for the one before it.)
         let mut first: Vec<Node> = Vec::new();
         loop {
@@ -547,6 +559,11 @@ impl Checker<'_> {
                 if let Some(known) = self.empties_read(value) {
                     found.extend(known.iter().map(read_elsewhere));
                 }
+                for argument in self.arguments_given_back(value) {
+                    let mut inner = Vec::new();
+                    self.empties_of(argument, (&mut *steps, depth), &mut inner);
+                    found.extend(inner.iter().map(read_elsewhere));
+                }
             }
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
                 let part = [self.member_accessed(value)];
@@ -572,6 +589,32 @@ impl Checker<'_> {
         found.truncate(PLACES);
     }
 
+    /// The arguments of `value` that it gives back, where that is a call of a function that
+    /// does nothing else with them (`<X>(x: X): X => x`), whose result may have an empty array.
+    pub(super) fn arguments_given_back(&mut self, value: Node) -> Vec<Node> {
+        let ast = self.ast;
+        if value.kind(ast) != SyntaxKind::CallExpression {
+            return Vec::new();
+        }
+        let declaration = self
+            .resolved_call(value)
+            .map_or(Node::NIL, |signature| self.declared_as(signature));
+        if declaration.is_nil() || !self.is_surely(value.expression(ast), declaration) {
+            return Vec::new();
+        }
+        let ty = self.type_of_value(value);
+        let Some(positions) = self.gives_back_alone(declaration) else {
+            return Vec::new();
+        };
+        let arguments: Vec<Node> = value.arguments(ast).iter().collect();
+        let is_spread = |&argument: &Node| is_spread_element(ast, argument);
+        if !self.holds_an_empty_array(ty) || arguments.iter().any(is_spread) {
+            return Vec::new();
+        }
+        let given = |&position: &usize| arguments.get(position).copied();
+        positions.iter().filter_map(given).collect()
+    }
+
     /// The places that hold an empty array of what `value`, a name or a call, reads; none
     /// where it is neither, or what it reads is not surely known.
     fn empties_read(&mut self, value: Node) -> Option<Rc<[HeldPart]>> {
@@ -582,6 +625,7 @@ impl Checker<'_> {
         match value.kind(ast) {
             SyntaxKind::Identifier => {
                 let mut names = self.written_names();
+                names.follow_aliases();
                 let symbol = self.sure_value(value, &mut names)?;
                 let declaration = self.sym(symbol).value_declaration;
                 // (A function's name is the function, not what it returns.)

@@ -17,8 +17,9 @@ function fill(list: number[], value: number): void {
 }
 function main(): number {
   const filled = { list: [] };
-  fill(filled.list, 41);
-  fill(filled.list, 0);
+  // (A cast, as row `array-invariance` refuses the array itself there, PRF-388.)
+  fill(filled.list as number[], 41);
+  fill(filled.list as number[], 0);
   check(`${filled.list[0]}${filled.list[0]}` === "4141", 1);
   check(`${filled.list[0]}${filled.list[1]}!` === "410!", 2);
   check((filled.list[0] && 5) === 5, 3);

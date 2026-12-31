@@ -1323,12 +1323,18 @@ impl<'a> Checker<'a> {
         let non_undefined = self.get_non_undefined_type(t);
         let init_type =
             self.check_declaration_initializer(declaration, CheckMode::NORMAL, TypeId::NIL);
-        let union = self.get_union_type_ex(
-            &[non_undefined, init_type],
-            UnionReduction::SUBTYPE,
-            None,
-            TypeId::NIL,
-        );
+        // SUBMILLI INTERVENTION (O-20): what this union drops is noted at the
+        // pattern's name, whose default is its operand, and not at the node
+        // that asked for the type first (`uniting_at`, `profile::absorbed`,
+        // D-1966); Go: checker/checker.go:getBindingElementTypeFromParentType
+        let union = self.uniting_at(declaration, |c| {
+            c.get_union_type_ex(
+                &[non_undefined, init_type],
+                UnionReduction::SUBTYPE,
+                None,
+                TypeId::NIL,
+            )
+        });
         self.get_widened_literal_type_for_initializer(declaration, union)
     }
 

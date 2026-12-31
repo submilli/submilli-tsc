@@ -51,6 +51,7 @@
     clippy::cast_precision_loss
 )]
 
+use super::empty_arrays::{EmptyArrays, defaults_of_its_pattern};
 use super::iterable_members::{ITERABLE, ITERATOR_METHOD};
 use super::pattern_values::is_in_a_pattern;
 use super::relations::{FiredArgs, Undecided};
@@ -62,7 +63,7 @@ const ARRAY_INVARIANCE: &str = "array-invariance";
 /// Row `writable-member-invariance` (O-21).
 const WRITABLE_MEMBER_INVARIANCE: &str = "writable-member-invariance";
 /// Row `readonly-member-view` (O-22).
-const READONLY_MEMBER_VIEW: &str = "readonly-member-view";
+pub(super) const READONLY_MEMBER_VIEW: &str = "readonly-member-view";
 
 /// The row of a property with a setter alone at a readable one (O-120).
 const SETTER_ONLY_READ: &str = "setter-only-read";
@@ -195,12 +196,11 @@ pub(super) struct SavedHold {
 }
 
 /// What a site's spine holds ([`Checker::site_spine`]): each value with
-/// its spine's top, whether it writes the empty array literal (with no
-/// value written elsewhere), and whether a function written there has a
-/// return type the pin has not resolved.
+/// its spine's top, where the empty array literals are written, and whether a
+/// function written there has a return type the pin has not resolved.
 struct SiteSpine {
     written: Vec<(Node, Node)>,
-    wrote_empty_array: bool,
+    empty_arrays: EmptyArrays,
     unresolved_function: bool,
 }
 
@@ -233,6 +233,9 @@ impl SpineFacts {
 pub(super) struct SpineEntry {
     facts: SpineFacts,
     functions: Vec<Node>,
+    /// The parts whose value is written elsewhere (`SpineFacts::opaque`), but those
+    /// of `inner`.
+    parts: Vec<Node>,
     inner: Vec<Node>,
     next_function: usize,
     next_inner: usize,
@@ -269,7 +272,7 @@ pub(crate) struct SavedReturn {
 /// What a site's written spine replaced ([`Checker::enter_written`]).
 pub(super) struct SavedWritten {
     written: Vec<(Node, Node)>,
-    wrote_empty_array: bool,
+    empty_arrays: EmptyArrays,
 }
 
 impl Checker<'_> {
@@ -461,6 +464,7 @@ impl Checker<'_> {
         flags.intersects(ObjectFlags::HELD_HERE)
             || flags.intersects(ObjectFlags::FRESH_LITERAL | ObjectFlags::ARRAY_LITERAL)
                 && !self.is_below_assignment(source)
+                && !self.is_empty_array_elsewhere(source)
             || self.is_literal_value_type(source)
     }
 
@@ -968,9 +972,9 @@ impl Checker<'_> {
     /// an array literal's elements and an object literal's property values
     /// ([`Checker::spine_parent`]). Its object and array literals are the
     /// site's written ones ([`Checker::is_written_literal`]); it writes
-    /// the empty array literal where one is the empty array literal and no
-    /// value of the spine is one written elsewhere (a name, a call, a
-    /// member, a getter: of the shared type of empty array literals too).
+    /// the empty array literals where one is there and no value of the spine
+    /// that is written elsewhere (a name, a call, a member, a getter) holds one,
+    /// of the shared type of empty array literals too (`empty_arrays`).
     /// A literal type a variable holds (an evolving array's element, an
     /// auto-typed variable's) is the type of a literal written elsewhere,
     /// held there too. And whether a function written there (an arrow, a
@@ -980,7 +984,7 @@ impl Checker<'_> {
     fn site_spine(&mut self, values: &[Node]) -> SiteSpine {
         let mut spine = SiteSpine {
             written: Vec::with_capacity(values.len()),
-            wrote_empty_array: false,
+            empty_arrays: EmptyArrays::Elsewhere,
             unresolved_function: false,
         };
         let mut facts = SpineFacts::default();
@@ -990,8 +994,27 @@ impl Checker<'_> {
             spine.unresolved_function |= self.first_unresolved_function(value).is_some();
             spine.written.push((value, top));
         }
-        spine.wrote_empty_array = facts.empty_array && !facts.opaque;
+        if facts.empty_array {
+            spine.empty_arrays = if facts.opaque {
+                self.empty_arrays_beside(values)
+            } else {
+                EmptyArrays::Here
+            };
+        }
         spine
+    }
+
+    /// The parts of the kept spine below `root` whose value is written elsewhere.
+    pub(super) fn parts_elsewhere(&self, root: Node) -> Vec<Node> {
+        let mut parts = Vec::new();
+        let mut pending = vec![root];
+        while let Some(node) = pending.pop() {
+            if let Some(entry) = self.strict_check.spine_facts.get(&node) {
+                parts.extend_from_slice(&entry.parts);
+                pending.extend_from_slice(&entry.inner);
+            }
+        }
+        parts
     }
 
     /// The facts of the spine below `root`, whose spine top is `top`
@@ -1012,7 +1035,8 @@ impl Checker<'_> {
                 && let Some(known) = self.strict_check.spine_facts.get(&node)
             {
                 entry.facts.merge(known.facts);
-                if !known.functions.is_empty() || !known.inner.is_empty() {
+                if !known.functions.is_empty() || !known.parts.is_empty() || !known.inner.is_empty()
+                {
                     entry.inner.push(node);
                 }
                 continue;
@@ -1056,6 +1080,7 @@ impl Checker<'_> {
                 }
                 SyntaxKind::ObjectLiteralExpression => {
                     self.strict_check.spine_tops.insert(node, top);
+                    pending.extend(defaults_of_its_pattern(ast, node));
                     for property in node.properties(ast).iter() {
                         match property.kind(ast) {
                             SyntaxKind::PropertyAssignment => {
@@ -1068,8 +1093,12 @@ impl Checker<'_> {
                             SyntaxKind::GetAccessor => {
                                 self.note_function(&mut entry, property);
                                 entry.facts.opaque = true;
+                                entry.parts.push(property);
                             }
-                            SyntaxKind::ShorthandPropertyAssignment => entry.facts.opaque = true,
+                            SyntaxKind::ShorthandPropertyAssignment => {
+                                entry.facts.opaque = true;
+                                entry.parts.push(property.name(ast));
+                            }
                             _ => {}
                         }
                     }
@@ -1094,6 +1123,7 @@ impl Checker<'_> {
                 | SyntaxKind::OmittedExpression => {}
                 kind => {
                     entry.facts.opaque = true;
+                    entry.parts.push(node);
                     entry.facts.reads_a_literal |= matches!(
                         kind,
                         SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
@@ -1208,9 +1238,9 @@ impl Checker<'_> {
         let spine = self.site_spine(values);
         let saved = SavedWritten {
             written: std::mem::replace(&mut self.strict_check.written, spine.written),
-            wrote_empty_array: std::mem::replace(
-                &mut self.strict_check.wrote_empty_array,
-                spine.wrote_empty_array,
+            empty_arrays: std::mem::replace(
+                &mut self.strict_check.empty_arrays,
+                spine.empty_arrays,
             ),
         };
         let decided = if spine.unresolved_function && !self.strict_check.deciding {
@@ -1224,7 +1254,7 @@ impl Checker<'_> {
     /// After [`Checker::enter_written`].
     pub(super) fn leave_written(&mut self, saved: SavedWritten) {
         self.strict_check.written = saved.written;
-        self.strict_check.wrote_empty_array = saved.wrote_empty_array;
+        self.strict_check.empty_arrays = saved.empty_arrays;
     }
 
     /// Whether `error_node`, where a site reports, is a `satisfies`
@@ -2154,6 +2184,7 @@ impl Checker<'_> {
         if !self.is_only_read()
             && self.is_readonly_symbol(source_prop)
             && !(self.is_held_here(source) && self.is_readonly_by_assertion(source_prop))
+            && !self.is_a_copy(source)
         {
             // (A name's text only where it is reported, as a type's.)
             if report_errors {
@@ -2403,7 +2434,7 @@ impl Checker<'_> {
             || (self.strict_check.flowing
                 || !self.strict_check.aliased
                     && !self.strict_check.below
-                    && self.strict_check.wrote_empty_array)
+                    && self.strict_check.empty_arrays == EmptyArrays::Here)
                 && self.is_empty_array_literal_type(source)
         {
             return false;
@@ -2464,13 +2495,20 @@ impl Checker<'_> {
     }
 
     /// Whether the pin's shortcut for an empty array literal's type
-    /// (`isEmptyArrayLiteralType`, related to any array) is not taken: in
-    /// an aliased run of the strict assignability (D-933, I-766), where
-    /// the literal is held at another place too.
-    pub(crate) fn hook_aliased_empty_array(&self, r: &Rc<RefCell<Relater>>) -> bool {
-        (self.strict_check.aliased || self.strict_check.below)
-            && !self.strict_check.flowing
+    /// (`isEmptyArrayLiteralType`, related to any array) is not taken of
+    /// `source`: in the strict assignability, in an aliased run (D-933, I-766) or
+    /// where the site does not write the literal (`empty_arrays`, I-3538),
+    /// where it is held at another place too.
+    pub(crate) fn hook_aliased_empty_array(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        source: TypeId,
+    ) -> bool {
+        !self.strict_check.flowing
             && self.member_hooks_run(r)
+            && (self.strict_check.aliased
+                || self.strict_check.below
+                || self.is_empty_array_elsewhere(source))
     }
 
     /// I-788 (D-933): whether a relation of the strict relater

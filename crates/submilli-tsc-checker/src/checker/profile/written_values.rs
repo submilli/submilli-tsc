@@ -230,7 +230,7 @@ pub(super) fn constructed_array(ast: &Ast, node: Node) -> Option<Node> {
 
 /// The calls, the names and the constructed arrays whose values are parts of
 /// `value`, or that it reads a part of, and the literals written there that
-/// it reads a part of or spreads; the casts, whose types do not tell what they
+/// it reads a part of or that spread a value; the casts, whose types do not tell what they
 /// are of; and the spreads of an array literal, whose elements may be made as
 /// they are given (a `Map`'s entries).
 pub(super) fn made_elsewhere(ast: &Ast, value: Node) -> Vec<Node> {
@@ -263,11 +263,9 @@ pub(super) fn made_elsewhere(ast: &Ast, value: Node) -> Vec<Node> {
                             SyntaxKind::PropertyAssignment => Some(property.initializer(ast)),
                             SyntaxKind::ShorthandPropertyAssignment => Some(property.name(ast)),
                             SyntaxKind::SpreadAssignment => {
-                                let spread = past_transparent(ast, property.expression(ast));
-                                if spread.kind(ast) == SyntaxKind::ObjectLiteralExpression {
-                                    found.push(spread);
-                                }
-                                Some(spread)
+                                // (The literal is a copy, `mapped_views`.)
+                                found.push(way);
+                                Some(past_transparent(ast, property.expression(ast)))
                             }
                             _ => None,
                         }

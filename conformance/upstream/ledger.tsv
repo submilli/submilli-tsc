@@ -132,7 +132,7 @@ fixtures/diagnostic_counts/package_warnings	differs ours none upstream ?@lib:5	t
 fixtures/diagnostic_counts/package_warnings_error	differs ours TS2322@main:3 upstream ?@lib:5 @main:3	typescript none
 fixtures/duplicate_parameter_names.ts	differs ours TS2300@27 TS2300@27 TS2300@29 TS2300@29 TS2300@34 TS2300@34 TS2300@36 TS2300@36 TS2300@38 TS2300@38 TS2300@41 TS2300@41 TS2300@44 TS2300@44 TS2300@45 TS2300@45 TS2300@48 TS2300@48 TS2300@48 TS2300@50 TS2300@50 TS2300@54 TS2300@54 upstream @27 @29 @34 @36 @38 @41 @44 @45 @48 @48 @50 @54	typescript TS2300
 fixtures/empty_array_infers_never.ts	rejected TS2345[array-invariance]@24	row array-invariance
-fixtures/empty_array_never.ts	rejected STC0069[generic-update-write]@56 STC0069[generic-update-write]@71	row generic-update-write
+fixtures/empty_array_never.ts	rejected TS2345[array-invariance]@38 TS2345[array-invariance]@51 STC0069[generic-update-write]@56 STC0069[generic-update-write]@71	row array-invariance; row generic-update-write
 fixtures/empty_object/cast_from_unknown_to_weak_type_is_checked.ts	fails error: TypeError: type mismatch: expected Options, got number @15	row checked-as	upstream's front end tests the cast of an `unknown` and not that of a `{}`, whose `42` gives `undefined` there, as in JavaScript; here both are tested (D-1865, D-1892)
 fixtures/empty_object/primitive_into_weak_type.ts	rejected TS2322[optional-member-width]@16 TS2345[optional-member-width]@20 TS2322[optional-member-width]@24 TS2322[optional-member-width]@29 TS2322[optional-member-width]@34 TS2322[optional-member-width]@50 TS2322[optional-member-width]@52 TS2345[optional-member-width]@54 TS2345[optional-member-width]@55 TS2322[optional-member-width]@57 TS2322[optional-member-width]@59 TS2322[optional-member-width]@62 TS2322[routed-primitive-view]@66 TS2322[routed-primitive-view]@69	row optional-member-width; row routed-primitive-view
 fixtures/empty_object/spread_and_keys_of_strings_and_arrays.ts	rejected STC0174[generic-spread]@8	row generic-spread
@@ -497,7 +497,8 @@ fixtures/utility-types/expect_error_pick_key.ts	differs ours TS2344@3 TS2741@3 u
 fixtures/utility-types/expect_error_recursive_alias.ts	accepted upstream @2	dropped self-applied-utility
 fixtures/utility-types/expect_error_self_referencing_interface.ts	accepted upstream @2	dropped self-applied-utility
 fixtures/utility-types/generic_cross_package	rejected TS2345[rest-and-overrides]@main:7	row rest-and-overrides
-fixtures/utility-types/generic_utilities.ts	rejected TS2345[rest-and-overrides]@37	row rest-and-overrides
+fixtures/utility-types/generic_relations.ts	rejected TS2322[readonly-member-view]@6	row readonly-member-view
+fixtures/utility-types/generic_utilities.ts	rejected TS2322[readonly-member-view]@5 TS2345[rest-and-overrides]@37	row readonly-member-view; row rest-and-overrides
 fixtures/void_context_closure_mixed_returns.ts	rejected TS7030@21	row missing-return
 fixtures/void_function_cast_to_unknown_return.ts	rejected STC0086[cast-targets]@16 STC0086[cast-targets]@19	row cast-targets
 fixtures/void_nested_argument_does_not_hide_never_error.ts	accepted upstream @4	row never-type-argument
@@ -620,8 +621,10 @@ typescript/types/literal/numericLiteralTypes1.ts	diverges STC0069[update-write-s
 typescript/types/literal/stringLiteralsAssignedToStringMappings.ts	diverges STC0085[cast-erased]@10	row cast-erased
 typescript/types/literal/stringLiteralsWithSwitchStatements01.ts	diverges @5	row exhaustive-switch
 typescript/types/localTypes/localTypes4.ts	diverges TS7027@39	row unreachable-code
+typescript/types/mapped/mappedTypeRelationships.ts	diverges TS2322[readonly-member-view]@86	row readonly-member-view
 typescript/types/mapped/mappedTypes2.ts	diverges type@84(lengths: { bar: number; baz: number; foo: number }) type@84(mapObject(rec, s => s.length): { bar: number; baz: number; foo: number })	class type-rendering
 typescript/types/mapped/mappedTypes4.ts	diverges STC0064[void-position]@34	row void-position
+typescript/types/mapped/mappedTypes5.ts	diverges TS2322[readonly-member-view]@6 TS2322[readonly-member-view]@7 TS2322[readonly-member-view]@8	row readonly-member-view
 typescript/types/members/duplicatePropertyNames.ts	diverges type@42(null as unknown as ({ foo: string; foo: string; bar: () => {}; bar: () => {}; }): <error>)	class error-line
 typescript/types/members/objectTypeHidingMembersOfObject.ts	diverges STC0086[cast-targets]@26	row cast-targets
 typescript/types/members/typesWithOptionalProperty.ts	diverges STC0086[cast-targets]@14 STC0086[cast-targets]@24 TS2322[nominal-method-interfaces]@26 TS2322[nominal-method-interfaces]@27 TS2322[nominal-method-interfaces]@28 TS2322[optional-member-width]@30 TS2322[optional-member-width]@31 TS2322[writable-member-invariance]@32 TS2322[nominal-method-interfaces]@34	row nominal-method-interfaces; row optional-member-width; row writable-member-invariance; row cast-targets

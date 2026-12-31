@@ -1356,3 +1356,22 @@ delete xs["length"];
 class C { isB(): this is { z?: number } { return "z" in this; } clear(): void { if (this.isB()) { delete this.z; } } }
 class B extends C { z: number = 1; }
 new B().clear();
+=== array-invariance default
+function put(p: { readonly xs: string[] }): void { p.xs.push("w"); }
+function count(p: { readonly xs: readonly number[] }): number { return p.xs.length; }
+const o = { xs: [] };
+put(o);
+count(o);
+=== readonly-member-view default
+function id<T>(x: Readonly<T>): T { return x; }
+function give<T>(x: Readonly<T>, f: (x: T) => void): void { f(x); }
+=== array-invariance default
+function put(p: { readonly xs: string[] }): void { p.xs.push("w"); }
+function sum(p: { readonly xs: number[] }): void { p.xs.push(1); }
+const o = { xs: [] };
+put({ xs: o.xs });
+sum({ xs: o.xs });
+put(o);
+=== array-invariance default
+function put(p: { readonly xs: string[]; readonly ns: (string | number)[] }): void { p.ns.push("w"); }
+function all(ns: number[]): void { const o = { xs: [], ns }; put(o); }

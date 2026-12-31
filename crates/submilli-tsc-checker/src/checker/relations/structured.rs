@@ -892,6 +892,13 @@ impl<'a> Checker<'a> {
                         RecursionFlags::BOTH,
                         report_errors,
                     );
+                    // SUBMILLI INTERVENTION (O-22): in the strict assignability
+                    // one that says `readonly` is not related to the type
+                    // parameter, which may be written (D-1965), nor is it a strict
+                    // subtype of it in `submilli` mode (D-1967;
+                    // `hook_mapped_readonly_view`); Go:
+                    // checker/relater.go:structuredTypeRelatedToWorker
+                    result = self.hook_mapped_readonly_view(r, (source, target), result);
                     if result != Ternary::FALSE {
                         return result;
                     }
@@ -1640,6 +1647,12 @@ impl<'a> Checker<'a> {
             if self.is_generic_mapped_type(target) {
                 if self.is_generic_mapped_type(source) {
                     result = self.mapped_type_related_to(r, source, target, report_errors);
+                    // SUBMILLI INTERVENTION (O-22): nor to a mapped type that
+                    // does not say it (D-1965), whose strict subtype it is not
+                    // either in `submilli` mode (D-1967;
+                    // `hook_mapped_readonly_view`); Go:
+                    // checker/relater.go:structuredTypeRelatedToWorker
+                    result = self.hook_mapped_readonly_view(r, (source, target), result);
                     if result != Ternary::FALSE {
                         return result;
                     }
@@ -1670,10 +1683,13 @@ impl<'a> Checker<'a> {
                 // and an empty array literal wouldn't be assignable to a `never[]` without this check.
                 // SUBMILLI INTERVENTION (O-20): in the strict check's run of a
                 // value an assignment's value is part of (I-766, D-933), the
-                // empty array literal is held at another place too, and
+                // empty array literal is held at another place too, and so is
+                // one that the site does not write (I-3538), which
                 // relates by its element type (`hook_aliased_empty_array`);
                 // Go: checker/relater.go:structuredTypeRelatedToWorker.
-                if self.is_empty_array_literal_type(source) && !self.hook_aliased_empty_array(r) {
+                if self.is_empty_array_literal_type(source)
+                    && !self.hook_aliased_empty_array(r, source)
+                {
                     return Ternary::TRUE;
                 }
                 // We have type references to the same generic type, and the type references are not marker

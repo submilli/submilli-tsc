@@ -29,8 +29,8 @@ mod notes;
 use submilli_front_end::compiler_error::CompilerFailure;
 
 use self::notes::{
-    ARRAY_INVARIANCE, GUARD_FALSE_BRANCH, NOMINAL_CLASSES, OPTIONAL_MEMBER_WIDTH,
-    WRITABLE_MEMBER_INVARIANCE, heritage_repair_of, repair_of,
+    ARRAY_INVARIANCE, EMPTY_ARRAY_REPAIR, GUARD_FALSE_BRANCH, NOMINAL_CLASSES,
+    OPTIONAL_MEMBER_WIDTH, WRITABLE_MEMBER_INVARIANCE, heritage_repair_of, repair_of,
 };
 use super::Hinter;
 use super::assign::Checked;
@@ -88,12 +88,23 @@ impl Hinter<'_, '_, '_, '_> {
         let checked = self.checked_against(node);
         // (A type inferred from the value itself: a copy has it too.)
         let mut is_inferred = false;
+        let mut is_an_assignment = false;
         if let Some(checked) = &checked {
-            helps.extend(self.assigned_value_note(checked));
+            let note = self.assigned_value_note(checked);
+            is_an_assignment = note.is_some();
+            helps.extend(note);
             let note = self.constraint_note(checked);
             is_inferred = note.is_some();
             helps.extend(note);
         }
+        let of_an_empty_array = row == ARRAY_INVARIANCE
+            && !is_an_assignment
+            && checked.as_ref().is_some_and(|checked| {
+                self.work.charge(RELATION)
+                    && self
+                        .checker
+                        .fails_by_an_empty_array(checked.source, checked.target)
+            });
         let mut edits = Vec::new();
         let mut of_result = false;
         if let Some(checked) = &checked {
@@ -109,13 +120,15 @@ impl Hinter<'_, '_, '_, '_> {
                 } else if row == SHARED_TYPE_PARAMETER_ASSIGNMENT {
                     edits.extend(self.place_annotation(node, checked)?);
                 }
-            } else if !is_inferred {
+            } else if !is_inferred && !of_an_empty_array {
                 edits.extend(self.value_edit(row, checked)?);
             }
         }
         helps.push(Help::Note {
             text: if of_result {
                 "a function of this type may return a value that is held elsewhere, at the narrower type, and written through this one: declare the function's return type as the one expected here".to_string()
+            } else if of_an_empty_array {
+                EMPTY_ARRAY_REPAIR.to_string()
             } else {
                 heritage_repair_of(diagnostic.code, row)
                     .unwrap_or(text)

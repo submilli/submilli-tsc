@@ -82,6 +82,8 @@ pub mod diagnostic;
 mod directive_rules;
 mod early_error_rules;
 mod element_keys;
+#[cfg(test)]
+mod empty_arrays_stack_tests;
 mod enum_values;
 mod exception_rules;
 mod feature_rules;

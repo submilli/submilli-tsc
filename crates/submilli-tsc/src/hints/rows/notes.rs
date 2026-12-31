@@ -14,6 +14,9 @@ pub(super) const INDEX_VARIANCE: &str = "index-variance";
 pub(in crate::hints) const SHARED_TYPE_PARAMETER_ASSIGNMENT: &str =
     "shared-type-parameter-assignment";
 
+/// [`ARRAY_INVARIANCE`] of a value that holds a `[]` with no type of its own.
+pub(super) const EMPTY_ARRAY_REPAIR: &str = "TypeScript gives the type `never[]` to a `[]` for which none is written, and each function that takes it may put elements of its own type in: declare the type where the `[]` is written (`const o: { xs: string[] } = { xs: [] }`), so that each use of it has the same one";
+
 /// Why the row `row` rejects what TypeScript accepts, and what to write;
 /// `None` of a row whose own hint says it.
 pub(super) fn repair_of(row: &str) -> Option<&'static str> {

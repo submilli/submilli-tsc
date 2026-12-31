@@ -1,1 +1,6 @@
 types: 56 of 92 tsc entries compared, 0 differ
+
+errors:
+line 3: ours: Type 'Readonly<T>' is not assignable to type 'Partial<T>'. (tsc accepts)
+line 4: ours: Type 'Partial<Readonly<T>>' is not assignable to type 'Partial<T>'. (tsc accepts)
+line 5: ours: Type 'Readonly<Partial<T>>' is not assignable to type 'Partial<T>'. (tsc accepts)

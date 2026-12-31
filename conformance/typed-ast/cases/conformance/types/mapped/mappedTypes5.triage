@@ -1,0 +1,1 @@
+line 3, 4, 5 extra: row readonly-member-view a mapped type that says `readonly` given back as what it is over, which may be written (O-22, PRF-388)

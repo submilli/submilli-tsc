@@ -57,7 +57,9 @@
     clippy::cast_precision_loss
 )]
 
+use super::empty_arrays::EmptyArrays;
 use super::iterable_members::ITERATOR_METHOD;
+use super::joint_types::Part;
 use super::literal_members::Read;
 use super::member_variance::ARRAY;
 use super::relations::{SignatureHooks, Undecided};
@@ -213,6 +215,10 @@ struct Seen {
     /// neither type is related to all that the other is, as one that lists an
     /// optional member more is to a type of such members alone.
     casts: bool,
+    /// Whether an empty array in a part of a value, which the place of an assignment holds,
+    /// is of the type of that place, by which the part is held, else TypeScript's, marked
+    /// ([`Checker::with_placed_arrays`]). A site asks both, as a call may infer the latter.
+    placed: bool,
 }
 
 /// Which type a walk gives a reference that a test narrowed
@@ -240,21 +246,22 @@ enum Unlisted {
 
 /// A value's type as [`Checker::fresh_type`] builds it.
 #[derive(Clone, Copy, Debug)]
-struct Built {
-    ty: TypeId,
+pub(super) struct Built {
+    pub(super) ty: TypeId,
     /// Whether a part of it is held at the site alone.
-    held: bool,
+    pub(super) held: bool,
     /// Whether the pin's type of a value written at a site does not tell
     /// that: a part is a call's result.
-    called: bool,
+    pub(super) called: bool,
     /// Whether a part of it is a reference with the type it had before a test
     /// narrowed it ([`super::before_tests`]), held elsewhere too.
-    narrowed: bool,
-    /// Whether a part of it is a name with its joint type
-    /// ([`super::joint_types`]), held elsewhere too.
-    joint: bool,
+    pub(super) narrowed: bool,
+    /// Whether a part of it has another type than the pin's, and may be held
+    /// elsewhere too: a name with its joint type ([`super::joint_types`]), or a copy
+    /// of a mapped type ([`super::mapped_views`]).
+    pub(super) joint: bool,
     /// Whether each part of it but the primitives is held there alone.
-    whole: bool,
+    pub(super) whole: bool,
 }
 
 /// What the computed names of an object literal write.
@@ -279,7 +286,7 @@ struct Keyed {
 
 /// One question's bounds, and the mappers of the instantiation the value
 /// is seen through, innermost first.
-struct Walk {
+pub(super) struct Walk {
     steps: usize,
     depth: usize,
     /// Whether a value was not followed: by the bounds, or as its own part.
@@ -325,7 +332,8 @@ impl Checker<'_> {
         if check.aliased || check.unhooked || !is_value(ast, value) {
             return Ok(Vec::new());
         }
-        let below = check.below;
+        // (The pin's type of an empty array written there is that of one beside it.)
+        let below = check.below || check.empty_arrays == EmptyArrays::Both;
         if !below
             && !made_elsewhere(ast, value)
                 .into_iter()
@@ -346,7 +354,14 @@ impl Checker<'_> {
             if tests == Tests::Both && !narrowed {
                 break;
             }
-            for built in self.by_its_casts(|c, casts| c.site_built(value, own, tests, casts)) {
+            let mut found =
+                self.by_its_casts(|c, casts| c.site_built(value, own, (tests, casts), false));
+            if found.iter().any(|built| built.joint) && self.may_hold_an_empty_array(value) {
+                found.extend(
+                    self.by_its_casts(|c, casts| c.site_built(value, own, (tests, casts), true)),
+                );
+            }
+            for built in found {
                 narrowed |= built.narrowed;
                 if (built.narrowed || built.joint || built.held && (built.called || below))
                     && !sources.contains(&built.ty)
@@ -384,19 +399,28 @@ impl Checker<'_> {
     /// The type of the running site's `value`, of its own type `own`, as
     /// [`Checker::fresh_type`] builds it.
     pub(super) fn value_as_made(&mut self, value: Node, own: TypeId) -> TypeId {
-        self.site_built(value, own, Tests::After, false).0.ty
+        self.site_built(value, own, (Tests::After, false), false)
+            .0
+            .ty
     }
 
     /// The type of the running site's `value`, of its own type `own`, each
     /// reference in it at the type that `tests` says, and each cast for what it
-    /// is of where `casts`; and whether it has a cast.
-    fn site_built(&mut self, value: Node, own: TypeId, tests: Tests, casts: bool) -> (Built, bool) {
+    /// is of where `casts`; and whether it has a cast. `placed`: see [`Seen::placed`].
+    fn site_built(
+        &mut self,
+        value: Node,
+        own: TypeId,
+        (tests, casts): (Tests, bool),
+        placed: bool,
+    ) -> (Built, bool) {
         let below = self.strict_check.below;
         self.followed(|c, walk| {
             walk.seen.below = below;
             walk.seen.tests = tests;
             walk.seen.casts = casts;
             walk.seen.joint = true;
+            walk.seen.placed = placed;
             let built = c.fresh_type(value, Some(own), walk);
             walk.seen = Seen::default();
             (built, walk.cast)
@@ -522,13 +546,19 @@ impl Checker<'_> {
     fn may_be_made(&mut self, part: Node) -> bool {
         if part.kind(self.ast) == SyntaxKind::Identifier {
             return self.read_once(part).is_some()
+                || self.copy_named(part).is_some()
+                || self.aliased_empty_array(part).is_some()
                 || self.is_narrowed(part)
-                || self.may_have_a_joint_type(part);
+                || self.may_have_a_joint_type(part)
+                || self.may_hold_an_empty_array(part);
         }
         if part.kind(self.ast) != SyntaxKind::CallExpression {
             return true;
         }
         let call = part;
+        if self.may_hold_an_empty_array(call) {
+            return true;
+        }
         let Some(signature) = self.resolved_call(call) else {
             return true;
         };
@@ -733,16 +763,17 @@ impl Checker<'_> {
             ..walk.seen
         });
         let mut types = Vec::new();
-        let (mut held, mut whole) = (false, true);
+        let (mut held, mut joint, mut whole) = (false, false, true);
         for &value in self.values_given(declaration).iter() {
             let built = self.fresh_type(value, None, walk);
             held |= built.held;
+            joint |= built.joint;
             whole &= built.whole;
             types.push(built.ty);
         }
         walk.mappers = around;
         walk.seen = seen;
-        if !held {
+        if !held && !joint {
             return None;
         }
         let stated = self.get_return_type_of_signature(signature);
@@ -753,7 +784,7 @@ impl Checker<'_> {
             held,
             called: true,
             narrowed: false,
-            joint: false,
+            joint,
             whole,
         })
     }
@@ -871,7 +902,12 @@ impl Checker<'_> {
     /// The type of the expression `value`, of the pin's type `known` (none:
     /// asked for), with each part of it that is made there held at its site
     /// alone (the module documentation).
-    fn fresh_type(&mut self, value: Node, known: Option<TypeId>, walk: &mut Walk) -> Built {
+    pub(super) fn fresh_type(
+        &mut self,
+        value: Node,
+        known: Option<TypeId>,
+        walk: &mut Walk,
+    ) -> Built {
         let ast = self.ast;
         let value = past_transparent(ast, value);
         if value.is_nil() {
@@ -908,12 +944,18 @@ impl Checker<'_> {
             SyntaxKind::BinaryExpression
                 if walk.seen.below && self.is_aliasing_assignment(value) =>
             {
+                let ty = known.unwrap_or_else(|| self.type_of_value(value));
+                let placed = if plain && !walk.is_at_the_site() {
+                    self.of_its_only_place(value, ty)
+                } else {
+                    None
+                };
                 Some(Built {
-                    ty: known.unwrap_or_else(|| self.type_of_value(value)),
+                    ty: placed.unwrap_or(ty),
                     held: false,
                     called: false,
                     narrowed: false,
-                    joint: false,
+                    joint: placed.is_some(),
                     whole: false,
                 })
             }
@@ -923,6 +965,7 @@ impl Checker<'_> {
                     .filter(|&known| self.object_literal_of(known) == Some(value))
                     .unwrap_or_else(|| self.type_of_value(value));
                 self.fresh_object(value, ty, walk)
+                    .or_else(|| self.fresh_copies(value, ty, walk))
             }
             SyntaxKind::ArrayLiteralExpression => {
                 let ty = known
@@ -983,7 +1026,17 @@ impl Checker<'_> {
                 }
                 None => {
                     let ty = known.unwrap_or_else(|| self.type_of_value(value));
-                    self.elsewhere(ty, &walk.mappers)
+                    let placed = if !plain {
+                        None
+                    } else if walk.is_at_the_site() {
+                        self.with_placed_arrays(value, ty, walk.seen.placed)
+                    } else {
+                        self.of_its_only_place(value, ty)
+                    };
+                    Built {
+                        joint: placed.is_some(),
+                        ..self.elsewhere(placed.unwrap_or(ty), &walk.mappers)
+                    }
                 }
             },
         };
@@ -1044,21 +1097,70 @@ impl Checker<'_> {
         }
     }
 
+    /// The object literal, or the rest of a pattern, of the pin's type `ty`, where
+    /// that is of a mapped type whose members the copy may write
+    /// ([`Checker::copy_of_mapped`]).
+    fn fresh_copy(&mut self, ty: TypeId, walk: &Walk) -> Option<Built> {
+        let made = self.elsewhere(ty, &walk.mappers);
+        let ty = self.copy_of_mapped(made.ty)?;
+        Some(Built {
+            ty,
+            joint: true,
+            ..made
+        })
+    }
+
+    /// The object literal `literal` of the pin's type `ty`, which may hold itself:
+    /// what is known of it is which copies it writes.
+    fn fresh_copies(&mut self, literal: Node, ty: TypeId, walk: &mut Walk) -> Option<Built> {
+        if !walk.is_at_the_site() {
+            let made = self.elsewhere(ty, &walk.mappers);
+            return self.literal_with_its_copies(literal, made.ty, walk);
+        }
+        // (At the site itself the literal's type is TypeScript's, which marks it fresh.)
+        let made = self.literal_with_its_copies(literal, ty, walk);
+        Some(made.unwrap_or_else(|| Built {
+            ty,
+            ..self.elsewhere(ty, &walk.mappers)
+        }))
+    }
+
     /// The value of the name `name`, where it alone reads a variable
     /// ([`Checker::read_once`]) at the type that has: its initializer's. Of a
     /// name that other places read, one of the type they agree on
     /// ([`Checker::joint_type`]), which they hold too.
     fn fresh_name(&mut self, name: Node, walk: &mut Walk) -> Option<Built> {
-        let Some(value) = self.read_once(name) else {
+        if self.copy_named(name).is_some() {
+            let ty = self.type_of_value(name);
+            return self.fresh_copy(ty, walk);
+        }
+        // (What an assignment gave to a place too is read there besides.)
+        let is_of_a_place = walk.is_at_the_site() && self.may_hold_an_empty_array(name);
+        let alone = self.read_once(name).filter(|&value| {
+            !(is_of_a_place && self.is_aliasing_assignment(past_transparent(self.ast, value)))
+        });
+        let Some(value) = alone else {
             if !walk.seen.joint {
                 return None;
             }
-            let Ok(ty) = self.joint_type(name) else {
+            let joint = if self.aliased_empty_array(name).is_some() {
+                self.joint_type_of_an_alias(name)
+            } else {
+                self.joint_type(name)
+            };
+            let Ok(ty) = joint else {
                 // (What is built around it is not kept.)
                 walk.cut = true;
                 return None;
             };
             let ty = ty?;
+            // (Those that agree may say nothing of an empty array there.)
+            let placed = if is_of_a_place {
+                self.with_placed_arrays(name, ty, walk.seen.placed)
+            } else {
+                None
+            };
+            let ty = placed.unwrap_or(ty);
             return Some(Built {
                 joint: true,
                 whole: false,
@@ -1100,7 +1202,7 @@ impl Checker<'_> {
         });
         let receiver = self.fresh_type(access.expression(ast), None, walk);
         walk.seen = seen;
-        if !receiver.held {
+        if !receiver.held && !receiver.joint {
             return None;
         }
         // (A read the pin rejects has an error of its own.)
@@ -1142,7 +1244,7 @@ impl Checker<'_> {
             types.push(element);
         }
         let held = types.iter().any(|&ty| self.is_held_type(ty));
-        if !held {
+        if !held && !receiver.joint {
             return None;
         }
         // (An element that may be missing, a chain's `undefined`.)
@@ -1153,7 +1255,7 @@ impl Checker<'_> {
             held,
             called: true,
             narrowed: false,
-            joint: false,
+            joint: receiver.joint,
             whole: receiver.whole,
         })
     }
@@ -1382,6 +1484,7 @@ impl Checker<'_> {
                 None => spread
                     .filter(|_| declaration.is_nil() || declaration.parent(ast) != literal)
                     .and_then(|spread| self.spread_part((spread, &before), (&name, stated)))
+                    .or_else(|| self.member_with_its_copies(literal, property, walk))
                     .unwrap_or_else(|| self.elsewhere(stated, &walk.mappers)),
             };
             called |= part.called;
@@ -1608,6 +1711,15 @@ impl Checker<'_> {
                 lacking = true;
                 continue;
             }
+            // (The type that a `const`'s uses agree on may tell its members by an
+            // index signature alone.)
+            if spread.joint
+                && property.is_nil()
+                && let Some(keyed) = self.part_type(member, &Part::Member(name.clone()))
+            {
+                types.push(keyed);
+                continue;
+            }
             if property.is_nil()
                 || self
                     .sym(property)
@@ -1720,7 +1832,11 @@ impl Checker<'_> {
         let all = stated.first().copied()?;
         let only = (elements.len() == 1).then_some(all);
         let element = self.fresh_elements(&elements, all, only, walk);
-        self.held_reference(ty, &[element])
+        let made = self.held_reference(ty, &[element])?;
+        // (A copy of an empty array, whose type the pin's is: it does not tell that
+        // this one is made here.)
+        let called = made.called || self.is_empty_array_literal_type(ty);
+        Some(Built { called, ..made })
     }
 
     /// The elements that an array given `elements`, each a value or a spread,
@@ -2413,6 +2529,12 @@ impl Checker<'_> {
 }
 
 impl Walk {
+    /// Whether what is followed now is written in the site's own value, where
+    /// TypeScript marks a literal fresh: not by a name, a cast or a function.
+    pub(super) fn is_at_the_site(&self) -> bool {
+        self.seen.joint && !self.seen.listed
+    }
+
     fn new() -> Walk {
         Walk {
             steps: STEPS,

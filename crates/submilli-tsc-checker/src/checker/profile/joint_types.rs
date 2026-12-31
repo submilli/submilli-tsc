@@ -63,20 +63,21 @@
     clippy::cast_precision_loss
 )]
 
+use super::empty_arrays::{EmptyArrays, Onward, read_of_the_part};
 use super::relations::{PairPlace, RunOf};
 use super::written_values::{is_value, past_non_null, ways_out_past_casts};
 use crate::prelude::*;
 
 /// Most reads that the views of one `const` are of, and most members of the
 /// views that are compared: past either, its type is the pin's.
-const STEPS: usize = 1024;
+pub(super) const STEPS: usize = 1024;
 
 /// Most views of one `const` that differ and that its own type fails.
 const VIEWS: usize = 32;
 
 /// How deep the members of differing views are joined, and how many literals'
 /// parts lead from a `const` to a place of its value.
-const DEPTH: usize = 8;
+pub(super) const DEPTH: usize = 8;
 
 /// What the sites of a program asked.
 #[derive(Default)]
@@ -106,11 +107,75 @@ struct Read {
     held: Held,
 }
 
+/// Whether `parent` tests the value of its expression `at` alone: it sees nothing of
+/// what the value holds.
+fn is_tested_alone(ast: &Ast, parent: Node, at: Node) -> bool {
+    match parent.kind(ast) {
+        SyntaxKind::BinaryExpression => matches!(
+            parent.operator_token(ast).kind(ast),
+            SyntaxKind::InKeyword
+                | SyntaxKind::EqualsEqualsToken
+                | SyntaxKind::EqualsEqualsEqualsToken
+                | SyntaxKind::ExclamationEqualsToken
+                | SyntaxKind::ExclamationEqualsEqualsToken
+        ),
+        SyntaxKind::PrefixUnaryExpression => parent.operator(ast) == SyntaxKind::ExclamationToken,
+        SyntaxKind::ConditionalExpression | SyntaxKind::ForStatement => parent.condition(ast) == at,
+        SyntaxKind::IfStatement
+        | SyntaxKind::WhileStatement
+        | SyntaxKind::DoStatement
+        | SyntaxKind::ForInStatement => parent.expression(ast) == at,
+        SyntaxKind::TypeOfExpression | SyntaxKind::VoidExpression | SyntaxKind::TemplateSpan => {
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Whether `at` is the left of an `&&` whose own value is tested alone or dropped.
+fn is_left_of_a_test(ast: &Ast, at: Node) -> bool {
+    let is_logical = |node: Node, tokens: &[SyntaxKind]| {
+        node.kind(ast) == SyntaxKind::BinaryExpression
+            && tokens.contains(&node.operator_token(ast).kind(ast))
+    };
+    let mut value = at.parent(ast);
+    if !is_logical(value, &[SyntaxKind::AmpersandAmpersandToken]) || value.left(ast) != at {
+        return false;
+    }
+    for _ in 0..DEPTH {
+        let parent = value.parent(ast);
+        let passes = parent.kind(ast) == SyntaxKind::ParenthesizedExpression
+            || is_logical(
+                parent,
+                &[SyntaxKind::AmpersandAmpersandToken, SyntaxKind::BarBarToken],
+            );
+        if !passes {
+            return parent.kind(ast) == SyntaxKind::ExpressionStatement
+                || is_tested_alone(ast, parent, value);
+        }
+        value = parent;
+    }
+    false
+}
+
 /// How a read of a `const` holds its value.
-enum Held {
+pub(super) enum Held {
     By(View),
-    /// As this part of the literal that another `const` holds.
-    Within(Node, Vec<Part>),
+    /// By another `const`.
+    Kept(Kept),
+}
+
+/// How a `const` holds a value that a place of another's gives it.
+#[derive(Clone)]
+pub(super) struct Kept {
+    /// The variable, or the name of a pattern.
+    pub(super) variable: Node,
+    /// The part of its value that is the value, or a copy of it.
+    pub(super) path: Vec<Part>,
+    /// The part of the value that it holds.
+    pub(super) part: Vec<Part>,
+    /// Where it holds a copy: the names whose members that has of its own.
+    pub(super) over: Option<Rc<FxHashSet<Name>>>,
 }
 
 /// A part of a value: the member of a name, or any element.
@@ -122,7 +187,7 @@ pub(super) enum Part {
 
 /// What a place sees of a value that it holds, or holds a part of.
 #[derive(Clone)]
-enum View {
+pub(super) enum View {
     /// The value, at this type and no other: a call's parameter.
     Alone(TypeId),
     /// The value, at this type and no other, whose place writes none of it: a
@@ -137,11 +202,19 @@ enum View {
     Copied(Option<TypeId>, Rc<FxHashSet<Name>>),
     /// This part, at the type that the `const`'s own gives it.
     Part(Part, Use),
+    /// This part, written with a value that nothing else holds: what this
+    /// expression makes.
+    Written(Part, Node),
+    /// This part, as this view says (`empty_arrays`).
+    PartAs(Part, Rc<View>),
+    /// That it is there, of the kind that the `const`'s own type says: a read that
+    /// sees no more of it.
+    There,
 }
 
 /// What a read of a `const`'s name does with a part of the value.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Use {
+pub(super) enum Use {
     Read,
     /// It writes a value that is of the part's type there, and reads none.
     Write,
@@ -172,6 +245,22 @@ struct Failed {
     copied: Vec<(TypeId, Rc<FxHashSet<Name>>)>,
 }
 
+/// The part of a value that `element` of a pattern takes; none of a name that is
+/// computed.
+pub(super) fn part_of_an_element(ast: &Ast, element: Node) -> Option<Part> {
+    if element.parent(ast).kind(ast) != SyntaxKind::ObjectBindingPattern {
+        return Some(Part::Element);
+    }
+    let written = element.property_name(ast);
+    let member = if written.is_some() {
+        written
+    } else {
+        element.name(ast)
+    };
+    (member.kind(ast) == SyntaxKind::Identifier || is_string_literal_like(ast, member))
+        .then(|| Part::Member(member.text_name(ast)))
+}
+
 impl Checker<'_> {
     /// The variable whose value the identifier `name` surely is, where it is a
     /// `const` of one literal, or of one on each way out (a conditional's), at
@@ -184,7 +273,7 @@ impl Checker<'_> {
     }
 
     /// Whether `variable` is a `const` as [`Checker::literal_const`] says.
-    fn holds_its_literal(&mut self, variable: Node) -> bool {
+    pub(super) fn holds_its_literal(&mut self, variable: Node) -> bool {
         let ast = self.ast;
         *self
             .strict_check
@@ -321,7 +410,8 @@ impl Checker<'_> {
         let mut asked: FxHashSet<TypeId> = FxHashSet::default();
         let mut read: FxHashSet<TypeId> = FxHashSet::default();
         for view in views {
-            match view {
+            let of_a_part = self.type_of_a_part_s_view(view);
+            match of_a_part.as_ref().unwrap_or(view) {
                 View::Alone(ty) | View::Own(Some(ty)) => {
                     if asked.insert(*ty) && !self.is_held_as(own, *ty) {
                         self.add_distinct(&mut alike.whole, *ty);
@@ -336,13 +426,14 @@ impl Checker<'_> {
                         }
                     }
                 }
-                View::Copied(Some(ty), over)
-                    if !apart
-                        .copied
-                        .iter()
-                        .any(|(known, names)| known == ty && names == over) =>
-                {
-                    apart.copied.push((*ty, Rc::clone(over)));
+                View::Copied(Some(ty), over) => {
+                    let over = self.those_listed(*ty, over);
+                    let is_known = |(known, names): &(TypeId, Rc<FxHashSet<Name>>)| {
+                        known == ty && *names == over
+                    };
+                    if !apart.copied.iter().any(is_known) {
+                        apart.copied.push((*ty, over));
+                    }
                 }
                 _ => {}
             }
@@ -358,6 +449,22 @@ impl Checker<'_> {
             return Some(vec![alike]);
         }
         Some(vec![alike, apart])
+    }
+
+    /// Those of the names `over` that the type `ty` lists: two copies that differ in
+    /// others ask it for the same.
+    fn those_listed(&mut self, ty: TypeId, over: &Rc<FxHashSet<Name>>) -> Rc<FxHashSet<Name>> {
+        let member = |name: &Name| Part::Member(name.clone());
+        if over
+            .iter()
+            .all(|name| self.part_type(ty, &member(name)).is_some())
+        {
+            return Rc::clone(over);
+        }
+        let listed = over
+            .iter()
+            .filter(|&name| self.part_type(ty, &member(name)).is_some());
+        Rc::new(listed.cloned().collect())
     }
 
     /// The views `failed` as object types; none where one is of several.
@@ -383,36 +490,44 @@ impl Checker<'_> {
         let scope = get_enclosing_block_scope_container(ast, variable);
         let mut steps = STEPS;
         let mut views = Vec::new();
-        let mut met: FxHashSet<(Node, Rc<[Part]>)> = FxHashSet::default();
-        let mut pending: Vec<(Node, Rc<[Part]>)> = vec![(variable, Rc::from([]))];
-        while let Some((held, path)) = pending.pop() {
-            if !met.insert((held, Rc::clone(&path))) {
+        let mut met: FxHashSet<(Node, Vec<Part>)> = FxHashSet::default();
+        let mut pending = vec![Kept {
+            variable,
+            path: Vec::new(),
+            part: Vec::new(),
+            over: None,
+        }];
+        while let Some(kept) = pending.pop() {
+            // (One that holds a part or a copy is of few reads, `steps`.)
+            let is_whole = kept.part.is_empty() && kept.over.is_none();
+            if is_whole && !met.insert((kept.variable, kept.path.clone())) {
                 continue;
             }
             // (Another module reads it at its own type.)
-            if get_combined_modifier_flags(ast, held).intersects(ModifierFlags::EXPORT) {
+            if get_combined_modifier_flags(ast, kept.variable).intersects(ModifierFlags::EXPORT) {
                 views.push(View::Own(None));
             }
-            for read in self.reads_of(held)?.iter() {
+            for read in self.reads_of(kept.variable)?.iter() {
                 steps = steps.checked_sub(1)?;
                 let view = match &read.held {
-                    Held::By(view) => self.view_of_a_part(view, &path),
-                    Held::Within(around, inner) => {
-                        let path: Vec<Part> = inner.iter().chain(path.iter()).cloned().collect();
-                        if path.len() <= DEPTH {
-                            pending.push((*around, Rc::from(path)));
-                            continue;
-                        }
-                        Some(View::Own(None))
+                    Held::By(view) => {
+                        let view = self.view_of_a_part(view, &kept.path);
+                        view.and_then(|view| self.view_of_the_kept(&kept, view))
                     }
+                    Held::Kept(next) => match kept.kept_by(next) {
+                        Onward::Kept(next) => {
+                            let read = read_of_the_part(&next.part);
+                            pending.push(next);
+                            read
+                        }
+                        Onward::Untold => Some(View::Own(None)),
+                        Onward::Apart => None,
+                    },
                 };
                 let Some(view) = view else {
                     continue;
                 };
-                if let View::Alone(ty)
-                | View::OnlyRead(ty)
-                | View::Own(Some(ty))
-                | View::Copied(Some(ty), _) = view
+                if let Some(ty) = view.place()
                     && self.is_of_a_scope_within(ty, read.name, scope)
                 {
                     return None;
@@ -430,6 +545,8 @@ impl Checker<'_> {
             return Some(view.clone());
         };
         let part = match view {
+            // (It asks nothing of a part.)
+            View::There => return None,
             View::OnlyRead(ty) => {
                 let part = self.type_of_the_part(*ty, path);
                 return Some(part.map_or(View::Own(None), View::OnlyRead));
@@ -443,12 +560,19 @@ impl Checker<'_> {
                 ty.and_then(|ty| self.type_of_the_part(ty, path))
             }
             // (Another member than this one.)
-            View::Part(part @ Part::Member(_), _)
+            View::Part(part @ Part::Member(_), _) | View::Written(part @ Part::Member(_), _)
                 if part != first && matches!(first, Part::Member(_)) =>
             {
                 return None;
             }
-            View::Part(..) => None,
+            View::PartAs(Part::Member(name), _) if matches!(first, Part::Member(other) if other != name) =>
+            {
+                return None;
+            }
+            View::PartAs(part, view) if part == first => {
+                return self.view_of_a_part(view, path.get(1..).unwrap_or_default());
+            }
+            View::Part(..) | View::Written(..) | View::PartAs(..) => None,
         };
         Some(part.map_or(View::Own(None), View::Alone))
     }
@@ -522,10 +646,7 @@ impl Checker<'_> {
                 return None;
             }
             match self.taken_apart(name, own) {
-                Some(views) => reads.extend(views.into_iter().map(|view| Read {
-                    name,
-                    held: Held::By(view),
-                })),
+                Some(parts) => reads.extend(parts.into_iter().map(|held| Read { name, held })),
                 None => {
                     let held = self.held_by(name);
                     reads.push(Read { name, held });
@@ -540,7 +661,7 @@ impl Checker<'_> {
     /// pattern's value, where the pattern has a rest or a name that is computed,
     /// or where it reads several members of a value of several object types: a
     /// test of one of its names then narrows the others.
-    fn taken_apart(&mut self, name: Node, own: TypeId) -> Option<Vec<View>> {
+    fn taken_apart(&mut self, name: Node, own: TypeId) -> Option<Vec<Held>> {
         let ast = self.ast;
         let mut declaration = name.parent(ast);
         while matches!(
@@ -573,23 +694,11 @@ impl Checker<'_> {
             if element.dot_dot_dot_token(ast).is_some() {
                 return None;
             }
-            let part = if by_name {
-                let written = element.property_name(ast);
-                let member = if written.is_some() {
-                    written
-                } else {
-                    element.name(ast)
-                };
-                if member.kind(ast) != SyntaxKind::Identifier
-                    && !is_string_literal_like(ast, member)
-                {
-                    return None;
-                }
-                Part::Member(member.text_name(ast))
-            } else {
-                Part::Element
-            };
-            views.push(View::Part(part, Use::Read));
+            let part = part_of_an_element(ast, element)?;
+            views.push(match self.kept_by_an_element(element, &part) {
+                Some(kept) => Held::Kept(kept),
+                None => Held::By(View::Part(part, Use::Read)),
+            });
         }
         Some(views)
     }
@@ -617,6 +726,12 @@ impl Checker<'_> {
 
     /// How the place of the expression `value` holds it.
     fn held_by(&mut self, value: Node) -> Held {
+        self.held_within(value, DEPTH)
+    }
+
+    /// [`Checker::held_by`], of a value of which at most `accesses` reads of a part
+    /// are followed.
+    pub(super) fn held_within(&mut self, value: Node, accesses: usize) -> Held {
         let ast = self.ast;
         let mut at = value;
         let mut path = Vec::new();
@@ -631,7 +746,11 @@ impl Checker<'_> {
                 SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
                     if past_non_null(ast, at) == value && parent.expression(ast) == at =>
                 {
-                    return Held::By(self.part_read(parent));
+                    if self.is_a_removal(parent, at) {
+                        return Held::By(View::There);
+                    }
+                    let view = self.part_read(parent);
+                    return self.held_past_an_access(parent, view, accesses);
                 }
                 SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression => {}
                 SyntaxKind::ConditionalExpression if parent.condition(ast) != at => {}
@@ -643,17 +762,7 @@ impl Checker<'_> {
                         }
                         _ => false,
                     } => {}
-                // (What tests the value alone sees nothing of it.)
-                SyntaxKind::BinaryExpression
-                    if matches!(
-                        parent.operator_token(ast).kind(ast),
-                        SyntaxKind::InKeyword
-                            | SyntaxKind::EqualsEqualsToken
-                            | SyntaxKind::EqualsEqualsEqualsToken
-                            | SyntaxKind::ExclamationEqualsToken
-                            | SyntaxKind::ExclamationEqualsEqualsToken
-                    ) =>
-                {
+                _ if is_tested_alone(ast, parent, at) || is_left_of_a_test(ast, at) => {
                     return Held::By(View::Alone(self.unknown_type));
                 }
                 SyntaxKind::PropertyAssignment if parent.initializer(ast) == at => {
@@ -671,7 +780,7 @@ impl Checker<'_> {
                     literals.push(parent);
                 }
                 SyntaxKind::SpreadAssignment if path.is_empty() => {
-                    return Held::By(self.copied_by(parent));
+                    return self.copied_by(parent);
                 }
                 SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
                     // (A call that was not resolved has an error of its own.)
@@ -701,9 +810,17 @@ impl Checker<'_> {
                     });
                 }
                 SyntaxKind::VariableDeclaration if parent.initializer(ast) == at => {
-                    if parent.type_(ast).is_nil() && self.holds_its_literal(parent) {
+                    if parent.type_(ast).is_nil()
+                        && (self.holds_its_literal(parent)
+                            || path.is_empty() && self.names_an_empty_array(value, parent))
+                    {
                         path.reverse();
-                        return Held::Within(parent, path);
+                        return Held::Kept(Kept {
+                            variable: parent,
+                            path,
+                            part: Vec::new(),
+                            over: None,
+                        });
                     }
                     let place = self.place_type(value);
                     // (An `unknown` variable has the value's own type.)
@@ -722,46 +839,76 @@ impl Checker<'_> {
                     if path.is_empty()
                         && parent.parent(ast).kind(ast) == SyntaxKind::ArrayLiteralExpression =>
                 {
-                    let place = self.only_place(parent.parent(ast));
-                    return Held::By(View::Copied(place, Rc::default()));
+                    return self.copied_into(parent.parent(ast), Rc::default());
                 }
                 SyntaxKind::SpreadElement | SyntaxKind::SpreadAssignment => {
                     return Held::By(View::Own(None));
                 }
                 // (A value that goes on by another: an alias, a store, a
                 // `return`.)
-                _ => return Held::By(View::Own(self.place_type(value))),
+                _ => {
+                    let place = self.place_type(value);
+                    let only = place.and_then(|ty| self.only_place_after(value, at, ty));
+                    return Held::By(match only {
+                        Some(ty) if self.have_one_place_each(&literals) => View::Alone(ty),
+                        _ => View::Own(place),
+                    });
+                }
             }
             at = parent;
         }
     }
 
-    /// The view of the literal that `spread` is of, which has a copy of the
-    /// value's members.
-    fn copied_by(&mut self, spread: Node) -> View {
+    /// How the literal that `spread` is of, which has a copy of the members of
+    /// `value`, holds those.
+    fn copied_by(&mut self, spread: Node) -> Held {
         let ast = self.ast;
         let literal = spread.parent(ast);
-        let over = literal
+        let later = literal
             .properties(ast)
             .iter()
-            .filter(|property| property.pos(ast) > spread.pos(ast))
-            .filter_map(|property| self.name_it_writes(property))
+            .filter(|property| property.pos(ast) > spread.pos(ast));
+        let mut over: FxHashSet<Name> = FxHashSet::default();
+        for property in later.take(STEPS) {
+            if property.kind(ast) == SyntaxKind::SpreadAssignment {
+                let ty = self.type_of_value(property.expression(ast));
+                over.extend(self.surely_spread(ty));
+            }
             // (Of one that is not listed, the copy is taken to have the member.)
-            .take(STEPS)
-            .collect();
-        let place = self
-            .only_place(literal)
-            .filter(|&ty| self.get_index_infos_of_type(ty).is_empty());
-        View::Copied(place, Rc::new(over))
+            over.extend(self.name_it_writes(property));
+        }
+        self.copied_into(literal, Rc::new(over))
     }
 
-    /// The object type at which its place holds `literal`, where it does so at
-    /// no other type.
-    fn only_place(&mut self, literal: Node) -> Option<TypeId> {
-        match self.held_by(literal) {
-            Held::By(View::Alone(ty) | View::OnlyRead(ty)) => self.only_object(ty),
-            _ => None,
+    /// The names of the members that a spread of a value of the object type `ty`
+    /// always writes; none where they are more than [`STEPS`].
+    fn surely_spread(&mut self, ty: TypeId) -> Vec<Name> {
+        if !self.ty(ty).flags.intersects(TypeFlags::OBJECT) {
+            return Vec::new();
         }
+        let properties = self.get_properties_of_type(ty);
+        if properties.len() > STEPS {
+            return Vec::new();
+        }
+        properties
+            .into_iter()
+            .filter(|&property| {
+                self.is_spreadable_property(property)
+                    && !self.sym(property).flags.intersects(SymbolFlags::OPTIONAL)
+            })
+            .map(|property| self.sym(property).name.clone())
+            .collect()
+    }
+
+    /// How `literal` holds the members, or the elements, of a value that it
+    /// spreads: at the object type of its place, where it is held at no other type.
+    fn copied_into(&mut self, literal: Node, over: Rc<FxHashSet<Name>>) -> Held {
+        let place = match self.held_by(literal) {
+            Held::By(View::Alone(ty) | View::OnlyRead(ty)) => self.only_object(ty),
+            Held::Kept(kept) => return Held::Kept(kept.of_a_copy(over)),
+            _ => None,
+        };
+        Held::By(View::Copied(place, over))
     }
 
     /// The type that the place of the expression `node` gives it.
@@ -780,7 +927,7 @@ impl Checker<'_> {
     }
 
     /// The object type that a value of `ty` is of where it is no primitive.
-    fn only_object(&mut self, ty: TypeId) -> Option<TypeId> {
+    pub(super) fn only_object(&mut self, ty: TypeId) -> Option<TypeId> {
         let mut members = self.union_members(ty);
         members.retain(|&member| !self.ty(member).flags.intersects(TypeFlags::PRIMITIVE));
         match members.as_slice() {
@@ -797,7 +944,7 @@ impl Checker<'_> {
     }
 
     /// The view that the access `access` of a `const`'s name has of it.
-    fn part_read(&mut self, access: Node) -> View {
+    pub(super) fn part_read(&mut self, access: Node) -> View {
         let ast = self.ast;
         if is_delete_target(ast, access) {
             return View::Own(None);
@@ -814,7 +961,14 @@ impl Checker<'_> {
             return View::Part(Part::Member(access.name(ast).text_name(ast)), used);
         }
         let key = self.type_of_value(access.argument_expression(ast));
-        // (`t[0]` of a tuple is that element, not any.)
+        if self.ty(key).flags.intersects(TypeFlags::NUMBER_LITERAL) {
+            let object = self.type_of_value(access.expression(ast));
+            let object = self.only_object(object);
+            // (`t[0]` of a tuple is that element, not any.)
+            if object.is_some_and(|object| self.is_array_type(object)) {
+                return View::Part(Part::Element, used);
+            }
+        }
         if self.is_type_usable_as_property_name(key) {
             return View::Part(
                 Part::Member(self.get_property_name_from_type_as_name(key)),
@@ -925,7 +1079,10 @@ impl Checker<'_> {
     }
 
     fn is_related_for(&mut self, source: TypeId, target: TypeId, of: RunOf) -> bool {
-        self.run_strict(
+        let check = &mut self.strict_check;
+        // (A literal's own arrays are marked, `fresh_values`.)
+        let saved = std::mem::replace(&mut check.empty_arrays, EmptyArrays::Elsewhere);
+        let run = self.run_strict(
             source,
             target,
             RelationKind::Assignable,
@@ -933,8 +1090,9 @@ impl Checker<'_> {
             None,
             None,
             None,
-        )
-        .related
+        );
+        self.strict_check.empty_arrays = saved;
+        run.related
     }
 
     /// Whether `joint` writes nothing that `own`, the pin's type of the same
@@ -1029,7 +1187,11 @@ impl Checker<'_> {
     /// Whether `is` holds of `ty`, of a member of it where it is a union, or of
     /// a part of any at any depth; taken to be so of a type of more than
     /// [`STEPS`] parts.
-    fn has_a_part(&mut self, ty: TypeId, mut is: impl FnMut(&mut Self, TypeId) -> bool) -> bool {
+    pub(super) fn has_a_part(
+        &mut self,
+        ty: TypeId,
+        mut is: impl FnMut(&mut Self, TypeId) -> bool,
+    ) -> bool {
         let mut met: FxHashSet<TypeId> = FxHashSet::default();
         let mut pending = vec![ty];
         while let Some(ty) = pending.pop() {
@@ -1169,28 +1331,17 @@ impl Checker<'_> {
         let mut asked: FxHashSet<TypeId> = FxHashSet::default();
         let mut read: FxHashSet<TypeId> = FxHashSet::default();
         for view in views {
-            let served = match view {
-                View::Alone(ty) => !asked.insert(*ty) || self.is_seen_as(joint, own, *ty),
-                View::OnlyRead(ty) => {
-                    !read.insert(*ty) || self.is_seen_for(joint, own, *ty, RunOf::OnlyRead)
-                }
-                View::Own(place) => [Some(own), *place]
-                    .into_iter()
-                    .flatten()
-                    .all(|ty| !asked.insert(ty) || self.is_seen_as(joint, own, ty)),
-                View::Copied(place, over) => self.serves_a_copy((joint, own), *place, over),
-                View::Part(part, used) => {
-                    !parts.insert((part, *used))
-                        || self
-                            .part_type(joint, part)
-                            .zip(self.part_type(own, part))
-                            .is_some_and(|(held, seen)| {
-                                (*used == Use::Write || self.is_seen_as(held, seen, seen))
-                                    && (*used == Use::Read || self.is_seen_as(seen, seen, held))
-                            })
-                }
+            let is_known = match view {
+                View::Alone(ty) => !asked.insert(*ty),
+                View::OnlyRead(ty) => !read.insert(*ty),
+                View::Part(part, used) => !parts.insert((part, *used)),
+                View::Own(_)
+                | View::Copied(..)
+                | View::Written(..)
+                | View::PartAs(..)
+                | View::There => false,
             };
-            if !served {
+            if !is_known && !self.serves_a_view((joint, own), view) {
                 return false;
             }
         }
@@ -1200,34 +1351,109 @@ impl Checker<'_> {
             .any(|made| self.is_strictly_related(made, joint))
     }
 
-    /// Whether the elements or the members of `joint`, the type of a `const` of the pin's type
+    /// Whether `joint`, for a value of the pin's type `own`, is what `view` sees.
+    fn serves_a_view(&mut self, (joint, own): (TypeId, TypeId), view: &View) -> bool {
+        match view {
+            View::Alone(ty) => self.is_seen_as(joint, own, *ty),
+            View::OnlyRead(ty) => self.is_seen_for(joint, own, *ty, RunOf::OnlyRead),
+            View::Own(place) => [Some(own), *place]
+                .into_iter()
+                .flatten()
+                .all(|ty| self.is_seen_as(joint, own, ty)),
+            View::Copied(place, over) => self.serves_a_copy((joint, own), *place, over),
+            View::Part(part, used) => self
+                .part_type(joint, part)
+                .zip(self.part_type(own, part))
+                .is_some_and(|(held, seen)| {
+                    (*used == Use::Write || self.is_seen_as(held, seen, seen))
+                        && (*used == Use::Read || self.is_seen_as(seen, seen, held))
+                }),
+            View::Written(part, value) => self.part_type(joint, part).is_some_and(|held| {
+                self.literal_as_named(*value)
+                    .into_iter()
+                    .any(|made| self.is_strictly_related(made, held))
+            }),
+            View::There => self.is_there_as(joint, own),
+            View::PartAs(part, view) => self
+                .part_type(joint, part)
+                .zip(self.part_type(own, part))
+                .is_some_and(|parts| self.serves_a_view(parts, view)),
+        }
+    }
+
+    /// Whether the elements or the members of `joint`, for a value of the pin's type
     /// `own`, are what a copy of them at the place `place` may have, but those of
     /// the names `over`. Where the place is not known, the copy is of the members
-    /// that `own` lists, each of its type there, and has no other.
+    /// that `own` lists, each of its type there, and has no other. An index signature
+    /// of `joint` is of each member that `own` or the place lists, as a view may have
+    /// written it, and of what the place's signature takes (I-3539).
     fn serves_a_copy(
         &mut self,
         (joint, own): (TypeId, TypeId),
         place: Option<TypeId>,
         over: &FxHashSet<Name>,
     ) -> bool {
-        let parts = if self.is_array_type(joint) {
-            vec![Part::Element]
-        } else {
-            self.get_properties_of_type(joint)
-                .into_iter()
-                .map(|property| self.sym(property).name.clone())
-                .filter(|name| !over.contains(name))
-                .map(Part::Member)
-                .collect()
+        if self.is_array_type(joint) {
+            return self.serves_a_copied_part((joint, own), place, &Part::Element);
+        }
+        for info in self.get_index_infos_of_type(joint).iter().copied() {
+            let (key, held) = (
+                self.index_info(info).key_type,
+                self.index_info(info).value_type,
+            );
+            let seen = place.map(|place| self.get_index_type_of_type(place, key));
+            if let Some(seen) = seen.filter(|seen| seen.is_some())
+                && !self.is_seen_as(held, seen, seen)
+            {
+                return false;
+            }
+        }
+        let mut names: FxHashSet<Name> = FxHashSet::default();
+        for ty in [Some(joint), Some(own), place].into_iter().flatten() {
+            for property in self.get_properties_of_type(ty) {
+                names.insert(self.sym(property).name.clone());
+            }
+        }
+        names.retain(|name| !over.contains(name));
+        names
+            .into_iter()
+            .all(|name| self.serves_a_copied_part((joint, own), place, &Part::Member(name)))
+    }
+
+    /// [`Checker::serves_a_copy`] of the part `part`, which one of the types lists.
+    fn serves_a_copied_part(
+        &mut self,
+        (joint, own): (TypeId, TypeId),
+        place: Option<TypeId>,
+        part: &Part,
+    ) -> bool {
+        let listed = self.part_type(own, part);
+        let seen = place.and_then(|place| self.part_type(place, part));
+        let Some(held) = self.part_type(joint, part) else {
+            // (A place that lists one that the value has not takes it for none only
+            // where it is optional, as of any literal, I-797.)
+            return match (place, seen) {
+                (Some(_), None) => true,
+                (Some(place), Some(_)) => listed.is_none() && self.is_optional_part(place, part),
+                (None, _) => listed.is_none(),
+            };
         };
-        parts.into_iter().all(|part| {
-            let listed = self.part_type(own, &part);
-            let seen = place.and_then(|place| self.part_type(place, &part));
-            // (A member that neither lists is told to no one.)
-            self.part_type(joint, &part)
-                .zip(seen.or(listed))
-                .is_some_and(|(held, seen)| self.is_seen_as(held, listed.unwrap_or(seen), seen))
-        })
+        match (seen, listed) {
+            (Some(seen), _) => self.is_seen_as(held, listed.unwrap_or(seen), seen),
+            // (No one reads a member that the place does not list. One that `own`
+            // does not list either is told to no one.)
+            (None, Some(listed)) => place.is_some() || self.is_seen_as(held, listed, listed),
+            (None, None) => false,
+        }
+    }
+
+    /// Whether the member `part` of `ty` is one that a value may lack.
+    fn is_optional_part(&mut self, ty: TypeId, part: &Part) -> bool {
+        let Part::Member(name) = part else {
+            return false;
+        };
+        let property = self.get_property_of_type(ty, name);
+        property.is_some() && self.sym(property).flags.intersects(SymbolFlags::OPTIONAL)
     }
 
     /// Adds `ty` to `types` where none is identical to it.
@@ -1362,9 +1588,7 @@ impl Checker<'_> {
                 continue;
             }
             let ty = self.get_type_of_symbol(property);
-            if !held.is_some_and(|held| {
-                self.is_only_read_as(held, ty) && !self.is_empty_array_seen_as_another(held, ty)
-            }) {
+            if !held.is_some_and(|held| self.is_only_read_as(held, ty)) {
                 like = like.or(Some(property));
                 slot.only_read.push(ty);
             }

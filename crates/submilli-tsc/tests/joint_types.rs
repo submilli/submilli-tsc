@@ -1399,7 +1399,7 @@ function show(r: Record<string, unknown>): string { return Object.keys(r).join("
         &format!(
             "{empty}function main(): void {{ const o = {{ a: [], b: 1 }}; put(o); sum(o); }}\n"
         ),
-        &[("TS2345", "o", WRITABLE_MEMBER_INVARIANCE)],
+        &[("TS2345", "o", ARRAY_INVARIANCE)],
     );
     refused(
         r#"type P = { limit: number; token?: string };
@@ -1409,4 +1409,72 @@ function main(): string { const o = { limit: 5 }; g(o); return `${sum(o)}`; }
 "#,
         &[("TS2345", "o", OPTIONAL_MEMBER_WIDTH)],
     );
+}
+
+/// A copy of a `const` that a call writes through an index signature (I-3539,
+/// D-1969): the members that it has hold what the signature gives.
+#[test]
+fn a_copy_of_a_const_that_an_index_signature_writes_has_what_that_wrote() {
+    const HEAD: &str = r#"function put(p: Record<string, string | number>): void { p.a = "s"; }
+function putn(p: Record<string, number>): void { p.a = 3; }
+function read(p: { readonly a: number }): string { return p.a.toFixed(1); }
+function both(p: { readonly a: number | string }): string { return `${p.a}`; }
+function held(p: { a: number | string }): void { p.a = "t"; }
+function put2(p: { readonly b: Record<string, string | number> }): void { p.b.a = "s"; }
+function sum(p: Record<string, number>): number { let t = 0; for (const k in p) { t += p[k]!; } return t; }
+"#;
+    for body in [
+        "const o = { a: 1 }; put(o); return read({ ...o });",
+        "const o = { a: 1 }; const s = read({ ...o }); put(o); return s;",
+        "const o = { a: 1 }; put(o); const c = { ...o }; return read(c);",
+        "const o = { a: 1 }; put(o); const c = { ...o }; return c.a.toFixed(1);",
+        "const o = { a: 1 }; put(o); const c = { ...o }; const d = { ...c }; return read(d);",
+        "const o = { a: 1, b: 2 }; put(o); return `${sum({ ...o })}`;",
+        "const o = { b: { a: 1 } }; put2(o); return read({ ...o.b });",
+        "const o = { b: { a: 1 } }; put(o.b); return read({ ...o.b });",
+    ] {
+        let program = format!("{HEAD}function main(): string {{ {body} }}\n");
+        assert!(checked(&program, true).is_empty(), "pin: {body}");
+        let found = checked(&program, false);
+        assert!(!found.is_empty(), "{body}");
+        for error in &found {
+            assert!(
+                matches!(
+                    error.rule,
+                    Some("index-variance" | "writable-member-invariance")
+                ),
+                "{body}: {found:?}"
+            );
+        }
+    }
+    for body in [
+        "const o = { a: 1 }; putn(o); return read({ ...o });",
+        "const o = { a: 1 }; put(o); return both({ ...o });",
+        "const o = { a: 1 }; put(o); held({ ...o }); return both({ ...o });",
+        "const o = { a: 1 }; put(o); const c = { ...o }; return both(c);",
+        "const o = { a: 1 }; put(o); const c = { ...o }; held(c); return both(c);",
+        "const o = { a: 1 }; putn(o); return read({ ...o }) + `${sum({ ...o })}`;",
+        "const o = { a: 1 }; put(o); return read({ ...o, a: 2 });",
+        "const o = { b: { a: 1 } }; putn(o.b); return read({ ...o.b });",
+        "const o = { a: 1 }; putn(o); const c = { ...o }; putn(c); return read(c) + read(o);",
+    ] {
+        accepted(&format!("{HEAD}function main(): string {{ {body} }}\n"));
+    }
+}
+
+/// A copy of a part that a call has replaced by an object without a member (D-1969).
+#[test]
+fn a_copy_of_a_part_that_was_replaced_has_the_members_that_its_place_lists() {
+    const HEAD: &str = r"function less(p: { a: { x: number } }): void { p.a = { x: 2 }; }
+function more(p: { a: { x: number; y: number } }): void { p.a = { x: 2, y: 3 }; }
+function read(p: { readonly x: number; readonly y: number }): string { return p.y.toFixed(1); }
+";
+    let lost = format!(
+        "{HEAD}function main(): string {{ const o = {{ a: {{ x: 1, y: 2 }} }}; less(o); return read({{ ...o.a }}); }}\n"
+    );
+    assert!(checked(&lost, true).is_empty());
+    assert!(!checked(&lost, false).is_empty());
+    accepted(&format!(
+        "{HEAD}function main(): string {{ const o = {{ a: {{ x: 1, y: 2 }} }}; more(o); return read({{ ...o.a }}); }}\n"
+    ));
 }

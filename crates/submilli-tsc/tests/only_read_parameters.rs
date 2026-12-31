@@ -625,7 +625,7 @@ function keep(x: unknown): void {{ last = x; }}
 function copy(x: {{ v: string | number }}): void {{ last = {{ ...x }}; }}
 function again(x: {{ v: string | number }}): void {{ copy(x); }}
 function copied(x: At): string {{ return `${{{{ ...x }}.n}}`; }}
-function give<T>(x: Readonly<T>): T {{ return x; }}
+function give<T>(x: Readonly<T>): T {{ return x as T; }}
 function look(x: {{ readonly at: {{ readonly n: number | null }} }}): {{ readonly at: {{ readonly n: number | null }} }} {{ return x; }}
 function count(x: {{ readonly at: {{ readonly n: number | null }} }}): number {{ return x.at.n ?? 0; }}
 function f(p: Wide): void {{ {body} }}

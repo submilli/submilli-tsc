@@ -4484,3 +4484,59 @@ new B().clear();
 [note] write the body as a test that narrows `this` to `{ z?: number | undefined; }` (test `this.z` too, by a comparison, a `typeof` or a guard of it), or remove the predicate and write `this as { z?: number | undefined; }` where the value is used, a cast checked at run time
 [rewrite] or let the function claim nothing of its argument, and test the value where it is used: `boolean`
   applied: TS2339, STC0599
+=== array-invariance
+function put(p: { readonly xs: string[] }): void { p.xs.push("w"); }
+function count(p: { readonly xs: readonly number[] }): number { return p.xs.length; }
+const o = { xs: [] };
+put(o);
+count(o);
+--- TS2345 Argument of type '{ xs: never[]; }' is not assignable to parameter of type '{ readonly xs: string[]; }'.
+(at) o
+(rule) array-invariance
+[signature] put(p: { readonly xs: string[]; }): void
+[note] this argument is passed to parameter `p` of `put`
+[note] TypeScript gives the type `never[]` to a `[]` for which none is written, and each function that takes it may put elements of its own type in: declare the type where the `[]` is written (`const o: { xs: string[] } = { xs: [] }`), so that each use of it has the same one
+=== readonly-member-view
+function id<T>(x: Readonly<T>): T { return x; }
+function give<T>(x: Readonly<T>, f: (x: T) => void): void { f(x); }
+--- TS2322 Type 'Readonly<T>' is not assignable to type 'T'.
+(at) return
+(rule) readonly-member-view
+[note] the member is `readonly` in the value's type and may be written through this one: make it `readonly` here too, or build an object of its own
+--- TS2345 Argument of type 'Readonly<T>' is not assignable to parameter of type 'T'.
+(at) x
+(rule) readonly-member-view
+[signature] f(x: T): void
+[note] this argument is passed to parameter `x` of `f`
+[note] the member is `readonly` in the value's type and may be written through this one: make it `readonly` here too, or build an object of its own
+=== array-invariance
+function put(p: { readonly xs: string[] }): void { p.xs.push("w"); }
+function sum(p: { readonly xs: number[] }): void { p.xs.push(1); }
+const o = { xs: [] };
+put({ xs: o.xs });
+sum({ xs: o.xs });
+put(o);
+--- TS2322 Type 'never[]' is not assignable to type 'string[]'.
+(at) xs
+(rule) array-invariance
+[note] TypeScript gives the type `never[]` to a `[]` for which none is written, and each function that takes it may put elements of its own type in: declare the type where the `[]` is written (`const o: { xs: string[] } = { xs: [] }`), so that each use of it has the same one
+--- TS2322 Type 'never[]' is not assignable to type 'number[]'.
+(at) xs
+(rule) array-invariance
+[note] TypeScript gives the type `never[]` to a `[]` for which none is written, and each function that takes it may put elements of its own type in: declare the type where the `[]` is written (`const o: { xs: string[] } = { xs: [] }`), so that each use of it has the same one
+--- TS2345 Argument of type '{ xs: never[]; }' is not assignable to parameter of type '{ readonly xs: string[]; }'.
+(at) o
+(rule) array-invariance
+[signature] put(p: { readonly xs: string[]; }): void
+[note] this argument is passed to parameter `p` of `put`
+[note] TypeScript gives the type `never[]` to a `[]` for which none is written, and each function that takes it may put elements of its own type in: declare the type where the `[]` is written (`const o: { xs: string[] } = { xs: [] }`), so that each use of it has the same one
+=== array-invariance
+function put(p: { readonly xs: string[]; readonly ns: (string | number)[] }): void { p.ns.push("w"); }
+function all(ns: number[]): void { const o = { xs: [], ns }; put(o); }
+--- TS2345 Argument of type '{ xs: never[]; ns: number[]; }' is not assignable to parameter of type '{ readonly xs: string[]; readonly ns: (string | number)[]; }'.
+(at) o
+(rule) array-invariance
+[signature] put(p: { readonly xs: string[]; readonly ns: (string | number)[]; }): void
+[note] this argument is passed to parameter `p` of `put`
+[field_diff] `ns`: expected `(string | number)[]`, got `number[]`
+[note] an array may be written through each type it is held at, so an array of one element type is not one of a wider type: pass a copy (`[...xs]`), take a `readonly T[]` where the array is only read, or declare the array with the wider element type where it is made

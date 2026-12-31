@@ -1,5 +1,7 @@
 types: 288 of 428 tsc entries compared, 0 differ
 
 errors:
+line 82: ours: Type 'Readonly<T>' is not assignable to type 'T'. (tsc accepts)
+line 132: ours: Type 'Readonly<U>' is not assignable to type 'Identity<U>'. (tsc accepts)
 line 205: ours: Type '{ volume: string; }' does not satisfy the constraint '{ volume?: string | undefined; }'. (tsc accepts)
 line 206: ours: Type '{ volume: string; } | { resolution: string; }' does not satisfy the constraint '{ volume?: string | undefined; } | { resolution?: string | undefined; }'. (tsc accepts)

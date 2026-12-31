@@ -196,8 +196,8 @@ impl SureWalk<'_> {
     }
 }
 
-/// Most sets of functions told apart: a key has 19 bits for their number.
-const SETS: u32 = 1 << 19;
+/// Most sets of functions told apart: a key has 18 bits for their number.
+pub(super) const SETS: u32 = 1 << 18;
 
 /// What the program writes that lets another function stand where a type is
 /// that of a function written there, all by name.
@@ -630,9 +630,10 @@ impl Checker<'_> {
         while let Some(ty) = pending.pop() {
             let flags = self.ty(ty).flags;
             // (A value of `any`, `unknown` or `object` is of no function's
-            // type.)
+            // type, and `never` has none.)
             if flags.intersects(
                 TypeFlags::PRIMITIVE
+                    | TypeFlags::NEVER
                     | TypeFlags::ANY_OR_UNKNOWN
                     | TypeFlags::NON_PRIMITIVE
                     | TypeFlags::INDEX
@@ -1666,8 +1667,19 @@ impl Checker<'_> {
 
     /// Whether a call of the function `declaration` may give a value made
     /// there: a way out of it is written as one, as a name that alone reads a
-    /// variable, or as a part of either.
+    /// variable, or as a part of either, or it may have an empty array that an
+    /// assignment gave to a place.
     pub(super) fn gives_a_made_value(&mut self, declaration: Node) -> bool {
+        self.gives_a_written_value(declaration)
+            // (A `[]` that an assignment gave is of the place's type, `empty_arrays`.)
+            || self
+                .values_given(declaration)
+                .iter()
+                .any(|&value| self.may_hold_an_empty_array(value))
+    }
+
+    /// See [`Checker::gives_a_made_value`], but for an assignment.
+    fn gives_a_written_value(&mut self, declaration: Node) -> bool {
         if let Some(&known) = self.strict_check.functions.gives.get(&declaration) {
             return known;
         }

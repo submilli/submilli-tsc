@@ -39,7 +39,7 @@
 //! operands make the union, at the operand (an array literal's element or
 //! spread, a conditional's branch, a logical operator's operand, a
 //! function's return, whichever node asked for its return type first,
-//! `Checker::uniting_returns`); an evolving array's member at its write, else at
+//! `Checker::uniting_at`); an evolving array's member at its write, else at
 //! the read; else at the node. A pair that holds only by what the value there
 //! is (one made there, that no other place holds) is checked at each other
 //! operand of the member's type too (D-1393). Every row's hooks run there, as at any
@@ -491,8 +491,8 @@ impl<'a> Checker<'a> {
         }
         self.note_union_at(self.current_node, dropped.union);
         let at = (self.current_node, self.type_resolutions.len());
-        let node = match self.strict_check.uniting_returns {
-            Some((function, uniting)) if uniting == at => function,
+        let node = match self.strict_check.uniting_at {
+            Some((noted_at, uniting)) if uniting == at => noted_at,
             _ => self.current_node,
         };
         let noted = AbsorbingUnion {
@@ -584,19 +584,17 @@ impl<'a> Checker<'a> {
         result
     }
 
-    /// `unite`'s result, the union of what the `function` of no written
-    /// return type returns: what it drops is noted at the function, whichever
-    /// node asked for its return type first (a call of it, written above it
-    /// or in it), so that each return is checked as the value it is.
-    pub(crate) fn uniting_returns<R>(
-        &mut self,
-        function: Node,
-        unite: impl FnOnce(&mut Self) -> R,
-    ) -> R {
+    /// `unite`'s result, the union that is made for `node`: what it drops is noted
+    /// there, whichever node asked for the type first. A `function` of no written
+    /// return type unites what it returns (a call of it, written above it or in it,
+    /// may ask), so that each return is checked as the value it is; the name of a
+    /// pattern its default and what the value has (the function whose parameter the
+    /// pattern is may ask, or a name within it).
+    pub(crate) fn uniting_at<R>(&mut self, node: Node, unite: impl FnOnce(&mut Self) -> R) -> R {
         let at = (self.current_node, self.type_resolutions.len());
-        let outer = self.strict_check.uniting_returns.replace((function, at));
+        let outer = self.strict_check.uniting_at.replace((node, at));
         let result = unite(self);
-        self.strict_check.uniting_returns = outer;
+        self.strict_check.uniting_at = outer;
         result
     }
 
@@ -1354,6 +1352,9 @@ impl<'a> Checker<'a> {
         if !checked.seen.insert((operand, key, union)) {
             return Met::Other;
         }
+        if self.is_of_its_default(operand, source) {
+            return Met::Other;
+        }
         let mut errors = Vec::new();
         match self.strict_check_value(source, union, operand, &mut errors) {
             Outcome::Held => {
@@ -1388,6 +1389,18 @@ impl<'a> Checker<'a> {
         self.note_dropped_report(operand);
         checked.reported.insert((operand, union));
         Met::Reported
+    }
+
+    /// Whether the member `ty` that the union of the pattern's name `element` dropped
+    /// is its default's, not that of the value the pattern takes apart: the pin relates
+    /// each default to the type of its name, which is a site.
+    fn is_of_its_default(&mut self, element: Node, ty: TypeId) -> bool {
+        let ast = self.ast;
+        if element.kind(ast) != SyntaxKind::BindingElement {
+            return false;
+        }
+        let default = element.initializer(ast);
+        default.is_some() && self.type_of_value(default) == ty
     }
 
     /// The object literal expression whose type `ty` is (its symbol's
