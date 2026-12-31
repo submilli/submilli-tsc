@@ -1613,7 +1613,7 @@ changed says so with its `O-` number.
 | O-74 | default-exports | sound | Reject; `import x from "pkg"` keeps the runtime's namespace meaning. Clarified by the operator 2026-11-11 (D-176): for a package only; `import { default as d } from "pkg"` is TypeScript's TS2305, and a default import of the package's own relative module keeps TypeScript's TS1192 |
 | O-75 | export-star | sound | Allowed, expanded at compile time |
 | O-76 | var | unsound | Reject |
-| O-77 | delete | sound for optional properties, unsound for elements | Allowed on optional properties only; needs a TypedAst node and runtime support (CD-009) |
+| O-77 | delete | sound for optional properties, unsound for elements | Allowed on optional properties only; needs a TypedAst node and runtime support (CD-009); widened by the operator, 2026-12-31 (D-1867): a key of an index signature too (`delete record[key]`), refused until INT-492 builds it |
 | O-78 | runtime-evaluation | unsound | Reject |
 | O-79 | require, import-equals, export-equals | unsound (`require`) / sound | Reject every CommonJS form |
 | O-80 | jsx | sound | Reject; delete the checker's JSX code |
