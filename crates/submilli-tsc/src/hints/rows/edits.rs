@@ -118,7 +118,11 @@ impl Hinter<'_, '_, '_, '_> {
                 let (Some(own), Some(expected)) = (own, expected) else {
                     return Ok(None);
                 };
-                if !self.relates(own, expected) {
+                // (A copy of an empty array is one that TypeScript types so too, which the row
+                // relates to the places that hold the first.)
+                let written = self.checker.get_type_of_expression(value);
+                if !self.relates(own, expected) || self.checker.is_empty_array_literal_type(written)
+                {
                     return Ok(None);
                 }
                 self.copied(value, "[...", "]")

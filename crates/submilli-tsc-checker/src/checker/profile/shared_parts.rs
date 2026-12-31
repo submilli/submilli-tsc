@@ -48,7 +48,7 @@
 
 use super::joint_types::Part;
 use super::member_variance::ValueHold;
-use super::pattern_values::{Own, Step, Wanted, is_in_a_pattern, is_pattern, level_of};
+use super::pattern_values::{Own, Step, Wanted, is_a_rest, is_in_a_pattern, is_pattern, level_of};
 use super::relations::{Outcome, Undecided};
 use super::written_values::{member_name, past_transparent};
 use crate::prelude::*;
@@ -59,7 +59,7 @@ const STEPS: usize = 16_384;
 
 /// A way through a value, from the outside in; none for a member of a name that
 /// is not known.
-type Way = Vec<Option<Part>>;
+pub(super) type Way = Vec<Option<Part>>;
 
 /// Who else may hold what a target takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,11 +72,24 @@ pub(super) enum Sharing {
     Contested,
 }
 
+/// The parts of a value that the patterns it goes on to take ([`Checker::part_that_goes_on`]).
+#[derive(Default)]
+pub(super) struct Uses {
+    /// Those of assignments, whose targets' own sites relate them.
+    by_targets: Vec<Way>,
+    /// Those of a declaration's names.
+    pub(super) by_names: Vec<Way>,
+    /// The value of that declaration.
+    pub(super) declared: Option<Node>,
+    /// Whether one of those names is a rest's, a new object or array of the parts.
+    pub(super) has_a_rest: bool,
+}
+
 /// What the sites of a program asked.
 #[derive(Default)]
 pub(super) struct SharedParts {
     /// By target of a pattern: the type that its site relates its part to.
-    targets: FxHashMap<Node, TypeId>,
+    pub(super) targets: FxHashMap<Node, TypeId>,
     /// By pattern: the outermost one it is of.
     outermost: FxHashMap<Node, Option<Node>>,
     /// By outermost pattern: whether the syntax says that no other place holds
@@ -381,16 +394,22 @@ impl Checker<'_> {
     /// The parts of the value of `assignment`, a pattern's, that what is done with
     /// that value may hold; none where the value is dropped, tested or compared.
     fn parts_used_of(&mut self, assignment: Node) -> Vec<Way> {
-        let mut used = Vec::new();
-        if let Some(way) = self.part_that_goes_on(assignment, &mut used) {
-            used.push(way);
+        let mut uses = Uses::default();
+        if let Some((way, _)) = self.part_that_goes_on(assignment, &mut uses) {
+            uses.by_names.push(way);
         }
-        used
+        uses.by_targets.append(&mut uses.by_names);
+        uses.by_targets
     }
 
-    /// The part of the value of `assignment` that the place it ends at holds, if one
-    /// does; the parts that the patterns on the way take are added to `used`.
-    fn part_that_goes_on(&mut self, assignment: Node, used: &mut Vec<Way>) -> Option<Way> {
+    /// The part of the value of `assignment`, or of another expression, that the place it
+    /// ends at holds, if one does, and the expression that is there; the parts that the
+    /// patterns on the way take are added to `uses`.
+    pub(super) fn part_that_goes_on(
+        &mut self,
+        assignment: Node,
+        uses: &mut Uses,
+    ) -> Option<(Way, Node)> {
         let ast = self.ast;
         let mut way: Way = Vec::new();
         // Whether no code runs between the assignment and what is read of its value.
@@ -399,7 +418,7 @@ impl Checker<'_> {
         loop {
             let parent = child.parent(ast);
             if parent.is_nil() {
-                return Some(way);
+                return Some((way, child));
             }
             match parent.kind(ast) {
                 SyntaxKind::ParenthesizedExpression
@@ -422,7 +441,7 @@ impl Checker<'_> {
                 SyntaxKind::TemplateSpan => {
                     let tagged = parent.parent(ast).parent(ast);
                     let is_tagged = tagged.kind(ast) == SyntaxKind::TaggedTemplateExpression;
-                    return is_tagged.then_some(way);
+                    return is_tagged.then_some((way, child));
                 }
                 SyntaxKind::ConditionalExpression => {
                     if parent.condition(ast) == child {
@@ -447,18 +466,18 @@ impl Checker<'_> {
                         // (The assignment is of the same value, whatever its place says.)
                         let place = parent.left(ast);
                         if is_pattern(ast, place) {
-                            used.extend(self.parts_named(place, &way));
-                            if used.len() > STEPS {
-                                return Some(Vec::new());
+                            uses.by_targets.extend(self.parts_named(place, &way));
+                            if uses.by_targets.len() > STEPS {
+                                return Some((Vec::new(), child));
                             }
                         } else if !self.is_of_unknown(child) {
-                            return Some(way);
+                            return Some((way, child));
                         }
                         if is_a_default(ast, parent) {
                             return None;
                         }
                     }
-                    _ => return Some(way),
+                    _ => return Some((way, child)),
                 },
                 SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
                     if parent.expression(ast) == child =>
@@ -469,30 +488,50 @@ impl Checker<'_> {
                         || self.runs_no_code(parent.argument_expression(ast));
                     let read = self.type_of_value(parent);
                     if read.is_some() && self.is_all_primitive(read) {
-                        return (!is_read_at_once).then_some(way);
+                        return (!is_read_at_once).then_some((way, child));
                     }
                 }
                 // (A method has its receiver.)
                 SyntaxKind::CallExpression if parent.expression(ast) == child => {
                     way.pop();
                     let is_dropped = is_read_at_once && self.is_read_by_a_call(parent);
-                    return (!is_dropped).then_some(way);
+                    return (!is_dropped).then_some((way, child));
                 }
                 SyntaxKind::VariableDeclaration if parent.initializer(ast) == child => {
                     if !self.is_of_unknown(child) {
-                        used.extend(self.parts_named(parent.name(ast), &way));
+                        uses.declared = Some(child);
+                        uses.has_a_rest = has_a_rest(ast, parent.name(ast));
+                        uses.by_names
+                            .extend(self.parts_named(parent.name(ast), &way));
+                    }
+                    return None;
+                }
+                // (The loop's pattern, name or place takes each element.)
+                SyntaxKind::ForOfStatement if parent.expression(ast) == child => {
+                    way.push(Some(Part::Element));
+                    let taker = parent.initializer(ast);
+                    if taker.kind(ast) == SyntaxKind::VariableDeclarationList {
+                        for declaration in taker.declarations(ast).nodes(ast).iter() {
+                            uses.has_a_rest |= has_a_rest(ast, declaration.name(ast));
+                            uses.by_names
+                                .extend(self.parts_named(declaration.name(ast), &way));
+                        }
+                    } else if is_pattern(ast, taker) {
+                        uses.by_targets.extend(self.parts_named(taker, &way));
+                    } else {
+                        uses.by_targets.push(way);
                     }
                     return None;
                 }
                 SyntaxKind::CallExpression
                 | SyntaxKind::NewExpression
                 | SyntaxKind::ShorthandPropertyAssignment => {
-                    return (!self.is_of_unknown(child)).then_some(way);
+                    return (!self.is_of_unknown(child)).then_some((way, child));
                 }
                 SyntaxKind::ArrowFunction | SyntaxKind::ReturnStatement => {
-                    return self.is_result_seen(child).then_some(way);
+                    return self.is_result_seen(child).then_some((way, child));
                 }
-                _ => return Some(way),
+                _ => return Some((way, child)),
             }
             child = parent;
         }
@@ -574,7 +613,7 @@ impl Checker<'_> {
 
     /// Whether the place that takes `value` says nothing of it: what is read there is
     /// asked for at run time.
-    fn is_of_unknown(&mut self, value: Node) -> bool {
+    pub(super) fn is_of_unknown(&mut self, value: Node) -> bool {
         let place = self.get_contextual_type(value, ContextFlags::NONE);
         place.is_some() && self.ty(place).flags.intersects(TypeFlags::UNKNOWN)
     }
@@ -604,7 +643,7 @@ impl Checker<'_> {
 
     /// Whether `function` is seen at the result type that it is written with: not by an
     /// overload's.
-    fn declares_its_result(&mut self, function: Node) -> bool {
+    pub(super) fn declares_its_result(&mut self, function: Node) -> bool {
         if function.type_(self.ast).is_nil() {
             return false;
         }
@@ -745,7 +784,7 @@ impl Checker<'_> {
     }
 
     /// The member or the element that `access` reads; none where it may be any.
-    fn member_accessed(&mut self, access: Node) -> Option<Part> {
+    pub(super) fn member_accessed(&mut self, access: Node) -> Option<Part> {
         let ast = self.ast;
         if access.kind(ast) == SyntaxKind::PropertyAccessExpression {
             return Some(Part::Member(access.name(ast).text_name(ast)));
@@ -819,7 +858,7 @@ impl Checker<'_> {
     }
 
     /// The element at `position`, as the member of that name.
-    fn element_at(&self, position: usize) -> Part {
+    pub(super) fn element_at(&self, position: usize) -> Part {
         Part::Member(self.ast.names.intern(&position.to_string()))
     }
 
@@ -909,7 +948,7 @@ impl Checker<'_> {
     /// it is of the type `joint`. TypeScript relates to a literal's type none that has
     /// another member, which this one's place then does not list: such a type is told by
     /// the members that `own` has, each of which either place may write.
-    fn is_seen_as_its_own(&mut self, joint: TypeId, own: TypeId) -> bool {
+    pub(super) fn is_seen_as_its_own(&mut self, joint: TypeId, own: TypeId) -> bool {
         self.is_seen_as(joint, joint, own)
             || self
                 .ty(own)
@@ -925,7 +964,7 @@ impl Checker<'_> {
     }
 
     /// The parts that a value of the type `ty` has.
-    fn parts_held(&mut self, ty: TypeId) -> Vec<Part> {
+    pub(super) fn parts_held(&mut self, ty: TypeId) -> Vec<Part> {
         if self.is_array_type(ty) {
             return vec![Part::Element];
         }
@@ -1150,7 +1189,7 @@ impl Checker<'_> {
 
     /// The names of the properties beside the rest `rest` of an object pattern,
     /// which it leaves out.
-    fn names_beside(&mut self, rest: Node) -> FxHashSet<Name> {
+    pub(super) fn names_beside(&mut self, rest: Node) -> FxHashSet<Name> {
         let ast = self.ast;
         let pattern = rest.parent(ast).parent(ast);
         if pattern.kind(ast) != SyntaxKind::ObjectLiteralExpression {
@@ -1166,7 +1205,7 @@ impl Checker<'_> {
 
     /// The way to the part of a value that `steps` lead to, and whether it ends there:
     /// not where a step may be to any of several parts, or to what others leave.
-    fn way_unwritten(&self, steps: &[Step]) -> (Way, bool) {
+    pub(super) fn way_unwritten(&self, steps: &[Step]) -> (Way, bool) {
         let mut way = Vec::with_capacity(steps.len());
         for step in steps {
             way.push(Some(match step {
@@ -1196,7 +1235,7 @@ impl Checker<'_> {
     /// The value around `value` that is it or has it as a part, which is added to
     /// `inner`, the way within from the inside out; none where no value written
     /// around it is.
-    fn step_out(&mut self, value: Node, inner: &mut Way) -> Option<Node> {
+    pub(super) fn step_out(&mut self, value: Node, inner: &mut Way) -> Option<Node> {
         let ast = self.ast;
         let parent = value.parent(ast);
         if parent.is_nil() {
@@ -1248,7 +1287,7 @@ impl Checker<'_> {
 
 /// What is left of each of two ways of one value where both may lead to one part,
 /// the one within the other; none where they part.
-fn rests<'a>(
+pub(super) fn rests<'a>(
     one: &'a [Option<Part>],
     other: &'a [Option<Part>],
 ) -> Option<(&'a [Option<Part>], &'a [Option<Part>])> {
@@ -1265,18 +1304,20 @@ fn rests<'a>(
     })
 }
 
-/// Whether the target `target` is a rest's.
-fn is_a_rest(ast: &Ast, target: Node) -> bool {
+/// Whether the name `name` of a declaration is a pattern with a rest.
+fn has_a_rest(ast: &Ast, name: Node) -> bool {
     matches!(
-        target.parent(ast).kind(ast),
-        SyntaxKind::SpreadElement | SyntaxKind::SpreadAssignment
-    )
+        name.kind(ast),
+        SyntaxKind::ObjectBindingPattern | SyntaxKind::ArrayBindingPattern
+    ) && name.elements(ast).iter().any(|element| {
+        element.kind(ast) == SyntaxKind::BindingElement && element.dot_dot_dot_token(ast).is_some()
+    })
 }
 
 /// Whether TypeScript checks `part`, of a pattern whose last part is `last`: none of a rest
 /// that is not the last, nor of an array's with an initializer, nor a method. A question of what is
 /// within one would report the errors that it leaves out.
-fn is_checked_there(ast: &Ast, part: Node, last: Option<Node>) -> bool {
+pub(super) fn is_checked_there(ast: &Ast, part: Node, last: Option<Node>) -> bool {
     match part.kind(ast) {
         SyntaxKind::MethodDeclaration | SyntaxKind::GetAccessor | SyntaxKind::SetAccessor => false,
         SyntaxKind::SpreadAssignment => Some(part) == last,
@@ -1292,7 +1333,7 @@ fn is_checked_there(ast: &Ast, part: Node, last: Option<Node>) -> bool {
 
 /// Whether `assignment`, of one operator, is a target of a pattern with its default, whose
 /// value goes to the target alone.
-fn is_a_default(ast: &Ast, assignment: Node) -> bool {
+pub(super) fn is_a_default(ast: &Ast, assignment: Node) -> bool {
     level_of(ast, assignment.left(ast))
         .and_then(|level| level.part)
         .is_some_and(|part| is_in_a_pattern(ast, part.parent(ast)))
@@ -1300,7 +1341,7 @@ fn is_a_default(ast: &Ast, assignment: Node) -> bool {
 
 /// The target or the pattern that `part`, a property or an element of a pattern,
 /// gives its value to, without its default; none of an omitted element.
-fn target_of(ast: &Ast, part: Node) -> Option<Node> {
+pub(super) fn target_of(ast: &Ast, part: Node) -> Option<Node> {
     let target = match part.kind(ast) {
         SyntaxKind::PropertyAssignment => part.initializer(ast),
         SyntaxKind::ShorthandPropertyAssignment => part.name(ast),

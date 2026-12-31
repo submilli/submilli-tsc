@@ -907,7 +907,7 @@ impl Checker<'_> {
     }
 
     /// The same of a place that writes none of it ([`View::OnlyRead`]).
-    fn is_only_read_as(&mut self, source: TypeId, target: TypeId) -> bool {
+    pub(super) fn is_only_read_as(&mut self, source: TypeId, target: TypeId) -> bool {
         self.is_held_for(source, target, RunOf::OnlyRead)
     }
 

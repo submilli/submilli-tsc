@@ -788,6 +788,8 @@ pub struct StrictCheck {
     pub(super) pattern_values: super::pattern_values::PatternValues,
     /// Who else holds what the targets of patterns take (`shared_parts`).
     pub(super) shared_parts: super::shared_parts::SharedParts,
+    /// Who holds the empty arrays that sites read (`held_empties`).
+    pub(super) held_empties: super::held_empties::HeldEmpties,
     /// The names `profile::read_once` was asked of.
     pub(super) read_once: super::read_once::ReadOnce,
     /// The types that `profile::joint_types` found.
@@ -1222,6 +1224,7 @@ impl Default for StrictCheck {
             fresh: super::fresh_values::FreshValues::default(),
             pattern_values: super::pattern_values::PatternValues::default(),
             shared_parts: super::shared_parts::SharedParts::default(),
+            held_empties: super::held_empties::HeldEmpties::default(),
             functions: super::sure_functions::SureFunctions::default(),
             apart: super::values_apart::ValuesApart::default(),
             unnamed_members: FxHashMap::default(),
@@ -2191,6 +2194,7 @@ impl Checker<'_> {
             if expr == error_node {
                 self.note_pattern_target(error_node, target);
             }
+            self.note_empty_given(error_node, source);
         }
         let values = [if expr.is_some() { expr } else { error_node }];
         let outcome = self.strict_check_site(
@@ -2316,7 +2320,32 @@ impl Checker<'_> {
             && (expr == error_node
                 || parent.is_some() && parent.kind(self.ast) == SyntaxKind::ForOfStatement);
         if !takes_a_part {
-            return self.strict_check_held_at(pair, kind, cast, place, output, values);
+            let outcome =
+                self.strict_check_held_at(pair, kind, cast, place, output.as_deref_mut(), values);
+            if outcome != Outcome::Held || kind != RelationKind::Assignable {
+                return outcome;
+            }
+            // (The value of an assignment within a pattern's goes on by that one's.)
+            match self.serves_what_is_given_on(pair, error_node) {
+                Err(Undecided) => return Outcome::Undecided,
+                Ok(true) => {}
+                Ok(false) => {
+                    let (by, known) = ((kind, cast), Some(ValueHold::Aliased));
+                    let output = output.as_deref_mut();
+                    let outcome = self.strict_check_held_by(pair, by, place, output, values, known);
+                    if outcome != Outcome::Held {
+                        return outcome;
+                    }
+                }
+            }
+            return match *values {
+                [value] => {
+                    let place = (error_node, head_message);
+                    let target = (pair.1, RunOf::Plain);
+                    self.strict_check_empties(target, (value, &[]), place, output)
+                }
+                _ => Outcome::Held,
+            };
         }
         // (A part that another place holds is related by its own type first, then
         // by the type at which all that hold it do.)
@@ -2329,7 +2358,41 @@ impl Checker<'_> {
         };
         let mut errors = Vec::new();
         let by = (kind, cast);
-        match self.strict_check_held_by(pair, by, place, Some(&mut errors), values, known) {
+        let mut outcome =
+            self.strict_check_held_by(pair, by, place, Some(&mut errors), values, known);
+        // (The pin's type of the part may be that of one of the values alone.)
+        if outcome == Outcome::Held {
+            let Ok(parts) = self.parts_apart_taken(error_node) else {
+                return Outcome::Undecided;
+            };
+            // (Each by itself: an error is then of the one that fails.)
+            let mut asked: FxHashSet<TypeId> = FxHashSet::default();
+            for (value, part) in parts {
+                // (A literal is told by the value it is written in, whoever else takes it at
+                // the pin's type, which is related above.)
+                let known = match self.value_hold(&[value]) {
+                    ValueHold::Assigned(_) => ValueHold::Aliased,
+                    hold => hold,
+                };
+                for part in self.union_members(part) {
+                    // (An empty array is asked for where it is read.)
+                    let Ok(filled) = self.with_empties_as(part, pair.1) else {
+                        continue;
+                    };
+                    let part = filled.unwrap_or(part);
+                    if outcome == Outcome::Held
+                        && asked.insert(part)
+                        && self.is_type_assignable_to(part, pair.1)
+                    {
+                        let (pair, values) = ((part, pair.1), [value]);
+                        let (errors, known) = (Some(&mut errors), Some(known));
+                        outcome =
+                            self.strict_check_held_by(pair, by, place, errors, &values, known);
+                    }
+                }
+            }
+        }
+        match outcome {
             Outcome::Held => {}
             Outcome::Undecided => return Outcome::Undecided,
             Outcome::Reported => match self.takes_each_value(pair.1, error_node) {
@@ -2344,7 +2407,12 @@ impl Checker<'_> {
                 }
             },
         }
-        self.strict_check_parts_taken(pair.1, (error_node, head_message), output)
+        let place = (error_node, head_message);
+        let outcome = self.strict_check_parts_taken(pair.1, place, output.as_deref_mut());
+        if outcome != Outcome::Held {
+            return outcome;
+        }
+        self.strict_check_empties_taken(pair.1, place, output)
     }
 
     /// The strict check of an assignability from `source` to `target`, those of
@@ -2407,7 +2475,10 @@ impl Checker<'_> {
         let mut flowing = false;
         let pair = if kind == RelationKind::Assignable {
             let mut hold = known.unwrap_or_else(|| self.value_hold(values));
-            if matches!(hold, ValueHold::Here) && self.is_flowing_assignment_value(values) {
+            if known.is_none()
+                && matches!(hold, ValueHold::Here)
+                && self.is_flowing_assignment_value(values)
+            {
                 hold = ValueHold::Aliased;
                 flowing = true;
             }
@@ -3331,6 +3402,53 @@ impl Checker<'_> {
             let outcome = self.at_held_site(decided.site(values), |c| {
                 c.strict_check_pair((node, args), pair, is_alone, decided.source, decided.target)
             });
+            if outcome != Outcome::Held {
+                return outcome;
+            }
+            let outcome = self.strict_check_empty_arguments(node, args, pair, target);
+            if outcome != Outcome::Held {
+                return outcome;
+            }
+        }
+        Outcome::Held
+    }
+
+    /// [`Checker::strict_check_empties`] of each argument that the relation `pair` of the call
+    /// `node` relates to `target`.
+    fn strict_check_empty_arguments(
+        &mut self,
+        node: Node,
+        args: &[Node],
+        pair: ApplicablePair,
+        target: TypeId,
+    ) -> Outcome {
+        let is_a_rest = matches!(pair.place, PairPlace::Rest(_));
+        for (position, value) in self.pair_values(node, args, pair).into_iter().enumerate() {
+            let slot = if is_a_rest {
+                self.element_type(target, Some(position))
+            } else {
+                target
+            };
+            if value.is_nil() || slot.is_nil() || is_spread_element(self.ast, value) {
+                continue;
+            }
+            let error_node = self.get_effective_check_node(value);
+            let place = (error_node, Some(pair.head));
+            // (A parameter that its function only reads takes what the place holds as such,
+            // where no assignment is the argument.)
+            let is_alone = matches!(
+                self.value_hold(&[value]),
+                ValueHold::Here | ValueHold::Below
+            );
+            let of = if is_alone && self.may_hold_an_empty_array(value) {
+                match self.run_of_argument(node, pair.place) {
+                    Err(Undecided) => return Outcome::Undecided,
+                    Ok(of) => of,
+                }
+            } else {
+                RunOf::Plain
+            };
+            let outcome = self.strict_check_empties((slot, of), (value, &[]), place, None);
             if outcome != Outcome::Held {
                 return outcome;
             }

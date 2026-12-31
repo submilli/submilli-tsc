@@ -22609,30 +22609,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: `hints/repairs/values.rs`' `optional_unset` asks `namespace_rules` whether the receiver is one's alias.
 - Owner: INT-492 (with `delete` on, no error has the edit).
 
-## I-3506 — A rest's target takes the members of an assignment's value at their own types alone
-
-- Program: `let r: { y: string[] } = { y: [] }; let s: { y: (string | number)[] } = { y: [] }; ({ ...r } = (s = { y: ["a"] })); s.y.push(1);
-  r.y.map((x) => x.toUpperCase());`.
-- TypeScript: accepted; JavaScript: `TypeError: x.toUpperCase is not a function`. Ours: accepted, before PRF-372 too: an unsound acceptance of rows
-  `array-invariance` (O-20) and `writable-member-invariance` (O-21). `parts_taken` (`profile/pattern_values.rs`) leaves a rest out, whose value is a new
-  object; its members are those of `s`. With the assignment within the value (`{ y: (s = ["a"]) }`) it is refused.
-- So is what another pattern of a chain takes beside a rest: `({ p: { y: b } } = { p: { ...r } } = { p: (s = { y: ["a"] }) }); s.y.push(1);` leaves a number in
-  `b: string[]`.
-- Found by PRF-372's search, and the chain by its review.
-- Owner: PRF-384.
-- Status: open.
-
-## I-3507 — A held value beside a literal of its type, in what a loop goes over, is taken for the literal's
-
-- Program: `let a: { v: string | number } = { v: 1 }; const k = { v: "a" }; for ({ p: a } of [{ p: { v: "a" } }, { p: k }]) a.v = 1; k.v.toUpperCase();`.
-- TypeScript: accepted; JavaScript: `TypeError: k.v.toUpperCase is not a function`. Ours: accepted, before PRF-372 too: an unsound acceptance of row
-  `writable-member-invariance` (O-21), and `array-invariance` (O-20) alike. TypeScript's type of the elements is the literal's fresh one, which the site relates;
-  each value that the target may take is asked of only where that fails. Where two targets take the part, each is (D-1913), and both are refused.
-- The conditional `({ x: a } = { x: w ? k : ["b"] })` is refused.
-- Found by PRF-372's search.
-- Owner: PRF-384.
-- Status: open.
-
 ## I-3508 — Two targets of one part, over more than some hundred values it may be, have the row's error
 
 - Program: `for ({ x: a, x: b } of [{ x: ["q"] }, …]) {}` of 2,000 elements, and `({ x: a, x: b } = w ? { x: ["q"] } : …)` of 1,000 ways, `a` and `b` both
@@ -22656,28 +22632,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (`({ s: s = … } = v)` is accepted), and an element read at an index of a member or a call, `({ x: a } = { x: ["a"] }).x[o.i]`: an accessor or a function may write the element
   first (`runs_no_code`).
 - Owner: INT-159 (fixed there if one of its programs has it).
-- Status: open.
-
-## I-3510 — An empty array that a target and the value of its assignment hold is read at a narrower type
-
-- Program: `let o: (string | number)[] = []; const c = ({ x: o } = { x: [] }); const p: string[] = c.x; o.push(1); p.map((x) => x.toUpperCase());`, and with no
-  pattern `const c = (o = []); const p: string[] = c;`.
-- TypeScript: accepted; JavaScript: `TypeError: x.toUpperCase is not a function`. Ours: accepted, before PRF-372 too: an unsound acceptance of row
-  `array-invariance` (O-20). TypeScript's type of the empty literal is `never[]`, which any array type takes; I-766 refuses only a declared place that the assignment
-  is written at.
-- Found by PRF-372's review.
-- Owner: PRF-384.
-- Status: open.
-
-## I-3511 — What a pattern's assignment gives of another assignment's value is not held at that one's place
-
-- Program: `let s: { x: (string | number)[]; n: number } = { x: [], n: 0 }; let n = 0; const d = ({ n } = (s = { x: ["a"], n: 1 })); s.x.push(1);
-  d.x.map((x) => x.toUpperCase());`.
-- TypeScript: accepted; JavaScript: `TypeError: x.toUpperCase is not a function`. Ours: accepted, before PRF-372 too: an unsound acceptance of rows
-  `array-invariance` (O-20) and `writable-member-invariance` (O-21). With no pattern, `const d = (s = …)` is refused: the site of `s` asks whether its own
-  assignment's value is used, and there it is the pattern's.
-- Found by PRF-372's review.
-- Owner: PRF-384.
 - Status: open.
 
 ## I-3512 — A generic type whose symbol has no declaration panics where its fit for a primitive is asked
@@ -22854,4 +22808,86 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   accepted as without it.
 - To do: at `object` ask what D-1955 asks at a union (`is_told_from_others`), and for the last program that the read is of the literal.
 - Owner: PRF-403.
+
+## I-3596 — An empty array is still read at a type of its own where no site relates an array
+
+- Programs, each of an `o: (string | number)[]` and `const c = (o = []);`, with `o.push(1)` before the read: `const t: string = c[0]!;`;
+  `for (const x of c) { const t: string = x; }`; `c.map((x: string) => x.toUpperCase())`; `const p: string[] = c.slice();`;
+  `const p: string[] = (o = []) as string[];`; `let c = (o = []); c = (o = []); const p: string[] = c;`.
+- And through a generic call, which infers `never[]` from the argument: `const id = <X>(x: X): X => x; const p: string[] = id(o = []);`, or `id(c)`.
+- And with no assignment: `const c = { x: [] }; const p: string[] = c.x; const q: (string | number)[] = c.x; q.push(1); p.map((x) => x.toUpperCase());`.
+- TypeScript: accepted; JavaScript: `TypeError: x.toUpperCase is not a function`. Ours: accepted, before PRF-384 too: an unsound acceptance of row
+  `array-invariance` (O-20). TypeScript's type of the array is `never[]`, whose elements are of any type, and whose methods give arrays of `never`. PRF-384
+  relates the array types that a site reads it at to the places of the assignments that gave it (`profile/held_empties.rs`), and those alone.
+- Also past the bounds of that module: 1,024 values or places of one value, 64 levels.
+- Fix: relate the element that a read, a loop or a callback's parameter takes to the element of each place; follow the methods that keep the elements
+  (`fresh_values` knows them); and hold a `never[]` of a `const` at the first array type it is read at.
+- Found by PRF-384's programs.
+- Owner: PRF-399.
+- Status: open.
+
+## I-3597 — The rest of a declaration's object pattern keeps a literal's exemption
+
+- Program: `const { ...c } = { z: ["a"] }; const u: (string | number)[] = c.z; u.push(7); c.z.map((x) => x.toUpperCase());`. The same of a member:
+  `const { ...c } = { z: { x: "a" } }; const u: { x: string | number } = c.z; u.x = 7; c.z.x.toUpperCase();`.
+- TypeScript: accepted; JavaScript: `TypeError: x.toUpperCase is not a function`. Ours: accepted, before PRF-384 too: an unsound acceptance of rows
+  `array-invariance` (O-20) and `writable-member-invariance` (O-21). `const c = { z: ["a"] }`, `const { z } = …`, `const [...c] = …` and the rest of a named object
+  are refused: the type of the rest's object has the members of the literal's fresh type, which a site takes for a literal's written there.
+- So also where an assignment is on the way: `const { ...c } = (s = { z: ["a"] })` with an `s: { z: string[] }`.
+- Fix: the members of a rest's new object are those of a value that is named, as a `const`'s are.
+- Found by PRF-384's behavior review.
+- Owner: PRF-400.
+- Status: open.
+
+## I-3598 — A callback writes the array that its method goes over, through another place of a chain
+
+- Programs, each of a `p` and a `q` of `(string | number)[]`: `(p = q = ["a", "b"]).map((x) => { q[1] = 1; return x.toUpperCase(); });`;
+  `let got: string[] = []; (p = q = ["a", "b"]).forEach((x, i, xs) => { got = xs; }); q.push(1); got.map((x) => x.toUpperCase());`.
+- TypeScript: accepted; JavaScript: `TypeError: x.toUpperCase is not a function`. Ours: accepted, before PRF-384 too: an unsound acceptance of row
+  `array-invariance` (O-20). With one assignment (`(q = ["a", "b"]).map(…)`), and of a `const`, the row refuses it, whatever the callback does.
+- PRF-384 relates the elements alone where a method gives no view of the array (`COPYING_METHODS` of `profile/given_on.rs`, D-1947): most callbacks only read their element.
+- Fix: relate the array itself where the callback names a third parameter, or may write (it assigns, calls or is not written there).
+- Found by PRF-384's behavior review.
+- Owner: PRF-400.
+- Status: open.
+
+## I-3599 — Many spreads of an object of many members take memory of the order of its cube
+
+- Program: `let o: SN[] = []; const c = { x0: (o = []), … };` of n members, a `function f(v: { x0: SN[]; … }): void {}`, and n calls `f({ ...c });`.
+- n = 50: 0.1 s and 86 MB; 200: 2.6 s and 2.9 GB; 800: over 10 GB, killed. The same at the review base of PRF-384, which adds nothing of its order.
+- TypeScript: accepted; its own cost was not measured.
+- Found by PRF-384's rust review.
+- Owner: HRD-002 (budgets).
+- Status: open.
+
+## I-3600 — A copy of a chain's array at a place with a written type is not related to the chain's places
+
+- Program, of a `p` and a `q` of `{ v: string | number }[]`: `const d: { v: string }[] = [...(p = q = [{ v: "a" }])]; q[0]!.v = 1; d.map((x) => x.v.toUpperCase());`.
+  The same of `string[][]`, of `{ ...(p = q = { v: { w: "a" } }) }`, and at a written result, a parameter or an assignment.
+- TypeScript: accepted; JavaScript: `TypeError: x.v.toUpperCase is not a function`. Ours: accepted, before PRF-384 too: an unsound acceptance of rows
+  `writable-member-invariance` (O-21) and `array-invariance` (O-20). Refused with one assignment, with no written type on `d`, and with a pattern in the chain.
+- Cause: `holders_past_others` (`profile/given_on.rs`) leaves a chain without a pattern at a typed place to that place's site, which asks for the chain's places of the value, not of a copy.
+- Fix: add the holder there where the value is copied on the way.
+- Found by PRF-384's behavior review, first fix check.
+- Owner: PRF-400.
+- Status: open.
+
+## I-3601 — A spread argument over a conditional or an assignment is an internal failure of the audit
+
+- Programs: `const l: { v: string }[] = []; l.push(...(w ? [{ v: "a" }] : []));` of a `w: boolean`; `f(...(q = [{ v: "a" }]));`.
+- TypeScript: accepted. Ours, in a build with `test-support` alone: `STC0001 … the record of the expression … is of another check than its operand's`, as I-2789. The product accepts it. The
+  review base of PRF-384, built with `test-support`, gives the same of the first program.
+- Found by PRF-384's behavior review, first fix check.
+- Owner: HRD-002, with I-2789.
+- Status: open.
+
+## I-3602 — The holders of an empty array are followed again for each function on the way
+
+- Program: `function t() { return c ? (o = []) : … (o = []); }` of n ways, n chains of six functions from `t()`, and `function big() { return [a0_5(), …]; }` read by
+  `const p: SN[][] = big();`: n = 800 takes 1.19 s, 0.18 s before PRF-384. Four nested functions of n ways each: 2.78 s at n = 400, 0.10 s before.
+- Cause: past four functions or variables one within another, `empties_at` (`profile/held_empties.rs`) follows the innermost by itself and then the ones around it again. The work ends: 1,024 values
+  and places of each.
+- Fix: gather all that one walk awaits before it is run again, or keep what the walks around have found.
+- Found by PRF-384's rust review, first fix check.
+- Owner: HRD-002 (budgets).
 - Status: open.

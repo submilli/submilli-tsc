@@ -351,8 +351,10 @@ impl Places {
                     }
                 }
                 SyntaxKind::ReturnStatement if node.expression(ast).is_some() => {
+                    // (TypeScript's error where it is in none.)
+                    let function = get_containing_function(ast, node);
                     places.constructs_another |=
-                        get_containing_function(ast, node).kind(ast) == SyntaxKind::Constructor;
+                        function.is_some() && function.kind(ast) == SyntaxKind::Constructor;
                 }
                 SyntaxKind::Parameter
                     if is_parameter_property_declaration(ast, node, node.parent(ast))

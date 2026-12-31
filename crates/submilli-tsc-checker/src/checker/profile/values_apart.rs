@@ -108,6 +108,10 @@ pub(super) struct ValuesApart {
     /// where the files are checked: a value within several sites' is built
     /// once.)
     types: FxHashMap<Node, Option<TypeId>>,
+    /// By value that a pattern takes apart or a loop goes over, where a union within it
+    /// dropped a member: its type told apart, as in `types`; `Undecided` until the files are
+    /// checked. (Each target asks.)
+    taken: FxHashMap<Node, Result<Option<TypeId>, Undecided>>,
 }
 
 impl Checker<'_> {
@@ -129,6 +133,12 @@ impl Checker<'_> {
     /// value the operand is part of has its error.
     pub(super) fn note_dropped_report(&mut self, operand: Node) {
         self.strict_check.apart.reported.insert(self.ast, operand);
+    }
+
+    /// Whether a dropped member was reported at an operand that `value` is of.
+    pub(super) fn is_reported_within(&mut self, value: Node) -> bool {
+        let reported = self.strict_check.apart.reported.within(self.ast, value);
+        self.is_any_on_its_spine(&reported, value)
     }
 
     /// The type of the running site's value, of the pin's type `source`, that
@@ -154,8 +164,7 @@ impl Checker<'_> {
         if !self.strict_check.deciding {
             return Err(Undecided);
         }
-        let reported = self.strict_check.apart.reported.within(ast, value);
-        if self.is_any_on_its_spine(&reported, value) {
+        if self.is_reported_within(value) {
             return Ok(None);
         }
         let own = self.type_of_value(value);
@@ -163,6 +172,36 @@ impl Checker<'_> {
             return Ok(None);
         }
         Ok(self.type_apart(value, LEVELS))
+    }
+
+    /// The type of `value`, which a pattern takes apart or a loop goes over, that tells
+    /// the operands of its unions apart ([`Checker::site_type_apart`]); none where that is the
+    /// pin's. Told where the files are checked.
+    pub(super) fn type_of_operands_apart(
+        &mut self,
+        value: Node,
+    ) -> Result<Option<TypeId>, Undecided> {
+        let ast = self.ast;
+        let is_deciding = self.strict_check.deciding;
+        let known = self.strict_check.apart.taken.get(&value).copied();
+        if let Some(known) = known.filter(|known| known.is_ok() || !is_deciding) {
+            return known;
+        }
+        let dropped = self.strict_check.apart.dropped.within(ast, value);
+        if !self.is_any_on_its_spine(&dropped, value) {
+            return Ok(None);
+        }
+        if !is_deciding {
+            self.strict_check.apart.taken.insert(value, Err(Undecided));
+            return Err(Undecided);
+        }
+        if self.is_reported_within(value) {
+            return Ok(None);
+        }
+        self.type_of_value(value);
+        let apart = Ok(self.type_apart(value, LEVELS));
+        self.strict_check.apart.taken.insert(value, apart);
+        apart
     }
 
     /// The type of the site's `value`, of the pin's type `source`, that reads
