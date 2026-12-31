@@ -2242,17 +2242,20 @@ impl Pass<'_, '_> {
             }
             // (The read a chain's held value may be missing by, which its
             // missing value names: `missing_absent`.)
-            if absorbed
-                && is_role(&name, super::chains::CHAIN_TEMPORARY)
-                && let Some(read) = self.origin(value)?
-            {
+            // (So of a value TypeScript types `never`: `missing_chain`.)
+            let is_tested = absorbed && is_role(&name, super::chains::CHAIN_TEMPORARY)
+                || is_role(&name, super::ruled_out::ANY_TEMPORARY)
+                    && self.facts.taken.contains(&value);
+            if is_tested && let Some(read) = self.origin(value)? {
                 self.chain_reads.insert(span, read);
             }
             return Ok(());
         }
-        // A value TypeScript narrowed to `never` (or an error) is no read
-        // the row decides (`decided_type`): nothing to hold or widen.
-        if !self.can_hold(index) || !Self::decided_type(&ty) {
+        // An error's value is no read the row decides (`decided_type`):
+        // nothing to hold or widen. Nor is one TypeScript narrowed to `never`,
+        // but of a read that may find none, which the local then holds.
+        let is_missing_never = matches!(ty.peel(), Type::Never) && self.may_be_missing(value);
+        if !self.can_hold(index) || !(Self::decided_type(&ty) || is_missing_never) {
             return Ok(());
         }
         let Some(read) = self.origin(value)? else {

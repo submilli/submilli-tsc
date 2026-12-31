@@ -175,8 +175,11 @@ anything and `front_end::check` checks the same loaded program again, by a new
 checker that types those reads `T | undefined` (`lowering/retyped`, INT-147,
 D-1238; four checks at most), keeps the first check's TypeScript errors, and
 makes a later check's new ones the rule's. A program that compiles, whose
-locals or arrays declared empty hold such reads, is tried so too, and stays as it
-was where that gives an error (`Trial`, INT-148, D-1278).
+locals or arrays declared empty hold such reads, is tried so too (`lowering/trials`,
+INT-148, D-1278), and only the reads that give an error, or change what a package
+declares, stay as they were: they are searched for by halves, from the reads whose
+inferred types reach the error (`lowering/inferred_flow`), in twelve trials at most
+(INT-262, D-1760).
 A program whose check typed a read of an `Object.assign`'s value wider than
 TypeScript does is checked once more by TypeScript's reads alone, and, where
 that finds an error of an assignment or of a circular type that the program's

@@ -16824,10 +16824,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   lowering does not reach is refused there as anywhere else (`xs ?? JSON`, a
   literal with a getter, each by its own row). A property of a `never` lowers.
 - Fixed in INT-148 (D-1279): the receiver and the key run and the element is a
-  `never`, as a property is. Parity `1267_*`. Left: `v?.["n"] ?? 6` past `v === undefined`
-  of a `const v = xs[5]` throws `MissingValueError` (JavaScript `6`; refused before):
-  the operator is a `never` too, and would be typed as its right operand. Owner:
-  INT-262.
+  `never`, as a property is. Parity `1267_*`. `v?.["n"] ?? 6` past
+  `v === undefined` of a `const v = xs[5]`, which threw: fixed in INT-262 (D-1761), with
+  a local of such a value (`const w = v; w ?? 6`). Parity `1411_*`.
 
 ## I-921 — A missing element in a condition that TypeScript types `unknown` throws
 
@@ -18594,9 +18593,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   throws. And `export function f() { G = xs[5]; const a = []; a.push(G); return a; }`
   declares `number[]`, whose element a consumer reads as `undefined` in silence, as
   before INT-148 (I-1558).
-- Fix: leave out the reads of the functions whose inferred results the error's function
-  calls, or split the reads in halves until those that give the error are found.
-- Owner: INT-262.
+- Fixed in INT-262 (D-1760): only the reads that give the error, or change what the
+  package declares, stay as they were. Parity `1411_*`, `tests/lowering_retyped_reads.rs`,
+  `tests/lowering_packages.rs`. (An `f` that is exported still declares `number`, and
+  still throws for its missing value; `a` still declares `number[]`.)
 
 ## I-1676 — Upstream: a value of another kind than its static type is read by the static type
 
@@ -18623,6 +18623,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `class C { id = "c"; } class M { static of(k: string): C { return !users[k] || new C();
   } }`, `String(M.of("z").id)` of a missing user, and `static of(c: C): string { return
   String(c.id); }` given `true`. JavaScript gives `"undefined"`.
+- So does a field of an operator typed as a class's instance (INT-262): `class C { a =
+  3; } String((!users["z"] || c).a)` of a missing user gives a `TypeError`, "type
+  mismatch: expected C, got boolean"; JavaScript `"undefined"`. (Its module did not load
+  before, I-1677.) With an object type in place of the class the back end gives
+  `"undefined"`.
 - Fix (a runtime change): `prelude/closure.rs` and the `Set`'s and `Map`'s constructors
   throw a `TypeError`; a data member or an element of a receiver of another kind gives
   that kind's own, or `undefined`.
@@ -18639,10 +18644,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   $type)", as before INT-148. The operator is typed `C` over a left operand typed
   `boolean`. With an object type in place of the class it gives `3`, and so does `const l
   = !us["z"] || c; l.a`, whose operator is typed `true | C`.
-- Fix: type the operator by what its operands may be, and read the member of it held at
-  the place's type, as `Input::Receiver` does of the other receivers; if the back end
-  still builds no module of that tree, the note is upstream's.
-- Owner: INT-262.
+- Fixed in INT-262 (D-1762): `3`, and so do the write, the `++`, the accessors and the
+  subclass's field; the missing user's gives JavaScript's result where the value reaches
+  no field, and else a `TypeError` that `catch` sees, upstream's I-1676. Parity `1411_*`,
+  `tests/ruled_out.rs`. A class with a field of an array or a `Map` is still refused
+  there: I-3088.
 
 ## I-1704 — Views of a container's entries that INT-186 left over-refused
 
@@ -21722,6 +21728,94 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   given too.
 - Owner: HRD-002.
 - Status: open.
+
+## I-3086 — An operator over two locals that hold stored reads, by which TypeScript infers a type, throws
+
+- Program (INT-262; the review base has it too): `let G: number | undefined = 1; let H:
+  number | undefined = 1; const xs: number[] = []; function id<T>(x: T): T { return x; }
+  function g(): number { G = xs[5]; H = xs[5]; const v = G; const w = H; return id(v ??
+  w) ?? 5; }`. So does `id(G ?? w)`.
+- TypeScript: accepted; JavaScript `5`. `id(v || w)` and `id(v ?? H)` give it here.
+- Ours: `MissingValueError`. TypeScript types `v ?? w` by `v` alone, whose type has no
+  `undefined`, so what a trial gives `w` is lost there. `note_operands_before` gives a
+  check the operator for a stored read that is its right operand itself, and not for a
+  local that holds one.
+- Fix: note the operators around the uses of a local by which TypeScript infers a type
+  (`stored_locals`' `Held::inferred`), and give them to the trial with the reads the local
+  holds.
+- Owner: INT-451.
+
+## I-3087 — A type written `ReturnType<typeof …>` is not followed to the read that types it
+
+- Program (INT-262's behavior review; the review base has it too): `let G: number |
+  undefined = 0; const xs: number[] = []; function id<T>(x: T): T { return x; } class S {
+  static m() { G = [1][0]; const w = G; return id(w); } } const q: ReturnType<typeof S.m>
+  = 4; function use(): number { G = xs[5]; const v = G; return (id(v) ?? 2) + q + 1; }`.
+- TypeScript: accepted; JavaScript `7`.
+- Ours: `MissingValueError` at `use`'s `v`. Typed `T | undefined`, `w` makes `q` one too,
+  whose error is in `use`; `lowering/inferred_flow` follows declarations of no written
+  type alone (D-1760), so `use`'s own read is blamed for it, and `m`'s is not.
+- So does a setter's parameter of no written type, which its getter types (the first fix
+  check; the review base has it too): `class A { q = 0; get p() { G = [1][0]; const w =
+  G; return id(w); } set p(n) { G = xs[5]; const v = G; this.q = n + (id(v) ?? 2); } }
+  const a = new A(); a.p = 1; a.q`. JavaScript `3`; ours throws at the setter's own `v`,
+  blamed for the error of `n + …`.
+- Fix: a `typeof` in a written type is a name of what it leads to, as a use of it is;
+  and a type goes from a getter to the setter of its name (`note_nested`).
+- Owner: INT-451.
+
+## I-3088 — A member of an operator over a class's instance that holds an array or a `Map` is refused
+
+- Program (INT-262's behavior review; the review base has it too): `type U = { id: string
+  }; class C { a: number = 3; xs: number[] = []; } function f(us: Record<string, U>, c:
+  C): number { return (!us["z"] || c).a; }` of a user that is there.
+- TypeScript: accepted, as `!us["z"]` is `false` to it; JavaScript `3`.
+- Ours: STC0025, "a value of the type `C` used as `false`". With no such field it gives
+  `3` (I-1677).
+- Fix: the operator's right operand is not read at the left one's type.
+- Owner: INT-451.
+
+## I-3089 — A pattern of an operator asserted to be a class's instance does not compile
+
+- Program (INT-262's behavior review; the review base has it too): `type U = { id: string
+  }; class C { a: number = 3; } function f(us: Record<string, U>, c: C[]): number { let a
+  = 0; ({ a: a } = ((!us["z"] || c[0]!) as C)); return a; }` of a user that is there.
+- TypeScript: accepted; JavaScript `3`.
+- Ours: the back end fails, "`Value is not callable` was not interned by the string pool",
+  or throws a `TypeError`, "type mismatch: expected never, got object", by the use.
+- Fix: test the operator at the assertion's type before the pattern reads it, as a
+  member's read does (D-1762); then see whether the back end still fails, which is an
+  upstream note of its own.
+- Owner: INT-451.
+
+## I-3090 — An element of a missing value past a test of an array of `T[] | null` throws
+
+- Program (INT-262's behavior review; the review base has it too): `function f(rs:
+  (number[] | null)[]): number { const v = rs[5]; if (!v) { return v?.[0] ?? 6; } return
+  1; }` of an `rs` of no sixth element.
+- TypeScript: accepted, `v` is `null` there; JavaScript `6`.
+- Ours: `MissingValueError`. Where the array is a `number[][]` TypeScript types `v`
+  `never` there, and it gives `6` (I-920).
+- Fix: `missing_or_unread` (`lowering/chains.rs`) takes a `v` narrowed to `null` as it
+  takes a `never`.
+- Owner: INT-451.
+
+## I-3091 — Many failing reads that share one error with good ones use up the trials
+
+- Program (found at INT-262's end; the review base has it too): `let G: number | undefined
+  = 0; const xs: number[] = []; const ys = [1, 2]; function id<T>(x: T): T { return x; }
+  function s(x: number[]): string { return x.join(); } function f(): string { return
+  s((function () { G = ys[0]; const w0 = G; … G = ys[0]; const w4 = G; return [id(w0), …,
+  id(w4), k0() ?? 0, k1() ?? 1, k2() ?? 2]; })()); }`, each `k` being `function k0() { G =
+  ys[1]; const v = G; return id(v); }`, `k2`'s of `xs[5]`.
+- TypeScript: accepted; JavaScript `1,1,1,1,1,2,2,2`.
+- Ours: `MissingValueError` at `k2`'s `v`. The five `w` and the three `v` reach one error,
+  whose place is in the function around, so nothing tells them apart but the search by
+  halves, whose six trials end before it comes to `k2` (D-1760). With one failing read
+  among eight it does.
+- Fix: follow which operand of the error's expression each read's type goes into (`?? 2`
+  takes the `undefined` out), so that those that a test takes out are tried first.
+- Owner: INT-451.
 
 ## I-3116 — A `var` of no type beside an import of its name that resolves to nothing is an internal failure
 

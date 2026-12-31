@@ -19981,6 +19981,34 @@ fn an_assignments_held_value_that_holds_a_read_is_read_at_its_written_type() {
 }
 
 #[test]
+fn a_missing_value_held_as_a_never_is_read_at_never_alone() {
+    // I-920 (D-1761): `v?.[0]` of a `v` that TypeScript types `never` holds the
+    // missing value alone, as `undefined`, and is read at the chain's `never`.
+    let source = "function f(xs: number[][]): number { const v = xs[5]; if (v === undefined) { return v?.[0]; } return 1; }";
+    lowered_tree(source);
+    let reads_missing = |t: &TypedAst, id: ExprId| {
+        matches!(&t.try_expr(id).unwrap().kind, TypedExprKind::LocalRef { ident, .. }
+            if ident.name.starts_with("#missing_"))
+    };
+    assert_eq!(
+        defect_after(source, |t| {
+            for index in 0..t.exprs_len() {
+                let id = ExprId(u32::try_from(index).unwrap());
+                if reads_missing(t, id) {
+                    t.try_expr_mut(id).unwrap().ty = Type::Number;
+                }
+            }
+        }),
+        "a temporary is read at another type than its own"
+    );
+    // Nor at `never` without the message that names its read.
+    assert_eq!(
+        defect_after(source, |t| t.maybe_missing_locals.clear()),
+        "a temporary is read at another type than its own"
+    );
+}
+
+#[test]
 fn a_chains_missing_value_is_valid_and_each_defect_found() {
     // INT-140 (D-775): `xs[i]?.x` of a `number` chain whose `?.` tests a
     // read that may find no value gives `Sequence { const #missing_n:

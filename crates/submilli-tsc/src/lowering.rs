@@ -137,6 +137,7 @@ mod hidden_uses;
 mod higher_order;
 mod host_generics;
 mod host_statics;
+mod inferred_flow;
 mod inheritance;
 mod inherited_statics;
 mod instantiated_parts;
@@ -192,6 +193,7 @@ mod switches;
 mod templates;
 #[cfg(test)]
 mod tests;
+mod trials;
 mod types;
 mod validate;
 mod value_sources;
@@ -210,12 +212,11 @@ use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
 pub(crate) use auto_accessors::is_auto_accessor_storage;
 pub(crate) use evaluations::take_evaluation;
-pub(crate) use retyped::{
-    CheckAgain, Retyping, Trial, TriedReads, UndefinedReads, ValueTellings, Verdict,
-};
+pub(crate) use retyped::{CheckAgain, Retyping, UndefinedReads, ValueTellings};
 use rustc_hash::FxHashMap;
 pub(crate) use script::LoweringFailure;
 pub(crate) use stored_reads::is_dropped;
+pub(crate) use trials::{FollowedReads, Trials, Tried, TriedReads, Verdict};
 
 /// What a compile lowers: a script (or a package's test script), or the
 /// modules of a package, whose program paths `table` gives and whose root
@@ -235,7 +236,7 @@ pub(crate) enum Unit<'u> {
 /// What [`lower`] gives.
 pub(crate) enum Lowering {
     /// The tree, of a package its declaration, the lowering's own errors, and
-    /// the reads another check may be tried with (`retyped`).
+    /// the reads another check may be tried with (`trials`).
     Tree(
         TypedAst,
         Option<PackageDeclaration>,

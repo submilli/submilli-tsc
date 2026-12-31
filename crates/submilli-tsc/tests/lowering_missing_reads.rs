@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use common::{typecheck_checked, typecheck_to_typed_ast};
 use submilli_front_end::compiler_error::CompilerFailure;
 use submilli_front_end::typed_ast::{TypedExprKind, TypedStmtKind};
-use submilli_front_end::{ExprId, FileId, Span, StmtId, TypedAst};
+use submilli_front_end::{ExprId, FileId, Span, StmtId, Type, TypedAst};
 
 const FILE: FileId = FileId(3);
 
@@ -1457,30 +1457,113 @@ fn a_switch_on_a_read_cast_to_its_widened_type_keeps_the_casts_type() {
     }
 }
 
-/// A value TypeScript narrowed to `never` is no read the row decides: a
-/// held value or a local that takes it neither holds nor widens it.
+/// A local, or an assignment's own value, that takes a value which TypeScript narrowed
+/// to `never` and which may be missing holds that (I-920), as `(o.a = v) ?? 6` tests it.
 #[test]
-fn a_value_narrowed_to_never_is_neither_held_nor_widened() {
-    for source in [
-        "function f(xs: number[], o: { a?: number }): void { const v = xs[6]; if (v === undefined) { console.log(o.a = v); } }",
-        "function f(gs: number[], o: { a?: number }): number | undefined { let v: number | undefined = gs[6]; return v ?? (o.a = v); }",
-        "function f(xs: number[], o: { a?: number }): number | undefined { const v = xs[6]; if (v === undefined) { return (o.a = v); } return 0; }",
-        "function f(xs: number[]): number | undefined { let w: number | undefined; const v = xs[6]; return v ?? (w = v); }",
-        "function f(xs: number[]): void { const v = xs[6]; if (v === undefined) { const w = v; console.log(w); } }",
+fn a_missing_never_is_held() {
+    for (source, also) in [
+        (
+            "function f(xs: number[], o: { a?: number }): void { const v = xs[6]; if (v === undefined) { console.log(o.a = v); } }",
+            "o.a = v",
+        ),
+        (
+            "function f(gs: number[], o: { a?: number }): number | undefined { let v: number | undefined = gs[6]; return v ?? (o.a = v); }",
+            "o.a = v",
+        ),
+        (
+            "function f(xs: number[], o: { a?: number }): number | undefined { const v = xs[6]; if (v === undefined) { return (o.a = v); } return 0; }",
+            "o.a = v",
+        ),
+        (
+            "function f(xs: number[]): number | undefined { let w: number | undefined; const v = xs[6]; return v ?? (w = v); }",
+            "w = v",
+        ),
     ] {
         let typed_ast = lowered(source);
         let names = held(&typed_ast, source)
             .into_iter()
             .map(|(name, _, _)| name)
             .collect::<Vec<_>>();
-        assert_eq!(names, ["v"], "{source}");
+        assert!(names.contains(&"v".to_string()), "{source}");
+        assert!(names.contains(&also.to_string()), "{source}: {names:?}");
+    }
+}
+
+/// A `?.` of a local TypeScript types `never` past a check of the read it holds
+/// gives the missing value (I-920): the operator past it is of its right operand's
+/// type, and a local of it holds it. One of a value that is there gives none, and
+/// neither does the check's other side.
+#[test]
+fn a_chain_of_a_missing_never_gives_the_missing_value() {
+    let program = |body: &str| {
+        format!("function f(xs: number[][], k: number): unknown {{ const v = xs[5]; {body} }}")
+    };
+    let types = |source: &str, text: &str| -> Vec<Type> {
+        let typed_ast = lowered(source);
+        let place = |at: u32| usize::try_from(at).unwrap();
+        (0..typed_ast.exprs_len())
+            .map(|index| ExprId(u32::try_from(index).unwrap()))
+            .map(|id| typed_ast.try_expr(id).unwrap())
+            .filter(|expr| {
+                source.get(place(expr.span.start)..place(expr.span.end)) == Some(text)
+                    && matches!(expr.kind, TypedExprKind::NullishCoalesce { .. })
+            })
+            .map(|expr| expr.ty.clone())
+            .collect()
+    };
+    for (body, operator) in [
+        (
+            "if (v === undefined) { return v?.[0] ?? 6; } return 1;",
+            "v?.[0] ?? 6",
+        ),
+        (
+            "if (v === undefined) { return v?.[k] ?? 6; } return 1;",
+            "v?.[k] ?? 6",
+        ),
+        (
+            "if (v === undefined) { const w = v; return w ?? 6; } return 1;",
+            "w ?? 6",
+        ),
+        (
+            "if (v === undefined) { const w = v?.[0]; return w ?? 6; } return 1;",
+            "w ?? 6",
+        ),
+    ] {
+        let source = program(body);
+        let found = types(&source, operator);
+        assert!(!found.is_empty(), "{source}");
         assert!(
-            widened(&typed_ast, source)
-                .iter()
-                .all(|(_, written, _)| written != "never"),
-            "{source}"
+            found.iter().all(|ty| *ty != Type::Never),
+            "{source}: {found:?}"
         );
     }
+    for (body, local) in [
+        (
+            "if (v === undefined) { const w = v?.[0]; return w ?? 6; } return 1;",
+            "w",
+        ),
+        (
+            "if (v === undefined) { const w = v; return w ?? 6; } return 1;",
+            "w",
+        ),
+    ] {
+        assert!(
+            held_names(&program(body)).contains(&local.to_string()),
+            "{body}"
+        );
+    }
+    // (The held value of the chain, and none where the value is there.)
+    let held_values = |body: &str| temporaries(&lowered(&program(body)), "#missing").len();
+    assert_eq!(
+        held_values("if (v === undefined) { return v?.[0] ?? 6; } return 1;"),
+        1
+    );
+    assert_eq!(
+        held_values(
+            "const o = { a: 1 }; if (o === undefined) { return o?.[\"a\"] ?? 6; } return 1;"
+        ),
+        0
+    );
 }
 
 // ----- A `?.` of a read that may find no value (INT-140, D-775) -----

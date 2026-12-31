@@ -66,7 +66,7 @@ use crate::getter_reads::operator_type;
 use crate::narrowing_rules::parts;
 use crate::prelude::{
     AssignmentKind, Ast, Checker, ContextFlags, ExpressionFacts, ModifierFlags, Node, NodeFlags,
-    SignatureId, SignatureKind, SymbolId, SyntaxKind, TypeFacts, TypeFlags, TypeId,
+    SignatureId, SignatureKind, SymbolFlags, SymbolId, SyntaxKind, TypeFacts, TypeFlags, TypeId,
     get_assignment_target_kind, is_const_type_reference,
 };
 
@@ -667,8 +667,8 @@ impl Lowerer<'_, '_> {
     /// Gives the operator `node` what a missing value in it makes of it, where
     /// TypeScript leaves the right operand out: the `undefined` of that one past
     /// a `true` or a `false`, whose read the lowering follows through such an
-    /// operator, and that one's type past a value TypeScript rules out that may
-    /// be a missing one too.
+    /// operator, and that one's type past a value that may be a missing one and that
+    /// TypeScript rules out, or types `never` past a check of it (`v?.[0] ?? 6`).
     fn see_a_missing_value(&mut self, node: Node, spread: &mut Spread) {
         let ast = self.ast;
         if node.kind(ast) != SyntaxKind::BinaryExpression {
@@ -685,7 +685,7 @@ impl Lowerer<'_, '_> {
             let missing = self.checker.undefined_type;
             self.give(node, missing, spread);
         }
-        let is_ruled_out = self.is_ruled_out_never(left) || self.ruled_out_type(left).is_some();
+        let is_ruled_out = self.is_typed_never(left) || self.ruled_out_type(left).is_some();
         if token != SyntaxKind::AmpersandAmpersandToken
             && is_ruled_out
             && self.may_come_of_no_value(left)
@@ -1562,7 +1562,8 @@ impl Lowerer<'_, '_> {
     /// where all it may be beside is an object, or it is an object to TypeScript,
     /// whose members are read, which any value but a missing one has. (One called,
     /// by itself or by a member, or iterated is tested: JavaScript throws a
-    /// `TypeError` for another.)
+    /// `TypeError` for another. So is one of a class's instance that is there, whose
+    /// fields the back end reads of that class alone, I-1677.)
     fn stays_an_operand(&mut self, node: Node, wide: TypeId) -> bool {
         let ast = self.ast;
         let Some(own) = self.typescript_type(node) else {
@@ -1575,9 +1576,15 @@ impl Lowerer<'_, '_> {
         }
         let present = self.checker.get_non_nullable_type(own);
         let missing = TypeFacts::EQ_UNDEFINED_OR_NULL;
-        let is_object = members(self.checker, present)
-            .into_iter()
-            .all(|member| self.is_open_object(member))
+        let present_types = members(self.checker, present);
+        // (The missing value of a read is followed to its use, which a test of it
+        // here would stop at.)
+        let is_of_a_class = present_types.iter().any(|&member| self.is_instance(member))
+            && !self.may_come_of_no_value(node);
+        let is_object = !is_of_a_class
+            && present_types
+                .into_iter()
+                .all(|member| self.is_open_object(member))
             && (own != present
                 || self.is_unreached_right(node)
                 || !self.checker.has_type_facts(wide, missing));
@@ -1723,6 +1730,18 @@ impl Lowerer<'_, '_> {
                 .declarations
                 .iter()
                 .all(|&declaration| self.is_script_declaration(declaration))
+    }
+
+    /// Whether `ty` is of a class's instances, whose fields the back end finds by
+    /// their class.
+    fn is_instance(&self, ty: TypeId) -> bool {
+        let symbol = self.checker.ty(ty).symbol;
+        symbol.is_some()
+            && self
+                .checker
+                .sym(symbol)
+                .flags
+                .intersects(SymbolFlags::CLASS)
     }
 
     /// Whether every type of `types` is an object's or a function's, that no

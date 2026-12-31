@@ -6230,3 +6230,92 @@ fn a_tried_check_changes_no_declaration() {
         });
     assert!(is_typed, "{taken}");
 }
+
+/// Where a tried check changes what a package declares, only the reads that change
+/// it stay as they were (I-1675): those of a function whose result is declared, and
+/// not those beside it, of a local or of an array.
+#[test]
+fn a_declaration_leaves_only_the_reads_that_change_it() {
+    let store = "let G: number | undefined = 0;\nfunction id<T>(x: T): T { return x; }\n";
+    let maybe = Type::union(vec![Type::Number, Type::Undefined]);
+    let types_of = |checked: &CheckedPackage, source: &str, text: &str| -> Vec<Type> {
+        let tree = &checked.typed_ast;
+        (0..tree.exprs_len())
+            .map(|index| {
+                tree.try_expr(submilli_front_end::ExprId(u32::try_from(index).unwrap()))
+                    .unwrap()
+            })
+            .filter(|expr| {
+                source.get(
+                    usize::try_from(expr.span.start).unwrap()
+                        ..usize::try_from(expr.span.end).unwrap(),
+                ) == Some(text)
+            })
+            .map(|expr| expr.ty.clone())
+            .collect()
+    };
+    let local = "export function f(xs: number[]) { G = xs[5]; const w = G; return id(w); }";
+    let array = "export function e(xs: number[]) { G = xs[5]; const c = []; c.push(G); return c; }";
+    let through = "function i(xs: number[]) { G = xs[5]; const w = G; return id(w); }\nexport const j = (xs: number[]) => i(xs);";
+    for declared in [vec![local], vec![array], vec![through], vec![local, array]] {
+        let source = format!(
+            "{store}{}\nexport function h(xs: number[]): number {{ G = xs[5]; const v = G; return id(v) ?? 2; }}\nexport function a(xs: number[]): number {{ G = xs[5]; const b = []; b.push(G); return b[0] ?? 3; }}\n",
+            declared.join("\n")
+        );
+        let checked = lowered(&[("lib", &source)]);
+        assert!(
+            ["e", "f", "j"]
+                .iter()
+                .filter_map(|name| checked.declaration.values.get(*name))
+                .all(|value| !format!("{:?}", value.kind).contains("Undefined")),
+            "{source}"
+        );
+        for read in ["id(v)", "b[0]"] {
+            assert_eq!(
+                types_of(&checked, &source, read),
+                std::slice::from_ref(&maybe),
+                "{read} of {source}"
+            );
+        }
+        for kept in types_of(&checked, &source, "id(w)") {
+            assert_eq!(kept, Type::Number, "{source}");
+        }
+    }
+    // More arrays' reads that change it together than the trials tell apart, where
+    // the change is of a function that holds none of them.
+    for count in [4, 12] {
+        let each = |text: &str| -> String {
+            (0..count)
+                .map(|n: usize| text.replace('$', &n.to_string()))
+                .collect()
+        };
+        let arrays =
+            each("function e$(xs: number[]) { G = xs[5]; const c = []; c.push(G); return c; }\n");
+        let calls = each("e$(xs), ");
+        // (A read of no function, too.)
+        let block =
+            "let out = 0; class Q { static { G = [1][5]; const u = G; out = id(u) ?? 2; } }\n";
+        let user =
+            format!("export function h(xs: number[]) {{ return [{calls}[k(xs) ?? 1, out]]; }}\n");
+        let local = "function k(xs: number[]) { G = xs[5]; const v = G; return id(v); }\n";
+        for parts in [
+            [arrays.as_str(), local, &user],
+            [local, arrays.as_str(), &user],
+        ] {
+            let source = format!("{store}{block}{}", parts.concat());
+            let checked = lowered(&[("lib", &source)]);
+            for read in ["id(v)", "id(u)"] {
+                assert_eq!(
+                    types_of(&checked, &source, read),
+                    std::slice::from_ref(&maybe),
+                    "{read} of {source}"
+                );
+            }
+            let value = checked.declaration.values.get("h").unwrap();
+            assert!(
+                !format!("{:?}", value.kind).contains("Undefined"),
+                "{source}"
+            );
+        }
+    }
+}

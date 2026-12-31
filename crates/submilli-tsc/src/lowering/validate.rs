@@ -7018,7 +7018,11 @@ impl<'t> Validator<'t> {
             if self.typed_ast.widened_bindings.contains(&name.span)
                 && self.typed_ast.maybe_missing_locals.contains_key(&name.span)
             {
-                let written = self.typed_ast.written_binding_type(name.span, ty);
+                // (One of a type with no value holds `undefined` alone.)
+                let written = match ty {
+                    Type::Undefined => Type::Never,
+                    _ => self.typed_ast.written_binding_type(name.span, ty),
+                };
                 self.held_temporaries.insert(&name.name, written);
             }
             after_receiver = is_held_receiver(&name.name);

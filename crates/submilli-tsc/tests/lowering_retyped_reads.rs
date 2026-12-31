@@ -345,6 +345,163 @@ fn a_use_inferred_from_a_holding_local_is_typed_by_the_read_in_each_function() {
     }
 }
 
+/// `source` with the prelude of the trials' tests.
+fn tried(functions: &str) -> String {
+    format!(
+        "let G: number | undefined = 0;\nlet H: number | undefined = 0;\nconst xs: number[] = [];\nfunction id<T>(x: T): T {{ return x; }}\n{functions}\n"
+    )
+}
+
+/// An error in a function that holds none of the reads leaves only those that
+/// give it as they were (I-1675), by whatever way the type comes there: a
+/// result TypeScript infers, a method's, one through others, a nested
+/// function's, or a property typed by its constructor.
+#[test]
+fn an_error_elsewhere_leaves_only_the_reads_that_give_it() {
+    let maybe = Type::union(vec![Type::Number, Type::Undefined]);
+    let taken = "function k(): number { G = xs[5]; const v = G; return id(v) ?? 2; }";
+    let store = "G = xs[5]; const w = G;";
+    for others in [
+        format!(
+            "function g() {{ {store} return id(w); }}\nfunction h(): number {{ return g() + 1; }}"
+        ),
+        format!(
+            "const g = () => {{ {store} return {{ a: id(w) }}; }};\nfunction h(): number {{ return g().a + 1; }}"
+        ),
+        format!(
+            "class C {{ m() {{ {store} return id(w); }} }}\nfunction h(): number {{ return new C().m() + 1; }}"
+        ),
+        format!(
+            "class C {{ p; constructor() {{ {store} this.p = id(w); }} }}\nfunction h(): number {{ return new C().p + 1; }}"
+        ),
+        format!(
+            "function g() {{ {store} return id(w); }}\nfunction j() {{ return g(); }}\nconst made = j();\nfunction h(): number {{ return made + 1; }}"
+        ),
+        format!(
+            "function h(): number {{ const g = () => {{ {store} return id(w); }}; return g() + 1; }}"
+        ),
+    ] {
+        for source in [format!("{taken}\n{others}"), format!("{others}\n{taken}")] {
+            let source = tried(&source);
+            assert_eq!(
+                types_of(&source, "id(v)"),
+                std::slice::from_ref(&maybe),
+                "{source}"
+            );
+            assert_eq!(types_of(&source, "id(w)"), [Type::Number], "{source}");
+        }
+    }
+}
+
+/// A read whose result is another type at a trial, in a function that is not the
+/// one that gives the error, is set aside with it and then taken: only the one
+/// that fails alone is left out. So is one of a function that holds both.
+#[test]
+fn the_reads_set_aside_are_tried_by_halves() {
+    let maybe = Type::union(vec![Type::Number, Type::Undefined]);
+    // (Six functions of another result, whose callers test it, and the one whose
+    // caller does not, at each place among them.)
+    for bad in 0..7 {
+        let mut source = String::new();
+        for function in 0..7 {
+            let last = if function == bad { "+ 1" } else { "?? 1" };
+            writeln!(
+                source,
+                "function g{function}() {{ G = xs[5]; const v{function} = G; return id(v{function}); }}\nfunction h{function}(): number {{ return g{function}() {last}; }}"
+            )
+            .unwrap();
+        }
+        let source = tried(&source);
+        for function in 0..7 {
+            let expected = if function == bad {
+                &Type::Number
+            } else {
+                &maybe
+            };
+            assert_eq!(
+                types_of(&source, &format!("id(v{function})")),
+                std::slice::from_ref(expected),
+                "{function} of {source}"
+            );
+        }
+    }
+    let one = tried(
+        "function f(): number { G = xs[5]; H = xs[6]; const v = G; const w = H; return (id(v) ?? 2) + id(w) + 1; }",
+    );
+    assert_eq!(types_of(&one, "id(v)"), std::slice::from_ref(&maybe));
+    assert_eq!(types_of(&one, "id(w)"), [Type::Number]);
+}
+
+/// Many reads that give an error, more than the trials tell apart one by one, cost
+/// no other its type, wherever it is written: beside them in one function, shared by
+/// their functions, or one more result where theirs are used.
+#[test]
+fn many_reads_that_give_an_error_cost_no_other_its_type() {
+    let maybe = Type::union(vec![Type::Number, Type::Undefined]);
+    let shared = "function k() { G = xs[5]; const v = G; return id(v); }".to_owned();
+    for count in [5, 20] {
+        let each = |line: &dyn Fn(usize) -> String| -> String {
+            (0..count).map(line).collect::<Vec<_>>().join("\n")
+        };
+        let bad = |n: usize| format!("G = xs[0]; const w{n} = G;");
+        let one = format!(
+            "function f(): number {{ let s = 0; {} return s + (k() ?? 1); }}",
+            each(&|n| format!("{} s += id(w{n}) + 1;", bad(n)))
+        );
+        let apart = each(&|n| {
+            format!(
+                "function f{n}(): number {{ {} return id(w{n}) + 1 + (k() ?? 1); }}",
+                bad(n)
+            )
+        });
+        let results = format!(
+            "{}\nfunction f(): number {{ return {} + (k() ?? 1); }}",
+            each(&|n| format!("function g{n}() {{ {} return id(w{n}); }}", bad(n))),
+            (0..count)
+                .map(|n| format!("(g{n}() + 1)"))
+                .collect::<Vec<_>>()
+                .join(" + ")
+        );
+        // (The error is of the call, which starts in the function and ends past it.)
+        let called = format!(
+            "function s(x: number[]) {{ return x.length; }}\nfunction f() {{ return s(function () {{ {} return [{}k() ?? 1]; }}()); }}",
+            each(&bad),
+            (0..count)
+                .map(|n| format!("id(w{n}), "))
+                .collect::<Vec<_>>()
+                .concat()
+        );
+        for others in [one, apart, results, called] {
+            for functions in [[&others, &shared], [&shared, &others]] {
+                let source = tried(&format!("{}\n{}", functions[0], functions[1]));
+                assert_eq!(
+                    types_of(&source, "id(v)"),
+                    std::slice::from_ref(&maybe),
+                    "{source}"
+                );
+                assert_eq!(types_of(&source, "id(w0)"), [Type::Number], "{source}");
+            }
+        }
+    }
+}
+
+/// The array's reads are tried apart from the locals' where all give an error, and
+/// those that give one of the profile's stay as they were, not every array's.
+#[test]
+fn an_arrays_reads_stay_as_they_were_only_where_they_give_the_error() {
+    let maybe = Type::union(vec![Type::Number, Type::Undefined]);
+    let source = tried(
+        "function a(): number { G = xs[5]; const b = []; b.push(G); return b[0] ?? 1; }
+function g() { G = xs[5]; const c = []; c.push(G); return c; }
+function t(): string { const d = g(); if (d[0] !== undefined) { return d[0].toFixed(1); } return \"\"; }
+function k(): number { G = xs[5]; const v = G; return id(v) ?? 2; }",
+    );
+    assert_eq!(types_of(&source, "b[0]"), std::slice::from_ref(&maybe));
+    assert_eq!(types_of(&source, "id(v)"), std::slice::from_ref(&maybe));
+    let numbers = Type::Array(Box::new(Type::Number));
+    assert_eq!(types_of(&source, "g()"), [numbers], "{source}");
+}
+
 /// The strict comparison of a first check that a read's own type satisfies is no
 /// error of the program's (I-1559); TypeScript's own is, and so is one the wider
 /// type does not satisfy.
@@ -447,6 +604,36 @@ fn many_holding_locals_checked_again_take_linear_time() {
     assert!(
         large < small * 24 + Duration::from_secs(2),
         "{small:?} for 250, {large:?} for 2000"
+    );
+}
+
+/// Many reads that give an error in another function, among many that give none,
+/// take a number of checks that does not grow with them.
+#[test]
+fn many_reads_with_errors_elsewhere_take_linear_time() {
+    let program = |functions: usize| {
+        let mut source = String::new();
+        for function in 0..functions {
+            let last = ["?? 1", "+ 1", "?? 3"][function % 3];
+            writeln!(
+                source,
+                "function g{function}() {{ G = xs[5]; const v = G; H = G ?? xs[6]; const w = H; return id(v ?? w); }}\nfunction h{function}(): number {{ return g{function}() {last}; }}"
+            )
+            .unwrap();
+        }
+        tried(&source)
+    };
+    let time = |functions: usize| {
+        let source = program(functions);
+        let start = Instant::now();
+        accepted(&source);
+        start.elapsed()
+    };
+    let small = time(125);
+    let large = time(1_000);
+    assert!(
+        large < small * 24 + Duration::from_secs(2),
+        "{small:?} for 125, {large:?} for 1000"
     );
 }
 

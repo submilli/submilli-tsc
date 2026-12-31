@@ -11,7 +11,7 @@ use common::on_big_stack;
 
 /// The statements of `f`, whose `users["z"]` is missing, JavaScript's result, and
 /// what the program catches, or the trap that ends it.
-const THROWN: [(&str, &str, &str); 17] = [
+const THROWN: [(&str, &str, &str); 18] = [
     // A member that the back end finds by the type of a library's value.
     (
         "return Log.list(!users['z'] || ['a']);",
@@ -20,6 +20,12 @@ const THROWN: [(&str, &str, &str); 17] = [
     ),
     ("return String(spare().length);", "undefined", "TypeError"),
     ("return String(spare()[0]);", "undefined", "TypeError"),
+    // One of a class's instance (I-1677).
+    (
+        "return String((!users['z'] || new Item()).n);",
+        "undefined",
+        "TypeError",
+    ),
     // The key of an element, which the back end takes for a number or a name.
     (
         "return String(['b'][!users['z'] || n]);",
@@ -108,6 +114,7 @@ class Log {{
   static has(text: string): string {{ return String(/s/.test(text)); }}
   static list(names: string[]): string {{ return String(names.length); }}
 }}
+class Item {{ n = 3; }}
 function spare(): string[] {{ return !users[\"z\"] || [\"a\"]; }}
 function f(n: number, c: boolean): string {{ {statements} }}
 function main(): string {{

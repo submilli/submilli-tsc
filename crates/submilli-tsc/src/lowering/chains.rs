@@ -674,8 +674,7 @@ impl Lowerer<'_, '_> {
             // none.
             if self.tests_only_nullish(tested)? {
                 let absent = self.absent_end(tested, end);
-                let value = self.only_nullish_value(top, tested, value)?;
-                return self.absent_chain(top, absent, value);
+                return self.only_nullish_chain(top, absent, tested, value);
             }
             let recorded = self.raw_type(last)?;
             let ty = self.lower_type_at(recorded, last)?;
@@ -701,8 +700,7 @@ impl Lowerer<'_, '_> {
         // call's `?.` that passes a receiver on), at the chain's level.
         if self.tests_only_nullish(last_tested)? {
             let absent = self.absent_end(last_tested, end);
-            let value = self.only_nullish_value(top, last_tested, value)?;
-            return self.absent_chain(top, absent, value);
+            return self.only_nullish_chain(top, absent, last_tested, value);
         }
         let ty = match end {
             ChainEnd::Value | ChainEnd::Asserted => self.chain_type(top)?,
@@ -722,6 +720,100 @@ impl Lowerer<'_, '_> {
             let span = lowerer.span(top)?;
             Ok((lowerer.push_expr(kind, span, ty.clone())?, ty))
         })
+    }
+
+    /// The chain that ends at `top` whose `?.` tests `value`, of `tested`, which
+    /// is only ever nullish: [`Self::absent_chain`], or, of a read that may
+    /// find no value which TypeScript types `never`, [`Self::missing_chain`].
+    fn only_nullish_chain(
+        &mut self,
+        top: Node,
+        end: ChainEnd,
+        tested: Node,
+        value: TestedValue,
+    ) -> Step<(TypedExprKind, Type)> {
+        let value = self.only_nullish_value(top, tested, value)?;
+        match self.chains.missing.get(&tested).copied() {
+            Some(step) if end == ChainEnd::Value => {
+                self.missing_chain(top, (tested, step), value.0)
+            }
+            Some(_) => {
+                self.missing_facts.taken.insert(value.0);
+                self.absent_chain(top, end, value)
+            }
+            None => self.absent_chain(top, end, value),
+        }
+    }
+
+    /// The chain that ends at `top` whose `?.`, of the step `step`, tests
+    /// `value`, of `tested`: a read that may find no value, and which
+    /// TypeScript types `never` past a check of it (`v?.[0]` of a `const v =
+    /// xs[5]` where `v === undefined`, I-920). `Sequence { const #any_n =
+    /// value; #any_n === undefined ? #missing_n : undefined! }`: the missing
+    /// value there, which each use decides as the read's
+    /// ([`Self::missing_value`]), and no element of a value found after
+    /// all, of which TypeScript has no type.
+    fn missing_chain(
+        &mut self,
+        top: Node,
+        (tested, step): (Node, Node),
+        value: ExprId,
+    ) -> Step<(TypedExprKind, Type)> {
+        self.missing_facts.taken.insert(value);
+        let span = self.span(tested)?;
+        let name = self.temporary(super::ruled_out::ANY_TEMPORARY, span);
+        let held = Temporary {
+            name: name.clone(),
+            ty: Type::Never,
+        };
+        self.enter(top)?;
+        let built = self
+            .declare_held(
+                span,
+                &Temporary {
+                    name,
+                    ty: Type::Unknown,
+                },
+                value,
+            )
+            .and_then(|declared| Ok((declared, self.missing_or_unread(top, step, span, &held)?)));
+        self.leave();
+        let (declared, result) = built?;
+        let stmts = vec![declared];
+        Ok((TypedExprKind::Sequence { stmts, result }, Type::Never))
+    }
+
+    /// The `Ternary` of [`Self::missing_chain`] on its held value `held`, at the
+    /// current level.
+    fn missing_or_unread(
+        &mut self,
+        top: Node,
+        step: Node,
+        span: Span,
+        held: &Temporary,
+    ) -> Step<ExprId> {
+        self.enter(top)?;
+        let undefined = (TypedExprKind::Undefined, Type::Undefined);
+        let parts = self
+            .equals_absent(top, span, undefined, &mut |lowerer| {
+                lowerer.read_temporary(span, held)
+            })
+            .and_then(|cond| {
+                // (The tested value itself, which the back end follows from the
+                // read that found none. Its declaration is a level of its own.)
+                let name_span = self.span(step.question_dot_token(self.ast))?;
+                self.enter(top)?;
+                let then_ = self.missing_value(top, (span, name_span), &Type::Never, |lowerer| {
+                    lowerer.read_temporary(span, held)
+                });
+                self.leave();
+                let then_ = then_?;
+                let (unread, ty) = self.unreached_read(top)?;
+                let else_ = self.push_expr(unread, span, ty)?;
+                Ok(TypedExprKind::Ternary { cond, then_, else_ })
+            });
+        self.leave();
+        self.push_expr(parts?, span, Type::Never)
     }
 
     /// The value `value` of `tested`, which a `?.` of the chain ending at
@@ -2216,7 +2308,8 @@ impl Lowerer<'_, '_> {
     /// (`takes`, asked once per chain): `true` for a `delete`, the `!`'s
     /// `TypeError` for an asserted chain, and for a value the chain's
     /// `undefined` or its held missing value ([`Self::missing_absent`]),
-    /// which a `never` or an error type has no value of.
+    /// which an error type has no value of, nor a `never` of a value that is
+    /// none.
     fn tests_missing_read(
         &mut self,
         top: Node,
@@ -2242,8 +2335,12 @@ impl Lowerer<'_, '_> {
         let answer = match end {
             ChainEnd::Delete | ChainEnd::Asserted => true,
             ChainEnd::Value => {
-                let ty = self.chain_type(top)?;
-                !matches!(ty.peel(), Type::Never | Type::Error)
+                let is_unread = self.tests_only_nullish(value)?;
+                match self.chain_type(top)?.peel() {
+                    Type::Error => false,
+                    Type::Never => is_unread,
+                    _ => true,
+                }
             }
         };
         *takes = Some(answer);

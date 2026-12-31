@@ -737,7 +737,7 @@ pub(super) struct Lowered {
     /// The reads the program is checked again for (`retyped`): with any,
     /// nothing is lowered.
     pub(super) undefined_reads: super::UndefinedReads,
-    /// The reads another check may be tried with (`retyped`).
+    /// The reads another check may be tried with (`trials`).
     pub(super) tried: super::TriedReads,
 }
 

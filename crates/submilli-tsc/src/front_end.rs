@@ -53,7 +53,7 @@ use crate::flags::ModuleDetectionKind;
 use crate::frontend::compiler::{ProgramInput, ProgramOptions, new_cached_fs_compiler_host};
 use crate::global_scope::{GlobalScope, LIBRARY_DIRECTORY};
 use crate::hashing::KeyedState;
-use crate::lowering::{Lowering, Retyping, Trial, TriedReads, UndefinedReads, Verdict};
+use crate::lowering::{FollowedReads, Lowering, Retyping, Trials, Tried, UndefinedReads, Verdict};
 use crate::memory_fs::MemoryFs;
 use crate::modules::{Modules, Resolution};
 use crate::prelude::{CompilerOptions, Node, SyntaxKind, Tristate};
@@ -242,12 +242,12 @@ pub fn check(
         return Ok(kept);
     }
     // The program compiles: what may be typed better is tried.
-    let mut trial = Trial::new(tried);
-    loop {
+    let mut trials = Trials::new(tried);
+    while let Some(reads) = trials.next_reads() {
         budget.return_to(&loaded);
-        let mut retyping = trial.retyping(&retyping);
-        let checked = match compile.check(&program, &loaded, &mut retyping) {
-            Ok(ended) => ended.checked,
+        let mut retyping = retyping.trying(reads);
+        let ended = match compile.check(&program, &loaded, &mut retyping) {
+            Ok(ended) => ended,
             // (A limit the wider types meet is no error of the program's.)
             Err(CompileError {
                 fatal: Some(CompilerFailure::Limit { .. }),
@@ -255,20 +255,18 @@ pub fn check(
             }) => return Ok(kept),
             Err(failure) => return Err(failure),
         };
-        match trial.verdict(checked.2.clone(), checked.1 == kept.1) {
-            Verdict::Taken => return Ok(checked),
+        let (_, declared, reported) = &ended.checked;
+        let tried = Tried::of(reported, declared.as_ref(), kept.1.as_ref());
+        match trials.judge(tried) {
+            Verdict::Taken => kept = ended.checked,
             Verdict::Refused(errors) => {
                 kept.2.extend(errors);
                 return Ok(kept);
             }
-            Verdict::TakenAndNext(next) => {
-                kept = checked;
-                trial = next;
-            }
-            Verdict::Next(next) => trial = next,
-            Verdict::AsItWas => return Ok(kept),
+            Verdict::AsItWas => {}
         }
     }
+    Ok(kept)
 }
 
 /// What one check of a compile's program gives ([`CheckedCompile::lower`]).
@@ -285,7 +283,7 @@ enum Round {
 struct Ended {
     checked: Checked,
     /// The reads another check may be tried with.
-    tried: TriedReads,
+    tried: FollowedReads,
     /// Whether TypeScript may have errors that the check has not
     /// (`typescripts_errors`).
     reads_more: bool,
@@ -394,7 +392,7 @@ impl CheckedCompile<'_> {
             let tree = TypedAst::with_package(self.package_name);
             return Ok(Ok(Round::Done(Ended {
                 checked: (tree, None, projected),
-                tried: TriedReads::default(),
+                tried: FollowedReads::default(),
                 reads_more: false,
             })));
         }
@@ -460,6 +458,15 @@ impl CheckedCompile<'_> {
                 projected.extend(lowered);
                 crate::hints::drop_repeats(program, pool, &files, &mut projected)?;
                 crate::hints::repair(program, pool, &files, &mut projected)?;
+                // (Nothing is tried of a program with an error, nor of a trial's.)
+                let has_error = projected
+                    .iter()
+                    .any(crate::diagnostic::Diagnostic::is_error);
+                let tried = if has_error || retyping.is_trial() {
+                    FollowedReads::default()
+                } else {
+                    tried.followed(program.ast(), pool.checker(), &files)?
+                };
                 Ok(Round::Done(Ended {
                     checked: (typed_ast, declaration, projected),
                     tried,

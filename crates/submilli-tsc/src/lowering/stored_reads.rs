@@ -84,9 +84,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
 
 use super::expressions::skip_parentheses;
-use super::retyped::{TriedReads, UndefinedRead, UndefinedReads};
+use super::retyped::{UndefinedRead, UndefinedReads};
 use super::script::Lowerer;
 use super::stored_texts::StoredTexts;
+use super::trials::TriedReads;
 use crate::prelude::{
     AccessFlags, FlowFlags, FlowNodeId, FlowState, IterationUse, Node, SymbolFlags, SymbolId,
     SyntaxKind, TypeFlags, TypeId, TypePredicateKind, is_type_node_kind,
@@ -110,7 +111,7 @@ pub(super) struct StoredReads {
     /// Those reads, where it may: the lowering stops for them.
     pub(super) undefined_reads: UndefinedReads,
     /// Those another check is tried with once the program compiles, where a
-    /// local holds them or an array declared empty (`retyped`).
+    /// local holds them or an array declared empty (`trials`).
     pub(super) tried: TriedReads,
     /// The `JSON.stringify` calls the rule takes as reads that may find no
     /// value (`stored_texts`).
@@ -723,16 +724,11 @@ impl<'a> Lowerer<'_, 'a> {
         span: submilli_front_end::Span,
         store: Node,
     ) -> Result<UndefinedRead, CompilerFailure> {
-        let function = crate::ast::get_containing_function(self.ast, candidate.read);
-        let function = match function.is_some() {
-            true => Some(self.node_span(function)?),
-            false => None,
-        };
         Ok(UndefinedRead {
             node: candidate.read,
-            function,
             quoted: self.quoted_read(candidate.read),
             error: self.stored_read_error(candidate, span, store)?,
+            operator: None,
         })
     }
 

@@ -3340,7 +3340,7 @@ const RULED_OUT_APART: [(&str, &str, Option<&str>); 33] = [
 /// TypeScript's: of a value that is no boolean, and of a local with no
 /// assertion, which the back end follows.
 const NOT_RULED_OUT: [(&str, &str, &str); 2] = [
-    ("if (!first) { any(first || 5); }", "first || 5", "never"),
+    ("if (!first) { any(first || 5); }", "first || 5", "5"),
     ("if (plain) { any(plain && 5); }", "plain && 5", "5"),
 ];
 

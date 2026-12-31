@@ -379,6 +379,20 @@ fn nested_stale_negation(k: usize) -> String {
     )
 }
 
+/// `v?.[0] ?? 6` of a missing `v` that TypeScript types `never`, below `k`
+/// additions: the operator, the block that holds the tested value, the choice, the
+/// block of the missing value, its declaration and the value (INT-262).
+fn nested_missing_never(k: usize) -> String {
+    nested_after(
+        "function f(rs: number[][]): number",
+        "  const v = rs[5];\n  if (v !== undefined) {\n    return 1;\n  }\n",
+        k,
+        "(v?.[0] ?? 6)",
+        "f([])",
+        "6",
+    )
+}
+
 /// An element read of a value TypeScript rules out, `k` additions around it: the
 /// operator, the read, two blocks that hold the value (at any type, and at the
 /// place's), each with its declaration, and the value (INT-148).
@@ -2834,7 +2848,7 @@ fn a_switch_is_within_the_contracts_height_and_runs_at_it() {
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 148] = [
+    let limits: [Limit<'_>; 149] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -2949,6 +2963,12 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
             "typed height, a cast operand TypeScript leaves out",
             nested_cast_left_out_operand,
             1017,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, an element of a missing value typed never",
+            nested_missing_never,
+            1016,
             TYPED_HEIGHT,
         ),
         (
