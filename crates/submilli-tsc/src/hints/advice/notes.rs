@@ -233,10 +233,7 @@ pub(super) const NOTES: &[(i32, &str)] = &[
         "rename it: `{0}` has a meaning of its own in strict mode",
     ),
     (1101, "name the object at each read: `object.field`"),
-    (
-        1102,
-        "assign `undefined` to the variable, or keep the value in a field: `delete` removes a field of an object, `delete object.field`",
-    ),
+    (1102, "assign `undefined` to the variable"),
     (
         1103,
         "loop with `for (const item of items)`: calls return their values directly here",
@@ -1911,11 +1908,11 @@ pub(super) const NOTES: &[(i32, &str)] = &[
     (2702, "import the namespace by its name"),
     (
         2703,
-        "delete a field, `delete object.field`: to forget a variable, assign it `undefined`",
+        "to forget a variable or a value, assign the variable `undefined`; to remove a field, build an object without it (`const { name, ...rest } = object;`)",
     ),
     (
         2704,
-        "build an object without the field (`const { name, ...rest } = object;`), or remove `readonly`",
+        "build an object without the field (`const { name, ...rest } = object;`)",
     ),
     (2705, "remove `async`: calls return their values directly"),
     (
@@ -2064,7 +2061,7 @@ pub(super) const NOTES: &[(i32, &str)] = &[
     ),
     (
         2790,
-        "make the field optional (`name?: T`) to delete it, or assign it another value",
+        "assign it another value (`undefined` where its type takes it: `name: T | undefined`), or build an object without the field (`const { name, ...rest } = object;`)",
     ),
     (
         2793,

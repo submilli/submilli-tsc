@@ -58,7 +58,7 @@ fn checked(source: &str, pin: bool) -> Vec<Diagnostic> {
     if pin {
         return submilli_tsc::oracle::check_pin_structured(source, &request).unwrap();
     }
-    submilli_tsc::oracle::check_submilli(source, &request)
+    submilli_tsc::oracle::check_submilli_with(common::WITH_DELETE, source, &request)
         .unwrap()
         .expect("no syntax error")
 }

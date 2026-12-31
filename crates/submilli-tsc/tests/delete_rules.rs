@@ -4,7 +4,9 @@
 //! by a key of no one literal type) is rejected (STC0008) at the `delete`,
 //! with why and the repair; the lowering's refusal of it is that error's.
 //! TypeScript accepts each (`tsc --strict`); a `delete` of a required
-//! property of no `undefined` is the pin's TS2790 alone.
+//! property of no `undefined` is the pin's TS2790 alone. The feature
+//! `delete` is on (off, as in the product, the gate rejects every `delete`:
+//! `tests/gate.rs`, PRF-366).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -14,7 +16,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use submilli_front_end::{Diagnostic, FileId};
-use submilli_tsc::Features;
+use submilli_tsc::{Feature, Features};
 
 const FILE: FileId = FileId(0);
 
@@ -30,7 +32,7 @@ const KEY_REPAIR: &str =
 const REFUSAL: &str = "this compiler cannot lower ";
 
 fn diagnostics(source: &str) -> Vec<Diagnostic> {
-    match common::check_script_with(Features::NONE, source, FILE) {
+    match common::check_script_with(Features::NONE.with(Feature::Delete), source, FILE) {
         Ok(checked) => checked.diagnostics,
         Err(error) => error.into_diagnostics(FILE),
     }
@@ -147,7 +149,7 @@ fn a_delete_the_pin_rejects_is_the_pins_error_alone() {
             (
                 "x as any".to_string(),
                 "The operand of a 'delete' operator must be a property reference.".to_string(),
-                vec!["delete a field, `delete object.field`: to forget a variable, assign it `undefined`".to_string()]
+                vec!["to forget a variable or a value, assign the variable `undefined`; to remove a field, build an object without it (`const { name, ...rest } = object;`)".to_string()]
             ),
             // The cast's written `any` is row `any-ban`'s.
             (

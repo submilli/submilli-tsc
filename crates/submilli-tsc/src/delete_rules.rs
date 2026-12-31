@@ -27,6 +27,10 @@
 //! read, whose slot the lowering reads, I-461), which the rule leaves to
 //! the lowering.
 //!
+//! It runs where the feature `delete` is on (PRF-366, the operator's
+//! D-1869): off, as in the product, the gate rejects every `delete`
+//! (STC0599, `gate`), whose one error that is.
+//!
 //! What it does not own: an operand that is no property or element access
 //! (the pin's TS2703), one the pin reports an error at or inside (TS2790,
 //! TS2704, TS18011, an unknown key), one of a receiver typed `any` (the

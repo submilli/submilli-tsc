@@ -48,10 +48,10 @@ for (var i = 0; i < 2; i++) { fs.push(() => i); }
 function f(c: boolean): number { if (c) { var x = 1; } else { x = 2; } return 0; }
 === STC0007 default
 function f(x: number): number { var x = 2; return x; }
-=== STC0008 default
+=== STC0008 delete
 const o: { [key: string]: number } = { a: 1 };
 delete o["a"];
-=== STC0008 default
+=== STC0008 delete
 function f(xs: number[], i: number): void { delete xs[i]; }
 === STC0009 default
 import uuid = require("submilli:uuid");
@@ -152,7 +152,7 @@ const x = { "􏿾􀀀": 1 };
 const t = K["m"] ? new.target : 1; const z = x["􏿾􀀀"].foo;
 function f(o: { "􏿾􀀀"(): number }) { const h = o["􏿾􀀀"]; return h; }
 class Q { ["􏿾􀀀"]() { return 1; } }; const w = new Q()["􏿾􀀀"];
-=== STC0025 default
+=== STC0025 delete
 const o: { [k: string]: number } = {};
 delete o["􏿾􀀀"];
 === STC0027 default
@@ -1159,7 +1159,7 @@ namespace Big { export const x = 1 }
 declare const a: unique symbol, b: unique symbol;
 type A = number & { readonly [a]: true };
 type B = number & { readonly [b]: true };
-=== STC0008 default
+=== STC0008 delete
 const xs = [1, 2, 3];
 const b: boolean = delete xs[0];
 delete xs[-1];
@@ -1285,3 +1285,74 @@ try { console.log(1); } catch (e: Error) { let e = 2; e = 3; console.log(e); }
 try { console.log(1); } catch ({ message }) { class message {} }
 === STC0371 default
 try { console.log(1); } catch (e: any) { let e = 1; e = 2; console.log(e); }
+=== STC0599 default
+const o: { [key: string]: number } = { a: 1 };
+delete o["a"];
+=== STC0599 default
+function f(xs: number[], i: number): void { delete xs[i]; }
+=== STC0599 default
+const xs = [1, 2, 3];
+const b: boolean = delete xs[0];
+delete xs[-1];
+delete (xs[1]);
+=== STC0599 default
+function f(xs: readonly number[]): void { delete xs[0]; }
+=== STC0599 default
+interface User { name: string; nick?: string; readonly id?: string; tag?(): void }
+function f<T extends User>(user: User, either: User | { nick?: string }, one: T): void {
+  delete user.nick;
+  delete user["nick"];
+  delete either.nick;
+  delete one.nick;
+  delete user.tag;
+  delete user?.nick;
+  delete (user).nick;
+  console.log(delete user.nick);
+}
+=== STC0599 default
+class C { p?: number; clear(): void { delete this.p; } }
+new C().clear();
+=== STC0599 default
+const o: { readonly p?: number; q: number } = { p: 1, q: 2 };
+delete o.p;
+delete o.q;
+=== STC0599 default
+const xs = [1, 2, 3];
+let i = 0;
+delete xs[i++, 0];
+delete xs[(i++, 0)];
+for (const k in xs) delete xs[k];
+delete xs["0"];
+=== STC0599 default
+const a = 1
+delete `x y`.split(" ")[0]
+delete /x/.exec("x")!.groups
+console.log(a);
+=== STC0599 default
+export function f(this: { p?: number } | { p?: string }): void { delete this.p; }
+=== STC0599 default
+interface Z { z?: number }
+function isZ(c: unknown): c is Z { return c instanceof D; }
+class C { m(): void { if (isZ(this)) { delete this.z; } } }
+class D extends C { z: number = 4; }
+new D().m();
+export function g(c: C | undefined): void { if (isZ(c)) { delete c.z; } }
+=== STC0599 default
+interface Box { inner?: { p?: number }; p?: number }
+export function f(box: Box, all: Box[], some?: Box): void {
+  if (box.inner !== undefined) { delete box.inner.p; }
+  if (some !== undefined) { delete some.p; }
+  delete some!.p;
+  delete all[0].p;
+}
+=== STC0599 default
+const o: { [k: string]: number } = {};
+delete o["􏿾􀀀"];
+=== STC0599 default
+const xs = [1, 2, 3];
+delete xs[(-1)];
+delete xs["length"];
+=== STC0599 default
+class C { isB(): this is { z?: number } { return "z" in this; } clear(): void { if (this.isB()) { delete this.z; } } }
+class B extends C { z: number = 1; }
+new B().clear();

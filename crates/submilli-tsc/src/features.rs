@@ -6,7 +6,8 @@
 //! lowers and upstream's back end runs are on by default
 //! (`tagged-templates`, `labels`, `generic-closures`, `intersections`,
 //! `record-keys`, `intrinsic-values`; the operator's D-862), the others
-//! off. The API stays upstream's (O-48): the product reads the features the
+//! off; `delete`, which lowers and runs too, is off until it is proven sound
+//! (the operator's D-1869). The API stays upstream's (O-48): the product reads the features the
 //! crate was built with ([`Features::BUILT`]); only the tests check with another set
 //! (`compile::FeaturedFrontEnd`, `test-support`, D-857).
 
@@ -72,11 +73,14 @@ pub enum Feature {
     IntrinsicValues,
     /// The regular-expression syntax the runtime's engine does not run.
     RegexFeatures,
+    /// The `delete` operator, off until no `delete` can take away a
+    /// property that a type of the object requires (the operator's D-1869).
+    Delete,
 }
 
 impl Feature {
     /// Every feature, in the order of `docs/divergences.md` §3.
-    pub const ALL: [Feature; 18] = [
+    pub const ALL: [Feature; 19] = [
         Feature::Async,
         Feature::Namespaces,
         Feature::Intersections,
@@ -95,6 +99,7 @@ impl Feature {
         Feature::RecordKeys,
         Feature::IntrinsicValues,
         Feature::RegexFeatures,
+        Feature::Delete,
     ];
 
     /// The feature's Cargo name (`tagged-templates`).
@@ -119,6 +124,7 @@ impl Feature {
             Feature::RecordKeys => "record-keys",
             Feature::IntrinsicValues => "intrinsic-values",
             Feature::RegexFeatures => "regex-features",
+            Feature::Delete => "delete",
         }
     }
 
@@ -145,6 +151,7 @@ impl Feature {
             Feature::RecordKeys => "feature:record-keys",
             Feature::IntrinsicValues => "feature:intrinsic-values",
             Feature::RegexFeatures => "feature:regex-features",
+            Feature::Delete => "feature:delete",
         }
     }
 
@@ -169,6 +176,7 @@ impl Feature {
             Feature::RecordKeys => 1 << 15,
             Feature::IntrinsicValues => 1 << 16,
             Feature::RegexFeatures => 1 << 17,
+            Feature::Delete => 1 << 18,
         }
     }
 
@@ -193,6 +201,7 @@ impl Feature {
             Feature::RecordKeys => cfg!(feature = "record-keys"),
             Feature::IntrinsicValues => cfg!(feature = "intrinsic-values"),
             Feature::RegexFeatures => cfg!(feature = "regex-features"),
+            Feature::Delete => cfg!(feature = "delete"),
         }
     }
 }
@@ -284,6 +293,7 @@ mod tests {
                 Feature::RecordKeys => cfg!(feature = "record-keys"),
                 Feature::IntrinsicValues => cfg!(feature = "intrinsic-values"),
                 Feature::RegexFeatures => cfg!(feature = "regex-features"),
+                Feature::Delete => cfg!(feature = "delete"),
             };
             assert_eq!(Features::BUILT.has(feature), built, "{}", feature.name());
         }

@@ -654,16 +654,20 @@ pub(crate) fn submilli_checks(
         &pin_errors,
     )?);
     reported.extend(crate::exception_rules::check(program, pool, files)?);
-    reported.extend(crate::delete_rules::check(
-        program,
-        pool,
-        files,
-        &pin_errors,
-    )?);
+    // (Off, the gate rejects every `delete`: its one error.)
+    if features.has(crate::features::Feature::Delete) {
+        reported.extend(crate::delete_rules::check(
+            program,
+            pool,
+            files,
+            &pin_errors,
+        )?);
+    }
     reported.extend(crate::member_rules::check(
         program,
         pool,
         files,
+        features,
         &pin_errors,
     )?);
     reported.extend(crate::absent_member_rules::check(
@@ -714,6 +718,7 @@ pub(crate) fn submilli_checks(
         program,
         pool,
         files,
+        features,
         &pin_errors,
     )?);
     reported.extend(crate::predicate_rules::check(

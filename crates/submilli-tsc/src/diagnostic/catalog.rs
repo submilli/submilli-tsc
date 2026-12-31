@@ -5,10 +5,10 @@
 
 use std::fmt;
 
-/// A Submilli diagnostic code, `STC0001` to `STC0127` but the retired ones
+/// A Submilli diagnostic code, `STC0001` to `STC0599` but the retired ones
 /// (STC0004, STC0012, STC0020, STC0021, STC0023, STC0026, STC0030, STC0031,
-/// STC0034, STC0035) and those of no rule yet (STC0095 to STC0112, STC0119
-/// to STC0124).
+/// STC0034, STC0035) and the numbers of no rule (each plan row takes its own
+/// from a range of its own, D-1022).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Stc {
     InternalFailure,
@@ -111,11 +111,12 @@ pub enum Stc {
     GenericCopy,
     ObjectAssignMember,
     CatchBlockDeclaration,
+    DeleteOff,
 }
 
 impl Stc {
     /// Every code, in number order.
-    pub const ALL: [Stc; 100] = [
+    pub const ALL: [Stc; 101] = [
         Stc::InternalFailure,
         Stc::CompilerLimit,
         Stc::SplitSurrogatePair,
@@ -216,6 +217,7 @@ impl Stc {
         Stc::GenericCopy,
         Stc::ObjectAssignMember,
         Stc::CatchBlockDeclaration,
+        Stc::DeleteOff,
     ];
 
     /// The code's number (`25` of `STC0025`).
@@ -322,6 +324,7 @@ impl Stc {
             Stc::GenericCopy => 174,
             Stc::ObjectAssignMember => 175,
             Stc::CatchBlockDeclaration => 371,
+            Stc::DeleteOff => 599,
         }
     }
 
@@ -435,6 +438,7 @@ impl Stc {
             Stc::GenericCopy => "a copy of a generic value that may be no plain object",
             Stc::ObjectAssignMember => "an `Object.assign` of a property the target does not take",
             Stc::CatchBlockDeclaration => "a declaration named as its catch clause's variable",
+            Stc::DeleteOff => "`delete`, off in this build",
         }
     }
 
@@ -600,6 +604,7 @@ impl Stc {
                 "object-assign-inferred-source",
             ],
             Stc::CatchBlockDeclaration => &["catch-block-function", "catch-block-declaration"],
+            Stc::DeleteOff => &["feature:delete"],
         }
     }
 

@@ -37,7 +37,7 @@ fn timed(source: &str) -> (Vec<Diagnostic>, Duration, Vec<Diagnostic>) {
     };
     let pin = submilli_tsc::oracle::check_pin_structured(source, &request).unwrap();
     let started = Instant::now();
-    let ours = submilli_tsc::oracle::check_submilli(source, &request)
+    let ours = submilli_tsc::oracle::check_submilli_with(common::WITH_DELETE, source, &request)
         .unwrap()
         .expect("no syntax error");
     (ours, started.elapsed(), pin)

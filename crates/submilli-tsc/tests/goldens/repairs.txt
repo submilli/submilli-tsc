@@ -4192,3 +4192,295 @@ try { console.log(1); } catch (e: any) { let e = 1; e = 2; console.log(e); }
 [note] write the type the value holds: a concrete type, an interface, or `unknown`, which is narrowed before it is used
 [rewrite] catch every error, `unknown` until it is tested (`e: RangeError`, an error class, catches its errors alone): `e`
   applied: TS2492
+=== STC0599
+const o: { [key: string]: number } = { a: 1 };
+delete o["a"];
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete o["a"]
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+=== STC0599
+function f(xs: number[], i: number): void { delete xs[i]; }
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete xs[i]
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+[rewrite] take the element out of the array, which moves the ones after it: `xs.splice(i, 1)`
+  applied: no error
+=== STC0599
+const xs = [1, 2, 3];
+const b: boolean = delete xs[0];
+delete xs[-1];
+delete (xs[1]);
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete xs[0]
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete xs[-1]
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete (xs[1])
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+[rewrite] take the element out of the array, which moves the ones after it: `xs.splice(1, 1)`
+  applied: STC0599, STC0599
+=== STC0599
+function f(xs: readonly number[]): void { delete xs[0]; }
+--- TS2542 Index signature in type 'readonly number[]' only permits reading.
+(at) xs[0]
+[note] copy the value first (`[...items]`, `{ ...object }`) and write to the copy, or remove `readonly` from the declaration
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete xs[0]
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+=== STC0599
+interface User { name: string; nick?: string; readonly id?: string; tag?(): void }
+function f<T extends User>(user: User, either: User | { nick?: string }, one: T): void {
+  delete user.nick;
+  delete user["nick"];
+  delete either.nick;
+  delete one.nick;
+  delete user.tag;
+  delete user?.nick;
+  delete (user).nick;
+  console.log(delete user.nick);
+}
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete user.nick
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+[rewrite] assign `undefined`: a read gives `undefined`, and the object keeps the key (for `in` and `Object.keys`): `user.nick = undefined`
+  applied: STC0599, STC0599, STC0599, STC0599, STC0599, STC0599, STC0599
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete user["nick"]
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+[rewrite] assign `undefined`: a read gives `undefined`, and the object keeps the key (for `in` and `Object.keys`): `user["nick"] = undefined`
+  applied: STC0599, STC0599, STC0599, STC0599, STC0599, STC0599, STC0599
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete either.nick
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete one.nick
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete user.tag
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete user?.nick
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete (user).nick
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete user.nick
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+=== STC0599
+class C { p?: number; clear(): void { delete this.p; } }
+new C().clear();
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete this.p
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+[rewrite] assign `undefined`: a read gives `undefined`, and the object keeps the key (for `in` and `Object.keys`): `this.p = undefined`
+  applied: no error
+=== STC0599
+const o: { readonly p?: number; q: number } = { p: 1, q: 2 };
+delete o.p;
+delete o.q;
+--- TS2704 The operand of a 'delete' operator cannot be a read-only property.
+(at) o.p
+[note] build an object without the field (`const { name, ...rest } = object;`)
+--- TS2790 The operand of a 'delete' operator must be optional.
+(at) o.q
+[note] assign it another value (`undefined` where its type takes it: `name: T | undefined`), or build an object without the field (`const { name, ...rest } = object;`)
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete o.p
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete o.q
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+=== STC0599
+const xs = [1, 2, 3];
+let i = 0;
+delete xs[i++, 0];
+delete xs[(i++, 0)];
+for (const k in xs) delete xs[k];
+delete xs["0"];
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete xs[i++, 0]
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete xs[(i++, 0)]
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+[rewrite] take the element out of the array, which moves the ones after it: `xs.splice((i++, 0), 1)`
+  applied: STC0599, STC0599, STC0599
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete xs[k]
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete xs["0"]
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+=== STC0599
+const a = 1
+delete `x y`.split(" ")[0]
+delete /x/.exec("x")!.groups
+console.log(a);
+--- TS2704 The operand of a 'delete' operator cannot be a read-only property.
+(at) /x/.exec("x")!.groups
+[note] build an object without the field (`const { name, ...rest } = object;`)
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete `x y`.split(" ")[0]
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete /x/.exec("x")!.groups
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+=== STC0599
+export function f(this: { p?: number } | { p?: string }): void { delete this.p; }
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete this.p
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+--- STC0113 a `this` parameter is not supported: the function runs with any `this` once it is read off its object
+(at) this: { p?: number } | { p?: string }
+(rule) this-outside-class
+[note] pass the receiver as an ordinary parameter and read it instead of `this`, or declare a class; a `this: void` or an unused `this` parameter can be removed
+=== STC0599
+interface Z { z?: number }
+function isZ(c: unknown): c is Z { return c instanceof D; }
+class C { m(): void { if (isZ(this)) { delete this.z; } } }
+class D extends C { z: number = 4; }
+new D().m();
+export function g(c: C | undefined): void { if (isZ(c)) { delete c.z; } }
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete this.z
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete c.z
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+--- STC0083 the guard says `c is Z`, so a caller takes `Z` out of the type of `c` where it returns `false`, but its body does not show that it returns `true` for every `Z`: at `c instanceof D`, `false` is returned here with `c` possibly of type `Z`
+(at) c is Z
+(rule) guard-false-branch
+[note] write the body as the one test that is true for every `Z` and test the rest at the call, or remove the predicate (TypeScript infers `c is D` from the body)
+[rewrite] or let the function claim nothing of its argument, and test the value where it is used: `boolean`
+  applied: TS2339, TS18048, TS2339, STC0599, STC0599
+=== STC0599
+interface Box { inner?: { p?: number }; p?: number }
+export function f(box: Box, all: Box[], some?: Box): void {
+  if (box.inner !== undefined) { delete box.inner.p; }
+  if (some !== undefined) { delete some.p; }
+  delete some!.p;
+  delete all[0].p;
+}
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete box.inner.p
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+[rewrite] assign `undefined`: a read gives `undefined`, and the object keeps the key (for `in` and `Object.keys`): `box.inner.p = undefined`
+  applied: STC0599, STC0599, STC0599
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete some.p
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+[rewrite] assign `undefined`: a read gives `undefined`, and the object keeps the key (for `in` and `Object.keys`): `some.p = undefined`
+  applied: STC0599, STC0599, STC0599
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete some!.p
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+[rewrite] assign `undefined`: a read gives `undefined`, and the object keeps the key (for `in` and `Object.keys`): `some!.p = undefined`
+  applied: STC0599, STC0599, STC0599
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete all[0].p
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+[rewrite] assign `undefined`: a read gives `undefined`, and the object keeps the key (for `in` and `Object.keys`): `all[0].p = undefined`
+  applied: STC0599, STC0599, STC0599
+=== STC0599
+const o: { [k: string]: number } = {};
+delete o["􏿾􀀀"];
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete o["􏿾􀀀"]
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+=== STC0599
+const xs = [1, 2, 3];
+delete xs[(-1)];
+delete xs["length"];
+--- TS2790 The operand of a 'delete' operator must be optional.
+(at) xs["length"]
+[note] assign it another value (`undefined` where its type takes it: `name: T | undefined`), or build an object without the field (`const { name, ...rest } = object;`)
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete xs[(-1)]
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete xs["length"]
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+=== STC0599
+class C { isB(): this is { z?: number } { return "z" in this; } clear(): void { if (this.isB()) { delete this.z; } } }
+class B extends C { z: number = 1; }
+new B().clear();
+--- STC0599 'delete' is deferred in this language profile.
+(at) delete this.z
+(rule) feature:delete
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
+--- STC0082 the guard says `this is { z?: number | undefined; }`, but its body does not narrow `this` to `{ z?: number | undefined; }`: at `"z" in this`, `true` is returned here with `this` of type `this & Record<"z", unknown>`, whose `this.z` no test shows to be `number | undefined`
+(at) "z" in this
+(rule) user-predicates
+[note] write the body as a test that narrows `this` to `{ z?: number | undefined; }` (test `this.z` too, by a comparison, a `typeof` or a guard of it), or remove the predicate and write `this as { z?: number | undefined; }` where the value is used, a cast checked at run time
+[rewrite] or let the function claim nothing of its argument, and test the value where it is used: `boolean`
+  applied: TS2339, STC0599

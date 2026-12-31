@@ -776,7 +776,9 @@ Codegen "never re-infers". The producer must supply all of the following.
   with the `Optional` flag (a property access, a literal key, or a key of
   one literal type held after the receiver, `Sequence { const #member_n =
   receiver; key; } #member_n`); anything else TypeScript accepts is
-  refused until PRF-001 rejects it (row `delete`).
+  STC0008 (row `delete`). By default no program has one: the gate rejects
+  every `delete` while the Cargo feature `delete` is off (STC0599, PRF-366,
+  D-1869).
 - Predicates: a call of a type guard or of an assertion carries the
   callee's predicate with the asserted type at the call's type arguments
   (`type_predicate`, which codegen ignores); a function's is

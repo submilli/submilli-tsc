@@ -67,6 +67,7 @@ use submilli_front_end::compiler_error::CompilerFailure;
 
 use crate::ast::Ast;
 use crate::diagnostic::{Diagnostic, Stc};
+use crate::features::Features;
 use crate::getter_reads::Getters;
 use crate::prelude::{
     AssignmentKind, Checker, ExpressionFacts, ModifierFlags, Node, ObjectFlags, SymbolFlags,
@@ -96,7 +97,8 @@ struct Finding {
 }
 
 /// The errors of the narrowing rows over the caller's sources, in the
-/// caller's order of the files and by position in each.
+/// caller's order of the files and by position in each; those of a `delete`
+/// only with its feature among `features` (off, the gate rejects it).
 ///
 /// # Errors
 ///
@@ -105,6 +107,7 @@ pub(crate) fn check(
     program: &Program,
     pool: &mut CheckerPool<'_>,
     files: &Files<'_>,
+    features: Features,
     pin_errors: &Inners,
 ) -> Result<Vec<Diagnostic>, CompilerFailure> {
     let ast = program.ast();
@@ -149,6 +152,7 @@ pub(crate) fn check(
             ast,
             files,
             root,
+            features,
             &mut classes,
         ));
         found.sort_by(|a, b| (a.start, a.end, a.code).cmp(&(b.start, b.end, b.code)));

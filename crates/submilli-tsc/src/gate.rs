@@ -38,7 +38,9 @@
 //!   and a class declared below the top level (STC0053); the constructs of
 //!   a regular-expression literal the runtime's engine does not run, the
 //!   first of each kind (STC0125, `regex_syntax`), none where the pin
-//!   reports an error within the literal.
+//!   reports an error within the literal; a `delete`, whole (STC0599, row
+//!   `feature:delete`, the operator's D-1869), beside the error the pin
+//!   reports of its operand.
 //!
 //! The rows TypeScript rejects itself are the pin's (`with`, TS1101 and
 //! TS2410; `jsdoc-types`, TS8020), and a binding named `eval` or
@@ -249,7 +251,9 @@ impl Gate {
                     Gap::Lowering => {
                         format!("this compiler does not lower {phrase} yet (owner EXT-001)")
                     }
-                    Gap::Runtime | Gap::None => format!("the runtime does not run {phrase} yet"),
+                    Gap::Runtime | Gap::None | Gap::Soundness => {
+                        format!("the runtime does not run {phrase} yet")
+                    }
                 };
                 diagnostic.help.push(Help::Note {
                     text: format!(
@@ -372,7 +376,8 @@ const fn global_types(rule: Rule) -> &'static [&'static str] {
         | Rule::ConstructSignature
         | Rule::TupleRest
         | Rule::NestedClass
-        | Rule::RegexSyntax => &[],
+        | Rule::RegexSyntax
+        | Rule::Delete => &[],
     }
 }
 
@@ -392,6 +397,9 @@ enum Gap {
     /// refusal around one is of another cause and gets no note; such a
     /// feature is on by default (D-862, `Cargo.toml`).
     None,
+    /// Nothing either: the lowering lowers it and the runtime runs it, and
+    /// the operator keeps it off until it is proven sound (`delete`, D-1869).
+    Soundness,
 }
 
 /// What keeps the construct of `feature` from running.
@@ -415,6 +423,7 @@ const fn gap(feature: Feature) -> Gap {
         | Feature::EnumForms
         | Feature::NestedClasses
         | Feature::RegexFeatures => Gap::Runtime,
+        Feature::Delete => Gap::Soundness,
     }
 }
 
@@ -439,6 +448,7 @@ const fn feature_phrase(feature: Feature) -> &'static str {
         Feature::RecordKeys => "`Record` keys of a type parameter",
         Feature::IntrinsicValues => "compiler intrinsics read as values",
         Feature::RegexFeatures => "this regular-expression syntax",
+        Feature::Delete => "`delete`",
     }
 }
 
@@ -471,6 +481,7 @@ enum Rule {
     TupleRest,
     NestedClass,
     RegexSyntax,
+    Delete,
 }
 
 impl Rule {
@@ -501,6 +512,7 @@ impl Rule {
             Rule::TupleRest => Stc::TupleRest,
             Rule::NestedClass => Stc::NestedClasses,
             Rule::RegexSyntax => Stc::RegexFeatures,
+            Rule::Delete => Stc::DeleteOff,
         }
     }
 
@@ -521,6 +533,7 @@ impl Rule {
             Rule::TupleRest => Some(Feature::TupleRest),
             Rule::NestedClass => Some(Feature::NestedClasses),
             Rule::RegexSyntax => Some(Feature::RegexFeatures),
+            Rule::Delete => Some(Feature::Delete),
             Rule::Decorator
             | Rule::Var
             | Rule::ImportEquals
@@ -592,6 +605,7 @@ impl Rule {
             Rule::RegexSyntax => {
                 "Regular-expression syntax the runtime's engine does not run is deferred in this language profile."
             }
+            Rule::Delete => "'delete' is deferred in this language profile.",
         }
     }
 
@@ -628,6 +642,9 @@ impl Rule {
             Rule::NestedClass => "declare the class at the top level",
             // (Each construct has its own, `regex_syntax`.)
             Rule::RegexSyntax => "write the expression without it",
+            Rule::Delete => {
+                "to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`"
+            }
         }
     }
 }
@@ -700,7 +717,7 @@ pub(crate) fn check(
                 Some(feature) if features.has(feature) => {
                     // A feature whose construct the lowering lowers gives
                     // no refusal a note (D-859).
-                    if gap(feature) == Gap::None {
+                    if is_lowered(feature) {
                         continue;
                     }
                     // An overload set's every declaration is its own token.
@@ -748,7 +765,7 @@ pub(crate) fn check(
 
 /// The error of `rule` at `at`, of the feature `feature` (off): the
 /// feature's name and that this build has it off, with why where the
-/// runtime lacks the construct, then the repair (`docs/diagnostics.md`,
+/// runtime lacks the construct or it is not proven sound, then the repair (`docs/diagnostics.md`,
 /// "Cargo features off"). A `var` gets no rewrite to `let`: a `let` is
 /// scoped to its block, so a read after the block or a second declaration
 /// of the name would no longer compile. A regular expression's construct
@@ -776,12 +793,16 @@ fn diagnostic(
 
 /// The note of an error of a construct of the feature `feature`, off: the
 /// feature's name and that this build has it off, with why where the
-/// runtime lacks the construct (`docs/diagnostics.md`, "Cargo features
-/// off"). Shared with the rules of the layer after the check that reject
+/// runtime lacks the construct or it is not proven sound
+/// (`docs/diagnostics.md`, "Cargo features off"). Shared with the rules of the layer after the check that reject
 /// a feature's forms the checker tells (`feature_rules`).
 pub(crate) fn feature_off_note(feature: Feature) -> String {
     let why = match gap(feature) {
         Gap::Runtime => format!(": the runtime does not run {} yet", feature_phrase(feature)),
+        Gap::Soundness => {
+            ": a `delete` may take away a property that another type of the object requires"
+                .to_string()
+        }
         Gap::Lowering | Gap::None => String::new(),
     };
     format!(
@@ -793,7 +814,7 @@ pub(crate) fn feature_off_note(feature: Feature) -> String {
 /// Whether the lowering lowers the construct of `feature` (on), so that a
 /// refusal around one is of another cause and gets no note.
 pub(crate) const fn is_lowered(feature: Feature) -> bool {
-    matches!(gap(feature), Gap::None)
+    matches!(gap(feature), Gap::None | Gap::Soundness)
 }
 
 /// Where a node lies, which the walk carries down.
@@ -975,6 +996,7 @@ impl Walk<'_, '_> {
                 self.lifted_keyword(Rule::Generator, node);
             }
             SyntaxKind::SymbolKeyword => self.report_node(Rule::Symbol, node),
+            SyntaxKind::DeleteExpression => self.report_node(Rule::Delete, node),
             SyntaxKind::TaggedTemplateExpression => self.tagged_template(node),
             SyntaxKind::LabeledStatement => {
                 let label = self.token_span(node.label(ast));
@@ -1602,7 +1624,7 @@ mod tests {
         assert!(!holders.hold(span(2, 0, 500)));
     }
 
-    const RULES: [Rule; 25] = [
+    const RULES: [Rule; 26] = [
         Rule::Decorator,
         Rule::Var,
         Rule::ImportEquals,
@@ -1628,6 +1650,7 @@ mod tests {
         Rule::TupleRest,
         Rule::NestedClass,
         Rule::RegexSyntax,
+        Rule::Delete,
     ];
 
     #[test]
@@ -1674,7 +1697,8 @@ mod tests {
     fn the_features_on_by_default_are_those_the_lowering_lowers() {
         // D-862: a feature is on by default exactly when the construct its
         // gate lifts lowers and runs (`Gap::None`), as `Cargo.toml`'s
-        // `default` lists it.
+        // `default` lists it. (`delete` lowers and runs, and is off until it
+        // is proven sound, D-1869.)
         let manifest = include_str!("../Cargo.toml");
         let defaults: Vec<&str> = manifest
             .lines()

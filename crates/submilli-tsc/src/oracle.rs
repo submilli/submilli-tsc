@@ -217,13 +217,28 @@ pub fn check_submilli(
     source: &str,
     request: &ScriptRequest<'_>,
 ) -> Result<Option<Vec<crate::diagnostic::Diagnostic>>, CompileError> {
+    check_submilli_with(crate::features::Features::BUILT, source, request)
+}
+
+/// [`check_submilli`] with the features `features` on, for the tests of the
+/// rules of a construct whose feature the product has off (PRF-366).
+///
+/// # Errors
+///
+/// As [`check_submilli`].
+pub fn check_submilli_with(
+    features: crate::features::Features,
+    source: &str,
+    request: &ScriptRequest<'_>,
+) -> Result<Option<Vec<crate::diagnostic::Diagnostic>>, CompileError> {
     crate::compile_thread::run("submilli-tsc-oracle", || {
-        check_submilli_here(source, request)
+        check_submilli_here(features, source, request)
     })
     .unwrap_or_else(|failure| Err(failure.into()))
 }
 
 fn check_submilli_here(
+    features: crate::features::Features,
     source: &str,
     request: &ScriptRequest<'_>,
 ) -> Result<Option<Vec<crate::diagnostic::Diagnostic>>, CompileError> {
@@ -241,7 +256,7 @@ fn check_submilli_here(
         &importable,
         request.transitive,
         None,
-        crate::features::Features::BUILT,
+        features,
     )?;
     Ok(Some(diagnostics))
 }
@@ -325,13 +340,27 @@ pub fn syntax_errors(
 pub fn check_submilli_package(
     request: &PackageRequest<'_>,
 ) -> Result<Option<Vec<crate::diagnostic::Diagnostic>>, CompileError> {
+    check_submilli_package_with(crate::features::Features::BUILT, request)
+}
+
+/// [`check_submilli_package`] with the features `features` on, as
+/// [`check_submilli_with`].
+///
+/// # Errors
+///
+/// As [`check_submilli_package`].
+pub fn check_submilli_package_with(
+    features: crate::features::Features,
+    request: &PackageRequest<'_>,
+) -> Result<Option<Vec<crate::diagnostic::Diagnostic>>, CompileError> {
     crate::compile_thread::run("submilli-tsc-oracle", || {
-        check_submilli_package_here(request)
+        check_submilli_package_here(features, request)
     })
     .unwrap_or_else(|failure| Err(failure.into()))
 }
 
 fn check_submilli_package_here(
+    features: crate::features::Features,
     request: &PackageRequest<'_>,
 ) -> Result<Option<Vec<crate::diagnostic::Diagnostic>>, CompileError> {
     with_package(request, |modules, importable, transitive| {
@@ -343,7 +372,7 @@ fn check_submilli_package_here(
             importable,
             transitive,
             request.surface,
-            crate::features::Features::BUILT,
+            features,
         )?;
         Ok(diagnostics)
     })

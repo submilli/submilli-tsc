@@ -7,7 +7,11 @@ use submilli_front_end::{
     CheckedScript, Diagnostic, FileId, FrontEnd, MangledName, ModulePath, PackageDeclaration,
     PackageModule, PackageRequest, PackageSurface, ScriptRequest, Sources, TypedAst, mangle,
 };
-use submilli_tsc::{FeaturedFrontEnd, Features};
+use submilli_tsc::{Feature, FeaturedFrontEnd, Features};
+
+/// The features this build has, and `delete`, which the product has off
+/// (PRF-366): the rules that read a `delete` run where it is on.
+pub const WITH_DELETE: Features = Features::BUILT.with(Feature::Delete);
 
 pub mod rows;
 
@@ -42,7 +46,8 @@ pub fn runtime_groups() -> [Vec<PackageDeclaration>; 3] {
 
 /// Asserts the verdict of each of `cases`, a line `//// <verdict>: <what it tries>`
 /// and its program: `ok`, a program that compiles to the `TypedAst`, or the one
-/// code of its errors. `pin` mode has no error in any.
+/// code of its errors. `pin` mode has no error in any. The feature `delete` is on
+/// ([`WITH_DELETE`]).
 pub fn check_verdicts(cases: &str) {
     verdicts(cases, true);
 }
@@ -71,7 +76,7 @@ fn verdicts(cases: &str, is_pin_asked: bool) {
             let pin = submilli_tsc::oracle::check_pin_structured(source, &request).unwrap();
             assert!(pin.is_empty(), "{head}\n{source}\n{pin:#?}");
         }
-        let found = submilli_tsc::oracle::check_submilli(source, &request)
+        let found = submilli_tsc::oracle::check_submilli_with(WITH_DELETE, source, &request)
             .unwrap()
             .expect("no syntax error");
         let mut codes: Vec<String> = found.iter().map(|one| one.code.to_string()).collect();
@@ -113,7 +118,7 @@ pub fn check_verdicts_of_package(cases: &str) {
             config: None,
             surface: PackageSurface::Public,
         };
-        let found = submilli_tsc::oracle::check_submilli_package(&request)
+        let found = submilli_tsc::oracle::check_submilli_package_with(WITH_DELETE, &request)
             .unwrap()
             .unwrap_or_else(|| panic!("a syntax error: {head}"));
         let mut codes: Vec<String> = found.iter().map(|one| one.code.to_string()).collect();

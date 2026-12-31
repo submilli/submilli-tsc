@@ -167,16 +167,16 @@ export function g(): number { var é = 2; return é; }
 (at) lib: var
 [note] use `let` or `const`
 [rewrite] declare it in its block, which holds every use: `let`
-  applied: STC0007, STC0008
+  applied: STC0007, STC0599
 --- STC0007 'var' declarations are excluded from this language profile.
 (at) b: var
 [note] use `let` or `const`
 [rewrite] declare it in its block, which holds every use: `let`
-  applied: STC0007, STC0008
---- STC0008 'delete' of anything but an optional property is excluded from this language profile.
+  applied: STC0007, STC0599
+--- STC0599 'delete' is deferred in this language profile.
 (at) b: delete xs[0]
-[note] `delete` removes only an optional property (`p?: T`), and `xs[0]` is a required property, an index signature's key or an element
-[note] declare the property optional, or keep the keys in a `Map` and call `map.delete(key)`
+[note] this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)
+[note] to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`
 [rewrite] take the element out of the array, which moves the ones after it: `xs.splice(0, 1)`
   applied: STC0007, STC0007
 === nominal

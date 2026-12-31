@@ -411,6 +411,7 @@ impl<'p> Repairs<'_, '_, 'p> {
             Stc::HostGeneric => self.host_generic(site),
 
             Stc::Delete => self.delete(site),
+            Stc::DeleteOff => self.delete_off(site),
             Stc::BuiltinNamespaceWrite => self.namespace_write(site),
             Stc::SpreadPositionShift => self.spread_position(site),
             Stc::IntrinsicAsValue | Stc::ClassValues => self.wrapped(site),

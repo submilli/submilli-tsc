@@ -141,7 +141,7 @@ fn rows(source: &str) -> Vec<(String, String, Option<&'static str>)> {
         stdlib: &stdlib,
         ..submilli_front_end::ScriptRequest::new(&prelude, &host)
     };
-    submilli_tsc::oracle::check_submilli(source, &request)
+    submilli_tsc::oracle::check_submilli_with(common::WITH_DELETE, source, &request)
         .unwrap()
         .unwrap()
         .iter()

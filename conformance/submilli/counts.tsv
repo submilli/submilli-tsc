@@ -13,6 +13,7 @@ excluded	dynamic-import	21
 excluded	export-equals	48
 excluded	feature:async	102
 excluded	feature:class-values	105
+excluded	feature:delete	10
 excluded	feature:enum-forms	3
 excluded	feature:generators	91
 excluded	feature:namespaces	628
@@ -54,7 +55,7 @@ not-a-script	.tsbuildinfo	1
 not-a-script	.tsx	350
 not-text		1
 option-mismatch		3341
-pass		1686
+pass		1676
 relax	named-iterator-protocol	3
 relax	typed-multi-catch	1
 strict	any-ban	199
@@ -110,7 +111,6 @@ row	decorators	274
 row	default-exports	277
 row	definite-assignment-assertion	65
 row	definite-assignment-field	92
-row	delete	5
 row	dynamic-import	76
 row	empty-object-type	12
 row	eq-null	35
@@ -118,6 +118,7 @@ row	evolving-variable-fallback	2
 row	export-equals	194
 row	feature:async	364
 row	feature:class-values	499
+row	feature:delete	32
 row	feature:enum-forms	17
 row	feature:generators	215
 row	feature:namespaces	1305

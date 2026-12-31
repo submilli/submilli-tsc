@@ -21,7 +21,7 @@ pub(in crate::hints) const DEFAULT: Features = Features::of(&[
 
 /// The goldens' programs, each after a line `=== <label> <features>` of the
 /// code, the row or the issue it is of and the features it is checked with (`default`, `none`,
-/// `all`).
+/// `all`, or `delete`: the default ones and `delete`, off in the product).
 const PROGRAMS: &str = include_str!("../../../tests/goldens/repairs-programs.txt");
 
 /// The diagnostics of the script `source` with `features` on, structured;
@@ -59,6 +59,7 @@ fn programs(text: &str) -> Vec<(&str, Features, &str)> {
             let (code, features) = head.split_once(' ').unwrap();
             let features = match features {
                 "default" => DEFAULT,
+                "delete" => DEFAULT.with(Feature::Delete),
                 "none" => Features::NONE,
                 "all" => Features::ALL,
                 other => panic!("{other}"),

@@ -39,8 +39,9 @@ unicode-width = "=0.2.2"
 # contract pin runs (the operator's D-862, verified by PRF-014's run
 # scripts, for `intersections` by INT-017's and INT-033's, D-866, and for
 # `record-keys` by PRF-007's and `intrinsic-values` by PRF-009's); the
-# others stay off until a re-pin brings their support. `using` needs
-# `symbols` (O-88).
+# others stay off until a re-pin brings their support, but `delete`, which
+# lowers and runs: it stays off until it is proven sound (the operator's
+# D-1869, PRF-366). `using` needs `symbols` (O-88).
 default = ["tagged-templates", "labels", "generic-closures", "intersections", "record-keys", "intrinsic-values"]
 async = []
 namespaces = []
@@ -60,6 +61,7 @@ nested-classes = []
 record-keys = []
 intrinsic-values = []
 regex-features = []
+delete = []
 # The audit of the checker's typed facts, which the lowering then holds
 # every script to (`lowering::lower`, D-230). Only `[dev-dependencies]`
 # turn it on: this crate's below, and the parity crate's.

@@ -39,7 +39,7 @@ fn both(source: &str) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
         ..ScriptRequest::new(&prelude, &host)
     };
     let pin = submilli_tsc::oracle::check_pin_structured(source, &request).unwrap();
-    let ours = submilli_tsc::oracle::check_submilli(source, &request)
+    let ours = submilli_tsc::oracle::check_submilli_with(common::WITH_DELETE, source, &request)
         .unwrap()
         .expect("no syntax error");
     (ours, pin)

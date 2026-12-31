@@ -58,8 +58,9 @@
 //! a receiver typed `any` (row `any-ban`'s); a write of a variable (no
 //! receiver); a brand's relation to an object type (the strict check's
 //! hooks of the row, `profile/primitive_views.rs` of the checker); a
-//! `delete` the row `delete` rejects besides (STC0008, `delete_rules`),
-//! whose two errors name each its row; a method written through a key of no
+//! `delete` with its feature off, whose one error is the gate's (STC0599,
+//! PRF-366); one the row `delete` rejects besides (STC0008,
+//! `delete_rules`), whose two errors name each its row; a method written through a key of no
 //! literal type (a generic setter's `o[k] = v` of a `K extends keyof T`),
 //! which names no member: TypeScript's behavior is kept (O-595).
 
@@ -91,6 +92,7 @@ use crate::ast::{
 };
 use crate::copy_rules::{Replaced, replaced_method, replaced_methods};
 use crate::diagnostic::{Diagnostic, Stc};
+use crate::features::{Feature, Features};
 use crate::namespace_rules::{Missing, keyed_members};
 use crate::prelude::{
     Checker, Node, OuterExpressionKinds, SymbolFlags, SymbolId, SyntaxKind, TypeFlags, TypeId,
@@ -186,7 +188,8 @@ pub(crate) fn reference_kinds() -> OuterExpressionKinds {
 
 /// The STC0075, STC0076 and STC0078 errors of the caller's sources, in
 /// the caller's order and by position in each (two at one target in code
-/// order).
+/// order); those of a `delete` only with its feature among `features` (off,
+/// the gate rejects it).
 ///
 /// # Errors
 ///
@@ -195,6 +198,7 @@ pub(crate) fn check(
     program: &Program,
     pool: &mut CheckerPool<'_>,
     files: &Files<'_>,
+    features: Features,
     pin_errors: &Inners,
 ) -> Result<Vec<Diagnostic>, CompilerFailure> {
     let ast = program.ast();
@@ -244,6 +248,10 @@ pub(crate) fn check(
             }
         }
         for (target, access) in targets {
+            // (Off, the gate rejects every `delete`: its one error.)
+            if access == Access::Delete && !features.has(Feature::Delete) {
+                continue;
+            }
             let target = skip_outer_expressions(ast, target, reference_kinds());
             if !matches!(
                 target.kind(ast),

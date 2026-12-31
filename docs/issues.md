@@ -22621,3 +22621,12 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: keep the places of a literal's spreads for the length of a proof.
 - Owner: HRD-002.
 - Status: open.
+
+## I-3476 — The edit of a `delete` through a variable that holds a built-in namespace writes to the namespace
+
+- Program (PRF-366's behavior review, 2026-12-31): `const m: { PI?: number } = Math; delete m.PI;`.
+- TypeScript: TS2322 at `m`, as ours, beside STC0025 (the namespace read as a value) and STC0599 at the `delete`.
+- Ours: STC0599's edit is `m.PI = undefined`, which is then STC0038. With either of the first two errors repaired the variable
+  holds no namespace, and the edit is right.
+- Fix: `hints/repairs/values.rs`' `optional_unset` asks `namespace_rules` whether the receiver is one's alias.
+- Owner: INT-492 (with `delete` on, no error has the edit).

@@ -40,6 +40,7 @@ use super::view_writes::{Views, named_members, subclass_at_instance, view_writes
 use super::{Finding, parts};
 use crate::ast::Ast;
 use crate::diagnostic::Stc;
+use crate::features::{Feature, Features};
 use crate::member_rules::{Access, reference_kinds, written};
 use crate::prelude::{
     AssignmentKind, Checker, ModifierFlags, Node, SymbolFlags, SymbolId, SyntaxKind, TypeFlags,
@@ -203,13 +204,14 @@ impl Classes {
     }
 }
 
-/// The findings of the source `root`; `classes` what one program's sources
-/// share.
+/// The findings of the source `root`, those of a `delete` only with its
+/// feature among `features`; `classes` what one program's sources share.
 pub(super) fn findings(
     checker: &mut Checker<'_>,
     ast: &Ast,
     files: &Files<'_>,
     root: Node,
+    features: Features,
     classes: &mut Classes,
 ) -> Vec<Finding> {
     let mut targets = Vec::new();
@@ -224,6 +226,10 @@ pub(super) fn findings(
     }
     let mut found = Vec::new();
     for (target, access) in targets {
+        // (Off, the gate rejects every `delete`: its one error.)
+        if access == Access::Delete && !features.has(Feature::Delete) {
+            continue;
+        }
         let target = skip_outer_expressions(ast, target, reference_kinds());
         if !super::is_access(ast, target) {
             continue;

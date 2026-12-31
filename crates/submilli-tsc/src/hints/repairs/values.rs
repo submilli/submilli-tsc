@@ -152,33 +152,148 @@ impl<'p> Repairs<'_, '_, 'p> {
 
     /// STC0008: the element of an array taken out of it.
     pub(super) fn delete(&mut self, site: Site<'p>) -> Option<Help> {
+        let (delete, access) = self.deleted(site)?;
+        self.element_taken_out(site, delete, access)
+    }
+
+    /// STC0599: the element of an array taken out of it, or `undefined`
+    /// assigned to the optional property.
+    pub(super) fn delete_off(&mut self, site: Site<'p>) -> Option<Help> {
+        let (delete, access) = self.deleted(site)?;
+        self.element_taken_out(site, delete, access)
+            .or_else(|| self.optional_unset(site, delete, access))
+    }
+
+    /// The `delete` of `site` where its value is dropped (it is a statement),
+    /// and the access that it removes, of no optional chain.
+    fn deleted(&mut self, site: Site<'p>) -> Option<(Node, Node)> {
         let ast = self.ast;
         let delete = self.around_kind(site.node, SyntaxKind::DeleteExpression)?;
         let access = crate::prelude::skip_parentheses(ast, delete.expression(ast));
+        // (An edit that starts with one of these would go on with a statement
+        // before it that has no `;`.)
+        let is_edited = matches!(
+            access.kind(ast),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) && !access.flags(ast).intersects(NodeFlags::OPTIONAL_CHAIN)
+            && delete.parent(ast).kind(ast) == SyntaxKind::ExpressionStatement
+            && !self.source(site, access)?.starts_with(['(', '[', '`', '/']);
+        is_edited.then_some((delete, access))
+    }
+
+    /// The array element `access`, which `delete` removes, taken out of its
+    /// array.
+    fn element_taken_out(&mut self, site: Site<'p>, delete: Node, access: Node) -> Option<Help> {
+        let ast = self.ast;
         // (The value of a `delete` is a boolean, a splice's the elements; a
         // negative index is none to a `delete`, and the last ones' to a
-        // splice.)
-        if access.kind(ast) != SyntaxKind::ElementAccessExpression
-            || access.flags(ast).intersects(NodeFlags::OPTIONAL_CHAIN)
-            || access.argument_expression(ast).kind(ast) == SyntaxKind::PrefixUnaryExpression
-            || delete.parent(ast).kind(ast) != SyntaxKind::ExpressionStatement
+        // splice. A comma's operands would be two arguments of it.)
+        if access.kind(ast) != SyntaxKind::ElementAccessExpression {
+            return None;
+        }
+        let argument = access.argument_expression(ast);
+        let index = crate::ast::skip_outer_expressions(
+            ast,
+            argument,
+            crate::prelude::OuterExpressionKinds::OEK_ALL,
+        );
+        if index.kind(ast) == SyntaxKind::PrefixUnaryExpression
+            || (argument.kind(ast) == SyntaxKind::BinaryExpression
+                && argument.operator_token(ast).kind(ast) == SyntaxKind::CommaToken)
             || !self.work.charge(super::QUESTION)
         {
             return None;
         }
         let list = access.expression(ast);
-        let ty = self.checker.get_type_at_location(list);
-        if !self.checker.is_array_type(ty) {
+        let ty = self.recorded_type(list)?;
+        // (The index of a `for…in` is a string.)
+        let index = self.recorded_type(argument)?;
+        if !self.checker.is_array_type(ty)
+            || self.checker.is_readonly_array_type(ty)
+            || !self
+                .checker
+                .is_type_assignable_to_kind(index, TypeFlags::NUMBER_LIKE)
+        {
             return None;
         }
         let list = self.source(site, list)?;
-        let index = self.source(site, access.argument_expression(ast))?;
+        let index = self.source(site, argument)?;
         self.replace(
             site,
             delete,
             format!("{list}.splice({index}, 1)"),
             "take the element out of the array, which moves the ones after it",
         )
+    }
+
+    /// `undefined` assigned to the optional property `access`, which `delete`
+    /// removes, of a receiver whose member a write may set: a class's own
+    /// `this`, or a value of one object type (a write through a union is row
+    /// `union-member-write`'s error, and one of a type parameter's member
+    /// takes the caller's type), at its declared type (a write through a
+    /// narrowed one may be row `narrowed-this-member-write`'s).
+    fn optional_unset(&mut self, site: Site<'p>, delete: Node, access: Node) -> Option<Help> {
+        let ast = self.ast;
+        if !self.work.charge(super::QUESTION) {
+            return None;
+        }
+        let member = self.checker.typed_facts().expression(access)?.symbol?;
+        let flags = self.checker.sym(member).flags;
+        if !flags.contains(SymbolFlags::PROPERTY | SymbolFlags::OPTIONAL)
+            || self.checker.is_readonly_symbol_exported(member)
+            || !self.is_written_as_declared(access.expression(ast))
+        {
+            return None;
+        }
+        let place = self.source(site, access)?;
+        self.replace(
+            site,
+            delete,
+            format!("{place} = undefined"),
+            "assign `undefined`: a read gives `undefined`, and the object keeps the key (for `in` and `Object.keys`)",
+        )
+    }
+
+    /// The type the check recorded of the expression `node`, out of its
+    /// parentheses: a question about a type that walks no flow again.
+    fn recorded_type(&self, node: Node) -> Option<TypeId> {
+        self.checker
+            .typed_facts()
+            .expression(crate::ast::skip_parentheses(self.ast, node))
+            .map(|facts| facts.ty)
+    }
+
+    /// Whether `receiver` is a class's own `this`, or a value of one object
+    /// type which no test narrowed but to a value (out of `undefined` and
+    /// `null`).
+    fn is_written_as_declared(&mut self, receiver: Node) -> bool {
+        let ast = self.ast;
+        let mut value = receiver;
+        while matches!(
+            value.kind(ast),
+            SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression
+        ) {
+            value = value.expression(ast);
+        }
+        let Some(ty) = self.recorded_type(receiver) else {
+            return false;
+        };
+        if value.kind(ast) == SyntaxKind::ThisKeyword {
+            return self.checker.is_this_type_parameter(ty);
+        }
+        if !self.checker.ty(ty).flags.intersects(TypeFlags::OBJECT) {
+            return false;
+        }
+        let named = self
+            .checker
+            .typed_facts()
+            .expression(value)
+            .and_then(|facts| facts.symbol);
+        // (A call's or an element's value has no name to narrow by.)
+        named.is_none_or(|named| {
+            let declared = self.checker.get_type_of_symbol(named);
+            self.checker.get_non_nullable_type(declared) == ty
+        })
     }
 
     /// STC0038: a value of the program's own in place of the write.

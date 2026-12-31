@@ -104,6 +104,7 @@ const TUPLE_REST: &str = "Rest elements in tuple types are deferred in this lang
 const NESTED_CLASSES: &str =
     "Class expressions and classes below the top level are deferred in this language profile.";
 const REGEX: &str = "Regular-expression syntax the runtime's engine does not run is deferred in this language profile.";
+const DELETE: &str = "'delete' is deferred in this language profile.";
 
 // Rows of §2: never lifted.
 
@@ -330,7 +331,7 @@ fn a_binding_named_namespace_is_rejected() {
 
 /// Each feature: a program of its construct, and its error with the
 /// feature off.
-const FEATURES: [(Feature, &str, &str, &str); 14] = [
+const FEATURES: [(Feature, &str, &str, &str); 15] = [
     (
         Feature::Async,
         "export async function f(): Promise<number> { return 1; }\n",
@@ -409,6 +410,12 @@ const FEATURES: [(Feature, &str, &str, &str); 14] = [
         "console.log(/a(?=b)/.test(\"ab\"));\n",
         "(?=",
         REGEX,
+    ),
+    (
+        Feature::Delete,
+        "const o: { p?: number } = { p: 1 };\ndelete o.p;\n",
+        "delete o.p",
+        DELETE,
     ),
 ];
 
@@ -494,6 +501,7 @@ fn phrase(feature: Feature) -> &'static str {
         Feature::RecordKeys => "`Record` keys of a type parameter",
         Feature::IntrinsicValues => "compiler intrinsics read as values",
         Feature::RegexFeatures => "this regular-expression syntax",
+        Feature::Delete => "`delete`",
     }
 }
 
@@ -742,6 +750,256 @@ fn a_class_expression_and_a_nested_class_are_rejected_at_their_keyword() {
     );
 }
 
+/// The help of a `delete` with its feature off.
+const DELETE_HELP: [&str; 2] = [
+    "this build of the compiler has the Cargo feature `delete` off: a `delete` may take away a property that another type of the object requires (`docs/divergences.md` §3)",
+    "to remove an entry by its key, keep the entries in a `Map` and call `map.delete(key)`; for an optional property, assign `undefined` where its type takes it (`p?: T | undefined`), or build a new object without the property (`const { p, ...rest } = object;`); for an element of an array, call `splice`",
+];
+
+#[test]
+fn every_delete_is_rejected_once_with_what_to_write() {
+    // An optional property's, a required one's, an index signature's key's,
+    // an element's, by a key of several names, of a union's member and in an
+    // optional chain, in parentheses or not; the lowering adds no refusal.
+    for (source, text) in [
+        ("const o: { p?: number } = {};\ndelete o.p;\n", "delete o.p"),
+        (
+            "const o: { p?: number } = {};\ndelete o[\"p\"];\n",
+            "delete o[\"p\"]",
+        ),
+        (
+            "const o: { p?: number } = {};\ndelete (o.p);\n",
+            "delete (o.p)",
+        ),
+        (
+            "const o: { p?: number } = {};\nconsole.log(delete ((o[\"p\"])));\n",
+            "delete ((o[\"p\"]))",
+        ),
+        (
+            "const o: { p: number | undefined } = { p: 1 };\ndelete o.p;\n",
+            "delete o.p",
+        ),
+        (
+            "const r: Record<string, number> = {};\nconst k: string = \"a\";\ndelete r[k];\n",
+            "delete r[k]",
+        ),
+        (
+            "const r: Record<string, number> = {};\ndelete r.a;\n",
+            "delete r.a",
+        ),
+        ("const xs = [1];\ndelete xs[0];\n", "delete xs[0]"),
+        (
+            "const o: { a?: number; b: number } = { b: 1 };\nexport function f(k: \"a\" | \"b\"): void { delete o[k]; }\n",
+            "delete o[k]",
+        ),
+        (
+            "export function f(u: { p?: number } | { p?: string }): void { delete u.p; }\n",
+            "delete u.p",
+        ),
+        (
+            "export function f(o?: { p?: number }): void { delete o?.p; }\n",
+            "delete o?.p",
+        ),
+    ] {
+        let off = diagnostics(Features::ALL.without(Feature::Delete), source);
+        assert_eq!(
+            off.iter()
+                .map(|one| (spanned(source, one), one.message.as_str()))
+                .collect::<Vec<_>>(),
+            [(text, DELETE)],
+            "{source}"
+        );
+        assert_eq!(common::rule_help(&off[0])[..2], DELETE_HELP, "{source}");
+    }
+}
+
+#[test]
+fn a_rule_that_rejects_a_delete_leaves_it_to_the_gate() {
+    // Each row that has an error at a `delete` has it with the feature on,
+    // and none with it off: `delete`, `union-member-write`,
+    // `branded-primitive-object-view` and `narrowed-this-member-write`.
+    for (source, text, rule) in [
+        (
+            "const xs = [1];\ndelete xs[0];\n",
+            "delete xs[0]",
+            "'delete' of anything but an optional property",
+        ),
+        (
+            "export function f(u: { p?: number } | { p?: string }): void { delete u.p; }\n",
+            "delete u.p",
+            "'u.p' ",
+        ),
+        (
+            "export function f(u: string & { __b?: 1 }): void { delete u.__b; }\n",
+            "delete u.__b",
+            "'u.__b' ",
+        ),
+        (
+            "class C { isB(): this is { z?: number } { return true; } clear(): void { if (this.isB()) { delete this.z; } } }\nclass B extends C { z: number = 1; }\nnew B().clear();\n",
+            "delete this.z",
+            "'delete this.z' removes a member of a narrowed 'this'",
+        ),
+    ] {
+        let at_delete = |features: Features| -> Vec<String> {
+            diagnostics(features, source)
+                .iter()
+                .filter(|one| text.contains(spanned(source, one)))
+                .map(|one| one.message.clone())
+                .collect()
+        };
+        let on = at_delete(Features::ALL);
+        assert!(
+            on.len() == 1 && on[0].starts_with(rule),
+            "{source}: {on:#?}"
+        );
+        let off = at_delete(Features::ALL.without(Feature::Delete));
+        assert_eq!(off, [DELETE], "{source}");
+    }
+}
+
+#[test]
+fn a_delete_in_another_is_an_error_of_its_own() {
+    assert_gate(
+        NONE,
+        "const o: { p?: number } = {};\nconst r: Record<string, number> = {};\ndelete r[String(delete o.p)];\nconst d = new Map<string, number>();\nd.delete(\"a\");\n",
+        &[
+            ("delete r[String(delete o.p)]", DELETE),
+            ("delete o.p", DELETE),
+        ],
+    );
+}
+
+#[test]
+fn a_delete_the_pin_rejects_has_the_gates_error_beside() {
+    // TypeScript's own error stays (the gate replaces none), and what it
+    // says to do is no `delete`.
+    for (source, message) in [
+        (
+            "const o: { p: number } = { p: 1 };\ndelete o.p;\n",
+            "The operand of a 'delete' operator must be optional.",
+        ),
+        (
+            "const o: { readonly p?: number } = { p: 1 };\ndelete o.p;\n",
+            "The operand of a 'delete' operator cannot be a read-only property.",
+        ),
+        (
+            "let x = 1;\nconsole.log(delete (x));\n",
+            "The operand of a 'delete' operator must be a property reference.",
+        ),
+    ] {
+        let off = diagnostics(Features::ALL.without(Feature::Delete), source);
+        let messages: Vec<&str> = off.iter().map(|one| one.message.as_str()).collect();
+        assert!(messages.contains(&message), "{source}: {off:#?}");
+        assert_eq!(
+            messages.iter().filter(|one| **one == DELETE).count(),
+            1,
+            "{source}: {off:#?}"
+        );
+        for one in off.iter().filter(|one| one.message == message) {
+            assert!(
+                one.help.iter().all(|help| !help.contains("to delete it")
+                    && !help.contains("`delete object.field`")),
+                "{source}: {one:#?}"
+            );
+        }
+        // On, the pin's alone.
+        let on = diagnostics(Features::ALL, source);
+        assert!(on.iter().all(|one| one.message != DELETE), "{on:#?}");
+    }
+}
+
+#[test]
+fn a_write_beside_a_delete_keeps_its_own_rules_error() {
+    // Only the `delete` is the gate's: the write through the same union is
+    // row `union-member-write`'s still.
+    let source = "export function f(u: { p?: number } | { p?: string }): void { delete u.p; u.p = undefined; }\n";
+    let off = diagnostics(Features::ALL.without(Feature::Delete), source);
+    assert_eq!(off.len(), 2, "{off:#?}");
+    assert_eq!(off[0].message, DELETE);
+    assert_eq!(spanned(source, &off[1]), "u.p");
+}
+
+#[test]
+fn a_refusal_in_a_delete_and_a_casts_error_around_one_wait_for_it() {
+    // D-859: the construct's error is the one reported; the other is there
+    // once the `delete` is not rejected.
+    for (source, other) in [
+        (
+            "enum E { A = 1 }\nconsole.log(delete (E as { A?: number }).A);\n",
+            REFUSAL,
+        ),
+        (
+            "const o: { p?: number } = {};\nconst raw: unknown = JSON.parse(\"{}\");\nfunction call<T>(f: () => T): T { return f(); }\nexport const a = call((): unknown => { delete o.p; return raw; }) as () => number;\n",
+            "a cast to ",
+        ),
+    ] {
+        let off = diagnostics(Features::ALL.without(Feature::Delete), source);
+        assert!(off.iter().any(|one| one.message == DELETE), "{off:#?}");
+        assert!(
+            off.iter().all(|one| !one.message.starts_with(other)),
+            "{off:#?}"
+        );
+        let on = diagnostics(Features::ALL, source);
+        assert!(
+            on.iter().any(|one| one.message.starts_with(other)),
+            "{on:#?}"
+        );
+    }
+}
+
+#[test]
+fn many_and_deep_deletes_are_rejected_within_a_time_bound() {
+    let mut many = String::from("const o: { p?: number } = {};\nconst xs = [1];\n");
+    for _ in 0..4_000 {
+        many.push_str("delete o.p;\ndelete xs[0];\n");
+    }
+    let depth = 100;
+    let deep = format!(
+        "const r: Record<string, number> = {{}};\n{}\"a\"{};\n",
+        "delete r[String(".repeat(depth),
+        ")]".repeat(depth)
+    );
+    let started = std::time::Instant::now();
+    assert_eq!(gate(NONE, &many).len(), 8_000);
+    assert_eq!(gate(NONE, &deep).len(), depth);
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_delete_in_a_package_is_rejected() {
+    let source = "export function clear(o: { p?: number }): void { delete o.p; }\n";
+    let [prelude, host, stdlib] = common::runtime_groups();
+    let prelude: Vec<&PackageDeclaration> = prelude.iter().collect();
+    let host: Vec<&PackageDeclaration> = host.iter().collect();
+    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+    let mut sources = Sources::new();
+    let path = ModulePath::from("lib");
+    let file = sources.add("lib", source).unwrap();
+    let modules = [PackageModule { path: &path, file }];
+    let request = PackageRequest {
+        name: "@acme/clear",
+        root_module: &path,
+        modules: &modules,
+        sources: &sources,
+        prelude: &prelude,
+        host: &host,
+        stdlib: &stdlib,
+        dependencies: &[],
+        transitive: &[],
+        config: None,
+        surface: PackageSurface::Public,
+    };
+    let checked = |features: Features| match FeaturedFrontEnd(features).check_package(&request) {
+        Ok(checked) => checked.diagnostics,
+        Err(error) => error.into_diagnostics(file),
+    };
+    let off = checked(Features::ALL.without(Feature::Delete));
+    assert_eq!(off.len(), 1, "{off:#?}");
+    assert_eq!(off[0].message, DELETE);
+    assert_eq!(spanned(source, &off[0]), "delete o.p");
+    assert_eq!(checked(Features::ALL), []);
+}
+
 // Recovery (D-859).
 
 #[test]
@@ -915,10 +1173,10 @@ fn the_gate_walks_a_large_program_in_bounded_time() {
 
 #[test]
 fn the_products_front_end_gates_by_the_crates_own_features() {
-    // A label (its feature on by default, D-862) and a namespace (its
-    // feature off by default): each gated exactly when the build has its
-    // feature off.
-    let source = "outer: for (let i = 0; i < 2; i++) { break outer; }\nnamespace N { export const x = 1; }\n";
+    // A label (its feature on by default, D-862), a namespace and a
+    // `delete` (their features off by default): each gated exactly when the
+    // build has its feature off.
+    let source = "outer: for (let i = 0; i < 2; i++) { break outer; }\nnamespace N { export const x = 1; }\nconst o: { p?: number } = {};\ndelete o.p;\n";
     let [prelude, host, stdlib] = common::runtime_groups();
     let prelude: Vec<&PackageDeclaration> = prelude.iter().collect();
     let host: Vec<&PackageDeclaration> = host.iter().collect();
@@ -936,6 +1194,7 @@ fn the_products_front_end_gates_by_the_crates_own_features() {
     assert_eq!(gated(LABELS), !cfg!(feature = "labels"));
     assert_eq!(gated(NAMESPACES), !Features::BUILT.has(Feature::Namespaces));
     assert_eq!(gated(NAMESPACES), !cfg!(feature = "namespaces"));
+    assert_eq!(gated(DELETE), !cfg!(feature = "delete"));
     assert_eq!(
         checked.diagnostics,
         diagnostics(Features::BUILT, source),
