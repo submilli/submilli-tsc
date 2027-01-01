@@ -504,7 +504,9 @@ value that holds one refused past the rule's walk,
 `check_nested_generic_flow`, by `held_generics`, the validator's check too;
 since D-339 fail-safe: a value that may hold a generic function type is
 written as it is only at a flow `generic_conversions::flow_place`
-recognizes, refused at any other); the memos put aside while a generic
+recognizes, refused at any other; since INT-594, D-2144, a type of the
+runtime's own inside a named one holds what its type arguments do);
+the memos put aside while a generic
 signature's or a generic closure's type parameters are named; a call's
 type arguments; a value's conversion where it flows, to the plain function
 type its contextual type is as `InstantiateFunction` at the type

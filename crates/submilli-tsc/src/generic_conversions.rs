@@ -95,10 +95,11 @@ use std::rc::Rc;
 use crate::diagnostic::{Diagnostic, Stc};
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
+use submilli_front_end::mangle;
 
 use crate::ast::{Ast, get_source_file_of_node};
 use crate::frontend::diagnosticwriter::FileLike;
-use crate::global_scope::is_library_file;
+use crate::global_scope::{GLOBALS_FILE, INTERNAL_FILE, LIBRARY_DIRECTORY, is_library_file};
 use crate::prelude::{
     Checker, ContextFlags, Node, ObjectFlags, SignatureId, SignatureKind, SymbolFlags, SymbolId,
     SyntaxKind, TypeData, TypeFlags, TypeId, UnionReduction, VarianceFlags,
@@ -106,7 +107,7 @@ use crate::prelude::{
 };
 use crate::program::{CheckerPool, Program};
 use crate::scanner_util::{get_text_of_node, get_token_pos_of_node};
-use crate::sources::{Files, text_of};
+use crate::sources::{Files, literal_text, text_of};
 use crate::type_parts::union_members;
 use higher_order::BranchInstances;
 
@@ -311,6 +312,21 @@ pub(crate) struct WalkMemo {
     positions: ArgumentPositions,
     /// [`Rule::refuses_ruled_sets`].
     refuses_ruled_sets: bool,
+    /// [`Rule::host_types`].
+    host_types: HostTypes,
+}
+
+/// What [`Rule::holds`] reads of a type of the runtime's own (the
+/// prelude's, an array or a tuple, one of a `submilli:` module).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HostTypes {
+    /// Its members too, as of any type: a generic method of it is received
+    /// as what the type at the other side declares (I-234's `map`).
+    Members,
+    /// Its type arguments alone: its own generic methods are the host's,
+    /// whose type arguments nothing observes (I-234), so it holds a script's
+    /// generic function only as one of them.
+    TypeArguments,
 }
 
 /// How many pairs and types one of the lowering's questions may explore
@@ -335,6 +351,16 @@ impl WalkMemo {
         }
     }
 
+    /// The lowering's for what a value may hold ([`may_hold_generic`]): of
+    /// the types of the runtime's own, what the tree's types say of them
+    /// (`generic_values::may_hold_generic`).
+    pub(crate) fn of_held_values() -> Self {
+        WalkMemo {
+            host_types: HostTypes::TypeArguments,
+            ..WalkMemo::default()
+        }
+    }
+
     /// This memo with a budget of its own for one question.
     fn for_one_flow(mut self) -> Self {
         self.budget = FLOW_BUDGET;
@@ -351,6 +377,7 @@ impl Default for WalkMemo {
             budget: PROGRAM_BUDGET,
             positions: ArgumentPositions::default(),
             refuses_ruled_sets: false,
+            host_types: HostTypes::Members,
         }
     }
 }
@@ -366,6 +393,7 @@ impl<'c, 'a, 's> Rule<'c, 'a, 's> {
             budget: memo.budget,
             positions: memo.positions,
             refuses_ruled_sets: memo.refuses_ruled_sets,
+            host_types: memo.host_types,
             branches: BranchInstances::default(),
             held_walks: higher_order::HeldWalks::default(),
         }
@@ -379,6 +407,7 @@ impl<'c, 'a, 's> Rule<'c, 'a, 's> {
             budget: self.budget,
             positions: self.positions,
             refuses_ruled_sets: self.refuses_ruled_sets,
+            host_types: self.host_types,
         }
     }
 }
@@ -421,7 +450,8 @@ pub(crate) fn root_outcome(
 
 /// Whether the checker's type `t` may hold a generic function type: its
 /// walk found one, or was cut short before it could tell (the rule's
-/// [`Rule::holds`], with the lowering's memo).
+/// [`Rule::holds`], with the lowering's memo for it,
+/// [`WalkMemo::of_held_values`]).
 pub(crate) fn may_hold_generic(
     checker: &mut Checker<'_>,
     ast: &Ast,
@@ -504,6 +534,9 @@ struct Rule<'c, 'a, 's> {
     /// Whether [`Self::ruled_set_received`] is a finding: of the lowering's
     /// walks, which refuse it (owner PRF-185). It is no form of the row.
     refuses_ruled_sets: bool,
+    /// What a type of the runtime's own holds: its members' for the walks,
+    /// whose every kept answer is read so.
+    host_types: HostTypes,
     /// The instances of the generic branches of the conditional callees
     /// met so far (a call is met before its callee's branches).
     branches: BranchInstances,
@@ -1496,7 +1529,17 @@ impl Rule<'_, '_, '_> {
         signatures: &mut Vec<TypeId>,
     ) -> bool {
         let mut own = Holds::default();
-        let children = type_children(self.checker, at, &mut own);
+        let children = if self.host_types == HostTypes::TypeArguments
+            && is_runtimes_own(self.checker, self.ast, at)
+        {
+            if reference_target(self.checker, at).is_some() {
+                self.checker.get_type_arguments(at).to_vec()
+            } else {
+                Vec::new()
+            }
+        } else {
+            type_children(self.checker, at, &mut own)
+        };
         self.budget = self.budget.saturating_sub(children.len().saturating_add(1));
         for known in children.iter().filter_map(|child| self.holds.get(child)) {
             own.merge(*known);
@@ -3260,6 +3303,55 @@ fn type_children(checker: &mut Checker<'_>, t: TypeId, holds: &mut Holds) -> Vec
         children.push(checker.index_info(*index).value_type);
     }
     children
+}
+
+/// Whether the checker's type `t` is an array, a tuple, or an interface or a
+/// class that the runtime alone declares: in the prelude, or in the module of
+/// a `submilli:` package (the tree's `mangle::is_builtin`).
+fn is_runtimes_own(checker: &mut Checker<'_>, ast: &Ast, t: TypeId) -> bool {
+    if checker.is_array_or_tuple_type(t) {
+        return true;
+    }
+    let symbol = checker.ty(t).symbol;
+    if symbol.is_nil() {
+        return false;
+    }
+    let symbol = checker.sym(symbol);
+    symbol
+        .flags
+        .intersects(SymbolFlags::CLASS | SymbolFlags::INTERFACE)
+        && !symbol.declarations.is_empty()
+        && symbol
+            .declarations
+            .iter()
+            .all(|declaration| is_runtimes_declaration(ast, *declaration))
+}
+
+/// Whether `declaration` is in the file of the prelude's globals, in the
+/// internal one outside a namespace (a package's hidden declarations are in
+/// one), or in the ambient module of a `submilli:` package.
+fn is_runtimes_declaration(ast: &Ast, declaration: Node) -> bool {
+    let file = get_source_file_of_node(ast, declaration);
+    let name = FileLike::Source(file).file_name(ast);
+    let Some(name) = name
+        .strip_prefix(LIBRARY_DIRECTORY)
+        .and_then(|name| name.strip_prefix('/'))
+    else {
+        return false;
+    };
+    let mut holder = declaration.parent(ast);
+    if name == GLOBALS_FILE || name == INTERNAL_FILE && holder == file {
+        return true;
+    }
+    while holder.is_some() && holder != file {
+        if holder.kind(ast) == SyntaxKind::ModuleDeclaration
+            && holder.name(ast).kind(ast) == SyntaxKind::StringLiteral
+        {
+            return mangle::is_builtin_name(&literal_text(holder.name(ast).text(ast)));
+        }
+        holder = holder.parent(ast);
+    }
+    false
 }
 
 /// Whether the expression `node` is a flow the walk relates on its own:

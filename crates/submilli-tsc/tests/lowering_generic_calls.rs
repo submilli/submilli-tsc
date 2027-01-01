@@ -483,6 +483,35 @@ fn a_method_takes_its_own_type_arguments_where_upstream_passes_them() {
     );
 }
 
+#[test]
+fn a_type_of_a_callers_package_holds_the_generic_functions_of_its_members() {
+    // (INT-594, D-2144: of a type of Submilli's own, its type arguments do.)
+    let source = |package: &str| {
+        format!(
+            "import {{ own }} from \"{package}\";\ninterface A {{ r: typeof own; i: string[] }}\ninterface B {{ r: typeof own; i: number[] }}\nfunction g(l: A | null, r: B): unknown {{ const p = l ?? r; return p; }}\n"
+        )
+    };
+    for (package, refused) in [
+        (EXTRA, vec![]),
+        (
+            DEP,
+            vec![not_lowered("a value of the type `B` used as `A | null`")],
+        ),
+    ] {
+        let mut declared = PackageDeclaration::with_package(package);
+        let any = method(one_type_parameter(), Vec::new(), var());
+        declared
+            .types
+            .extend([interface(package, "Own", vec![("any", any)])]);
+        declared
+            .values
+            .extend([constant(package, "own", interface_ref(package, "Own"))]);
+        let (_, diagnostics) = inferred_with(&source(package), &[declared], &[]);
+        let found: Vec<String> = diagnostics.into_iter().map(|one| one.message).collect();
+        assert_eq!(found, refused, "{package}");
+    }
+}
+
 fn function(
     package: &str,
     name: &str,

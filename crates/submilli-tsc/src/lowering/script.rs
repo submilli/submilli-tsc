@@ -490,6 +490,9 @@ pub(super) struct Lowerer<'l, 'a> {
     /// The memo of the rule's walks the lowering's checks run
     /// (`generic_conversions::flow_outcome`).
     pub(super) rule_memo: crate::generic_conversions::WalkMemo,
+    /// The memo of what the values of named types may hold
+    /// (`generic_conversions::may_hold_generic`).
+    pub(super) held_memo: crate::generic_conversions::WalkMemo,
     /// The names of the type variables that mapped types and `infer` bind
     /// (`operators`), by the checker's type parameter, and the names of the
     /// script's own type parameters they avoid, found once.
@@ -1437,6 +1440,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             generic_parameter_names: FxHashMap::default(),
             argument_positions: crate::generic_conversions::ArgumentPositions::default(),
             rule_memo: crate::generic_conversions::WalkMemo::of_the_lowering(),
+            held_memo: crate::generic_conversions::WalkMemo::of_held_values(),
             binder_names: FxHashMap::default(),
             states_implied_constraints: true,
             implied_constraint_nodes: 0,

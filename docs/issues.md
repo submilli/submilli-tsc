@@ -22345,8 +22345,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepted; JavaScript: runs. Ours: STC0025, "cannot lower a value of the type `Page<B> | null` used as `Page<A> | null`" (the union's
   subtype reduction drops one of the two), and the same of the cast.
 - Found on 2027-01-01: neither the casts nor the generic type has a part in it; two interfaces with an array member of other elements are enough.
+- Cause: what a named type of the script holds was asked of the rule's walk, which counts an array's own `map<U>` as a generic function, where a type
+  written out counts a type of the runtime's by its type arguments (I-234). So `{ items: string[] }` of an interface "may hold" one, and the value was
+  then held at the left operand's type, or related to the cast's, to neither of which it is assignable.
 - Owner: INT-594.
-- Status: open.
+- Status: closed by INT-594 (D-2144). What stays refused (D-2145) of values that hold a generic function or are a type parameter's: I-4167 to I-4169.
 
 ## I-3388 — A `const` that is read more than 1,024 times keeps the errors of a value held elsewhere
 
@@ -23978,6 +23981,69 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Found by PRF-472's Rust review. What TypeScript takes is not known (the pin's Go compiler is read-only data here).
 - Fix: a budget of the check's work (HRD-002).
 - Owner: HRD-002.
+- Status: open.
+
+## I-4167 — Two operands, or a cast to a part of a union, where one type holds a generic function or a type parameter's value, are not lowered
+
+- Programs: `interface Page<T> { items: T[] }` with `function g<T>(l: Page<T> | null, r: Page<number>) { const p = l ?? r; return p.items.length; }`, and with
+  the two the other way round; `function g<T>(h: Page<T> | { n: number }) { return h as Page<T>; }` and `… as { n: number }`; two classes of a generic method
+  each in an `l ?? r`; and a cast of `{ a: { f: <T>(x: T) => T } } | { b: number }` to `{ b: number }` or to `{ a: { f: (x: number) => number } }`.
+- TypeScript: accepted, all; JavaScript: runs. Ours: STC0025, "cannot lower a value of the type … used as …", as before INT-594.
+- Cause: D-339. INT-594 built both forms and took them back (D-2145): each ran a generic function through the plain type that I-4171 describes, with a
+  wrong result in silence. They wait for I-4171: with it closed, `l ?? r` is `l !== null ? l : r`, which is lowered, and a cast to a type of no function is sound.
+  A cast to a type that holds one needs a walk that pairs the union's members as the comparable relation does.
+- Owner: INT-047.
+- Status: open.
+
+## I-4168 — A literal beside an operand of a type parameter's list is not lowered
+
+- Programs: `interface Page<T> { items: T[] }`, `function g<T>(l: Page<T> | undefined) { const p = l ?? { items: new Map<string, number>() }; return typeof p; }`;
+  `l ?? { p: r }` of an `l: { p: Page<T> } | null` and an `r: Page<number>`; and `l ?? [r]` of an `l: Page<T>[] | null`.
+- TypeScript: accepted; JavaScript: runs. Ours: STC0025, "cannot lower a value of the type `Page<number>` used as `Page<T>`", as before INT-594. A member
+  written as a list (`{ items: [] as number[] }`) is lowered.
+- Cause: the literal's member is typed in the left operand's, which is no place its value flows to (D-339).
+- Owner: INT-047.
+- Status: open.
+
+## I-4169 — A pattern of a value of a type parameter's list is not lowered
+
+- Programs: `interface Page<T> { items: T[] }`, `function g<T>(l: Page<T> | null) { const { items } = l!; return items.length; }`, the same of `l ?? r`, and of
+  `k ? l : r` of an `r: Page<number>`; the assignments `({ items } = l ?? r)`, and `[a] = l ?? r` of an `l: T[] | null`. A declaration's pattern of a name alone (`= l` of an
+  `l: Page<T>`), and of a type written out (`l: { items: T[] } | null`), is lowered.
+- TypeScript: accepted; JavaScript: runs. Ours: STC0025, "used as `{ items: any; }`" (the type a pattern gives for context) and "flowing into a pattern's
+  target", as before INT-594.
+- Cause: the pattern's implied type is read as a place the value goes to (D-339).
+- Owner: INT-047.
+- Status: open.
+
+## I-4170 — The walk of what a type holds grows faster than a ring of interfaces
+
+- Program: interfaces `A_k { items: string[]; m: A_(k+1) }` and `B_k { items: number[]; m: B_(k+1) }` in two rings of 800, with a value of each at an
+  `A_k | B_k` (`l !== null ? l : r`): 3.3 s, 0.2 s before INT-594. As `l ?? r`, 3.2 s and then refused (STC0025), refused in 0.2 s before. Rings of 400 take
+  0.1 s. With `items` of a string and a number, where no array's `map` ends the walk, 3.2 s before INT-594 too.
+- TypeScript: accepted in linear time. Ours: the back end refuses each of 200 or more, by its limit of the steps of a runtime check, as its own front end's.
+- Cause: in a ring longer than the walk's depth (`HOLDS_MAX_DEPTH`, 512) every type of a walk is left unfinished, so `Rule::holds`
+  (`generic_conversions.rs`) keeps no answer but the asked type's, and the next type walks the ring again. Each question has its budget, which bounds the work.
+  Before INT-594 an array's own `map<U>` ended the walk at the first member.
+- Owner: HRD-002, with the other growths.
+- Status: open.
+
+## I-4171 — A generic function found again by `in` at a plain one's type runs with no type arguments
+
+- Program (INT-594's behavior review): `interface GS { items: string[]; f: <U>(x: string) => U | null }`, `interface P { items: string[]; f: (x: string) => number | null }`,
+  `interface N { items: string[] }`, `const gs: GS = { items: ["a"], f: <U>(x: string): U | null => { try { return JSON.parse(x) as U; } catch { return null; } } }`,
+  `function pick(w: P | N): string { if ("f" in w) return String(w.f("5")); return "no"; }`, then `const n: N = gs; pick(n)`, or `pick(gs)`.
+  So do `l ?? h` and `l !== null ? l : h` of an `l: GS | null` and an `h: { items: number[] }`, given to a `w: P | N | { items: number[] }`, and a
+  type parameter's value (`{ c: boolean; v: T }`, its `T` a generic function's type).
+  Since INT-594 lowers two lists under an operator, `l ?? n` of an `l: M | null` (`interface M { items: number[] }`) and of that `n` shows it too, and `h as N` of an
+  `h: N | M` that is `gs`, a chain `a ?? b ?? t` with one of them, and `l ?? r` of an `N[] | null` and an `M[]`, each given to the `w` above, as
+  `l !== null ? l : n` and the call with `h` itself did before, and as all of them did with a string and a number for the two lists (D-2146).
+- TypeScript: accepted; JavaScript: `5`. Ours, and before INT-594: `null`; without the `try`, `TypeError: type mismatch: expected U_2, got number`.
+- Cause: the value is taken at `N`, which has no `f`, so no flow pairs the generic function with the plain one; the test by `in` narrows to `P`, and the
+  call passes no type arguments. Row `generic-value-conversions` and D-339 read the flows of a value, and not what a later narrowing finds in it.
+- Fix, one of: the value's own closure tells how it is called (a back end's call of a generic closure with no type arguments takes `unknown` for each); or a
+  narrowing by `in` to a member of a plain function type is followed by a test of what the value holds.
+- Owner: INT-047.
 - Status: open.
 
 ## I-4197 — A generic function held at a type that returns `void` checks its result as `void`

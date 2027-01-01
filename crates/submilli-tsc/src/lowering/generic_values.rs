@@ -700,7 +700,8 @@ impl Lowerer<'_, '_> {
     /// may), a back-edge to an alias the type does not hold, and any form
     /// not listed; for an interface or a class of the script or of a
     /// caller's package, whether its instance may
-    /// (`generic_conversions::may_hold_generic`; one of no known instance
+    /// (`generic_conversions::may_hold_generic`, which reads a type of the
+    /// runtime's own inside it as this does; one of no known instance
     /// may); for one of the runtime's own (the prelude, a `submilli:`
     /// module), whether its type arguments may (its own generic methods'
     /// type arguments are the host's, unobservable at the pin, I-234); no for
@@ -793,7 +794,7 @@ impl Lowerer<'_, '_> {
             if crate::generic_conversions::may_hold_generic(
                 self.checker,
                 self.ast,
-                &mut self.rule_memo,
+                &mut self.held_memo,
                 instance,
             ) {
                 return true;
