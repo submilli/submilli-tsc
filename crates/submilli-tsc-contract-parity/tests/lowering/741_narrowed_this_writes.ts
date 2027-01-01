@@ -75,8 +75,9 @@ function main(): number {
   const c = new C();
   // (PRF-020, D-933) a cast, not an annotation: `C` declares no `z`, which a
   // view with the optional member rejects (`optional-member-width`); the
-  // instance's own property is the subject.
-  const o = c as { z?: number; set(): number };
+  // instance's own property is the subject. (PRF-396: with no method beside
+  // it, which no test tells, `cast-adds-optional-member`.)
+  const o = c as { z?: number };
   o.z = 5;
   check(c.set() === 1 && o.z === 2, 2);
   const e = new E();

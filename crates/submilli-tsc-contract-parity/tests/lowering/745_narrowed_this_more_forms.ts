@@ -118,11 +118,10 @@ function main(): number {
   check(d.asserted() === "ok" && d.z === 2 && "z" in q, 3);
   const l = new L();
   check(l.call() === "no", 4);
-  // (PRF-020, D-933) a cast, not an annotation: `L` declares no `greet`, which a
-  // view with the optional member rejects (`optional-member-width`); the
-  // instance's own property is the subject.
-  const o = l as { greet?: () => string; call(): string };
-  o.greet = (): string => "own";
+  // (PRF-396) `L` declares no `greet`, which neither a view nor a cast adds
+  // (`optional-member-width`, `cast-adds-optional-member`); the instance's own
+  // property is the subject.
+  Object.assign(l, { greet: (): string => "own" });
   check(l.call() === "ownown", 5);
   const e = new E<string>("q");
   check(e.w("s") === "s" && e.z === "s" && new B<number>().w(1) === "no", 6);

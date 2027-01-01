@@ -77,13 +77,14 @@ function main(): number {
   check(new E().read() === 4 && new E().call() === "no", 3);
   const c = new C();
   check(c.read() === "none" && c.call() === "no", 4);
-  // (PRF-020, D-933) a cast, not an annotation: `C` declares no `z` or
-  // `greet`, which a view with the optional members rejects
-  // (`optional-member-width`); the instance's own property is the subject.
-  const o = c as { z?: number; greet?: () => string; name: string };
+  // (PRF-020, D-933) a cast, not an annotation: `C` declares no `z`, which a
+  // view with the optional member rejects (`optional-member-width`); the
+  // instance's own property is the subject. (PRF-396: nor does a cast add a
+  // function, which no test tells, `cast-adds-optional-member`.)
+  const o = c as { z?: number; name: string };
   o.z = 1;
   check(c.read() === 1 && c.key() === 1, 5);
-  o.greet = (): string => "own " + o.name;
+  Object.assign(c, { greet: (): string => "own " + c.name });
   check(c.call() === "own c", 6);
   log = "";
   check(new E().comma() === 4 && c.comma() === 1 && new C().comma() === "n", 7);

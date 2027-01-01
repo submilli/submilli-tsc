@@ -1892,7 +1892,7 @@ impl Checker<'_> {
     /// property throws a `TypeError` in a module), so rows
     /// `writable-member-invariance`, `readonly-member-view` and
     /// `index-variance` hold nothing of it (`"ab"` at `{ length: number }`).
-    fn is_primitive_apparent_type(&mut self, source: TypeId) -> bool {
+    pub(super) fn is_primitive_apparent_type(&mut self, source: TypeId) -> bool {
         if source == self.global_string_type
             || source == self.global_number_type
             || source == self.global_boolean_type

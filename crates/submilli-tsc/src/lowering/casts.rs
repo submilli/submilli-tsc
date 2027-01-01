@@ -8,8 +8,8 @@
 //! proves the cast (`isTypeAssignableTo` of the operand's type to the
 //! target's, the checker's own relation, asked here once per cast),
 //! `check` is `None`, upstream's proven upcast (but where the operand's type
-//! says nothing of the members the cast adds, D-1892); otherwise `check` is the
-//! target itself, which the back end tests the value against (its
+//! does not declare the members the cast adds, D-1892, D-2062); otherwise
+//! `check` is the target itself, which the back end tests the value against (its
 //! structural test, an interface's by its `runtime_type_tests` entry with
 //! the carriers it names, a type parameter's by the caller's descriptor),
 //! throwing a catchable `TypeError` where the value is not one. A cast to
@@ -290,14 +290,15 @@ impl Lowerer<'_, '_> {
         // a method's parameters and callbacks compared as rows
         // `method-parameter-variance` and `callback-return-variance` do
         // (D-919): a cast TypeScript proves only by their bivariance is
-        // checked; nor by a type that says nothing of the members the cast
-        // adds (`v as { s?: string }` of an `object`, O-40, D-1892). (No other
-        // row's: `n as E` stays TypeScript's, O-31.)
+        // checked; nor by a type that does not declare the members the cast
+        // adds (`v as { s?: string }` of an `object`, O-40, D-1892; of a `{ a:
+        // number }`, O-992, D-2062), but of a literal written here, which has
+        // none of them. (No other row's: `n as E` stays TypeScript's, O-31.)
         // (One of a value TypeScript rules out, `ruled_out`, is tested where
         // that value is not of its type, though the back end does not test all
         // of it, a function's parameters: a boolean is no function.)
         self.checker.begin_query();
-        let is_proven = self.checker.is_cast_proven(source, target);
+        let is_proven = self.checker.is_written_cast_proven(operand, source, target);
         let wide = self.ruled_out_type(operand);
         let is_ruled_out =
             is_proven && wide.is_some_and(|wide| !self.checker.is_cast_proven(wide, target));
@@ -384,7 +385,7 @@ impl Lowerer<'_, '_> {
             return stop;
         };
         self.checker.begin_query();
-        if self.checker.is_cast_proven(source, target) {
+        if self.checker.is_written_cast_proven(operand, source, target) {
             return stop;
         }
         let message = untested_message(&format!("a cast to `{}`", self.type_text(target)));
@@ -1430,7 +1431,28 @@ impl Lowerer<'_, '_> {
             return self.refuse_callable_cast((node, operand), (source, target), stop, mark);
         }
         let what = format!("a cast to `{}`", self.type_text(target));
-        self.refuse_untested_past_cover(node, what, untested)
+        let added = self.note_of_added_member(operand, target);
+        self.refuse_untested_past_cover(node, what, untested, added)
+    }
+
+    /// The note of a cast of `operand` to `target` that TypeScript takes, though
+    /// the operand's type leaves out a member of the target's (row
+    /// `cast-adds-optional-member`): empty of any other.
+    fn note_of_added_member(&mut self, operand: Node, target: TypeId) -> String {
+        let Some(source) = self.expression_facts(operand).map(|facts| facts.ty) else {
+            return String::new();
+        };
+        self.checker.begin_query();
+        let Some((holder, name)) = self.checker.member_a_cast_adds(source, target) else {
+            return String::new();
+        };
+        format!(
+            "; the cast needs the test as `{}` does not declare `{}`, which its value may \
+             hold at any type: declare it there, or leave it out of the cast's type (row \
+             `cast-adds-optional-member`)",
+            self.type_text(holder),
+            crate::sources::literal_text(&name)
+        )
     }
 
     /// Whether what covers the refusal of the cast `node` is a read in its
@@ -1454,16 +1476,24 @@ impl Lowerer<'_, '_> {
         if let Some(stop) = self.covered_stop(node) {
             return stop;
         }
-        self.refuse_untested_past_cover(node, what, untested)
+        self.refuse_untested_past_cover(node, what, untested, String::new())
     }
 
-    /// [`Self::refuse_untested`], which an error at `node` itself alone covers.
-    fn refuse_untested_past_cover(&mut self, node: Node, what: String, untested: Untested) -> Stop {
+    /// [`Self::refuse_untested`], which an error at `node` itself alone covers,
+    /// with `more` after its note.
+    fn refuse_untested_past_cover(
+        &mut self,
+        node: Node,
+        what: String,
+        untested: Untested,
+        more: String,
+    ) -> Stop {
         let note_at = match self.span(node) {
             Ok(span) => span,
             Err(stop) => return stop,
         };
-        let (help, note) = untested_texts(&untested);
+        let (help, mut note) = untested_texts(&untested);
+        note.push_str(&more);
         let message = untested_message(&what);
         self.reject_past_cover(node, untested.code(), message, help, (note_at, note))
     }
@@ -1899,7 +1929,8 @@ impl Lowerer<'_, '_> {
                 let taken = self.checker.get_type_at_position(signature, position);
                 // (The program's: a parameter's own methods and callbacks
                 // compared as rows `method-parameter-variance` and
-                // `callback-return-variance` do, D-919.)
+                // `callback-return-variance` do, D-919; and no member that the
+                // cast's leaves out taken for declared, O-992, D-2062.)
                 self.checker.is_cast_proven(given, taken)
             })
     }

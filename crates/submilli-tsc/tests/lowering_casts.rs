@@ -17,9 +17,13 @@ mod common;
 
 use std::fmt::Write as _;
 
+use common::time_limits::time_limit;
 use common::typecheck_to_typed_ast;
 use submilli_front_end::typed_ast::{InterfaceCarrier, TypedExpr, TypedExprKind, TypedStmtKind};
-use submilli_front_end::{Diagnostic, ExprId, FieldNarrowingTest, FileId, StmtId, Type, TypedAst};
+use submilli_front_end::{
+    Diagnostic, ExprId, FieldNarrowingTest, FileId, PackageDeclaration, ScriptRequest, StmtId,
+    Type, TypedAst,
+};
 
 const FILE: FileId = FileId(4);
 
@@ -458,7 +462,7 @@ fn a_cast_that_the_source_declares_the_members_of_has_no_test() {
     // (INT-491, D-1892.) What the source declares proves the cast: the member,
     // an index signature of its type, or a literal written there, which has the
     // members it lists and no other.
-    let declarations = "type W = { s?: string };\ntype H = { a?: number; on?: () => void };\n";
+    let declarations = "type W = { s?: string };\ntype H = { a?: number; on?: () => void };\ntype D = { a: number; on?: () => void };\n";
     for (parameters, source, target) in [
         ("v: { s: string }", "v", "W"),
         ("v: { s?: \"a\"; t: number }", "v", "W"),
@@ -494,20 +498,16 @@ fn a_cast_that_the_source_declares_the_members_of_has_no_test() {
         ("d: { h: {} }", "{ ...d, h: {} }", "{ h: H }"),
         ("d: { g: number }", "{ h: {}, ...d }", "{ h: H }"),
         ("v: {}", "[{}, v]", "[H, {}]"),
-        ("s: Set<{ a: number }>", "[{}, ...s]", "H[]"),
-        (
-            "m: Map<string, { a: number }>",
-            "[...m.values(), {}]",
-            "H[]",
-        ),
+        ("s: Set<D>", "[{}, ...s]", "H[]"),
+        ("m: Map<string, D>", "[...m.values(), {}]", "H[]"),
         ("s: string", "[...s, {}]", "(string | H)[]"),
         (
-            "i: { h: { a: number } } & { n: number }",
+            "i: { h: D } & { n: number }",
             "[{ h: {}, n: 1 }, i]",
             "{ h: H; n: number }[]",
         ),
         ("c: boolean", "(c && {})", "H | false"),
-        ("t: { a: number } | undefined", "(t || {})", "H"),
+        ("t: D | undefined", "(t || {})", "H"),
         ("t: H | undefined", "(t ?? ({} satisfies H))", "H | {}"),
         ("", "[{}, {}, { a: 1 }]", "H[]"),
         ("", "{}!", "H"),
@@ -519,10 +519,7 @@ fn a_cast_that_the_source_declares_the_members_of_has_no_test() {
         ),
         ("", "(function () { return {}; })", "() => H"),
         ("", "{ m() { return {}; } }", "{ m(): H }"),
-        // A type that declares some member and leaves out another is
-        // TypeScript's still (row `cast-adds-optional-member`, `Proposed`), and
-        // so is a mapped type over a type parameter (O-610).
-        ("v: { a: number }", "v", "{ a: number; s?: string }"),
+        // A mapped type over a type parameter is TypeScript's still (O-610).
         ("v: object", "v", "Partial<T>"),
     ] {
         let source = format!(
@@ -531,6 +528,468 @@ fn a_cast_that_the_source_declares_the_members_of_has_no_test() {
         let found = casts(&source);
         assert_eq!(found.len(), 1, "{source}: {found:#?}");
         assert_eq!(found[0].2, "-", "{source}");
+    }
+}
+
+#[test]
+fn a_cast_to_a_member_that_the_source_does_not_declare_is_tested() {
+    // (Row `cast-adds-optional-member`, O-992; PRF-396.) A type that declares some
+    // member says nothing of another: its value may hold one of any type.
+    let declarations = "type V = { a: number };\ntype W = { a: number; s?: string };\ntype X = { readonly b: V };\ntype Y = { readonly b: W };\ninterface I { a: number }\ninterface J extends I { s?: string }\nclass C { a = 1; private p = 1; m(): void {} }\nclass Box<T> { constructor(readonly v: T) {} }\ntype U = { k: \"a\" } | { k: \"b\" };\ntype T = { k: \"a\"; n?: number } | { k: \"b\"; t?: string };\n";
+    for (parameters, source, target) in [
+        ("v: V", "v", "W"),
+        ("v: V", "v", "Record<string, number>"),
+        ("v: V", "v", "Partial<{ a: number; s: string }>"),
+        ("v: V", "v", "{ s?: string }"),
+        ("v: V", "v", "V & { s?: string }"),
+        ("v: V", "v", "W | { b: string }"),
+        ("v: V", "v", "{ a: number; [index: number]: string }"),
+        ("v: V", "v", "{ a: number; [name: `x-${string}`]: string }"),
+        ("v: V | undefined", "v", "W | undefined"),
+        ("v: V & { b: number }", "v", "W"),
+        ("v: I", "v", "J"),
+        ("v: C", "v", "W"),
+        ("v: Error", "v", "Error & { code?: string }"),
+        ("v: U", "v", "T"),
+        ("v: readonly V[]", "v", "readonly W[]"),
+        ("v: [V, number]", "v", "[W, number]"),
+        ("v: Record<string, V>", "v", "Record<string, W>"),
+        ("v: Map<string, V>", "v", "Map<string, W>"),
+        ("v: Box<V>", "v", "Box<W>"),
+        ("v: X", "v", "Y"),
+        ("v: P", "v", "W"),
+        // An index signature of another name says nothing of it either.
+        ("v: { a: number; [index: number]: string }", "v", "W"),
+        // A copy of a value, or a literal beside one that TypeScript makes of one
+        // type with it, at the cast or deeper.
+        ("v: V", "{ ...v }", "W"),
+        ("v: V", "{ ...v, a: 2 }", "W"),
+        ("v: V", "{ b: 1, ...v }", "W"),
+        ("v: C, c: boolean", "{ ...(c ? { a: 1 } : v) }", "W"),
+        ("v: V", "{ ...{ ...v } }", "W"),
+        ("v: V, c: boolean", "{ ...(c ? { a: 1 } : v) }", "W"),
+        ("v: V, c: boolean", "(c ? { a: 1 } : v)", "W"),
+        ("v: V, c: boolean", "(c ? v : { a: 1 })", "W"),
+        ("v: V | undefined", "(v ?? { a: 1 })", "W"),
+        ("v: V", "[{ a: 1 }, v]", "W[]"),
+        ("v: V", "[{ b: { a: 1 } }, { b: v }]", "Y[]"),
+        ("v: V", "[{ a: 1 }, v]", "Record<string, number>[]"),
+        // A call may give its literal more.
+        ("v: V", "Object.assign({ a: 1 }, v)", "W"),
+    ] {
+        let source = format!(
+            "{declarations}function f<P extends V>({parameters}): void {{ ({source}) as {target}; }}\n"
+        );
+        let found = casts(&source);
+        assert_eq!(found.len(), 1, "{source}: {found:#?}");
+        assert_ne!(found[0].2, "-", "{source}");
+    }
+}
+
+#[test]
+fn a_cast_that_adds_members_is_no_error_but_where_no_test_tells_its_type() {
+    // (Row `cast-adds-optional-member`, PRF-396.) In `pin` mode TypeScript takes
+    // each; in `submilli` mode one of a function alone is an error.
+    let source = "type V = { a: number };\nfunction f(v: V): void {\n  v as { a: number; s?: string };\n  v as Record<string, number>;\n  v as V & { on?: () => void };\n}\n";
+    let [prelude, host, _] = common::runtime_groups();
+    let prelude: Vec<&PackageDeclaration> = prelude.iter().collect();
+    let host: Vec<&PackageDeclaration> = host.iter().collect();
+    let request = ScriptRequest::new(&prelude, &host);
+    let pin = submilli_tsc::oracle::check_pin_structured(source, &request).unwrap();
+    assert!(pin.is_empty(), "{pin:#?}");
+    let submilli = submilli_tsc::oracle::check_submilli(source, &request)
+        .unwrap()
+        .unwrap();
+    let found: Vec<(String, &str)> = submilli
+        .iter()
+        .map(|one| {
+            let text = text_at(source, one.span.start, one.span.end);
+            (one.code.to_string(), text)
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [("STC0086".to_string(), "v as V & { on?: () => void }")]
+    );
+}
+
+#[test]
+fn a_cast_that_adds_nothing_a_value_may_break_has_no_test() {
+    // (Row `cast-adds-optional-member`, O-992; PRF-396.) A literal written in the
+    // cast has the members it lists and no other; any value is an `unknown`; and a
+    // primitive has its type's members alone.
+    let declarations = "type V = { a: number };\ntype W = { a: number; s?: string };\ntype H = { a: number; on?: () => void };\n";
+    for (parameters, source, target) in [
+        ("", "{ a: 1 }", "W"),
+        ("", "{ a: 1 }", "H"),
+        ("", "{ a: 1 }", "Record<string, number>"),
+        ("", "{ a: 1 } as const", "H"),
+        ("", "{ a: 1 } satisfies V", "H"),
+        ("c: boolean", "(c ? { a: 1 } : { a: 2 })", "H"),
+        ("c: boolean", "{ ...(c ? { a: 1 } : { a: 2 }) }", "H"),
+        ("c: boolean", "{ a: 1, ...(c && { b: 1 }) }", "H"),
+        ("", "[{ a: 1 }, { a: 2 }]", "H[]"),
+        ("", "{ h: { a: 1 } }", "{ h: H }"),
+        ("", "() => ({ a: 1 })", "() => H"),
+        ("n: number", "{ a: 1, [n]: 2 }", "H"),
+        // Beside a value of another type, which keeps its own.
+        ("v: { b: number }", "[{ a: 1 }, v]", "(H | { b: number })[]"),
+        (
+            "v: { a: number; b: number }",
+            "[{ a: 1 }, v].length",
+            "number",
+        ),
+        ("v: H", "(v ?? { a: 1 })", "H"),
+        ("v: H", "{ ...v, a: 1 }", "H"),
+        ("v: H, c: boolean", "{ ...(c ? { a: 1 } : v) }", "H"),
+        ("v: V", "{ ...v, on: undefined }", "H"),
+        // What the source declares.
+        ("v: V", "v", "{ readonly a?: number }"),
+        ("v: { a: number; on: () => void }", "v", "H"),
+        ("v: { a: number } & { s: string }", "v", "W"),
+        ("v: W", "v", "V"),
+        (
+            "v: { a: number; [name: string]: number }",
+            "v",
+            "{ a: number; b?: number }",
+        ),
+        // Any value.
+        ("v: V", "v", "{ a: number; s?: unknown }"),
+        ("v: V", "v", "Record<string, unknown>"),
+        (
+            "v: V & { on: () => void }",
+            "v",
+            "{ on: () => void; s?: unknown }",
+        ),
+        // A primitive.
+        ("v: string", "v", "string & { on?: () => void }"),
+        ("v: string", "v", "{ length: number; s?: string }"),
+    ] {
+        assert_proven(declarations, parameters, source, target);
+    }
+    // An array's elements are asked as any others are.
+    let found = casts(&format!(
+        "{declarations}function f(v: V): void {{ [v] as W[] & {{ tag?: string }}; }}\n"
+    ));
+    assert_ne!(found[0].2, "-", "{found:#?}");
+}
+
+#[test]
+fn a_cast_that_adds_members_to_a_function_or_an_array_written_there_has_no_test() {
+    // (As above, PRF-396.)
+    let declarations = "type V = { a: number };\ntype H = { a: number; on?: () => void };\ninterface L extends Array<number> { on?: () => void }\ntype F = { on?: () => void };\ninterface R<T> { x: T; n?: R<T[]>; get(): R<{ y: T }> }\ntype G = (() => number) & { tag?: string };\n";
+    for (parameters, source, target) in [
+        ("", "(x: number) => x", "((x: number) => number) & F"),
+        ("", "function () {}", "(() => void) & F"),
+        ("", "[1, 2]", "number[] & F"),
+        ("", "[1, 2]", "number[] & { s?: string } | undefined"),
+        ("v: V", "[v]", "V[] & F"),
+        ("", "[1] satisfies number[]", "number[] & F"),
+        ("c: boolean", "(c ? [1] : ([2]))", "number[] & F"),
+        ("", "[1, \"a\"]", "[number, string] & F"),
+        ("", "[1]", "readonly number[] & F"),
+        ("", "[]", "number[] & F"),
+        ("", "[...[1]]", "number[] & F"),
+        ("", "[[1], [2]]", "number[][] & F"),
+        ("", "[1]", "(number[] & F) | (string[] & { s?: string })"),
+        // Held by another literal, beside one, or given by a function.
+        ("", "{ m: [1] }", "{ m: number[] & F }"),
+        ("", "{ ...{ m: [1] } }", "{ m: number[] & F }"),
+        ("", "[[1], [2]]", "(number[] & F)[]"),
+        ("", "[1] as const", "readonly number[] & F"),
+        ("v: V", "{ v, m: [...[1]] }", "{ v: V; m: number[] & F }"),
+        ("c: boolean", "(c && [1])", "(number[] & F) | false"),
+        ("xs: number[] & F", "[[1], xs]", "(number[] & F)[]"),
+        (
+            "xs: string[]",
+            "{ m: [1], xs }",
+            "{ m: number[] & F; xs: string[] }",
+        ),
+        ("v: V", "{ v, m: [v] }", "{ v: V; m: V[] & F }"),
+        ("g: G | undefined", "(g ?? (() => 1))", "G"),
+        ("g: G", "[() => 1, g]", "G[]"),
+        (
+            "g: (() => H) | undefined",
+            "(g ?? (() => ({ a: 1 })))",
+            "() => H",
+        ),
+        ("", "() => [1]", "() => number[] & F"),
+        // An array literal that is no part of the cast's value, or that a function
+        // returns beside a value that holds no array.
+        (
+            "v: V",
+            "{ m: [1], n: [2].join(), v }",
+            "{ m: number[] & F; n: string; v: V }",
+        ),
+        (
+            "k: (x: number[]) => V",
+            "{ m: [1], v: k([1, 2]) }",
+            "{ m: number[] & F; v: V }",
+        ),
+        (
+            "i: number",
+            "{ m: [1], k: [5, 6][i] }",
+            "{ m: L; k: number | undefined }",
+        ),
+        ("n: number, xs: L", "([1, 2].includes(n) ? [1] : xs)", "L"),
+        (
+            "v: V",
+            "{ g: () => [1], v }",
+            "{ g: () => number[] & F; v: V }",
+        ),
+        ("", "(x: V) => [x.a]", "(x: V) => number[] & F"),
+        ("n: number", "(n++, [1])", "number[] & F"),
+        // Beside a type whose methods give ever more types.
+        (
+            "v: Set<number>",
+            "{ m: [1], v }",
+            "{ m: number[] & F; v: Set<number> }",
+        ),
+        ("v: Set<number>", "[...v]", "number[] & F"),
+        (
+            "v: unknown",
+            "{ m: () => [1], v }",
+            "{ m: () => number[] & F; v: unknown }",
+        ),
+        (
+            "",
+            "{ m: [1], v: new Set([2]) }",
+            "{ m: number[] & F; v: Set<number> }",
+        ),
+        (
+            "v: R<number>",
+            "{ m: [1], v }",
+            "{ m: number[] & F; v: R<number> }",
+        ),
+        (
+            "",
+            "{ m(n: number) { return [n]; } }",
+            "{ m(n: number): number[] & F }",
+        ),
+        ("", "{ m() { return 1; } }", "{ m: (() => number) & F }"),
+        ("", "[1]", "{ length: number; on?: () => void }"),
+        ("", "[1]", "L"),
+        ("", "{ m: [1] }", "{ m: L }"),
+    ] {
+        assert_proven(declarations, parameters, source, target);
+    }
+}
+
+/// Asserts that no cast of `source`, of the `parameters`, to `target` has a test.
+fn assert_proven(declarations: &str, parameters: &str, source: &str, target: &str) {
+    let source =
+        format!("{declarations}function f({parameters}): void {{ ({source}) as {target}; }}\n");
+    for (text, _, check) in casts(&source) {
+        assert_eq!(check, "-", "{text} of {source}");
+    }
+}
+
+#[test]
+fn a_cast_that_adds_a_function_to_what_the_source_declares_is_refused() {
+    // (Rows `cast-adds-optional-member` and `cast-targets`; PRF-396.) No run-time
+    // test tells a function, in the member the cast adds or beside it.
+    let declarations = "type B = { a: number };\ntype W = { a: number; s?: string };\ninterface S { area(): number }\n";
+    for (source, target) in [
+        ("B", "B & { onDone?: () => void }"),
+        ("B", "{ a: number; on?: () => void }"),
+        ("S", "S & { name?: string }"),
+        ("() => void", "(() => void) & { tag?: string }"),
+        ("() => B", "() => W"),
+        // A function of a `W` is not one of a `B`.
+        ("(w: W) => string", "(b: B) => string"),
+    ] {
+        let source = format!("{declarations}function f(v: {source}): void {{ v as {target}; }}\n");
+        assert_untested(&source);
+    }
+}
+
+#[test]
+fn a_cast_that_adds_a_member_to_a_value_beside_a_literal_or_held_is_refused() {
+    // (As above, PRF-396.)
+    // A function beside an arrow, whose type TypeScript drops for the arrow's with
+    // the members that it has, or that its result has; an array beside an array
+    // literal; a literal that a variable holds or a call is given; a type over an
+    // array, whose methods no test tells; and a method called through such a cast.
+    let declarations = "type B = { a: number };\ntype W = { a: number; s?: string };\ntype D = { a: number; b: number };\ntype H = { a: number; on?: () => void };\ntype F = { on?: () => void };\ntype T = (() => number) & { tag?: string };\ninterface L extends Array<number> { tag?: string }\ntype Pair = [number, string];\ninterface P extends Pair { tag?: string }\nclass A { h(w: W): number { return w.a; } }\n";
+    for (parameters, cast) in [
+        ("c: boolean, g: () => number", "(c ? () => 1 : g) as T"),
+        (
+            "c: boolean, g: (() => number) & { tag: number }",
+            "(c ? () => 1 : g) as T",
+        ),
+        ("g: (() => number) & { tag: number }", "[() => 1, g] as T[]"),
+        (
+            "g: (() => D) | undefined",
+            "(g ?? (() => ({ a: 1 }))) as () => W",
+        ),
+        (
+            "c: boolean, v: D",
+            "(c ? () => ({ a: 1 }) : () => v) as () => W",
+        ),
+        ("v: D", "[() => ({ a: 1 }), () => v] as (() => W)[]"),
+        (
+            "v: D",
+            "[{ m: () => ({ a: 1 }) }, { m: () => v }] as { m: () => W }[]",
+        ),
+        (
+            "g: (() => D) | undefined",
+            "({ m: g ?? (() => ({ a: 1 })) }) as { m: () => W }",
+        ),
+        ("v: D", "[() => ({}), () => v] as (() => { s?: string })[]"),
+        ("c: boolean, xs: number[]", "(c ? [1] : xs) as number[] & F"),
+        ("xs: number[] | undefined", "(xs ?? [1]) as number[] & F"),
+        (
+            "c: boolean, xs: number[] & { tag: 1 }",
+            "(c ? [1] : xs) as number[] & F",
+        ),
+        ("xs: number[]", "[[1], xs] as (number[] & F)[]"),
+        ("xs: number[]", "[[1], ...[xs]] as (number[] & F)[]"),
+        (
+            "xs: number[]",
+            "({ m: [1], n: xs }) as { m: number[] & F; n: number[] & F }",
+        ),
+        (
+            "c: boolean, xs: number[]",
+            "(c ? { m: [1], n: [2] } : { m: [3], n: xs }) as { m: number[]; n: number[] & F }",
+        ),
+        (
+            "xs: number[]",
+            "[{ m: xs, n: [] }, { m: [1], n: [1, 2] }] as { m: number[] & F; n: number[] }[]",
+        ),
+        ("xs: number[]", "(() => xs) as () => number[] & F"),
+        ("n: number, xs: number[]", "(n++, xs) as number[] & F"),
+        (
+            "xs: number[]",
+            "({ m: [1], n: [[1], xs][0] }) as { m: number[]; n: number[] & F }",
+        ),
+        (
+            "xs: number[]",
+            "({ m: () => [1], xs }) as { m: () => number[]; xs: number[] & F }",
+        ),
+        (
+            "o: { get(): number[] }",
+            "({ m: () => [1], o }) as { m: () => number[]; o: { get(): number[] & F } }",
+        ),
+        (
+            "",
+            "((x: { length: number; on?: () => void }) => [1]) as (x: number[]) => number[]",
+        ),
+        (
+            "c: boolean, xs: number[]",
+            "(c ? () => [1] : () => xs) as () => number[] & F",
+        ),
+        ("xs: number[] & { q: number }", "xs as number[] & F"),
+        (
+            "xs: number[] & { q: number }",
+            "(() => xs) as () => number[] & F",
+        ),
+        ("c: boolean, p: Pair", "(c ? () => p : () => p) as () => P"),
+        (
+            "c: boolean, xs: number[][]",
+            "({ m: () => [1], n: xs }) as { m: () => number[] & F; n: number[][] }",
+        ),
+        (
+            "xs: number[]",
+            "({ m: [1], g: () => xs }) as { m: number[]; g: () => number[] & F }",
+        ),
+        (
+            "",
+            "((xs: number[] & { on: number }) => [1]) as (xs: number[]) => number[]",
+        ),
+        ("xs: number[]", "xs as L"),
+        ("p: Pair", "p as P"),
+        ("", "new Map([[\"k\", { a: 1 }]]) as Map<string, H>"),
+        ("", "[1].map((a) => ({ a })) as H[]"),
+        ("o: A, b: B", "(o.h as (b: B) => number)(b)"),
+    ] {
+        assert_untested(&format!(
+            "{declarations}function f({parameters}): void {{ {cast}; }}\n"
+        ));
+    }
+    assert_untested(&format!(
+        "{declarations}function f(): void {{ const o = {{ a: 1 }}; o as H; }}\n"
+    ));
+}
+
+#[test]
+fn a_refused_cast_names_the_member_that_its_source_leaves_out() {
+    // (PRF-396.) TypeScript takes the cast, so the note says what it leaves open.
+    let note_of = |source: &str| {
+        let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:#?}");
+        format!("{:?}", diagnostics[0])
+    };
+    for (source, target, holder, name) in [
+        ("B", "B & { onDone?: () => void }", "B", "onDone"),
+        ("S", "S & { name?: string }", "S", "name"),
+        ("() => B", "() => B & { s?: string }", "B", "s"),
+        (
+            "(w: B & { s?: string }) => void",
+            "(b: B) => void",
+            "B",
+            "s",
+        ),
+        (
+            "Map<string, B>",
+            "Map<string, B & { onDone?: () => void }>",
+            "B",
+            "onDone",
+        ),
+    ] {
+        let note = note_of(&format!(
+            "type B = {{ a: number }};\ninterface S {{ area(): number }}\nfunction f(v: {source}): void {{ v as {target}; }}\n"
+        ));
+        let expected = format!("`{holder}` does not declare `{name}`");
+        assert!(note.contains(&expected), "{note}");
+    }
+    let note = note_of("function f(v: unknown): void { v as () => void; }\n");
+    assert!(!note.contains("does not declare"), "{note}");
+}
+
+/// Asserts that the one error of `source` is that of a cast that no run-time test
+/// tells.
+fn assert_untested(source: &str) {
+    let found = located(source);
+    assert_eq!(found.len(), 1, "{source}: {found:#?}");
+    assert!(
+        found[0].1.ends_with("cannot be checked at run time"),
+        "{source}: {found:#?}"
+    );
+}
+
+#[test]
+fn an_array_read_from_a_literal_or_given_by_a_call_is_no_literal_of_the_cast() {
+    // (PRF-396.) TypeScript marks the type of an array literal, and a call widens it.
+    for given in [
+        "one(c ? [1] : xs)",
+        "same(c ? [1] : xs)",
+        "[[1], xs].at(0)!",
+        "[[1], xs].map((x) => x)[0]!",
+        "new Map([[\"k\", c ? [1] : xs]]).get(\"k\")!",
+        "(q = c ? [1] : xs)",
+        "Object.assign(c ? [1] : xs, {})",
+        "[c ? [1] : xs].concat([])[0]!",
+    ] {
+        assert_untested(&format!(
+            "function one<T>(x: T): T {{ return x; }}\nfunction same<const T>(x: T): T {{ return x; }}\nfunction f(c: boolean, xs: number[], q: number[]): void {{ ({{ m: [1], n: {given} }}) as {{ m: number[]; n: number[] & {{ on?: () => void }} }}; }}\n"
+        ));
+    }
+}
+
+#[test]
+fn a_cast_of_an_array_literal_beside_an_error_is_no_error_of_its_own() {
+    // (PRF-396.) The fixed program's cast is proven by what the literal lists.
+    let source = "const f = (x) => x;\nfunction g(): void { [1, 2] as number[] & { on?: (y: number) => void; p?: typeof f }; }\n";
+    let found = located(source);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(
+        found[0].1.contains("implicitly has an 'any' type"),
+        "{found:#?}"
+    );
+    // Nor does the `any` of an error hold an array of its own.
+    let source = "function g(a = b, b = a) { return ({ m: () => [1], a, b }) as { m: () => number[] & { on?: () => void }; a: unknown; b: unknown }; }\n";
+    for (_, message) in located(source) {
+        assert!(!message.contains("cannot be checked"), "{message}");
     }
 }
 
@@ -1389,6 +1848,33 @@ fn casts_of_values_of_no_known_member_are_proven_in_linear_time() {
     timed(&format!(
         "function f(v: object): void {{\n  ({{ {spreads} }}) as {{ s?: string }};\n  [{literals}] as {{ s?: string }}[];\n  [{literals}] as [{slots}];\n  ({choices}) as {{ s?: string }};\n  ({nested}) as {{ s?: string }};\n{casts}}}\n"
     ));
+}
+
+#[test]
+fn casts_that_add_members_are_proven_in_bounded_time() {
+    // (PRF-396.) A literal's members are compared with those of each value beside
+    // it: literals of many shapes, many of one shape at a member, a union of many
+    // types, and many casts.
+    let many = |count: usize, of: &dyn Fn(usize) -> String| (0..count).map(of).collect::<String>();
+    let shapes = many(400, &|index| format!("{{ a{index}: 1 }}, "));
+    let shape_members = many(400, &|index| format!("a{index}?: number; "));
+    let nested = "{ m: { a: 1 } }, ".repeat(6_000);
+    let spreads = "{ ...v, a: 1 }, ".repeat(2_000);
+    let kinds = many(200, &|index| format!(" | {{ k: \"k{index}\" }}"));
+    let wider = many(200, &|index| {
+        format!(" | {{ k: \"k{index}\"; s{index}?: string }}")
+    });
+    let casts = many(2_000, &|index| {
+        format!("  v as {{ a: number; g{index}?: string }};\n")
+    });
+    let source = format!(
+        "type V = {{ a: number }};\ntype W = {{ a: number; s?: string }};\nfunction f(v: V, u: {kinds}): void {{\n  [{shapes}] as {{ {shape_members}s?: string }}[];\n  [{nested}] as {{ m: W }}[];\n  [{spreads}] as W[];\n  u as {wider};\n{casts}}}\n"
+    );
+    let started = std::time::Instant::now();
+    lowered(&source);
+    let elapsed = started.elapsed();
+    let limit = time_limit(std::time::Duration::from_secs(10));
+    assert!(elapsed < limit, "{elapsed:?}");
 }
 
 #[test]

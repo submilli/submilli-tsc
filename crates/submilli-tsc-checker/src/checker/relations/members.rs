@@ -278,7 +278,7 @@ impl<'a> Checker<'a> {
         }
         // SUBMILLI INTERVENTION (O-40): a cast's proof asks of the target's
         // optional members and index signatures what the source declares of
-        // them (`hook_members_a_cast_adds`, D-1892); Go:
+        // them (`hook_members_a_cast_adds`, D-1892, D-2062); Go:
         // checker/relater.go:propertiesRelatedTo.
         result &= self.hook_members_a_cast_adds(r, source, target);
         if result == Ternary::FALSE {

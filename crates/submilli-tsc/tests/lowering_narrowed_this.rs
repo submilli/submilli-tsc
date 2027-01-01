@@ -147,7 +147,7 @@ fn the_rest_of_a_narrowed_this_reads_its_own_property() {
     // at it by an assignment, `C`, which declares no `z`, is row
     // `optional-member-width`'s error, O-33, PRF-020.)
     let typed_ast = lowered(
-        "class C {\n  t(): unknown {\n    if (\"z\" in this) {\n      return this.z;\n    }\n    return \"none\";\n  }\n}\nclass D extends C {\n  z = 4;\n}\nfunction main(): number {\n  const c = new C();\n  const o = c as { z?: number; t(): unknown };\n  o.z = 1;\n  return c.t() === 1 ? 0 : 1;\n}\n",
+        "class C {\n  t(): unknown {\n    if (\"z\" in this) {\n      return this.z;\n    }\n    return \"none\";\n  }\n}\nclass D extends C {\n  z = 4;\n}\nfunction main(): number {\n  const c = new C();\n  const o = c as { z?: number };\n  o.z = 1;\n  return c.t() === 1 ? 0 : 1;\n}\n",
     );
     assert_eq!(own_views(&typed_ast), [["z"]]);
     let own_read = exprs(&typed_ast).into_iter().any(|e| match &e.kind {

@@ -19,7 +19,7 @@ function pk(x: number[] | Uint8Array, key: "length" | 0): number { const { [key]
 function dn(w: string[] | Record<number, string>): string { const { "1": c = "d" } = w; return c; }
 function s9(x: string | RegExpMatchArray, i: number): string { return x[i]; }
 function c10(x: RegExpMatchArray | { [k: number]: string }, i: number): string { return x[i]; }
-function ia(x: (Uint8Array & { e?: number }) | number[], i: number): number { return x[i]; }
+function ia(x: (Uint8Array & { e?: unknown }) | number[], i: number): number { return x[i]; }
 function ib(x: (number[] & { e?: number }) | Uint8Array, i: number): number { return x[i]; }
 function g<T extends number[]>(x: (T & { e?: number }) | string, i: number): number | string { return x[i]; }
 function c13(c: boolean, t?: [number, string]): number | undefined { return (t || (c ? {} : { 0: 9 }))[0]; }
@@ -45,7 +45,7 @@ function main(): number {
     assert(s9("ab", 1) === "b" && s9(m, 0) === "y", "string or match array");
     assert(c10(m, 0) === "y" && c10({ 0: "o" }, 0) === "o", "match array or record");
   }
-  const ui = new Uint8Array([4]) as Uint8Array & { e?: number };
+  const ui = new Uint8Array([4]) as Uint8Array & { e?: unknown };
   assert(ia(ui, 0) === 4 && ia([5], 0) === 5, "bytes intersection");
   const ai = [6] as number[] & { e?: number };
   assert(ib(ai, 0) === 6 && ib(new Uint8Array([7]), 0) === 7, "array intersection");

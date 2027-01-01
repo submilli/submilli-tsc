@@ -4,27 +4,27 @@
 
 type ComputedOfTup = [number, string]; interface ComputedOfT extends ComputedOfTup { tag?: string }
 function computedOf(t: ComputedOfT, i: number): string { return "" + t.length + t[i]; }
-function computedOfRuns(): string { const t: ComputedOfTup = [4, "a"]; return computedOf(t as ComputedOfT, 0); }
+function computedOfRuns(): string { const t: ComputedOfT = [4, "a"]; return computedOf(t, 0); }
 
 type LiteralOfTup = [number, string]; interface LiteralOfT extends LiteralOfTup { tag?: string }
 function literalOf(t: LiteralOfT): string { return "" + t[0] + t["1"]; }
-function literalOfRuns(): string { const t: LiteralOfTup = [4, "a"]; return literalOf(t as LiteralOfT); }
+function literalOfRuns(): string { const t: LiteralOfT = [4, "a"]; return literalOf(t); }
 
 type ConstantOfTup = [number, string]; interface ConstantOfT extends ConstantOfTup { tag?: string }
 function constantOf(t: ConstantOfT): string { const k = 1; return "" + t[k]; }
-function constantOfRuns(): string { const t: ConstantOfTup = [4, "a"]; return constantOf(t as ConstantOfT); }
+function constantOfRuns(): string { const t: ConstantOfT = [4, "a"]; return constantOf(t); }
 
 type UnionOfTup = [number, string]; interface UnionOfT extends UnionOfTup { tag?: string }
 function unionOf(t: UnionOfT | [string, string]): string { return "" + t[0]; }
-function unionOfRuns(): string { const t: UnionOfTup = [4, "a"]; return unionOf(t as UnionOfT) + unionOf(["a", "b"]); }
+function unionOfRuns(): string { const t: UnionOfT = [4, "a"]; return unionOf(t) + unionOf(["a", "b"]); }
 
 type WrittenOfTup = [number, string]; interface WrittenOfT extends WrittenOfTup { tag?: string }
 function writtenOf(t: WrittenOfT): string { t[0] = 9; t[1] += "z"; return "" + t[0] + t[1]; }
-function writtenOfRuns(): string { const t: WrittenOfTup = [4, "a"]; return writtenOf(t as WrittenOfT); }
+function writtenOfRuns(): string { const t: WrittenOfT = [4, "a"]; return writtenOf(t); }
 
 type PatternOfTup = [number, string]; interface PatternOfT extends PatternOfTup { tag?: string }
 function patternOf(t: PatternOfT): string { const [a, b] = t; const { 0: c, length } = t; return "" + a + b + c + length; }
-function patternOfRuns(): string { const t: PatternOfTup = [4, "a"]; return patternOf(t as PatternOfT); }
+function patternOfRuns(): string { const t: PatternOfT = [4, "a"]; return patternOf(t); }
 
 function main(): string {
   return [

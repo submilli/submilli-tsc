@@ -14444,6 +14444,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   { v: "a" }, ...t }; w.o.v = null; }` called with `{ n: 1, o: kept }`, which leaves `null`
   in `kept.v: string`. A literal known by a name, a written type or an argument is
   exempt only where its members are all known (D-1234).
+- So is a spread of a condition one of whose values is of no known member, `{ ...(c ? {
+  d: 1 } : v) }` of a `v: {}` at a `{ d?: number }` (PRF-396): TypeScript makes one type of
+  the two, which declares `d`, so a cast of it has no test either (row
+  `cast-adds-optional-member` asks of a member that the type does not declare).
 - Proposed row `optional-width-of-spread-literals` (`docs/divergences.md`
   §6, D-933): no exemption for a fresh literal with a spread. The
   operator's to decide; TypeScript's behavior holds until then.
@@ -17965,6 +17969,13 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `array-intersection-view` (§12); parity
   `1201_elements_beside_an_index_signature.ts` and
   `1316_a_method_read_through_an_index_signature_by_an_element.ts`, in the ledger.
+- The same of a cast that is tested, `xs as number[] & { tag?: string }` of an `xs:
+  number[]` (PRF-396, row `cast-adds-optional-member`; of an `unknown` before it too):
+  JavaScript gives the array, the back end `expected number[] & { tag?: string }, got
+  array`. Parity `1497_a_cast_of_an_array_that_adds_a_member.ts`, in the ledger.
+- And of a byte array, `u as Uint8Array & { x?: 1 }` of a `u: Uint8Array` (PRF-396): `expected Uint8Array & { x?: 1 }, got object`.
+  The test of an intersection asks each part (`emit_all_members_test`, the engine's `codegen/cast_check.rs`), and that of an object
+  part takes no built-in value. Parity `1498_a_cast_of_a_byte_array_that_adds_a_member.ts`, in the ledger.
 
 ## I-1435 — Upstream note: a built-in constructor's function read by name is another function than the static
 
@@ -23535,4 +23546,33 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: in `hints/read_only.rs`, a path whose member is a getter's is held first.
 - Found by PRF-446's Rust review.
 - Owner: PRF-205.
+- Status: open.
+
+## I-3926 — A cast of a function that returns an array literal beside a value that may hold another array is refused
+
+- Program: `type A = number[] & { tag?: string }; function f(c: boolean, ys: A): () => A { return (() => { if (c) { return ys; } return
+  [1]; }) as () => A; }`. So is `({ v: [ys], g: () => [1] }) as { v: A[]; g: () => A }`.
+- TypeScript: accepts it, and each value is of the type. Ours: STC0086 since PRF-396; before, accepted with no test.
+- Cause: TypeScript widens what a function returns, so the array literal's type is the plain `number[]`, which is a part of `ys`'s too: the
+  cast's proof (`profile/cast_proofs.rs`, `arrays_written_in`) knows it for a literal's only where no other value of the operand is an array or
+  may hold one: a member, an element or a function's result of its type is an array, or the type is a type parameter or gives ever more types, or a
+  function of it takes an object that is not of required primitives alone. An array literal that no function returns is told by its mark, and an
+  object literal by its symbol.
+- So is an array literal whose type another value reads back from a literal (a test, which an array fails by SUB-2816, or STC0086): `{ m: [1], k:
+  [[1], [2]][i]! } as { m: A; k: number[] }`, and `k: { q: [2] }.q` or `k: (q = [3])` for it. The type marks `k` as a literal's too, and the
+  proof does not tell which of the two it is asked of. The row has `k` itself asked (`[[1], ys][0] as A`).
+- Fix: the array literals that a function returns are followed from the function's node, as `types_beside` follows an object literal's; and the
+  place of a value, with its type, tells which one is asked.
+- Found by PRF-396's generated programs (`gen2.py`) and its review.
+- Owner: PRF-447.
+- Status: open.
+
+## I-3927 — The proof of a cast compares each literal with each value beside it
+
+- Found by the rust review of PRF-396.
+- Programs: `[{ a0: 1 }, { a1: 1 }, …] as T[]` of 1,000 shapes: 0.65 s, and 0.45 s at the review base; of 1,000 literals of 40 members the
+  same and one of its own each: 4.0 s, and 3.0 s at the base. `Checker::values_beside` (`profile/cast_proofs.rs`) reads the members of each
+  value beside each literal of a type of its own. It ends; TypeScript's own limit of a union stops an array of 2,000 shapes.
+- Fix: keep, for the length of a proof, the values beside a place by the names of their members.
+- Owner: HRD-002, beside I-3446.
 - Status: open.

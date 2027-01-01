@@ -507,6 +507,9 @@ pub struct StrictCheck {
     /// While a cast's proof runs (and no other run of the strict check
     /// inside it): only the hooks of [`RunOf::CastProof`] run.
     pub(super) proving_cast: bool,
+    /// The array literals of the cast that is being proven, where it is asked of
+    /// one that holds some (`cast_proofs`).
+    pub(super) written_arrays: Option<super::cast_proofs::WrittenArrays>,
     /// The cache of [`RunOf::Reading`]: it relates pairs that the strict
     /// assignability's invariances do not.
     reading_relation: Rc<RefCell<Relation>>,
@@ -1182,6 +1185,15 @@ impl StrictCheck {
         self.absorbing = sites.absorbing;
     }
 
+    /// Puts `proofs` in the place of the cache of a cast's proof, which it
+    /// gives.
+    pub(super) fn replace_cast_proofs(
+        &mut self,
+        proofs: Rc<RefCell<Relation>>,
+    ) -> Rc<RefCell<Relation>> {
+        std::mem::replace(&mut self.cast_proof, proofs)
+    }
+
     /// Whether a cast's strict comparability is running (no relation of
     /// the pin's inside it).
     pub(super) fn in_cast(&self) -> bool {
@@ -1197,6 +1209,7 @@ impl Default for StrictCheck {
             comparable: Rc::new(RefCell::new(Relation::default())),
             cast_proof: Rc::new(RefCell::new(Relation::default())),
             proving_cast: false,
+            written_arrays: None,
             reading_relation: Rc::new(RefCell::new(Relation::default())),
             reading_members_relation: Rc::new(RefCell::new(Relation::default())),
             only_read_relation: Rc::new(RefCell::new(Relation::default())),
@@ -1996,7 +2009,7 @@ impl Checker<'_> {
     /// results (O-24) only ([`RunOf::CastProof`]), which the runtime
     /// relies on where TypeScript's bivariance is unsound, the depth's
     /// (O-121), past which nothing is proven, and that of the members a cast
-    /// adds to a type that says nothing of its own (O-40, D-1892). The other
+    /// adds to those its value's type declares (O-40, D-1892; O-992). The other
     /// rows leave a cast TypeScript's (`n as E`, O-31; `o as object` of a
     /// `{}`, O-26; a function at a rest parameter's type, O-35).
     pub fn is_cast_proven(&mut self, source: TypeId, target: TypeId) -> bool {
