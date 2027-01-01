@@ -3943,7 +3943,7 @@ impl Checker<'_> {
             // `values_apart`, and what it takes for an object, `object_places`.)
             match self.site_type_apart(source) {
                 Err(Undecided) => return Outcome::Undecided,
-                Ok(None) if !self.may_share_a_literal(source) => return Outcome::Held,
+                Ok(None) if !self.may_share_a_literal(source, target) => return Outcome::Held,
                 Ok(_) => {}
             }
         }

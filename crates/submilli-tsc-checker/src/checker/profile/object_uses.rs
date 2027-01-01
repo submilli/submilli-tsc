@@ -39,6 +39,7 @@
 )]
 
 use super::only_read_walk::{Argument, Callback, Method, argument_of, callback, method};
+use super::pattern_values::{index_named, is_pattern};
 use super::stability::{is_written, written_target};
 use super::written_values::{is_value, past_non_null, past_transparent};
 use crate::prelude::*;
@@ -48,10 +49,10 @@ use crate::prelude::*;
 const LEVELS_OF_A_PART: usize = 8;
 
 /// Most links followed from one use of a variable: past them the same.
-const LINKS: usize = 256;
+pub(super) const LINKS: usize = 512;
 
 /// Most variables that a value is followed to past these: past them one writes it.
-const VARIABLES: usize = 1 << 12;
+pub(super) const VARIABLES: usize = 1 << 12;
 
 /// Most levels of literals in a value that is written.
 const LEVELS_WRITTEN: usize = 32;
@@ -73,6 +74,14 @@ impl Part {
             (Part::Member(Some(name)), Part::Member(Some(other))) => name == other,
             (Part::Element(_), Part::Element(_)) | (Part::Member(_), Part::Member(_)) => true,
             _ => false,
+        }
+    }
+
+    /// The part, of an array whose elements may be at others' positions.
+    fn moved(&self) -> Self {
+        match self {
+            Part::Element(_) => Part::Element(None),
+            Part::Member(_) => self.clone(),
         }
     }
 }
@@ -100,23 +109,60 @@ impl Hold {
             copied: false,
         }
     }
+
+    /// A write of a value of `ty` at the part `part` of what `way` holds, which is the
+    /// value or a part of it.
+    fn written_at(way: &Way, part: Part, ty: TypeId) -> Self {
+        Hold {
+            path: way.down.iter().cloned().chain([part]).collect(),
+            ty,
+            written: true,
+            copied: false,
+        }
+    }
 }
 
 /// A variable that holds a part of the value, or the value within what it holds: its
 /// part at `up` is the value's at `down`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Link {
-    variable: SymbolId,
+pub(super) struct Link {
+    pub(super) variable: SymbolId,
     up: Vec<Part>,
     down: Vec<Part>,
     copied: bool,
+    /// Whether the value is put within an object that the variable has (`x.b = v`,
+    /// `xs.push(v)`), which whatever gave it that has too.
+    placed: bool,
+}
+
+/// `path`, of a value or, where it is `copied`, of a copy of that, whose elements may be at
+/// others' positions.
+fn past_a_copy(copied: bool, path: &[Part]) -> Vec<Part> {
+    let mut path = path.to_vec();
+    if copied && let Some(first) = path.first_mut() {
+        *first = first.moved();
+    }
+    path
 }
 
 /// What uses do with a value.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Found {
     holds: Vec<Hold>,
-    links: Vec<Link>,
+    pub(super) links: Vec<Link>,
+    /// Whether the elements of an array that the value is, has or is within may be at
+    /// others' positions since (`reverse`, `shift`, a function that is given one it may
+    /// write).
+    moves: bool,
+}
+
+/// What a variable, or one that its uses give what it holds, may do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Doing {
+    /// It may write a primitive.
+    Writes,
+    /// It may move the elements of an array ([`Found::moves`]).
+    Moves,
 }
 
 /// A value on its way from a use of a variable outwards: the part at `up` of the
@@ -177,11 +223,41 @@ impl Way {
         self.held = held;
         self
     }
+
+    /// The way on to the same array, its elements at others' positions.
+    fn moved(mut self, held: Node) -> Self {
+        if let Some(first) = self.up.first_mut() {
+            *first = first.moved();
+        }
+        self.held = held;
+        self
+    }
+}
+
+impl Found {
+    /// What is found, where no position of an element is known ([`Found::moves`]).
+    fn moved(&self) -> Self {
+        let moved = |path: &[Part]| path.iter().map(Part::moved).collect::<Vec<_>>();
+        let holds = self.holds.iter().map(|hold| Hold {
+            path: moved(&hold.path),
+            ..hold.clone()
+        });
+        let links = self.links.iter().map(|link| Link {
+            up: moved(&link.up),
+            down: moved(&link.down),
+            ..link.clone()
+        });
+        Found {
+            holds: holds.collect(),
+            links: links.collect(),
+            moves: self.moves,
+        }
+    }
 }
 
 impl Link {
     /// What the variable's own link `next` is of the value.
-    fn followed_by(&self, next: &Link) -> Option<Link> {
+    pub(super) fn followed_by(&self, next: &Link) -> Option<Link> {
         let mut inner = next.down.iter();
         let mut outer = self.up.iter();
         loop {
@@ -197,30 +273,49 @@ impl Link {
                 (_, None) => {
                     let rest = inner.as_slice();
                     let mut down = self.down.clone();
-                    down.extend_from_slice(rest);
+                    down.extend(past_a_copy(self.copied, rest));
                     return Some(Link {
                         variable: next.variable,
                         up: next.up.clone(),
                         down,
                         copied: next.copied || self.copied && rest.is_empty(),
+                        placed: next.placed,
                     });
                 }
                 // (It holds something that has the value within.)
                 (None, Some(_)) => {
                     let mut up = next.up.clone();
-                    up.extend_from_slice(outer.as_slice());
+                    up.extend(past_a_copy(next.copied, outer.as_slice()));
                     return Some(Link {
                         variable: next.variable,
                         up,
                         down: self.down.clone(),
                         copied: self.copied,
+                        placed: next.placed,
                     });
                 }
             }
         }
     }
 
-    fn is_too_deep(&self) -> bool {
+    /// What `giver`, whose value the variable is given as `given` says, has of the value: of
+    /// one that is put within an object which the two have.
+    fn in_its_giver(&self, giver: SymbolId, given: &Link) -> Option<Link> {
+        // (A copy has members of its own, and the same objects as members.)
+        let shared = given.up.len().saturating_add(usize::from(given.copied));
+        if !self.placed || self.up.len() <= shared {
+            return None;
+        }
+        self.followed_by(&Link {
+            variable: giver,
+            up: given.down.clone(),
+            down: given.up.clone(),
+            copied: given.copied,
+            placed: true,
+        })
+    }
+
+    pub(super) fn is_too_deep(&self) -> bool {
         self.up.len() > LEVELS_OF_A_PART || self.down.len() > LEVELS_OF_A_PART
     }
 }
@@ -228,13 +323,16 @@ impl Link {
 impl<'a> Checker<'a> {
     /// What the uses `found` of the variable `variable` may write a primitive by, those
     /// of the variables that they give the value to followed; and whether one of these
-    /// gives it back to `variable` (`x = x ?? v`).
+    /// gives it back to `variable` (`x = x ?? v`). Where any of them may move the elements
+    /// of an array, no position of one is known.
     pub(super) fn holds_of(
         &mut self,
         found: Found,
         variable: SymbolId,
         whole: TypeId,
     ) -> (Vec<Hold>, bool) {
+        let moves = self.may_do(variable, Doing::Moves);
+        let found = if moves { found.moved() } else { found };
         let mut holds = found.holds;
         let mut pending = found.links;
         let mut seen: FxHashSet<Link> = FxHashSet::default();
@@ -250,17 +348,26 @@ impl<'a> Checker<'a> {
                     pending.iter().map(|link| link.variable).collect();
                 variables.push(link.variable);
                 let mut variables = variables.into_iter();
-                if variables.any(|variable| self.has_a_writer(variable)) {
+                if variables.any(|variable| self.may_do(variable, Doing::Writes)) {
                     holds.push(Hold::of_the_whole(whole));
                 }
                 again = true;
                 break;
             }
-            let next = self.found_of(link.variable);
+            let mut next = self.found_of(link.variable);
+            if moves {
+                next = Rc::new(next.moved());
+            }
             for hold in &next.holds {
                 holds.extend(self.hold_by(&link, hold));
             }
             pending.extend(next.links.iter().filter_map(|next| link.followed_by(next)));
+            if link.placed {
+                let givers = self.givers_of(link.variable);
+                let givers = givers.iter();
+                pending
+                    .extend(givers.filter_map(|(giver, given)| link.in_its_giver(*giver, given)));
+            }
         }
         let mut known = FxHashSet::default();
         holds.retain(|hold| known.insert(hold.clone()));
@@ -272,36 +379,49 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether a use of `variable`, or of one that its uses give a part of what it holds
-    /// or something that has it within, may write a primitive.
-    fn has_a_writer(&mut self, variable: SymbolId) -> bool {
+    /// or something that has it within, may do what `doing` says.
+    pub(super) fn may_do(&mut self, variable: SymbolId, doing: Doing) -> bool {
         let mut pending = vec![variable];
         let mut seen = FxHashSet::default();
         while let Some(at) = pending.pop() {
             if !seen.insert(at) {
                 continue;
             }
-            let writes = match self.strict_check.objects.writers.get(&at) {
-                Some(&writes) => {
-                    if !writes {
+            let does = match self.strict_check.objects.doers.get(&(at, doing)) {
+                Some(&does) => {
+                    if !does {
                         continue;
                     }
                     true
                 }
                 None => {
                     let found = self.found_of(at);
-                    pending.extend(found.links.iter().map(|link| link.variable));
-                    let mut holds = found.holds.iter();
-                    seen.len() > VARIABLES || holds.any(|hold| self.may_write_a_primitive(hold))
+                    for link in &found.links {
+                        pending.push(link.variable);
+                        if link.placed {
+                            let givers = self.every_giver_of(link.variable);
+                            pending.extend(givers.iter().copied());
+                        }
+                    }
+                    seen.len() > VARIABLES
+                        || match doing {
+                            Doing::Moves => found.moves,
+                            Doing::Writes => {
+                                let mut holds = found.holds.iter();
+                                holds.any(|hold| self.may_write_a_primitive(hold))
+                            }
+                        }
                 }
             };
-            if writes {
-                self.strict_check.objects.writers.insert(variable, true);
+            if does {
+                let doers = &mut self.strict_check.objects.doers;
+                doers.insert((variable, doing), true);
                 return true;
             }
         }
         // (What each of them gives the value to is among them.)
-        let writers = &mut self.strict_check.objects.writers;
-        writers.extend(seen.into_iter().map(|variable| (variable, false)));
+        let doers = &mut self.strict_check.objects.doers;
+        doers.extend(seen.into_iter().map(|variable| ((variable, doing), false)));
         false
     }
 
@@ -348,10 +468,47 @@ impl<'a> Checker<'a> {
         if hold.written && (rest.is_empty() || rest.len() == 1 && link.copied) {
             return None;
         }
-        path.extend_from_slice(rest);
+        path.extend(past_a_copy(link.copied, rest));
         Some(Hold {
             path,
             ty: hold.ty,
+            written: hold.written,
+            copied: hold.copied || link.copied && rest.is_empty(),
+        })
+    }
+
+    /// What `hold`, of a value that the variable of `link` is given, is of what that
+    /// variable holds: none where it replaces something that the value is within.
+    pub(super) fn hold_through(&mut self, link: &Link, hold: &Hold) -> Option<Hold> {
+        let mut inner = hold.path.iter();
+        let mut outer = link.down.iter();
+        while let (Some(part), Some(other)) = (inner.as_slice().first(), outer.as_slice().first()) {
+            if !part.may_be(other) {
+                return None;
+            }
+            inner.next();
+            outer.next();
+        }
+        let rest = inner.as_slice();
+        let mut ty = hold.ty;
+        if !outer.as_slice().is_empty() && hold.written {
+            return None;
+        }
+        for part in outer.as_slice() {
+            ty = self.part_type_held(ty, part)?.0;
+        }
+        // (A copy has members of its own.)
+        if hold.written && link.copied && rest.len() <= 1 {
+            return None;
+        }
+        Some(Hold {
+            path: link
+                .up
+                .iter()
+                .cloned()
+                .chain(past_a_copy(link.copied, rest))
+                .collect(),
+            ty,
             written: hold.written,
             copied: hold.copied || link.copied && rest.is_empty(),
         })
@@ -371,6 +528,7 @@ impl<'a> Checker<'a> {
             };
             found.holds.extend(used.holds);
             found.links.extend(used.links);
+            found.moves |= used.moves;
         }
         let mut known = FxHashSet::default();
         found.holds.retain(|hold| known.insert(hold.clone()));
@@ -497,7 +655,10 @@ impl<'a> Checker<'a> {
                 _ => {}
             }
         }
-        let place = if self.is_of_no_stated_result(held) || is_in_a_default_of_no_type(ast, held) {
+        let place = if self.is_of_no_stated_result(held)
+            || is_in_a_default_of_no_type(ast, held)
+            || is_given_to_a_pattern(ast, held)
+        {
             TypeId::NIL
         } else {
             // (A pattern states no type: what it takes is followed.)
@@ -568,10 +729,15 @@ impl<'a> Checker<'a> {
         let mut ty = ty;
         for part in &way.up {
             match self.part_type_held(ty, part) {
-                Some((part, _)) => ty = part,
+                Some((part_type, is_writable)) => {
+                    found.moves |= is_writable && matches!(part, Part::Element(_));
+                    ty = part_type;
+                }
                 None => return,
             }
         }
+        let element = self.part_type_held(ty, &Part::Element(None));
+        found.moves |= element.is_some_and(|(_, is_writable)| is_writable);
         found.holds.push(Hold {
             path: way.down.clone(),
             ty,
@@ -660,7 +826,7 @@ impl<'a> Checker<'a> {
 
     /// The type of what the write of `target`, an access, leaves there: a literal's own
     /// where no other value may have it.
-    fn type_written_at(&mut self, target: Node) -> TypeId {
+    pub(super) fn type_written_at(&mut self, target: Node) -> TypeId {
         let ast = self.ast;
         let target = written_target(ast, target);
         let assignment = target.parent(ast);
@@ -757,15 +923,23 @@ impl<'a> Checker<'a> {
                     method(owner, name)?,
                     callback(owner, name, 0),
                     known_method(name),
+                    moves_elements(name),
                 ))
             });
-        let Some((method, takes, name)) = known else {
+        let Some((method, takes, name, moves)) = known else {
             self.hold_as_its_own(&way, value, found);
             return None;
         };
         if let Some(takes) = takes {
             self.given_to_a_callback(call, (takes, name), &way, value, found);
         }
+        let way = if moves {
+            found.moves |= !self.has_primitives_alone(way.held);
+            let list = way.held;
+            way.moved(list)
+        } else {
+            way
+        };
         let of_elements = |way: Way| way.step(Part::Element(None));
         match method {
             Method::Tells => None,
@@ -834,35 +1008,83 @@ impl<'a> Checker<'a> {
         if !way.up.is_empty() || way.copied {
             return;
         }
+        let into = self.type_of_value(way.held);
+        let is_into_a_list = self
+            .union_members(into)
+            .into_iter()
+            .any(|member| self.is_array_type(member) || self.is_tuple_type(member));
         let sources: Vec<Node> = call.arguments(ast).iter().skip(1).collect();
         for source in sources {
             let given = self.type_given(source, true);
+            let is_known = self.is_a_literals_alone(source);
             for member in self.union_members(given) {
                 let flags = self.ty(member).flags;
                 if flags.intersects(TypeFlags::NULLABLE) {
+                    continue;
+                }
+                if self.is_array_type(member) || self.is_tuple_type(member) {
+                    let part = if is_into_a_list {
+                        Part::Element(None)
+                    } else {
+                        Part::Member(None)
+                    };
+                    let element = self.get_index_type_of_type(member, self.number_type);
+                    found.holds.push(Hold::written_at(way, part, element));
                     continue;
                 }
                 let index = self.get_index_info_of_type(member, self.string_type);
                 if is_spread_element(ast, source)
                     || !flags.intersects(TypeFlags::OBJECT)
                     || index.is_some()
+                    || !is_known && self.may_be_no_object(member)
                 {
                     self.hold_as_its_own(way, value, found);
                     return;
                 }
                 for property in self.get_properties_of_type(member) {
                     let name = self.sym(property).name.clone();
-                    let mut path = way.down.clone();
-                    path.push(Part::Member(Some(name)));
-                    found.holds.push(Hold {
-                        path,
-                        ty: self.get_type_of_symbol(property),
-                        written: true,
-                        copied: false,
-                    });
+                    let part = if is_into_a_list {
+                        match index_named(ast.names.text(&name)) {
+                            Some(position) => Part::Element(Some(position)),
+                            None => continue,
+                        }
+                    } else {
+                        Part::Member(Some(name))
+                    };
+                    let ty = self.get_type_of_symbol(property);
+                    found.holds.push(Hold::written_at(way, part, ty));
                 }
             }
         }
+    }
+
+    /// Whether `value` is a `const` that an object literal is the value of: its members are
+    /// those of the type, where another value of the type may have more.
+    fn is_a_literals_alone(&mut self, value: Node) -> bool {
+        let ast = self.ast;
+        let value = past_non_null(ast, value);
+        if value.kind(ast) != SyntaxKind::Identifier {
+            return false;
+        }
+        let variable = self.get_resolved_symbol(value);
+        let declaration = self.sym(variable).value_declaration;
+        self.is_constant_variable(variable)
+            && declaration.is_some()
+            && declaration.kind(ast) == SyntaxKind::VariableDeclaration
+            && declaration.type_(ast).is_nil()
+            && declaration.initializer(ast).is_some()
+            && past_transparent(ast, declaration.initializer(ast)).kind(ast)
+                == SyntaxKind::ObjectLiteralExpression
+    }
+
+    /// Whether `list` is of arrays of primitives alone, whichever element is where.
+    fn has_primitives_alone(&mut self, list: Node) -> bool {
+        let own = self.type_of_value(list);
+        let element = self.part_type_held(own, &Part::Element(None));
+        element.is_some_and(|(element, _)| {
+            let mut members = self.union_members(element).into_iter();
+            members.all(|member| self.ty(member).flags.intersects(TypeFlags::PRIMITIVE))
+        })
     }
 
     /// The call of a method of an array that `function` is the callback of, and what
@@ -945,14 +1167,9 @@ impl<'a> Checker<'a> {
             } else {
                 self.type_given(argument, true)
             };
-            let mut path = way.down.clone();
-            path.push(Part::Element(None));
-            found.holds.push(Hold {
-                path,
-                ty,
-                written: true,
-                copied: false,
-            });
+            found
+                .holds
+                .push(Hold::written_at(way, Part::Element(None), ty));
         }
     }
 
@@ -1154,6 +1371,7 @@ impl<'a> Checker<'a> {
                     up: way.up,
                     down: way.down,
                     copied: way.copied,
+                    placed: false,
                 });
             }
             SyntaxKind::ArrayBindingPattern | SyntaxKind::ObjectBindingPattern => {
@@ -1188,7 +1406,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The name that `key`, of a pattern's element, is; none where it is computed.
-    fn name_of_a_key(&self, key: Node) -> Option<Name> {
+    pub(super) fn name_of_a_key(&self, key: Node) -> Option<Name> {
         matches!(
             key.kind(self.ast),
             SyntaxKind::Identifier | SyntaxKind::StringLiteral | SyntaxKind::NumericLiteral
@@ -1241,7 +1459,7 @@ impl<'a> Checker<'a> {
             }
             _ => {}
         }
-        if self.placed_in_a_target(target, &way, found) {
+        if self.placed_in_a_target(target, (&way, false), found) {
             return;
         }
         let place = self.type_of_value(target);
@@ -1254,8 +1472,14 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether `target` is a variable of no written type, or a place within what one
-    /// holds, which holds what is held from then on.
-    fn placed_in_a_target(&mut self, target: Node, way: &Way, found: &mut Found) -> bool {
+    /// holds, which holds what is held from then on: within what the target has already, where
+    /// it `is_within` that.
+    fn placed_in_a_target(
+        &mut self,
+        target: Node,
+        (way, is_within): (&Way, bool),
+        found: &mut Found,
+    ) -> bool {
         let ast = self.ast;
         let mut up = Vec::new();
         let mut root = target;
@@ -1270,12 +1494,14 @@ impl<'a> Checker<'a> {
             return false;
         }
         up.reverse();
+        let placed = is_within || !up.is_empty();
         up.extend_from_slice(&way.up);
         found.links.push(Link {
             variable: self.get_resolved_symbol(root),
             up,
             down: way.down.clone(),
             copied: way.copied,
+            placed,
         });
         true
     }
@@ -1299,7 +1525,7 @@ impl<'a> Checker<'a> {
         let way = way.clone().around(call, Part::Element(None));
         self.placed_in_a_target(
             past_non_null(ast, past_transparent(ast, callee.expression(ast))),
-            &way,
+            (&way, true),
             found,
         )
     }
@@ -1370,6 +1596,14 @@ fn known_method(name: &str) -> Known {
     }
 }
 
+/// Whether the method `name` of an array may leave an element at another position.
+pub(super) fn moves_elements(name: &str) -> bool {
+    matches!(
+        name,
+        "copyWithin" | "reverse" | "shift" | "sort" | "splice" | "unshift"
+    )
+}
+
 /// Whether `body` reads the `this` of the function it is of.
 fn reads_this(ast: &Ast, body: Node) -> bool {
     let mut pending = vec![body];
@@ -1409,6 +1643,34 @@ fn is_in_a_default_of_no_type(ast: &Ast, held: Node) -> bool {
                 return around.initializer(ast) == within
                     && get_root_declaration(ast, around).type_(ast).is_nil();
             }
+            _ => return false,
+        }
+    }
+}
+
+/// Whether `held` is the value that an assignment's pattern takes apart, or a part of a
+/// literal that is: the type that the checker asks of it there is made of the targets', as
+/// they are before the assignment.
+fn is_given_to_a_pattern(ast: &Ast, held: Node) -> bool {
+    let mut within = held;
+    loop {
+        let around = within.parent(ast);
+        match around.kind(ast) {
+            SyntaxKind::ParenthesizedExpression
+            | SyntaxKind::ObjectLiteralExpression
+            | SyntaxKind::ArrayLiteralExpression
+            | SyntaxKind::PropertyAssignment
+            | SyntaxKind::ShorthandPropertyAssignment
+            | SyntaxKind::ConditionalExpression => within = around,
+            SyntaxKind::BinaryExpression => match around.operator_token(ast).kind(ast) {
+                SyntaxKind::QuestionQuestionToken
+                | SyntaxKind::BarBarToken
+                | SyntaxKind::AmpersandAmpersandToken => within = around,
+                SyntaxKind::EqualsToken => {
+                    return around.right(ast) == within && is_pattern(ast, around.left(ast));
+                }
+                _ => return false,
+            },
             _ => return false,
         }
     }

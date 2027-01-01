@@ -129,6 +129,7 @@ impl Checker<'_> {
     /// that it keeps is a literal's or holds one, which a site may hold alone:
     /// another tells no more of a dropped value than its own type.
     pub(super) fn note_union_at(&mut self, node: Node, union: TypeId) {
+        self.note_object_union(node, union);
         let literal = self.union_members(union).into_iter().any(|member| {
             self.ty(member)
                 .object_flags
@@ -364,7 +365,8 @@ impl Checker<'_> {
 
     /// The union of `types`, each kept: a literal's as its regular type, which
     /// is related with no check of its extra members (the pin's was). An object
-    /// literal's of no member tells nothing beside a value that may be no object.
+    /// literal's of no member tells nothing beside an `object`, or a value that may be none
+    /// (a later union of two types of no member would keep either).
     pub(super) fn told_apart(&mut self, types: &[TypeId], telling: Telling) -> TypeId {
         let mut types: Vec<TypeId> = types
             .iter()
@@ -373,7 +375,10 @@ impl Checker<'_> {
             .into_iter()
             .map(|ty| self.get_regular_type_of_object_literal(ty))
             .collect();
-        if telling != Telling::Shapes && types.iter().any(|&ty| self.may_be_no_object(ty)) {
+        let says_more = |ty: &TypeId| {
+            self.ty(*ty).flags.intersects(TypeFlags::NON_PRIMITIVE) || self.may_be_no_object(*ty)
+        };
+        if telling != Telling::Shapes && types.iter().any(says_more) {
             types.retain(|&ty| !self.is_of_an_empty_literal(ty));
         }
         self.get_union_type_ex(&types, UnionReduction::LITERAL, None, TypeId::NIL)

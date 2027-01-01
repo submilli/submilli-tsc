@@ -85,6 +85,7 @@ impl Checker<'_> {
         if declared != self.auto_type {
             return None;
         }
+        self.note_automatic_read(node, walked);
         // The walk met its start with no assignment on some way: the
         // evolving marker, or, where a test (`if (x)`) or a `!` of the read's
         // own function made another type of it, a plain `any`. (An assigned

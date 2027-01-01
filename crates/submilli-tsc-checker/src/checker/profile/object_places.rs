@@ -54,8 +54,9 @@
 
 use super::WalkKind;
 use super::member_variance::UNWIDENED_LITERAL;
-use super::object_uses::{Found, Hold, Part};
-use super::pattern_values::{Wanted, is_in_a_pattern};
+use super::object_rewrites::{Given, Rewriter};
+use super::object_uses::{Doing, Found, Hold, Link, Part};
+use super::pattern_values::{Wanted, is_in_a_pattern, level_of};
 use super::relations::{EMPTY_OBJECT_TYPE, Outcome, RunOf, Undecided};
 use super::stability::{is_written, written_target};
 use super::values_apart::{LEVELS, PlacedNodes};
@@ -88,7 +89,10 @@ const PARTS: usize = 256;
 
 /// Most nodes of the flow that the reads of one variable are followed back
 /// through: past them a read may have the value of any assignment.
-const FLOW_STEPS: usize = 1 << 18;
+pub(super) const FLOW_STEPS: usize = 1 << 18;
+
+/// How many calls of a function are looked at for one of [`FLOW_STEPS`].
+const CALLS_A_STEP: usize = 8;
 
 /// Most nodes of the flow that are kept of the reads followed back: past them the
 /// reads met again are followed anew.
@@ -113,14 +117,16 @@ pub(super) struct Places {
     views: Option<usize>,
     /// Whether the site takes the members of the value, and not the value
     /// itself: a spread's.
-    copied: bool,
+    pub(super) copied: bool,
     /// Whether a literal's own type is to be `object`, which a union of subtype
     /// reduction drops beside a `{}`: that of a name's assignment.
-    named: bool,
+    pub(super) named: bool,
     /// Whether the site takes a part of the value that no write within it
     /// reaches (`r.q`, of a `q` that is a primitive or has no member): only the
     /// writes made before it are ones of that part.
-    read: bool,
+    pub(super) read: bool,
+    /// Whether a primitive in a literal's place is of the type `{}`, whatever it is.
+    unnamed: bool,
 }
 
 impl Telling {
@@ -157,7 +163,7 @@ struct View {
 pub(super) struct Uses {
     pub(super) names: Vec<Node>,
     /// The assignments whose target it is.
-    assigned: Vec<(Node, Node)>,
+    pub(super) assigned: Vec<(Node, Node)>,
     /// Its other writes: an update's, and those of a pattern.
     updated: Vec<Node>,
 }
@@ -180,8 +186,8 @@ struct Holder {
 /// What the flow back from a read of a variable meets, up to the assignments that
 /// give the value read.
 #[derive(Default)]
-struct FlowBack {
-    nodes: FxHashSet<FlowNodeId>,
+pub(super) struct FlowBack {
+    met: Met,
     /// The targets of these assignments.
     assigned: Vec<Node>,
     /// Whether it reaches the start of the function.
@@ -217,7 +223,20 @@ struct Teller {
 pub(super) struct ObjectPlaces {
     /// The literals that a site took for objects by their own type, where
     /// another value may have it.
-    noted: PlacedNodes,
+    pub(super) noted: PlacedNodes,
+    /// The reads of a variable of no written type, whose type may be another value's than a
+    /// literal's that it holds ([`Checker::note_automatic_read`]).
+    reads: PlacedNodes,
+    /// The nodes whose union keeps `object` and dropped a member
+    /// ([`Checker::note_object_union`]).
+    pub(super) dropped: PlacedNodes,
+    /// By type: whether it has `object`, or a literal of no member, as a part.
+    with_objects: FxHashMap<TypeId, bool>,
+    /// By type of a place: whether it asks for an object ([`Checker::asks_for_objects`]).
+    asking: FxHashMap<TypeId, bool>,
+    /// By type: what a value of it is told as past a bound
+    /// ([`Checker::widened_with_its_rests`]).
+    widened: FxHashMap<TypeId, TypeId>,
     views: Vec<Rc<[View]>>,
     views_known: FxHashMap<Rc<[View]>, usize>,
     /// The names whose values are being told, one within the other.
@@ -239,11 +258,29 @@ pub(super) struct ObjectPlaces {
     parts_told: FxHashMap<(Node, Places), (Option<TypeId>, u64)>,
     /// By variable: what its uses do with what it holds.
     pub(super) found: FxHashMap<SymbolId, Rc<Found>>,
-    /// By variable: whether one that has what it holds may write a primitive there
-    /// ([`Checker::has_a_writer`]).
-    pub(super) writers: FxHashMap<SymbolId, bool>,
+    /// By variable: whether one that has what it holds may do so
+    /// ([`Checker::may_do`]).
+    pub(super) doers: FxHashMap<(SymbolId, Doing), bool>,
     /// By function: what runs another in it, each with the flow it starts at.
-    calls: FxHashMap<Node, Rc<[(Node, FlowNodeId)]>>,
+    calls: FxHashMap<Node, Rc<[Start]>>,
+    /// By a use of a variable: where it starts.
+    starts: FxHashMap<Node, Start>,
+    /// By function: the accesses that it writes, each with the flow it starts at.
+    pub(super) written: FxHashMap<Node, Rc<[Start]>>,
+    /// By variable: what may write within what it holds by another way to that
+    /// ([`Checker::rewriters_of`]).
+    pub(super) rewriters: FxHashMap<SymbolId, Rc<[Rewriter]>>,
+    /// By variable: the variables whose value it is given, each with what it is of that.
+    pub(super) givers: FxHashMap<SymbolId, Rc<[(SymbolId, Link)]>>,
+    /// The same by an expression that gives it ([`Checker::given_within`]).
+    pub(super) given_within: FxHashMap<Node, Rc<Given>>,
+    /// By variable: what may write within what it holds, for those that are given that
+    /// ([`Checker::writes_of_a_giver`]).
+    pub(super) given_writes: FxHashMap<SymbolId, Rc<[Rewriter]>>,
+    /// By variable: each variable that its value may be of ([`Checker::every_giver_of`]).
+    pub(super) every_giver: FxHashMap<SymbolId, Rc<[SymbolId]>>,
+    /// By variable, whether one of those whose value it is given may do this.
+    pub(super) doing_givers: FxHashMap<(SymbolId, Doing), bool>,
     asked: Option<Asked>,
     /// Of the argument that the running site is of, where the spread of a tuple gives
     /// it: its position in that.
@@ -257,6 +294,9 @@ pub(super) struct ObjectPlaces {
     flows_kept: usize,
     /// By variable: how many nodes of the flow were met from its reads.
     flow_steps: FxHashMap<SymbolId, usize>,
+    /// The same of the flow back to what assigned a member of it
+    /// ([`Checker::is_rewritten`]).
+    pub(super) steps_to_a_member: FxHashMap<SymbolId, usize>,
 }
 
 /// The bit of the name at `position` of those being told ([`ObjectPlaces::cut`]), of
@@ -325,6 +365,25 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The check of `node`, a name of a variable of no written type, gave it the type
+    /// `read`: of a union of its assignments' types that keeps `object`, TypeScript drops a
+    /// literal's of no member, and so what may be in that one's place.
+    pub(super) fn note_automatic_read(&mut self, node: Node, read: TypeId) {
+        let mut members = self.union_members(read).into_iter();
+        if !members.all(|member| self.ty(member).flags.intersects(TypeFlags::PRIMITIVE)) {
+            self.strict_check.objects.reads.insert(self.ast, node);
+        }
+    }
+
+    /// The union `union` that is made at `node` dropped a member: where it keeps `object`,
+    /// that may be a literal's of no member.
+    pub(super) fn note_object_union(&mut self, node: Node, union: TypeId) {
+        let mut members = self.union_members(union).into_iter();
+        if members.any(|member| self.ty(member).flags.intersects(TypeFlags::NON_PRIMITIVE)) {
+            self.strict_check.objects.dropped.insert(self.ast, node);
+        }
+    }
+
     /// The strict check of the running site's value, of the pin's type `source`
     /// which the rows relate to `target`, where a literal noted
     /// ([`Checker::note_object_literal`]) may be a part of it: whether each value
@@ -337,7 +396,7 @@ impl<'a> Checker<'a> {
         place: (Node, Node, Option<&'static Message>),
         output: Option<&mut Vec<Diagnostic>>,
     ) -> Outcome {
-        let mut told = match self.site_told(source) {
+        let mut told = match self.site_told((source, target), Places::default()) {
             Ok(Some(told)) => told,
             Ok(None) => return Outcome::Held,
             Err(Undecided) => return Outcome::Undecided,
@@ -350,6 +409,18 @@ impl<'a> Checker<'a> {
             // place of a literal, so the error names what holds both.)
             told = self.get_widened_type(source);
             run = self.run_strict(told, target, kind, RunOf::Objects, None, None, None);
+            // (That type says nothing of a literal's place where the pin left the literal
+            // out, and that of a rest is not widened.)
+            let unnamed = Places {
+                unnamed: true,
+                ..Places::default()
+            };
+            if run.related
+                && let Ok(Some(again)) = self.site_told((source, target), unnamed)
+            {
+                told = again;
+                run = self.run_strict(told, target, kind, RunOf::Objects, None, None, None);
+            }
         }
         let outcome = match run.fired {
             _ if run.undecided => Outcome::Undecided,
@@ -365,16 +436,20 @@ impl<'a> Checker<'a> {
 
     /// The type of the running site's value, of the pin's type `source`, that
     /// tells which values may be in a noted literal's place; none where no such
-    /// literal may be a part of it, or where that is the pin's. Told where the
+    /// literal may be a part of it, or where that is the pin's: told at `places`, where the
     /// files are checked.
-    fn site_told(&mut self, source: TypeId) -> Result<Option<TypeId>, Undecided> {
-        if !self.may_share_a_literal(source) {
+    fn site_told(
+        &mut self,
+        (source, target): (TypeId, TypeId),
+        places: Places,
+    ) -> Result<Option<TypeId>, Undecided> {
+        if !self.may_share_a_literal(source, target) {
             return Ok(None);
         }
         if !self.strict_check.deciding {
             return Err(Undecided);
         }
-        let telling = Telling::Objects(Places::default());
+        let telling = Telling::Objects(places);
         let values = self.strict_check.site_values.clone();
         let Some(&value) = values.first() else {
             return Ok(None);
@@ -399,10 +474,7 @@ impl<'a> Checker<'a> {
         }
         if self.is_looped_over(value) {
             let read = self.is_flat(value);
-            let telling = Telling::Objects(Places {
-                read,
-                ..Places::default()
-            });
+            let telling = Telling::Objects(Places { read, ..places });
             let told = self.type_apart(value, LEVELS, telling);
             return Ok(told.and_then(|told| self.elements_spread(told)));
         }
@@ -482,29 +554,128 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether a noted literal may be a part of the running site's value, of the
-    /// pin's type `source`.
-    pub(super) fn may_share_a_literal(&mut self, source: TypeId) -> bool {
+    /// pin's type `source`, or one that the type says nothing of where `target` asks for an
+    /// object.
+    pub(super) fn may_share_a_literal(&mut self, source: TypeId, target: TypeId) -> bool {
         let ast = self.ast;
-        if self.strict_check.objects.noted.is_empty() || !self.holds_a_literal(source) {
+        let objects = &self.strict_check.objects;
+        let is_noted = !objects.noted.is_empty();
+        let is_dropped = !objects.dropped.is_empty();
+        if !is_noted && !is_dropped && objects.reads.is_empty() {
             return false;
         }
-        // (One that is written elsewhere is a part by a name or a pattern.)
+        let holds_a_literal = is_noted && self.holds_a_literal(source);
         let values = self.strict_check.site_values.clone();
-        values.into_iter().any(|value| {
-            let value = if value.is_some() {
-                argument_written(ast, value)
-            } else {
-                value
-            };
-            value.is_some()
-                && (!self
-                    .strict_check
-                    .objects
-                    .noted
-                    .within(ast, value)
-                    .is_empty()
-                    || self.takes_from_elsewhere(value))
+        let values: Vec<Node> = values
+            .into_iter()
+            .filter(|value| value.is_some())
+            .map(|value| argument_written(ast, value))
+            .collect();
+        // (One that is written elsewhere is a part by a name or a pattern.)
+        if holds_a_literal
+            && values.iter().any(|&value| {
+                let noted = self.strict_check.objects.noted.within(ast, value);
+                !noted.is_empty() || self.takes_from_elsewhere(value)
+            })
+        {
+            return true;
+        }
+        let (given, asked) = (self.may_have_objects(source), self.may_have_objects(target));
+        if !given || !asked {
+            return false;
+        }
+        let may_be_told = values.into_iter().any(|value| {
+            let taken_of = pattern_around(ast, value);
+            let objects = &self.strict_check.objects;
+            !objects.reads.within(ast, taken_of).is_empty()
+                || !objects.dropped.within(ast, taken_of).is_empty()
+                || is_noted && taken_of != value
+                || (is_noted || is_dropped) && self.reads_a_declared_part(value)
+        });
+        // (To ask the type's parts resolves them: where the files are checked.)
+        may_be_told
+            && (!self.strict_check.deciding
+                || self.has_objects(source) && self.asks_for_objects(target))
+    }
+
+    /// Whether a value of `ty` may be an object or have one, as its type says without its
+    /// parts.
+    fn may_have_objects(&self, ty: TypeId) -> bool {
+        self.union_members(ty).into_iter().any(|member| {
+            !self
+                .ty(member)
+                .flags
+                .intersects(TypeFlags::PRIMITIVE | TypeFlags::ANY_OR_UNKNOWN)
         })
+    }
+
+    /// Whether a place of the type `ty` takes an object where a part of it is `object`; of a
+    /// generic type that is no array's (`Iterable<object>`), whose parts do not say, it may.
+    fn asks_for_objects(&mut self, ty: TypeId) -> bool {
+        if let Some(&known) = self.strict_check.objects.asking.get(&ty) {
+            return known;
+        }
+        let asks = self.any_part(
+            ty,
+            |c, part, _| {
+                c.ty(part).flags.intersects(TypeFlags::NON_PRIMITIVE)
+                    || c.ty(part).object_flags.intersects(ObjectFlags::REFERENCE)
+                        && !c.is_array_type(part)
+                        && !c.is_tuple_type(part)
+            },
+            false,
+        );
+        self.strict_check.objects.asking.insert(ty, asks);
+        asks
+    }
+
+    /// Whether `ty` has `object` as a part, or the own type of an object literal of no
+    /// member.
+    pub(super) fn has_objects(&mut self, ty: TypeId) -> bool {
+        if let Some(&known) = self.strict_check.objects.with_objects.get(&ty) {
+            return known;
+        }
+        let has = self.any_part(
+            ty,
+            |c, part, _| {
+                c.ty(part).flags.intersects(TypeFlags::NON_PRIMITIVE)
+                    || c.is_of_an_empty_literal(part)
+            },
+            false,
+        );
+        self.strict_check.objects.with_objects.insert(ty, has);
+        has
+    }
+
+    /// Whether `value` reads a variable whose declaration tells what it holds
+    /// ([`Checker::is_told_by_its_declaration`]).
+    fn reads_a_declared_part(&mut self, value: Node) -> bool {
+        self.names_in(value, |c, name| {
+            // (To ask the variable's type resolves it: where the files are checked.)
+            if c.strict_check.deciding {
+                c.is_told_by_its_declaration(name)
+            } else {
+                c.declaration_that_tells(name).is_some()
+            }
+        })
+    }
+
+    /// Whether a name that `value` has, but in a function or a class, is as `is_so` says.
+    fn names_in(&mut self, value: Node, is_so: impl Fn(&mut Self, Node) -> bool) -> bool {
+        let ast = self.ast;
+        let mut pending = vec![value];
+        while let Some(node) = pending.pop() {
+            if node.kind(ast) == SyntaxKind::Identifier && is_so(self, node) {
+                return true;
+            }
+            if !is_function_like(ast, node) && !is_class_like(ast, node) {
+                node.for_each_child(ast, |child| {
+                    pending.push(child);
+                    false
+                });
+            }
+        }
+        false
     }
 
     /// Whether `value` is what a `for…of` takes each element of.
@@ -523,19 +694,7 @@ impl<'a> Checker<'a> {
         if is_in_a_pattern(ast, value) || self.is_a_loops_target(value) {
             return true;
         }
-        let mut pending = vec![value];
-        while let Some(node) = pending.pop() {
-            if node.kind(ast) == SyntaxKind::Identifier && self.reads_automatic_variable(node) {
-                return true;
-            }
-            if !is_function_like(ast, node) && !is_class_like(ast, node) {
-                node.for_each_child(ast, |child| {
-                    pending.push(child);
-                    false
-                });
-            }
-        }
-        false
+        self.names_in(value, |c, name| c.reads_automatic_variable(name))
     }
 
     /// Whether `target` is what a `for…of` assigns each element to.
@@ -553,6 +712,12 @@ impl<'a> Checker<'a> {
             return None;
         }
         let taken = self.values_taken(target, Wanted::All)?;
+        let rest = rest_of_members(self.ast, target);
+        let telling = if rest.is_some() {
+            telling.of_a_copy()
+        } else {
+            telling
+        };
         let mut types = Vec::with_capacity(taken.len());
         for part in taken.iter() {
             let own = self.type_of_value(part.value);
@@ -565,11 +730,20 @@ impl<'a> Checker<'a> {
                 _ => telling,
             };
             let told = self.type_apart(part.value, depth, telling).unwrap_or(own);
-            let ty = self.part_of_type(told, &part.unwritten);
+            let mut ty = self.part_of_type(told, &part.unwritten);
+            if ty.is_some()
+                && let Some((others, symbol)) = &rest
+            {
+                ty = self.get_rest_type(ty, others, *symbol);
+            }
             if ty.is_some() {
                 // (The pin related what is missing, or gave the default.)
                 types.push(self.get_type_with_facts(ty, TypeFacts::NE_UNDEFINED));
             }
+        }
+        if let Some(default) = default_of(self.ast, target) {
+            let told = self.type_apart(default, depth, telling);
+            types.push(told.unwrap_or_else(|| self.type_of_value(default)));
         }
         (!types.is_empty()).then(|| self.told_apart(&types, telling))
     }
@@ -589,18 +763,91 @@ impl<'a> Checker<'a> {
         whole
     }
 
+    /// What is being told ends at a bound, and is not kept.
+    pub(super) fn note_cut_short(&mut self) {
+        let objects = &mut self.strict_check.objects;
+        if !objects.telling.is_empty() {
+            objects.cut |= bit_of(0);
+        }
+    }
+
     /// The type of `value`, too deep to be told apart: a primitive may be in it. (Not
     /// kept: a shorter way to the value may tell it.)
     pub(super) fn untold_type(&mut self, value: Node, telling: Telling) -> Option<TypeId> {
         if telling == Telling::Shapes {
             return None;
         }
-        let objects = &mut self.strict_check.objects;
-        if !objects.telling.is_empty() {
-            objects.cut |= bit_of(0);
-        }
+        self.note_cut_short();
         let own = self.type_of_value(value);
-        Some(self.get_widened_type(own))
+        Some(self.widened_with_its_rests(own))
+    }
+
+    /// The widened type of a value of `ty`, and of each rest within it, whose type has the
+    /// members of a literal and not the mark that widens one.
+    pub(super) fn widened_with_its_rests(&mut self, ty: TypeId) -> TypeId {
+        self.widened_within(ty, LEVELS)
+    }
+
+    /// See [`Checker::widened_with_its_rests`]; `{}`, which is no `object`, of a type of more
+    /// than `depth` levels.
+    fn widened_within(&mut self, ty: TypeId, depth: usize) -> TypeId {
+        if let Some(&widened) = self.strict_check.objects.widened.get(&ty) {
+            return widened;
+        }
+        let widened = self.get_widened_type(ty);
+        let mut types = Vec::new();
+        for member in self.union_members(widened) {
+            let has_a_rest =
+                self.any_part(member, |c, part, _| c.is_of_an_empty_literal(part), false);
+            types.push(match depth.checked_sub(1) {
+                _ if !has_a_rest => member,
+                None => self.empty_object_type,
+                Some(depth) => self.members_widened(member, depth),
+            });
+        }
+        let widened = match types.as_slice() {
+            &[ty] => ty,
+            _ => self.get_union_type_ex(&types, UnionReduction::LITERAL, None, TypeId::NIL),
+        };
+        self.strict_check.objects.widened.insert(ty, widened);
+        widened
+    }
+
+    /// `ty`, with the elements or the members that [`Checker::widened_within`] gives.
+    fn members_widened(&mut self, ty: TypeId, depth: usize) -> TypeId {
+        if self.is_array_type(ty) || self.is_tuple_type(ty) {
+            let element = self.get_index_type_of_type(ty, self.number_type);
+            let element = self.widened_within(element, depth);
+            return self.create_array_type(element);
+        }
+        if !self.ty(ty).object_flags.intersects(ObjectFlags::ANONYMOUS) {
+            return self.empty_object_type;
+        }
+        let members = self.symbols.new_table();
+        for property in self.get_properties_of_type(ty) {
+            let held = self.get_type_of_symbol(property);
+            let held = self.widened_within(held, depth);
+            let member = self.create_symbol_with_type(property, held);
+            let name = self.sym(property).name.clone();
+            self.symbols.set(members, &name, member);
+        }
+        let symbol = self.ty(ty).symbol;
+        let infos = self.get_index_infos_of_type(ty);
+        self.new_anonymous_type(symbol, members, &[], &[], &infos)
+    }
+
+    /// [`Checker::has_its_error`] of the union that `value` makes.
+    fn is_a_union_with_its_error(&mut self, value: Node) -> bool {
+        let union = self.type_of_value(value);
+        self.has_its_error(value, union)
+    }
+
+    /// Whether what may be no object in `value` has its error there, where a union of the type
+    /// `union` dropped it (D-924). Not of a union that has a literal's type of no member: it
+    /// kept what it dropped for that.
+    fn has_its_error(&mut self, value: Node, union: TypeId) -> bool {
+        self.is_reported_within(value)
+            && !self.any_part(union, |c, part, _| c.is_of_an_empty_literal(part), false)
     }
 
     /// What `value` is told to be, where `values_apart` does not say: an object
@@ -614,6 +861,13 @@ impl<'a> Checker<'a> {
     ) -> Option<Option<TypeId>> {
         let ast = self.ast;
         let told = match value.kind(ast) {
+            SyntaxKind::ArrayLiteralExpression
+            | SyntaxKind::ConditionalExpression
+            | SyntaxKind::BinaryExpression
+                if self.is_a_union_with_its_error(value) =>
+            {
+                None
+            }
             SyntaxKind::ObjectLiteralExpression => {
                 let ty = self.type_of_value(value);
                 if !self.is_of_an_empty_literal(ty) {
@@ -651,12 +905,14 @@ impl<'a> Checker<'a> {
     fn read_told(&mut self, access: Node, depth: usize, places: Places) -> Option<TypeId> {
         let ast = self.ast;
         let own = self.type_of_value(access);
-        if !self.holds_a_literal(own) {
+        if !self.holds_a_literal(own) && !(self.is_of_a_told_name(access) && self.has_objects(own))
+        {
             return None;
         }
         let telling = Telling::Objects(Places {
             named: places.named,
             read: self.is_a_leaf(own),
+            unnamed: places.unnamed,
             ..Places::default()
         });
         let receiver = past_non_null(ast, access.expression(ast));
@@ -695,7 +951,38 @@ impl<'a> Checker<'a> {
         }
         let told = self.told_apart(&types, telling);
         let told = self.told_after_its_tests(access, told, depth);
+        let told = self.told_unnamed(own, told, places);
         self.seen_within(own, Some(told), places)
+    }
+
+    /// Whether `access` reads a part of what a variable holds whose values are told
+    /// ([`Checker::name_told`]).
+    fn is_of_a_told_name(&mut self, access: Node) -> bool {
+        let ast = self.ast;
+        let mut root = access;
+        while matches!(
+            root.kind(ast),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) {
+            root = past_non_null(ast, root.expression(ast));
+        }
+        root.kind(ast) == SyntaxKind::Identifier
+            && (self.reads_automatic_variable(root) || self.is_told_by_its_declaration(root))
+    }
+
+    /// The type `told` of a value of the pin's type `own`, where a primitive that is none of
+    /// that is to be unnamed ([`Places`]): of the type `{}`.
+    fn told_unnamed(&mut self, own: TypeId, told: TypeId, places: Places) -> TypeId {
+        if !places.unnamed || self.has_a_primitive(own) || !self.has_a_primitive(told) {
+            return told;
+        }
+        let mut types = vec![self.empty_type_literal_type];
+        types.extend(
+            self.union_members(told)
+                .into_iter()
+                .filter(|&member| !self.has_a_primitive(member)),
+        );
+        self.told_apart(&types, Telling::Objects(places))
     }
 
     /// The type `told` of what the access `access` reads, as the tests of it before the
@@ -731,16 +1018,7 @@ impl<'a> Checker<'a> {
     fn assignments_of_a_member(&mut self, access: Node, depth: usize) -> FxHashMap<Node, TypeId> {
         let ast = self.ast;
         let mut given = FxHashMap::default();
-        let mut path = Vec::new();
-        let mut name = access;
-        while matches!(
-            name.kind(ast),
-            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-        ) {
-            path.push(self.accessed_part(name));
-            name = past_non_null(ast, past_transparent(ast, name.expression(ast)));
-        }
-        path.reverse();
+        let (name, path) = self.part_named(access);
         if name.kind(ast) != SyntaxKind::Identifier || !self.reads_automatic_variable(name) {
             return given;
         }
@@ -748,16 +1026,20 @@ impl<'a> Checker<'a> {
         let own = self.type_of_value(name);
         for holder in self.holders_of(variable).iter() {
             let hold = &holder.hold;
+            // (A write of this variable names its place, whatever moves elsewhere.)
+            let named = match holder.target {
+                Some(target) => Some(self.part_named(target).1),
+                None => None,
+            };
+            let at_its_place = named.as_ref().unwrap_or(&hold.path);
             // (`r.b.q = 5` writes `r.a.q` where the two have one object; and an element at
             // a place that is not known is no reference that the walk meets.)
-            let is_on_the_way = hold
-                .path
+            let is_on_the_way = at_its_place
                 .iter()
                 .zip(&path)
                 .all(|(held, at)| held.may_be(at));
             let is_of_its_name = path.len() > 1
-                && hold
-                    .path
+                && at_its_place
                     .last()
                     .zip(path.last())
                     .is_some_and(|(held, at)| held.may_be(at));
@@ -766,8 +1048,7 @@ impl<'a> Checker<'a> {
             {
                 continue;
             }
-            let is_known = hold
-                .path
+            let is_known = at_its_place
                 .iter()
                 .all(|part| !matches!(part, Part::Element(None) | Part::Member(None)));
             if holder.target.is_none()
@@ -808,7 +1089,27 @@ impl<'a> Checker<'a> {
                 given.insert(target, ty);
             }
         }
+        if !given.is_empty() && self.is_rewritten(access, (name, variable), &path) {
+            return FxHashMap::default();
+        }
         given
+    }
+
+    /// The name that `access` reads or writes a part of, past every access, and where in
+    /// what that holds the part is.
+    pub(super) fn part_named(&mut self, access: Node) -> (Node, Vec<Part>) {
+        let ast = self.ast;
+        let mut path = Vec::new();
+        let mut name = past_non_null(ast, access);
+        while matches!(
+            name.kind(ast),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) {
+            path.push(self.accessed_part(name));
+            name = past_non_null(ast, past_transparent(ast, name.expression(ast)));
+        }
+        path.reverse();
+        (name, path)
     }
 
     /// The type of a value of the pin's type `own`, `told` what it is, held at
@@ -839,7 +1140,13 @@ impl<'a> Checker<'a> {
     /// Whether what writes a value of `ty` in the part at `path` of a value of `own`
     /// (where it is `written`), or holds that at it, may write a primitive where an
     /// object literal of no member is.
-    fn is_reached(&mut self, own: TypeId, path: &[Part], ty: TypeId, written: bool) -> bool {
+    pub(super) fn is_reached(
+        &mut self,
+        own: TypeId,
+        path: &[Part],
+        ty: TypeId,
+        written: bool,
+    ) -> bool {
         let mut at = own;
         for part in path {
             match self.part_type_held(at, part) {
@@ -860,7 +1167,10 @@ impl<'a> Checker<'a> {
     /// of no written type; none of another name, and where that is the pin's.
     fn name_told(&mut self, name: Node, depth: usize, places: Places) -> Option<TypeId> {
         let own = self.type_of_value(name);
-        if !self.reads_automatic_variable(name) || !self.holds_a_literal(own) {
+        let is_of_its_assignments = self.reads_automatic_variable(name);
+        if !(is_of_its_assignments || self.is_told_by_its_declaration(name))
+            || !self.holds_a_literal(own) && !self.has_objects(own)
+        {
             return None;
         }
         let variable = self.get_resolved_symbol(name);
@@ -914,7 +1224,8 @@ impl<'a> Checker<'a> {
         let mut types = Vec::new();
         types.extend(self.written_at_a_call(name, variable, &told, &back));
         types.push(self.type_assigned(name, &told, &back, (telling, in_part)));
-        let told = Some(self.told_apart(&types, telling));
+        let told = self.told_apart(&types, telling);
+        let told = Some(self.told_unnamed(own, told, places));
         if in_part {
             self.strict_check.objects.keep_part(variable, asked, told);
         }
@@ -991,6 +1302,50 @@ impl<'a> Checker<'a> {
         let asked = self.strict_check.objects.asked.as_ref()?;
         let told = asked.told.get(&node).copied();
         told.or((f.reference_kind != SyntaxKind::Identifier).then_some(f.declared_type))
+    }
+
+    /// Row `empty-object-type` (O-26): the type that is asked of, in the walk that asks
+    /// which values the reference of `f` may have, where the assignment of `node` gives
+    /// what that is a part of: past a `!` too (`t = [r]`, of `t[0]!.q`), which the pin's
+    /// comparison stops at, so that what `t[0]!.q = {}` gave before would be the value of
+    /// the new one. None in any other walk.
+    #[inline]
+    pub(crate) fn hook_told_around_assignment(
+        &mut self,
+        f: &FlowState<'a>,
+        node: Node,
+    ) -> Option<TypeId> {
+        if !matches!(f.walk, WalkKind::Objects(_)) {
+            return None;
+        }
+        let ast = self.ast;
+        let mut source = f.reference;
+        while matches!(
+            source.kind(ast),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) {
+            source = past_non_null(ast, past_transparent(ast, source.expression(ast)));
+            if self.is_matching_reference(source, node) {
+                return Some(f.declared_type);
+            }
+        }
+        None
+    }
+
+    /// Row `empty-object-type` (O-26): how the walk `f` makes the union of what the ways into a
+    /// join give, which the pin makes by `reduction`. In the walk that asks which values the
+    /// reference may have each is kept: the pin has an object literal's `{}` and a `{}` that
+    /// may be a number as subtypes of each other, and keeps one of the two.
+    #[inline]
+    pub(crate) fn hook_union_of_told(
+        f: &FlowState<'a>,
+        reduction: UnionReduction,
+    ) -> UnionReduction {
+        if matches!(f.walk, WalkKind::Objects(_)) {
+            UnionReduction::LITERAL
+        } else {
+            reduction
+        }
     }
 
     /// The uses of the variable `variable` in its scope, but its declaration.
@@ -1075,6 +1430,16 @@ impl<'a> Checker<'a> {
             let given = given.filter(|&&(_, function)| all || function != reader);
             assigned.extend(given.map(|&(assignment, _)| assignment.left(ast)));
         }
+        // (A variable that its declaration tells is of that one's value, wherever it is read.)
+        let declared = self.declaration_that_tells(name);
+        if let Some(declaration) = declared
+            && !assigned.contains(&declaration)
+            && back
+                .as_ref()
+                .is_none_or(|back| back.starts || back.assigned.is_empty())
+        {
+            assigned.push(declaration);
+        }
         for target in assigned {
             let is_elsewhere = self.get_control_flow_container(target) != reader;
             let held = holders.iter().zip(&before);
@@ -1083,17 +1448,22 @@ impl<'a> Checker<'a> {
             let assignment = target.parent(ast);
             let held = Telling::Objects(held);
             let around = self.start_telling();
-            let (value, ty) = if self.is_aliasing_assignment(assignment) {
+            let (value, ty) = if declared == Some(target) {
+                let told = self.declaration_told(target, depth, held);
+                (name, told)
+            } else if !is_in_a_pattern(ast, target) && self.is_aliasing_assignment(assignment) {
                 let value = assignment.right(ast);
                 (value, self.type_apart(value, depth, held))
             } else {
-                (target, self.part_taken_told(target, depth, held))
+                let taken = self.part_taken_told(target, depth, held);
+                (target, taken)
             };
             if self.strict_check.objects.cut != 0 {
                 circular.push((target, value));
             }
             self.strict_check.objects.cut |= around;
             let given = match ty {
+                Some(_) if self.has_its_error(value, own) => self.type_of_value(value),
                 Some(ty) => ty,
                 None if value == target => continue,
                 None => self.type_of_value(value),
@@ -1281,7 +1651,7 @@ impl<'a> Checker<'a> {
             return known.clone();
         }
         let back = self.find_flow_back(name, variable).map(Rc::new);
-        let nodes = back.as_ref().map_or(1, |back| back.nodes.len());
+        let nodes = back.as_ref().map_or(1, |back| back.met.len());
         let objects = &mut self.strict_check.objects;
         objects.flows_kept = objects.flows_kept.saturating_add(nodes);
         if objects.flows_kept > FLOWS_KEPT {
@@ -1298,17 +1668,22 @@ impl<'a> Checker<'a> {
         let met = &self.strict_check.objects.flow_steps;
         let mut steps = met.get(&variable).copied().unwrap_or(0);
         let is_last = self.is_past_last_assignment(variable, name);
+        let declared = self.declaration_that_tells(name);
         let mut back = FlowBack::default();
         let mut f = FlowState {
             reference: name,
             ..FlowState::default()
         };
-        let mut pending = vec![name.flow_node(ast)];
-        while let Some(flow) = pending.pop() {
-            if flow.is_nil() || !back.nodes.insert(flow) {
+        let mut pending = vec![(name.flow_node(ast), false)];
+        while let Some((flow, is_turned)) = pending.pop() {
+            if flow.is_nil() {
                 continue;
             }
-            steps = steps.saturating_add(1);
+            let (is_to_follow, is_new) = back.met.meets(flow, is_turned);
+            if !is_to_follow {
+                continue;
+            }
+            steps = steps.saturating_add(usize::from(is_new));
             if steps > FLOW_STEPS {
                 break;
             }
@@ -1320,22 +1695,28 @@ impl<'a> Checker<'a> {
             if data.flags.intersects(FlowFlags::START) {
                 if is_last && data.node.is_some() {
                     back.leaves = true;
-                    pending.push(data.node.flow_node(ast));
+                    pending.push((data.node.flow_node(ast), is_turned));
                 } else {
                     back.starts = true;
                 }
                 continue;
             }
-            if data.flags.intersects(FlowFlags::LABEL) {
-                pending.extend_from_slice(&data.antecedents);
+            if let Some(ways) = back.met.ways_back(flow, data, is_turned) {
+                pending.extend(ways);
                 continue;
             }
             let (flags, node, antecedent) = (data.flags, data.node, data.antecedent);
             if flags.intersects(FlowFlags::ASSIGNMENT) && self.name_assigned(node, variable) {
-                back.assigned
-                    .push(written_target(ast, past_transparent(ast, node)));
+                let target = written_target(ast, past_transparent(ast, node));
+                if is_new {
+                    back.assigned.push(target);
+                }
+            } else if declared == Some(node) {
+                if is_new {
+                    back.assigned.push(node);
+                }
             } else {
-                pending.push(antecedent);
+                pending.push((antecedent, is_turned));
             }
         }
         let reader = self.get_control_flow_container(name);
@@ -1343,10 +1724,11 @@ impl<'a> Checker<'a> {
         let is_used_elsewhere = |&used: &Node| self.get_control_flow_container(used) != reader;
         if uses.names.iter().any(is_used_elsewhere) {
             let calls = self.calls_known(reader);
-            steps = steps.saturating_add(calls.len());
+            // (Each is a look at its flow: less than a step of the walk.)
+            steps = steps.saturating_add(calls.len() / CALLS_A_STEP);
             back.calls = calls
                 .iter()
-                .any(|&(call, flow)| is_run_before(ast, (call, flow), name, &back));
+                .any(|call| may_run_since(ast, call, name, &back.met));
         }
         let is_whole = steps <= FLOW_STEPS;
         self.strict_check.objects.flow_steps.insert(variable, steps);
@@ -1354,32 +1736,43 @@ impl<'a> Checker<'a> {
     }
 
     /// What runs a function in the function (or the file) `within`, but in those within
-    /// it, each with the flow it starts at: a call, an accessor's read or write, what
-    /// takes an iterator's elements or makes a text of an object; and an `await` and a
-    /// `yield`, at which others run.
-    fn calls_known(&mut self, within: Node) -> Rc<[(Node, FlowNodeId)]> {
+    /// it: a call, an accessor's read or write, what takes an iterator's elements or makes a
+    /// text of an object; and an `await` and a `yield`, at which others run.
+    pub(super) fn calls_known(&mut self, within: Node) -> Rc<[Start]> {
         if let Some(known) = self.strict_check.objects.calls.get(&within) {
             return Rc::clone(known);
         }
+        let calls = self.starts_in(within, |c, node| {
+            c.runs_a_function(node).then(|| flow_at(c.ast, node))
+        });
+        let known = &mut self.strict_check.objects.calls;
+        known.insert(within, Rc::clone(&calls));
+        calls
+    }
+
+    /// The nodes of the function (or the file) `within`, but of those within it, that
+    /// `flow_of` gives the flow they start at.
+    pub(super) fn starts_in(
+        &mut self,
+        within: Node,
+        flow_of: impl Fn(&mut Self, Node) -> Option<FlowNodeId>,
+    ) -> Rc<[Start]> {
         let ast = self.ast;
-        let mut calls = Vec::new();
+        let mut starts = Vec::new();
         let mut pending = vec![within];
         while let Some(node) = pending.pop() {
             if node != within && (is_function_like(ast, node) || is_class_like(ast, node)) {
                 continue;
             }
-            if self.runs_a_function(node) {
-                calls.push((node, flow_at(ast, node)));
+            if let Some(flow) = flow_of(self, node) {
+                starts.push(Start::of(ast, node, flow));
             }
             node.for_each_child(ast, |child| {
                 pending.push(child);
                 false
             });
         }
-        let calls: Rc<[_]> = Rc::from(calls);
-        let known = &mut self.strict_check.objects.calls;
-        known.insert(within, Rc::clone(&calls));
-        calls
+        Rc::from(starts)
     }
 
     /// See [`Checker::calls_known`].
@@ -1391,14 +1784,17 @@ impl<'a> Checker<'a> {
             | SyntaxKind::TaggedTemplateExpression
             | SyntaxKind::AwaitExpression
             | SyntaxKind::YieldExpression => return true,
-            SyntaxKind::PropertyAccessExpression => {
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
                 let receiver = self.type_of_value(node.expression(ast));
-                let receiver = self.get_non_nullable_type(receiver);
-                let name = node.name(ast).text_name(ast);
-                return self.union_members(receiver).into_iter().any(|member| {
-                    let property = self.get_property_of_type(member, &name);
-                    property.is_some() && self.sym(property).flags.intersects(SymbolFlags::ACCESSOR)
-                });
+                let names = self.names_read(node);
+                return self.has_an_accessor(receiver, &names);
+            }
+            SyntaxKind::BindingElement | SyntaxKind::SpreadAssignment => {
+                return self.takes_by_an_accessor(node);
+            }
+            SyntaxKind::PropertyAssignment | SyntaxKind::ShorthandPropertyAssignment => {
+                let pattern = node.parent(ast);
+                return is_in_a_pattern(ast, pattern) && self.takes_by_an_accessor(node);
             }
             SyntaxKind::TemplateSpan => {
                 let ty = self.type_of_value(node.expression(ast));
@@ -1427,6 +1823,66 @@ impl<'a> Checker<'a> {
         })
     }
 
+    /// Whether a value of `ty` has an accessor of one of `names`, or any where there are
+    /// none.
+    fn has_an_accessor(&mut self, ty: TypeId, names: &[Name]) -> bool {
+        let ty = self.get_non_nullable_type(ty);
+        let ty = self.get_base_constraint_or_type(ty);
+        for member in self.union_members(ty) {
+            let properties = if !names.is_empty() {
+                let found = names.iter();
+                let found = found.map(|name| self.get_property_of_type(member, name));
+                found.filter(|property| property.is_some()).collect()
+            } else if self.is_array_type(member)
+                || self.is_tuple_type(member)
+                || !self.ty(member).flags.intersects(TypeFlags::OBJECT)
+            {
+                continue;
+            } else {
+                self.get_properties_of_type(member).to_vec()
+            };
+            let is_an_accessor =
+                |&found: &SymbolId| self.sym(found).flags.intersects(SymbolFlags::ACCESSOR);
+            if properties.iter().any(is_an_accessor) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether `part`, one of an object pattern or the spread of an object literal, takes a
+    /// member by an accessor.
+    fn takes_by_an_accessor(&mut self, part: Node) -> bool {
+        let ast = self.ast;
+        let pattern = part.parent(ast);
+        let (wholes, name) = match part.kind(ast) {
+            SyntaxKind::BindingElement => {
+                if pattern.kind(ast) != SyntaxKind::ObjectBindingPattern {
+                    return false;
+                }
+                let whole = self.elaborating_quietly(|c| {
+                    let declaration = pattern.parent(c.ast);
+                    c.get_type_for_binding_element_parent(declaration, CheckMode::NORMAL)
+                });
+                let name = part
+                    .dot_dot_dot_token(ast)
+                    .is_nil()
+                    .then(|| self.name_of_a_key(part.property_name_or_name(ast)));
+                (vec![whole], name.flatten())
+            }
+            _ if is_in_a_pattern(ast, pattern) => {
+                let taken = self.values_taken(pattern, Wanted::All).unwrap_or_default();
+                let wholes = taken.iter().map(|taken| self.type_of_part(taken)).collect();
+                (wholes, self.name_it_writes(part))
+            }
+            _ => (vec![self.type_of_value(part.expression(ast))], None),
+        };
+        let names: Vec<Name> = name.into_iter().collect();
+        wholes
+            .into_iter()
+            .any(|whole| whole.is_some() && self.has_an_accessor(whole, &names))
+    }
+
     /// Whether a value of `ty` may be an object.
     fn has_an_object(&self, ty: TypeId) -> bool {
         self.union_members(ty)
@@ -1435,7 +1891,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether the assignment that the flow has at `node` is of `variable`.
-    fn name_assigned(&mut self, node: Node, variable: SymbolId) -> bool {
+    pub(super) fn name_assigned(&mut self, node: Node, variable: SymbolId) -> bool {
         let name = past_transparent(self.ast, node);
         name.kind(self.ast) == SyntaxKind::Identifier && self.get_resolved_symbol(name) == variable
     }
@@ -1462,12 +1918,11 @@ impl<'a> Checker<'a> {
         {
             return true;
         }
-        // (What is written after the read runs before it by a loop alone.)
-        if used.pos(ast) > name.pos(ast) && !is_in_a_loop_with(ast, name, used) {
-            return false;
-        }
-        let flow = used.flow_node(ast);
-        flow.is_nil() || back.nodes.contains(&flow)
+        let known = &mut self.strict_check.objects.starts;
+        let start = known
+            .entry(used)
+            .or_insert_with(|| Start::of(ast, used, used.flow_node(ast)));
+        may_run_since(ast, start, name, &back.met)
     }
 
     /// What the uses of `variable` may write a primitive by, within what it holds.
@@ -1669,6 +2124,20 @@ impl<'a> Checker<'a> {
         self.at_views(within, views)
     }
 
+    /// How a value is told whose part `part` is told as `telling`.
+    pub(super) fn told_around(&mut self, telling: Telling, part: &Part) -> Telling {
+        let Telling::Objects(places) = telling else {
+            return telling;
+        };
+        let views = self.held_at(places);
+        let views = views.iter().map(|view| View {
+            path: std::iter::once(part).chain(&view.path).cloned().collect(),
+            ..view.clone()
+        });
+        let views = views.collect();
+        Telling::Objects(self.at_views(places, views))
+    }
+
     /// What `view` is of the part `part` of the value it is of; none where it does not
     /// reach that.
     fn view_of_part(&mut self, view: &View, part: &Part) -> Option<View> {
@@ -1759,8 +2228,14 @@ impl<'a> Checker<'a> {
                 let flags = self.ty(member).flags;
                 if flags.intersects(TypeFlags::ANY_OR_UNKNOWN) {
                     types.push(self.empty_type_literal_type);
-                } else if self.has_a_primitive(member) || self.may_be_no_object(member) {
+                } else if self.may_be_no_object(member) {
                     types.push(member);
+                } else if self.has_a_primitive(member) {
+                    types.push(if places.unnamed {
+                        self.empty_type_literal_type
+                    } else {
+                        member
+                    });
                 }
             }
         }
@@ -1883,11 +2358,12 @@ fn is_in_a_loop_with(ast: &Ast, node: Node, other: Node) -> bool {
     let (pos, end) = (other.pos(ast), other.end(ast));
     let found = find_ancestor_or_quit(ast, node, |around| {
         if is_function_like(ast, around) {
-            FindAncestorResult::FIND_ANCESTOR_QUIT
-        } else if is_iteration_statement(ast, around, false)
+            return FindAncestorResult::FIND_ANCESTOR_QUIT;
+        }
+        let has_both = is_iteration_statement(ast, around, false)
             && around.pos(ast) <= pos
-            && end <= around.end(ast)
-        {
+            && end <= around.end(ast);
+        if has_both {
             FindAncestorResult::FIND_ANCESTOR_TRUE
         } else {
             FindAncestorResult::FIND_ANCESTOR_FALSE
@@ -1896,9 +2372,78 @@ fn is_in_a_loop_with(ast: &Ast, node: Node, other: Node) -> bool {
     found.is_some()
 }
 
+/// The flow nodes that a walk back from a read meets.
+#[derive(Default)]
+pub(super) struct Met {
+    nodes: FxHashSet<FlowNodeId>,
+    /// Those that it meets on a way around a loop: in an earlier turn.
+    turned: FxHashSet<FlowNodeId>,
+    /// By the label of a `finally`: the ways into it that lead on to where the walk left the
+    /// `finally` by ([`Met::ways_back`]).
+    reduced: FxHashMap<FlowNodeId, Vec<FlowNodeId>>,
+}
+
+impl Met {
+    /// Whether the walk meets `flow` for the first time, or for the first time on a way around
+    /// a loop (`is_turned`); and whether it has met it on no way before.
+    pub(super) fn meets(&mut self, flow: FlowNodeId, is_turned: bool) -> (bool, bool) {
+        let is_new = self.nodes.insert(flow);
+        if is_turned {
+            (self.turned.insert(flow), is_new)
+        } else {
+            (is_new, is_new)
+        }
+    }
+
+    /// The ways back from the node `flow`, of `data`, a label or what reduces one; none of any
+    /// other. Each has whether it is one around a loop: each into a loop's label but the
+    /// first, where the binder puts the way into the loop.
+    pub(super) fn ways_back(
+        &mut self,
+        flow: FlowNodeId,
+        data: &FlowNode,
+        is_turned: bool,
+    ) -> Option<Vec<(FlowNodeId, bool)>> {
+        if data.flags.intersects(FlowFlags::LABEL) {
+            let is_a_loops = data.flags.intersects(FlowFlags::LOOP_LABEL);
+            let ways = self.reduced.get(&flow).unwrap_or(&data.antecedents);
+            let ways = ways.iter().enumerate();
+            let ways = ways.map(|(position, &way)| (way, is_turned || is_a_loops && position > 0));
+            return Some(ways.collect());
+        }
+        // (What leaves a `finally` at its end has come into it by some of the ways alone.)
+        if !data.flags.intersects(FlowFlags::REDUCE_LABEL) {
+            return None;
+        }
+        let mut ways = vec![(data.antecedent, is_turned)];
+        if let [label, reduced @ ..] = data.antecedents.as_slice() {
+            self.reduced.entry(*label).or_default().extend(reduced);
+            if self.nodes.contains(label) {
+                ways.extend(reduced.iter().map(|&way| (way, is_turned)));
+            }
+        }
+        Some(ways)
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.nodes.len().saturating_add(self.turned.len())
+    }
+
+    /// Whether what starts at `flow`, which may not be known, is on the way back, or is on one
+    /// in an earlier turn (`is_turned`).
+    fn has(&self, flow: FlowNodeId, is_turned: bool) -> bool {
+        match (flow.is_nil(), is_turned) {
+            (true, true) => !self.turned.is_empty(),
+            (true, false) => true,
+            (false, true) => self.turned.contains(&flow),
+            (false, false) => self.nodes.contains(&flow),
+        }
+    }
+}
+
 /// The access of the variable `name`, or of a part of what it holds, that is the target
 /// of a write (`name.q = v`, `name.a[0]++`).
-fn target_within(ast: &Ast, name: Node) -> Option<Node> {
+pub(super) fn target_within(ast: &Ast, name: Node) -> Option<Node> {
     let mut held = name;
     let mut access = None;
     loop {
@@ -1919,31 +2464,209 @@ fn target_within(ast: &Ast, name: Node) -> Option<Node> {
 }
 
 /// The flow that `node` starts at; nil where that is not known.
-fn flow_at(ast: &Ast, node: Node) -> FlowNodeId {
+pub(super) fn flow_at(ast: &Ast, node: Node) -> FlowNodeId {
     let mut at = node;
     loop {
         let flow = at.flow_node(ast);
-        if flow.is_some() {
-            return flow;
-        }
-        let mut first = Node::NIL;
-        at.for_each_child(ast, |child| {
-            first = child;
-            true
-        });
-        if first.is_nil() {
+        let first = first_child(ast, at);
+        if flow.is_some() || first.is_nil() {
             return flow;
         }
         at = first;
     }
 }
 
-/// Whether `call`, which starts at `flow`, may run before the read `name` and after the
-/// assignments that `back` meets.
-fn is_run_before(ast: &Ast, (call, flow): (Node, FlowNodeId), name: Node, back: &FlowBack) -> bool {
-    if !flow.is_nil() && !back.nodes.contains(&flow) {
+fn first_child(ast: &Ast, node: Node) -> Node {
+    let mut first = Node::NIL;
+    node.for_each_child(ast, |child| {
+        first = child;
+        true
+    });
+    first
+}
+
+/// Where a node of a function starts.
+pub(super) struct Start {
+    pub(super) node: Node,
+    flow: FlowNodeId,
+    /// The flows of the expressions around it that run a part of theirs or not, each with the
+    /// innermost that starts at it. The binder drops the flow of the operands of a conditional
+    /// or a logical operator, and of what an optional chain runs, where none has an effect
+    /// that it knows: these may run where that one starts.
+    around: Vec<(Node, FlowNodeId)>,
+}
+
+impl Start {
+    /// That of `node`, which starts at `flow`.
+    pub(super) fn of(ast: &Ast, node: Node, flow: FlowNodeId) -> Self {
+        let mut flows: Vec<(Node, FlowNodeId)> = Vec::new();
+        let mut within = node;
+        let mut starts = flow_at(ast, node);
+        let mut around = node.parent(ast);
+        while around.is_some() && !is_function_like(ast, around) && !is_statement(ast, around) {
+            let own = around.flow_node(ast);
+            if own.is_some() {
+                starts = own;
+            } else {
+                // (A long chain of operators starts where its left operand does.)
+                let first = first_child(ast, around);
+                if first != within {
+                    starts = flow_at(ast, first);
+                }
+            }
+            let may_drop = matches!(
+                around.kind(ast),
+                SyntaxKind::ConditionalExpression
+                    | SyntaxKind::BinaryExpression
+                    | SyntaxKind::CallExpression
+                    | SyntaxKind::PropertyAccessExpression
+                    | SyntaxKind::ElementAccessExpression
+            );
+            if may_drop && flows.last().is_none_or(|&(_, last)| last != starts) {
+                flows.push((around, starts));
+            }
+            within = around;
+            around = around.parent(ast);
+        }
+        Start {
+            node,
+            flow,
+            around: flows,
+        }
+    }
+}
+
+/// Whether what is written after a read runs before it.
+enum RunFirst {
+    /// Right before it, with no assignment of a variable between.
+    AtOnce,
+    /// Where the flow back from the read comes to it.
+    OnTheWay,
+    /// It does not, or is written before it.
+    AsWritten,
+}
+
+/// Whether `other` runs before the read `name` by the order of its syntax: the value that a
+/// pattern takes apart before the pattern's defaults and keys, the body of a `for` before its
+/// incrementor, and the tests of a `switch` before the statements of its `default`.
+fn run_first(ast: &Ast, other: Node, name: Node) -> RunFirst {
+    let has_it = |node: Node| {
+        node.is_some() && node.pos(ast) <= other.pos(ast) && other.end(ast) <= node.end(ast)
+    };
+    let mut within = name;
+    let mut around = name.parent(ast);
+    while around.is_some() && !is_function_like(ast, around) {
+        let (taken_to, value) = match around.kind(ast) {
+            SyntaxKind::VariableDeclaration | SyntaxKind::BindingElement => {
+                (around.name(ast), around.initializer(ast))
+            }
+            SyntaxKind::ForOfStatement | SyntaxKind::ForInStatement => {
+                (around.initializer(ast), around.expression(ast))
+            }
+            SyntaxKind::BinaryExpression
+                if matches!(
+                    around.left(ast).kind(ast),
+                    SyntaxKind::ObjectLiteralExpression | SyntaxKind::ArrayLiteralExpression
+                ) =>
+            {
+                (around.left(ast), around.right(ast))
+            }
+            _ => (Node::NIL, Node::NIL),
+        };
+        if taken_to == within && has_it(value) {
+            return RunFirst::AtOnce;
+        }
+        let is_first = match around.kind(ast) {
+            SyntaxKind::ForStatement => {
+                around.incrementor(ast) == within && has_it(around.statement(ast))
+            }
+            SyntaxKind::CaseBlock => is_of_a_later_test(ast, around, within, has_it),
+            _ => false,
+        };
+        if is_first {
+            return RunFirst::OnTheWay;
+        }
+        within = around;
+        around = around.parent(ast);
+    }
+    RunFirst::AsWritten
+}
+
+/// Whether the test of a clause after `clause`, of the `switch` of the clauses `block`, is as
+/// `has_it` says, and the statements of `clause` may run after it: it is the `default`, or one
+/// after that, which falls through.
+fn is_of_a_later_test(ast: &Ast, block: Node, clause: Node, has_it: impl Fn(Node) -> bool) -> bool {
+    let mut clauses = block.clauses(ast).nodes(ast).iter();
+    let mut is_default = false;
+    for at in clauses.by_ref() {
+        is_default |= at.kind(ast) == SyntaxKind::DefaultClause;
+        if at == clause {
+            break;
+        }
+    }
+    is_default && clauses.any(|at| has_it(at.expression(ast)))
+}
+
+/// Whether what starts at `start` may run before the read `name`, whose flow back has `met`.
+pub(super) fn may_run_since(ast: &Ast, start: &Start, name: Node, met: &Met) -> bool {
+    // (What takes the value read, or is written after it, runs before the read only in an
+    // earlier turn of a loop; and so does what one of these does not run beside the read.)
+    let is_later = match run_first(ast, start.node, name) {
+        RunFirst::AtOnce => return true,
+        RunFirst::OnTheWay => false,
+        RunFirst::AsWritten => start.node.end(ast) > name.pos(ast),
+    };
+    if is_later && !is_in_a_loop_with(ast, name, start.node) {
         return false;
     }
-    // (What takes the value read runs after the read, but in a loop.)
-    call.end(ast) <= name.pos(ast) || is_in_a_loop_with(ast, name, call)
+    let has_the_read =
+        |around: Node| around.pos(ast) <= name.pos(ast) && name.end(ast) <= around.end(ast);
+    met.has(start.flow, is_later)
+        || start
+            .around
+            .iter()
+            .any(|&(around, flow)| met.has(flow, is_later || has_the_read(around)))
+}
+
+/// The assignment or the loop whose pattern or target `value` is in; else `value`.
+fn pattern_around(ast: &Ast, value: Node) -> Node {
+    let mut at = value;
+    while let Some(level) = level_of(ast, at) {
+        let Some(part) = level.part else {
+            return if level.own.is_some() {
+                at.parent(ast)
+            } else {
+                value
+            };
+        };
+        at = part.parent(ast);
+    }
+    value
+}
+
+/// The default of `target`, one of an assignment's pattern (`[x = v]`, `{ x = v }`).
+fn default_of(ast: &Ast, target: Node) -> Option<Node> {
+    let parent = target.parent(ast);
+    let default = match parent.kind(ast) {
+        SyntaxKind::BinaryExpression if parent.left(ast) == target => parent.right(ast),
+        SyntaxKind::ShorthandPropertyAssignment => parent.object_assignment_initializer(ast),
+        _ => return None,
+    };
+    default.is_some().then_some(default)
+}
+
+/// Of the rest of an object pattern of an assignment that `target` takes, the names that the
+/// pattern takes beside it, and its symbol.
+fn rest_of_members(ast: &Ast, target: Node) -> Option<(Vec<Node>, SymbolId)> {
+    let rest = target.parent(ast);
+    if rest.is_nil() || rest.kind(ast) != SyntaxKind::SpreadAssignment {
+        return None;
+    }
+    let pattern = rest.parent(ast);
+    let others = pattern.properties(ast).iter();
+    let others = others.filter(|&other| other != rest);
+    Some((
+        others.map(|other| other.name(ast)).collect(),
+        pattern.symbol(ast),
+    ))
 }

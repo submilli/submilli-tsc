@@ -970,6 +970,16 @@ impl<'a> Checker<'a> {
                 incomplete: false,
             };
         }
+        // SUBMILLI INTERVENTION (O-26): in the walk that asks which values the
+        // reference may have, an assignment of what it is a part of past a `!`
+        // gives it its declared type too (`hook_told_around_assignment`, row
+        // `empty-object-type`); Go: checker/flow.go:getTypeAtFlowAssignment
+        if let Some(t) = self.hook_told_around_assignment(f, node) {
+            return FlowType {
+                t,
+                incomplete: false,
+            };
+        }
         // for (const _ in ref) acts as a nonnull on ref
         if node_kind == SyntaxKind::VariableDeclaration && {
             let grand_parent = node_ref.parent(self.ast).parent(self.ast);
@@ -1341,6 +1351,11 @@ impl<'a> Checker<'a> {
         for &t in types {
             finalized.push(self.finalize_evolving_array_type(t));
         }
+        // SUBMILLI INTERVENTION (O-26): the walk that asks which values the
+        // reference may have drops none that the pin has at the same type
+        // (`hook_union_of_told`, row `empty-object-type`); Go:
+        // checker/flow.go:getUnionOrEvolvingArrayType
+        let subtype_reduction = Self::hook_union_of_told(f, subtype_reduction);
         let union = self.get_union_type_ex(&finalized, subtype_reduction, None, TypeId::NIL);
         let result = self.recombine_unknown_type(union);
         let declared_type = f.declared_type;

@@ -23112,8 +23112,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `object`, so `x` is `object` there: nothing of the literal is left for row `empty-object-type` to ask of. The same of a variable that is tested
   (`typeof x === "object"`) on one way and assigned such a part on the other.
 - To do: ask a read of a variable of no written type whose type has `object` for what each assignment gives, as D-1977 asks one that has a literal's.
-- Owner: PRF-412.
-- Status: open.
+- Fixed by PRF-412 (D-2020): `a_number_that_a_union_with_object_hides_is_rejected`.
 
 ## I-3688 — A number is accepted at `object` where a use of a variable of no written type is not followed
 
@@ -23135,8 +23134,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
      `members_assigned` gives as a member, which meets no element; and of a source `s: {}` that holds `{ q: 5 }` (second fix check).
   9. A rest of an assignment's pattern, of an `s: { q?: {} }` that holds `5`: `let o: { q: object } = { q: {} }; ({ ...o } = { q: {}, ...s });` (the landing).
 - TypeScript at the pin: no error; Node: each `o` is `5` (of 6 its `b`, of 8 its element, of 9 its `q`).
-- Owner: PRF-412.
-- Status: open.
+- Fixed by PRF-412 (D-2021 to D-2024), each form with a test of `relation_hooks.rs`: 1 and 3 `an_element_that_a_method_moves_is_written_at_another_place`; 2
+  `a_pattern_within_one_of_an_assignment_gives_its_targets`; 4 `an_accessor_that_a_pattern_or_a_key_runs_is_a_call`; 5 `a_use_or_a_call_within_an_operand_is_one`;
+  6 and 9 `what_a_rest_of_an_object_pattern_has_is_told`; 7 `a_member_that_was_assigned_is_written_by_another_way_to_its_object`; 8
+  `an_assign_into_an_array_or_of_any_source_writes_its_target`. What is left is I-3806 and I-3807.
 
 ## I-3689 — An array of object literals in a variable of no written type, spread as an argument, is an internal failure of the audit
 
@@ -23292,4 +23293,68 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: of a place with a union type, relate each read at a narrower type to what the assignment before it gave, by the walk of D-2012.
 - Found by PRF-416's behavior review.
 - Owner: PRF-426.
+- Status: open.
+
+## I-3806 — A number is accepted at `object` where a source's type does not say that it holds the member
+
+- Programs (PRF-412, 2027-01-01; each accepted at its base too), of `const s: { n: number } = f();` where `f` gives a `{ n: 1, q: 5 }` whose type is
+  `{ n: number; q: number }`: `const o: { q: object } = { q: {}, ...s };`, and `let r; r = { q: {}, n: 1 }; Object.assign(r, s); const o: object = r.q;`.
+- TypeScript at the pin: no error. Node: `o.q` and `o` are `5`. The type of `s` lacks `q`, as TypeScript lets a value have more members than its type, and
+  a spread or an `assign` of it writes them: of every member's type, not of `{}` alone (`{ q: "a", ...s }` is a `q: string` that holds `5`).
+- To do: TypeScript's own unsoundness of a spread. A row for the spread of a value whose type may hold more is the operator's to decide (rule 4); with
+  none, this stays TypeScript's.
+- Owner: PRF-430.
+- Status: open.
+
+## I-3807 — A number is accepted at `object` through a rest, or a union with `object`, that a function gives or takes
+
+- Programs (PRF-412, 2027-01-01; each accepted at its base too), of an `h: { n?: {} }` that holds `5`:
+  1. `const f = () => { const { a, ...q } = { a: 1, b: h.n ?? {} }; return q; }; const o: object = f().b;`.
+  2. `const { a, ...q } = { a: 1, b: h.n ?? {} }; [q].forEach((z) => { const o: object = z.b; });`.
+  3. The same `q` through a generic call (`const g = <T>(t: T): T => t; const o: object = g(q).b;`), `new Map([["a", q]]).get("a")!.b` and
+     `Object.assign({}, q).b`.
+  4. `const f = () => { if (c) { return h.n ?? {}; } return oo; }; const o: object = f();` of an `oo: object`.
+  5. `let x; if (c) { x = h.n ?? {}; } else { x = oo; }` and then `const f = () => x; const o: object = f();`,
+     `[x].forEach((v) => { const o: object = v; });`, `const l: readonly object[] = [x].map((v) => v);` or `[x].filter((v) => true)`.
+- TypeScript at the pin: no error, as `b` has the literal's own type, and a union with `object` has no trace of the `{}`. Node: each `o` is `5`. A rest and
+  such a union are told at their names (D-2020, D-2021); what a function of no written type returns, and a parameter that a call gives its type, are of the
+  pin's type. Of a literal alone (`return { b: h.n ?? {} }`, with neither) the returned type is widened, and refused.
+- To do: tell a call by its function's returns and a parameter by its context, or refuse a literal's own type that is in no literal's value there.
+- Owner: PRF-430.
+- Status: open.
+
+## I-3808 — A number is accepted at `object` where a conditional of two variables drops the one that has `object`
+
+- Program (PRF-412's generated programs, 2027-01-01; accepted at its base too), of an `oo: object` and a `c: boolean` that is true:
+  `let r; let z; z = { q: {} }; r = { q: oo }; const k = c ? r : z; k.q = 5; const o: object = r.q;`.
+- TypeScript at the pin: no error. Node: `o` is `5`. The union of `{ q: object }` and `{ q: {} }` is the second, and so `k.q` takes a number. Of variables with
+  written types the program is refused at the conditional by row `writable-member-invariance` (D-924's dropped members); here the `{}` is a literal's own
+  type, which the strict relation takes for an object, and no place asks it again.
+- To do: relate a dropped member at the told type of what absorbs it, as D-1977 relates a site's.
+- Owner: PRF-430.
+- Status: open.
+
+## I-3809 — A number is accepted at `object` where a member is assigned it after its holder was assigned a literal
+
+- Programs (PRF-412's review, 2027-01-01; each accepted at its base too), of an `h: { n?: {} }` that holds `5`:
+  1. `let r; r = { a: { q: {} } }; r.a = { q: {} }; r.a.q = h.n ?? {}; const o: object = r.a.q;`.
+  2. `let l; l = [{ q: {} }]; l[0] = { q: {} }; l[0]!.q = h.n ?? {}; const o: object = l[0]!.q;`.
+  3. The first with `r.a` read whole: `const o: { readonly q: object } = r.a;`.
+- TypeScript at the pin: no error. Node: each `o` is `5`, or has it. Without the `r.a = …` it is refused, and with `= 5` in the place of `h.n ?? {}`.
+- Cause: the value that an assignment gives a member is told by what is written there (`assignments_of_a_member`), and what the program writes within it
+  later by the same name is not asked of it, as it is of a variable's.
+- To do: give that value the writes beneath it, as a variable's has its holders (`seen_at`).
+- Owner: PRF-430.
+- Status: open.
+
+## I-3810 — A very long function that gives a variable of no written type objects is refused past the walk's bound, and many loops of it are slow
+
+- Programs (PRF-412's review, 2027-01-01), of an `oo: object`, a `let x;` and a closure that assigns `x = 5`, in one function:
+  1. `x = oo;` and then 800 times `const o1: object = x;`: 77 errors of row `empty-object-type`, from about the 724th read on.
+  2. 2,000 times `g();` and then 2,000 times `x = oo; u(x);`: 1,477 errors. At 800 there are none.
+  3. 2,000 times `for (const i of [1]) { if (c) { u(x); } }`: no error, in 20 s; at 800, 1.5 s.
+- TypeScript at the pin: no error, and no number is there. Before PRF-412 they were accepted, the third in 0.1 s; with `{}` in the place of `oo` each was
+  refused, or took as long, since PRF-403: the bound is D-1979's (`FLOW_STEPS`), which holds for `object` too since D-2020.
+- To do: keep what the walk back from one read gives for the next one, as the flow of the two is one but for its end.
+- Owner: HRD-002, with the programs as tests.
 - Status: open.
