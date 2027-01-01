@@ -995,6 +995,11 @@ agent-server 3,890): `MAX_SYNTAX_VISIT_DEPTH` 4,096 levels of one
 for dynamic imports and `require` calls (I-018's quadratic scan). Past one the
 program ends in one `STC0002`, located at the node. Tests: `ast::limits_tests`.
 
+The checks of an expression within each other (HRD-001, D-2055) are bounded in both
+modes: `MAX_CHECK_DEPTH` 131,072 levels, past which the program ends in one
+`STC0002` at the expression. The pin has no bound there and overflows its stack on a
+type that depends on itself without an end. Tests: `tests/fuzzed_programs.rs`.
+
 The binder's bound (SAF-005, D-072) holds in both modes, and the corpus does not
 come near it (at most 104 levels, `deeplyNestedConditionalTypes.ts`):
 `MAX_BIND_DEPTH` 4,096 nested levels of the binder's walk of one file. The binary
@@ -1410,7 +1415,7 @@ diagnostics name (`conformance/submilli`, D-852).
 | generic-limits | strict | O-34 | layer | `crates/submilli-tsc/src/generic_rules/limits.rs` (STC0077, D-935) | Done |
 | rest-and-overrides | strict | O-35 | intervention | `relations/signatures.rs` `compare_signatures_related` (`hook_rest_function`, (b)); `crates/submilli-tsc/src/override_rules.rs` (STC0074, (c), layer); the sites of `profile/relations.rs` (D-906, D-918) | Done |
 | setter-only-read | strict | O-120 | intervention | `crates/submilli-tsc/src/absent_member_rules.rs` and `absent_member_rules/setters.rs` (STC0118; PRF-111, D-1299); `crates/submilli-tsc-checker/src/checker/profile/member_variance.rs` in `property_related_to` and `members_related_to_index_info` (D-1070) | Done |
-| relation-depth | strict | O-121 | intervention | `relations/structured.rs` `recursive_type_related_to` (`hook_relation_depth`, the strict check's backstop; the sites of `profile/relations.rs`, D-906) | Done |
+| relation-depth | strict | O-121 | intervention | `relations/structured.rs` `recursive_type_related_to` and `relations/unions.rs` `union_or_intersection_related_to` (`hook_relation_depth`, the strict check's backstops; the sites of `profile/relations.rs`, D-906) | Done |
 | captured-reassignment | strict | O-36, O-127 | lowering | none in the checker: row `narrowing-across-calls`'s `Narrowed` of a boxed local (PRF-034, D-1021) | Done |
 | stable-predicate-reference | strict | O-37 | layer | `crates/submilli-tsc/src/narrowing_rules.rs`, `narrowing_rules/predicates.rs`, `narrowing_rules/stale_values.rs`, `narrowing_rules/stale_keys.rs` (PRF-411, D-1998) | Done |
 | closure-assignment-extent | strict | O-39 | layer | `crates/submilli-tsc/src/narrowing_rules.rs` | Done |
@@ -1507,7 +1512,7 @@ and listed in `docs/interventions.md` (D-231).
 | `hook_simple_relation` | nominal-enums, empty-object-type | `relations/relater.rs` `is_related_to_ex` (after the simple relation holds), in a strict check's relater only (D-906) | a strict assignability of a number of no enum to a numeric enum or its member, or of an empty object type (no object literal's own type, D-1955) to `object`, is false, and the relation goes on as where the simple relation fails |
 | `hook_nominal_relation` | nominal-classes, nominal-method-interfaces | `relations/structured.rs` `structured_type_related_to_worker` (before the structural comparison of two object types), in a strict assignability's relater only (D-906) | a class's instance type relates only from an instance of the class or a subclass (O-30; an interface's heritage clause left alone); an interface with a method does not relate from a plain object type that is no object literal's own nor a literal a function expression or an arrow returns, nor a class's static side (O-32; `Object` left alone, and in a cast's proof, D-924) |
 | `hook_normalized_classes` | nominal-classes | `relations/relater.rs` `is_related_to_ex` (after the normalization), in a strict assignability's relater only (D-906) | a class target the normalization took for its base (a subclass that adds no member) is kept, with the source's class (O-30, D-924) |
-| `hook_relation_depth` | relation-depth | `relations/structured.rs` `recursive_type_related_to` (the backstop of 100 levels) | a strict check's relation fails there (TS2321's reason) where the pin assumes `Maybe` |
+| `hook_relation_depth` | relation-depth | `relations/structured.rs` `recursive_type_related_to` (the backstop of 100 levels), `relations/unions.rs` `union_or_intersection_related_to` (that of 100 unions within each other, D-2054) | a strict check's relation fails there (TS2321's reason) where the pin assumes `Maybe` |
 | `hook_cast_call_missing_argument` | cast-call-missing-argument | `relations/signatures.rs` `compare_signatures_related` (after the arity and the generic instantiation), in a cast's strict comparability only | a signature of the cast's value whose required parameter, of a type that holds no `undefined`, meets an optional or a rest position of the cast's type is not related (TS2849's reason) |
 | `hook_container_invariance`, `hook_tuple_element_invariance`, `hook_array_of_tuples_invariance` | array-invariance | `relations/structured.rs` `structured_type_related_to_worker` (a generic reference's variances, tuples at an array), `relations/members.rs` `properties_related_to` (a tuple's element), in a strict assignability's relater only, not in a cast's proof (D-906, D-919) | a mutable array's, tuple's or prelude container's element types are related back, target to source (`relate_back`), unless the source is a literal written at the site (D-933) |
 | `hook_iterable_member` | named-iterator-protocol | `relations/members.rs` `properties_related_to` and `relations/discriminants.rs` `get_unmatched_properties_worker` (the source's property) | where a type is related to the prelude's `Iterable` and has no `iterator`, an array's, a tuple's or an interface's over one is its `[Symbol.iterator]`, an `Iterator<T>`'s the member of an `Iterable<T>` |

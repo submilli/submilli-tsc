@@ -1580,6 +1580,20 @@ impl<'l> Lowerer<'l, '_> {
         self.refuse_with_note(node, &construct, note)
     }
 
+    /// Whether the checker's type `ty` is an intersection with a class's
+    /// `this` type (a `this` that a guard narrowed).
+    pub(super) fn holds_class_this(&self, ty: crate::prelude::TypeId) -> bool {
+        matches!(
+            &self.checker.ty(ty).data,
+            crate::prelude::TypeData::Intersection(intersection)
+                if intersection
+                    .union_or_intersection
+                    .types
+                    .iter()
+                    .any(|member| self.class_this_types.contains_key(member))
+        )
+    }
+
     /// Whether the checker's type `ty` is TypeScript's type of a `this`
     /// narrowed in a branch no value reaches, held
     /// ([`ThisNarrowing::Unreached`]): an intersection that holds a class's

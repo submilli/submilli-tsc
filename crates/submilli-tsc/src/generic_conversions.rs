@@ -319,6 +319,13 @@ pub(crate) struct WalkMemo {
 /// every later one).
 const FLOW_BUDGET: usize = 1 << 18;
 
+/// How many answers of the assignability the walk may meet, a little below
+/// the 16 million that the checker keeps (`checkTypeRelatedToEx`'s
+/// `relationCount`): past them it takes each question of two object types for
+/// one too complex, and writes both types out to say so, which the walk of
+/// two unions of thousands of members asks by the million (HRD-001).
+const MAX_ANSWERS: i32 = 15_000_000;
+
 impl WalkMemo {
     /// The lowering's, whose walks find [`Rule::ruled_set_received`] too.
     pub(crate) fn of_the_lowering() -> Self {
@@ -1316,10 +1323,13 @@ impl Rule<'_, '_, '_> {
     }
 
     /// The pairs below `value` received as `receiver` ([`pairs`]), each
-    /// counted against the budget; `None` where the budget is spent (a
-    /// cut: the pair is not explored, so it is never clean).
+    /// counted against the budget; `None` where the budget is spent, or the
+    /// checker has no room for more answers (a cut: the pair is not explored,
+    /// so it is never clean).
     fn pairs_within_budget(&mut self, (value, receiver): Pair) -> Option<Vec<Pair>> {
-        if self.budget == 0 {
+        let relation = self.checker.assignable_relation.try_borrow();
+        let has_room = relation.is_ok_and(|answers| answers.size() <= MAX_ANSWERS);
+        if self.budget == 0 || !has_room {
             return None;
         }
         let found = pairs(self.checker, self.ast, value, receiver);

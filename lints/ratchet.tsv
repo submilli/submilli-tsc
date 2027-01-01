@@ -42,10 +42,8 @@ crates/submilli-tsc-checker/src/checker/declarations/type_nodes.rs	cast_possible
 crates/submilli-tsc-checker/src/checker/declarations/type_nodes.rs	cast_sign_loss	-	2
 crates/submilli-tsc-checker/src/checker/declarations/type_nodes.rs	disallowed_macros	std::assert	2
 crates/submilli-tsc-checker/src/checker/declarations/type_nodes.rs	disallowed_macros	std::debug_assert	1
-crates/submilli-tsc-checker/src/checker/declarations/type_nodes.rs	disallowed_macros	std::panic	1
 crates/submilli-tsc-checker/src/checker/declarations/type_nodes.rs	disallowed_methods	core::option::Option::unwrap	1
 crates/submilli-tsc-checker/src/checker/declarations/type_nodes.rs	indexing_slicing	-	4
-crates/submilli-tsc-checker/src/checker/declarations/type_nodes.rs	panic	-	1
 crates/submilli-tsc-checker/src/checker/declarations/type_nodes.rs	unwrap_used	-	1
 crates/submilli-tsc-checker/src/checker/display/builder.rs	arithmetic_side_effects	-	30
 crates/submilli-tsc-checker/src/checker/display/builder.rs	cast_possible_truncation	-	1
@@ -320,7 +318,7 @@ crates/submilli-tsc-checker/src/checker/instantiation/types.rs	disallowed_method
 crates/submilli-tsc-checker/src/checker/instantiation/types.rs	disallowed_methods	std::cell::RefCell::borrow	4
 crates/submilli-tsc-checker/src/checker/instantiation/types.rs	disallowed_methods	std::cell::RefCell::borrow_mut	1
 crates/submilli-tsc-checker/src/checker/instantiation/types.rs	expect_used	-	1
-crates/submilli-tsc-checker/src/checker/instantiation/types.rs	indexing_slicing	-	22
+crates/submilli-tsc-checker/src/checker/instantiation/types.rs	indexing_slicing	-	21
 crates/submilli-tsc-checker/src/checker/instantiation/types.rs	unreachable	-	1
 crates/submilli-tsc-checker/src/checker/jsdoc.rs	arithmetic_side_effects	-	2
 crates/submilli-tsc-checker/src/checker/jsdoc.rs	cast_possible_truncation	-	2

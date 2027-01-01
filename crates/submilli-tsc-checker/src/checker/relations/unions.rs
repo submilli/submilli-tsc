@@ -23,6 +23,13 @@ pub(crate) fn relation_is(r: &Rc<RefCell<Relater>>, kind: RelationKind) -> bool 
     r.borrow().kind == kind
 }
 
+/// How a pair is met whose members are to be related.
+enum Members {
+    Entered,
+    MetAgain,
+    TooDeep(Strictness),
+}
+
 impl<'a> Checker<'a> {
     // Go: checker/relater.go:2830 getTypeOfPropertyInTypes
     // PERF (jsxname1): `name` is the property symbol's `Name`, so the
@@ -123,7 +130,95 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/relater.go:2883 unionOrIntersectionRelatedTo
+    // PORT: Go relates the members without an end where the normal form of a
+    // member is the union again, which overflows its stack: the element of
+    // `type R<T> = C<T> | [...R<T>[number][]]`, `R<T>[number]`, is the union
+    // of `C<T>[number]` and itself. Here the pair met again, with no
+    // comparison of structure between, adds nothing to the other members'
+    // results: it fails where one member is enough, and holds where each
+    // must. Pairs that differ without an end stop at the pin's depth of 100.
     pub fn union_or_intersection_related_to(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        source: TypeId,
+        target: TypeId,
+        report_errors: bool,
+        intersection_state: IntersectionState,
+    ) -> Ternary {
+        match self.enter_members(r, (source, target, intersection_state)) {
+            Members::Entered => {}
+            Members::MetAgain => {
+                return if self.relates_each_member(r, source, target) {
+                    Ternary::TRUE
+                } else {
+                    Ternary::FALSE
+                };
+            }
+            // SUBMILLI INTERVENTION (O-121): a strict check's relation fails
+            // where the pairs end, as at the 100 levels of structure (row
+            // `relation-depth`), the pin's assumes the types related
+            // (`hook_relation_depth`); Go:
+            // checker/relater.go:unionOrIntersectionRelatedTo.
+            Members::TooDeep(strictness) => {
+                return self.hook_relation_depth(r, strictness, source, target, report_errors);
+            }
+        }
+        let result = self.members_related_to(r, source, target, report_errors, intersection_state);
+        if let Ok(mut rb) = r.try_borrow_mut() {
+            rb.union_stack.pop();
+        }
+        result
+    }
+
+    /// Enters the members of a pair, unless it is met again or too deep
+    /// among the pairs entered since the last comparison of structure.
+    fn enter_members(
+        &self,
+        r: &Rc<RefCell<Relater>>,
+        (source, target, state): (TypeId, TypeId, IntersectionState),
+    ) -> Members {
+        let Ok(mut rb) = r.try_borrow_mut() else {
+            self.ast
+                .fail("a relation's state is borrowed where its members are related");
+            return Members::MetAgain;
+        };
+        let structures = rb.maybe_keys.len();
+        let pair = (source, target, state, structures);
+        let mut depth = 0_u32;
+        for met in rb.union_stack.iter().rev() {
+            if met.3 != structures {
+                break;
+            }
+            if *met == pair {
+                return Members::MetAgain;
+            }
+            depth = depth.saturating_add(1);
+        }
+        if depth >= 100 {
+            return Members::TooDeep(rb.strictness);
+        }
+        rb.union_stack.push(pair);
+        Members::Entered
+    }
+
+    /// Whether [`Checker::members_related_to`] relates each member of the
+    /// union or the intersection it takes apart, not one of them.
+    fn relates_each_member(
+        &self,
+        r: &Rc<RefCell<Relater>>,
+        source: TypeId,
+        target: TypeId,
+    ) -> bool {
+        if self.ty(source).flags.intersects(TypeFlags::UNION) {
+            return !relation_is(r, RelationKind::Comparable);
+        }
+        let target = self.ty(target).flags;
+        !target.intersects(TypeFlags::UNION) && target.intersects(TypeFlags::INTERSECTION)
+    }
+
+    /// The relation of the members of `source` or `target`, a union or an
+    /// intersection: Go's `unionOrIntersectionRelatedTo`.
+    fn members_related_to(
         &mut self,
         r: &Rc<RefCell<Relater>>,
         source: TypeId,

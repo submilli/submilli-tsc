@@ -629,6 +629,10 @@ pub struct Checker<'a> {
     pub class_type_parameters_origins: FxHashMap<TypeId, u32>,
     pub total_instantiation_count: u32,
     pub instantiation_count: u32,
+    /// PORT: how many checks of an expression are within each other
+    /// (`check_expression_ex`), and whether they passed the limit.
+    pub(crate) check_depth: u64,
+    pub(crate) is_check_too_deep: bool,
     pub instantiation_stack: Vec<TypeId>,
     pub conditional_constraint_depth: u32,
     /// PERF (constvar1, not in Go): see `ConstTypeVariableMemo`.
@@ -1284,6 +1288,8 @@ impl<'a> Checker<'a> {
             class_type_parameters_origins: FxHashMap::default(),
             total_instantiation_count: 0,
             instantiation_count: 0,
+            check_depth: 0,
+            is_check_too_deep: false,
             instantiation_stack: Vec::new(),
             conditional_constraint_depth: 0,
             const_type_variable_memo: Default::default(),

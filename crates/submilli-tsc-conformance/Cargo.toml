@@ -11,6 +11,12 @@ publish = false
 
 [dependencies]
 submilli-tsc = { path = "../submilli-tsc" }
+# The contract's types and the runtime's declarations, for the fuzzer
+# (`src/bin/fuzz`), which has the product without `test-support`.
+# `CONTRACT_FRONT_END` of scripts/fetch-references.sh is the version (the
+# `contract` stage checks it).
+submilli-front-end = "0.9"
+serde_json = "=1.0.150"
 
 [lints]
 workspace = true
@@ -51,11 +57,6 @@ test = false
 [dev-dependencies]
 # The oracle of the `typed_ast` test (`oracle`, test-support).
 submilli-tsc = { path = "../submilli-tsc", features = ["test-support"] }
-# The contract's types and the runtime's declarations the `typed_ast` test
-# checks against. `CONTRACT_FRONT_END` of
-# scripts/fetch-references.sh is its version (the `contract` stage checks it).
-submilli-front-end = "0.9"
-serde_json = "=1.0.150"
 # `Ast::for_tests` for the unit suites that parse with no program.
 submilli-tsc-syntax = { path = "../submilli-tsc-syntax", features = ["test-support"] }
 # `pin` mode's library: the pin's `lib.*.d.ts` read from its checkout

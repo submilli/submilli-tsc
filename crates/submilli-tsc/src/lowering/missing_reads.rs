@@ -293,7 +293,8 @@ struct ValueSources {
 }
 
 /// Decides the reads of `typed_ast` that may find no value, and gives the
-/// types it wrote, each with the span of a node or a declaration of it.
+/// types it wrote, each with the span of a node or a declaration of it;
+/// `with_errors` where the tree comes beside errors.
 ///
 /// # Errors
 ///
@@ -303,6 +304,7 @@ fn decide(
     typed_ast: &mut TypedAst,
     facts: &MissingFacts,
     files: &Files<'_>,
+    with_errors: bool,
 ) -> Result<Vec<(Type, Span)>, CompilerFailure> {
     let roots = roots(typed_ast);
     let mut pass = Pass {
@@ -340,8 +342,9 @@ fn decide(
     }
     // A defence: every read of row `missing-read-storage` the walk met was
     // decided (widened, or left out of the tree by the check that took it),
-    // as the rule accepted it only for that.
-    for id in &pass.stored_visited {
+    // as the rule accepted it only for that. (Of a tree that runs: beside an
+    // error, the check that the rule found may be left out of it.)
+    for id in pass.stored_visited.iter().filter(|_| !with_errors) {
         let expr = pass.ast.try_expr(*id).map_err(arena)?;
         if !pass.ast.widened_missing_reads.contains_key(id)
             && !matches!(expr.kind, TypedExprKind::Undefined)
@@ -3081,7 +3084,13 @@ impl Lowerer<'_, '_> {
     /// ([`decide`]), and records the runtime tests and shapes of the types
     /// that writes.
     pub(super) fn decide_missing_reads(&mut self) -> Result<(), CompilerFailure> {
-        let written = decide(&mut self.typed_ast, &self.missing_facts, self.files)?;
+        let with_errors = self.covering().has_errors();
+        let written = decide(
+            &mut self.typed_ast,
+            &self.missing_facts,
+            self.files,
+            with_errors,
+        )?;
         for (ty, span) in written {
             within_limits(&ty, span)?;
             if let Err(stop) = self.record_runtime_type_test(&ty, span) {

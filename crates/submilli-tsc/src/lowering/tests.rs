@@ -5277,7 +5277,7 @@ fn a_reference_of_another_arity_and_a_declarations_foreign_parameter_are_found()
 
 #[test]
 fn a_bound_type_variable_names_nothing_outside_its_type() {
-    // A mapped type's key is bound in its `as` clause and template, and a
+    // A mapped type's key is bound in its bound, `as` clause and template, and a
     // conditional type's `infer` names in its `extends` type and true
     // branch (CD-004): there they name no type parameter; anywhere else
     // they are type parameters out of scope.
@@ -5304,18 +5304,21 @@ fn a_bound_type_variable_names_nothing_outside_its_type() {
         "valid"
     );
     assert_eq!(of(conditional(var("T"), var("U"), Type::Never)), "valid");
-    // The key or the name outside the type that binds it, in its
-    // constraint, a conditional's check or false branch.
+    // The key's bound may name the key, which TypeScript accepts: `{ [K in
+    // keyof K]: K }` (HRD-001).
+    let bound_by_itself = Type::Mapped {
+        key: "K".to_string(),
+        constraint: Box::new(Type::KeyOf(Box::new(var("K")))),
+        name: None,
+        template: Box::new(var("K")),
+        optional: submilli_front_end::types::MappedModifier::Keep,
+        readonly: submilli_front_end::types::MappedModifier::Keep,
+    };
+    assert_eq!(of(bound_by_itself), "valid");
+    // The key or the name outside the type that binds it, a conditional's
+    // check or false branch.
     for outside in [
         Type::Union(vec![mapped(var("K")), var("K")]),
-        Type::Mapped {
-            key: "K".to_string(),
-            constraint: Box::new(var("K")),
-            name: None,
-            template: Box::new(var("K")),
-            optional: submilli_front_end::types::MappedModifier::Keep,
-            readonly: submilli_front_end::types::MappedModifier::Keep,
-        },
         conditional(var("U"), var("U"), Type::Never),
         conditional(var("T"), var("U"), var("U")),
         // A name no binder around it binds, inside a binder.
@@ -15093,7 +15096,7 @@ fn a_view_through_a_bound_is_the_instance_the_class_test_proved() {
 fn a_generic_forms_bound_is_the_one_the_lowering_noted() {
     // A form that is no type parameter: the tree does not say the class's
     // instance that bounds it (`instance_bounds`).
-    const SOURCE: &str = "class C { n = 1; get size(): number { return this.n; } }\nfunction f<T extends C>(m: (T & {}) | Set<string>): number { return m.size; }\nfunction main(): number { return f(new C()); }\n";
+    const SOURCE: &str = "class C { n = 1; get size(): number { return this.n; } }\nfunction f<O extends { s: C }>(m: O[\"s\"] | Set<string>): number { return m.size; }\nfunction main(): number { return f(new C()); }\n";
     let (typed_ast, mut externals) = lowered_tree(SOURCE);
     assert_eq!(defect_with(&typed_ast, &externals), "valid");
     assert!(!externals.instance_bounds.is_empty());

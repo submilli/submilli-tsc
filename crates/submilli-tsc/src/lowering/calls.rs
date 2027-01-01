@@ -3586,6 +3586,8 @@ impl<'l> Lowerer<'l, '_> {
         // The members whose instance the arguments are of (none for a
         // spread of `never`, `member_packing`).
         let mut fitting = Vec::new();
+        let mut fitting_members = Vec::new();
+        let type_parameters = self.checker.sig(declaration).type_parameters.to_vec();
         if !is_never_type(self.checker, arguments) {
             for member in members {
                 let instance = if mapper.is_nil() {
@@ -3595,18 +3597,41 @@ impl<'l> Lowerer<'l, '_> {
                 };
                 if self.checker.is_type_assignable_to(arguments, instance) {
                     fitting.push(instance);
+                    fitting_members.push(member);
                 }
             }
         }
-        for checked in fitting.iter().copied() {
+        for (checked, member) in fitting.iter().copied().zip(fitting_members) {
             let Ok(Some(instance)) = self.lower_type(checked) else {
                 continue;
             };
             let found = instances
                 .iter()
                 .find(|(_, candidate)| *candidate == instance)
-                .map(|(declared, _)| *declared);
-            if let Some(declared) = found {
+                .map(|(declared, _)| (*declared).clone());
+            // (A generic member whose instance the checker evaluates, `T["a"]`
+            // at a `{ a: number[] }`, `T & {}` at a tuple: the declared
+            // member itself, by the names the callee's type gives its type
+            // parameters. One of no array, `T & { a?: 1 }` at the `unknown`
+            // of an error, is none.)
+            let is_rest = rest_packing_of(&instance).is_some()
+                || intersection_packing_of(&instance).is_some()
+                || is_generic_rest(&instance)
+                || matches!(instance, Type::Error | Type::Unknown);
+            let found = match found {
+                None if is_rest && type_parameters.len() == generics.len() => {
+                    let declared =
+                        self.with_named_type_parameters(&type_parameters, generics, |lowerer| {
+                            Ok::<_, Stop>(lowerer.lower_type(member).ok().flatten())
+                        })?;
+                    // (Or a member of the union as it is, `{ [K in T]: 1 }[]`.)
+                    declared.filter(|member| {
+                        is_generic_rest(member) || declared_members.contains(member)
+                    })
+                }
+                found => found,
+            };
+            if let Some(declared) = &found {
                 self.note_packed_argument_slots(node, index, &fitting);
                 // (A type parameter's member, `...rest: A | [number]`, is
                 // packed as its instance, as a generic rest is.)
@@ -3615,6 +3640,7 @@ impl<'l> Lowerer<'l, '_> {
                     .or_else(|| {
                         is_generic_rest(declared).then(|| {
                             rest_packing_of(&instance)
+                                .or_else(|| intersection_packing_of(&instance))
                                 .unwrap_or_else(|| Packing::Generic(instance.clone()))
                         })
                     }));

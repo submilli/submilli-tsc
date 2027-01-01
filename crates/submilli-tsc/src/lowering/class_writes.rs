@@ -80,6 +80,9 @@ impl<'l> Lowerer<'l, '_> {
         if !matches!(member.kind, ClassMemberKind::Field(..)) {
             return Ok(None);
         }
+        if self.writes_narrowed_arrays(node, symbol)? {
+            return Ok(None);
+        }
         let left = node.expression(ast);
         if self.is_class_instance(left, member.owner) {
             return Ok(None);

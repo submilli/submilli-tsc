@@ -434,18 +434,22 @@ impl<'l> Lowerer<'l, '_> {
             self.externals
                 .class_generics
                 .insert(class.mangled_name.clone(), generics.len());
-            if !self.externals.classes.insert(class.mangled_name.clone()) {
-                return;
-            }
+            self.externals.classes.insert(class.mangled_name.clone());
             let Some(extends) = extends else {
                 return;
             };
             let Some((parent, _)) = self.library.type_by_mangled(&extends.parent) else {
                 return;
             };
-            self.externals
+            // (Its parent, by which a chain noted before is told: `instanceof`
+            // notes the class without one.)
+            let noted = self
+                .externals
                 .class_parents
                 .insert(class.mangled_name.clone(), parent.mangled_name.clone());
+            if noted.is_some() {
+                return;
+            }
             class = parent;
         }
     }

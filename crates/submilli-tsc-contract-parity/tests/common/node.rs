@@ -2,7 +2,10 @@
 //! differential fuzz and the detectors' tests compare the back end's run
 //! with. Each script is a module of its own; one node process runs them
 //! all, in order: it strips the script's types (node's
-//! `stripTypeScriptTypes` in `transform` mode, which also takes `enum`),
+//! `stripTypeScriptTypes` in `strip` mode, which leaves the rest of the text
+//! as it is; in `transform` mode where the script has what only that takes,
+//! an `enum` or a parameter property: its printer drops the parentheses that
+//! end a chain before another `?.`, `(a?.b).c?.d`, I-1616),
 //! imports the JavaScript and calls `main`, and gives for each `main`'s
 //! result, or the failure that ended the run (at the top level or in
 //! `main`), and what it printed. A script node cannot strip is a failure
@@ -36,11 +39,18 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 const [dir, count] = process.argv.slice(2);
 const log = console.log;
+const strip = (source) => {
+  try {
+    return stripTypeScriptTypes(source, { mode: "strip" });
+  } catch {
+    return stripTypeScriptTypes(source, { mode: "transform" });
+  }
+};
 for (let i = 0; i < Number(count); i++) {
   let javascript;
   try {
     const source = readFileSync(join(dir, `s${i}.ts`), "utf8");
-    javascript = stripTypeScriptTypes(source, { mode: "transform" });
+    javascript = strip(source);
   } catch (error) {
     process.stdout.write(JSON.stringify({ i, unloaded: String(error), console: "" }) + "\n");
     continue;

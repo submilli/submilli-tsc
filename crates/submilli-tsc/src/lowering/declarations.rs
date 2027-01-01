@@ -3685,7 +3685,13 @@ impl Lowerer<'_, '_> {
         }
         let mut params = Vec::with_capacity(parameters.len());
         for parameter in parameters.iter().copied() {
-            let (optional, rest) = match self.checker.sym(parameter).declarations.first() {
+            // (Not the symbol's first declaration, which is the type parameter of a
+            // signature that names one as it names the parameter, `<x>(x: T): T`.)
+            let declarations = &self.checker.sym(parameter).declarations;
+            let declared = declarations
+                .iter()
+                .find(|declaration| declaration.kind(ast) == SyntaxKind::Parameter);
+            let (optional, rest) = match declared {
                 Some(declaration) => (
                     declaration.question_token(ast).is_some()
                         || declaration.initializer(ast).is_some(),
@@ -3871,9 +3877,25 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let declaration = script_type.declaration;
         let (generics, bounds) = self.declared_generics(script_type)?;
-        let declared = self.checker.get_declared_type_of_symbol(script_type.symbol);
         let symbol = script_type.symbol;
-        let at = present(declaration.type_(ast)).unwrap_or(declaration);
+        let written = present(declaration.type_(ast));
+        let at = written.unwrap_or(declaration);
+        // (Of two aliases of one symbol, `export type A<T> = T; type A = {}`,
+        // the pin's TS2300, the symbol's type is the first's: the other names
+        // its own.)
+        let first = self
+            .checker
+            .sym(symbol)
+            .declarations
+            .iter()
+            .copied()
+            .find(|other| other.kind(ast) == SyntaxKind::TypeAliasDeclaration);
+        let declared = match written {
+            Some(written) if first.is_some_and(|first| first != declaration) => {
+                self.checker.get_type_from_type_node(written)
+            }
+            _ => self.checker.get_declared_type_of_symbol(symbol),
+        };
         let own_mangled = script_type.stub.mangled_name.clone();
         let mark = self.part_mark();
         let ty = match self.lower_part_or_why(|lowerer, walk| {

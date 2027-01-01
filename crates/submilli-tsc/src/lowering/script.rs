@@ -1527,16 +1527,10 @@ impl Lowerer<'_, '_> {
         let mut variables: FxHashSet<String> = FxHashSet::default();
         for statement in root.statements(ast).iter() {
             if statement.kind(ast) == SyntaxKind::VariableStatement {
-                for declaration in statement
-                    .declaration_list(ast)
-                    .declarations(ast)
-                    .nodes(ast)
-                    .iter()
-                {
-                    let name = declaration.name(ast);
-                    if name.kind(ast) == SyntaxKind::Identifier {
-                        variables.insert(literal_text(name.text(ast)));
-                    }
+                // (Each name of a pattern too, `patterns`.)
+                let list = statement.declaration_list(ast);
+                for declaration in super::patterns::named_declarations(ast, list) {
+                    variables.insert(literal_text(declaration.name(ast).text(ast)));
                 }
             }
         }
@@ -3851,7 +3845,7 @@ impl Lowerer<'_, '_> {
     /// one, row `suppression-directives`); where neither is within an
     /// error, a defence, it is an STC0025 error of its own, never a tree of
     /// two declarations of one name.
-    fn redeclared(&mut self, name: Node, first: Span) -> Stop {
+    pub(super) fn redeclared(&mut self, name: Node, first: Span) -> Stop {
         if self.covering.is_within(first) {
             return Stop::Covered;
         }

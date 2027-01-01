@@ -52,6 +52,10 @@ Stages, in order:
                (lints/ratchet.tsv, lints/README.md)
   crashes      the crash corpus through the release CLI: scripts/crash-corpus.py
                selftest and check (lints/known-crashes.tsv)
+  fuzz         the fuzzer: generated programs through the front end in worker
+               processes for 30 s, after its supervisor's self-test (the `fuzz`
+               binary of crates/submilli-tsc-conformance; HRD-001). A longer run:
+               docs/architecture.md, "Fuzzing"
   parity       the parity harness, its own workspace that builds the engine
                at the pin: fmt, clippy, and its tests (the engine compiling
                through this compiler's FrontEnd, the run tests, the facade
@@ -214,6 +218,15 @@ stage_crashes() {
     python3 scripts/crash-corpus.py check
 }
 
+# The fuzzer (HRD-001): programs made of the seeds of `fuzz-seeds/` and the
+# gate's own seed, each through TscFrontEnd in a worker process. A defect
+# fails the stage and leaves its replay file in target/fuzz.
+stage_fuzz() {
+  cargo build --release --locked -p submilli-tsc-conformance --bin fuzz &&
+    "${CARGO_TARGET_DIR:-target}/release/fuzz" selftest &&
+    "${CARGO_TARGET_DIR:-target}/release/fuzz" run --seconds 30
+}
+
 # The parity harness (D-094, D-224) is its own workspace: no crate of this
 # one depends on the engine. Release, as upstream's entry points need the
 # stack of an optimized build.
@@ -261,6 +274,7 @@ gate typed stage_typed
 gate soak stage_soak
 gate ratchet stage_ratchet
 gate crashes stage_crashes
+gate fuzz stage_fuzz
 gate parity stage_parity
 gate upstream stage_upstream
 gate conformance stage_conformance

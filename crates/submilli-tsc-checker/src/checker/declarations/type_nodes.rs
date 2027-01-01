@@ -1087,82 +1087,89 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/checker.go:7159 getDeclarationSpaces
+    // PORT: Go calls itself for the declarations of an alias' target, without
+    // an end where they hold the alias: the variable of `import source a`
+    // takes the declarations of its alias. Here each declaration is read
+    // once, in Go's order; one read before adds nothing.
     pub fn get_declaration_spaces(&mut self, node: Node) -> DeclarationSpaces {
-        // PORT: Go `fallthrough` from the export assignment case into the
-        // alias case is modeled with `resolve_alias_spaces`.
-        let mut resolve_alias_spaces = false;
-        match node.kind(self.ast) {
+        let mut result = DeclarationSpaces::NONE;
+        let mut seen: FxHashSet<Node> = FxHashSet::default();
+        let mut pending = vec![node];
+        while let Some(declaration) = pending.pop() {
+            if !seen.insert(declaration) {
+                continue;
+            }
+            match self.get_own_declaration_spaces(declaration) {
+                Some(spaces) => result = DeclarationSpaces(result.0 | spaces.0),
+                None => {
+                    let s = self.get_symbol_of_declaration(declaration);
+                    let target = self.resolve_alias(s);
+                    pending.extend(self.sym(target).declarations.iter().rev());
+                }
+            }
+        }
+        result
+    }
+
+    /// The spaces a declaration is in by its kind; `None` for an alias, which
+    /// is in those of its target.
+    fn get_own_declaration_spaces(&mut self, node: Node) -> Option<DeclarationSpaces> {
+        let spaces = match node.kind(self.ast) {
             SyntaxKind::InterfaceDeclaration
             | SyntaxKind::TypeAliasDeclaration
             | SyntaxKind::JsDocTypedefTag
-            | SyntaxKind::JsDocCallbackTag => return DeclarationSpaces::EXPORT_TYPE,
+            | SyntaxKind::JsDocCallbackTag => DeclarationSpaces::EXPORT_TYPE,
             SyntaxKind::ModuleDeclaration => {
                 if is_ambient_module(self.ast, node)
                     || get_module_instance_state(self.ast, node)
                         != ModuleInstanceState::NON_INSTANTIATED
                 {
-                    return DeclarationSpaces(
+                    DeclarationSpaces(
                         DeclarationSpaces::EXPORT_NAMESPACE.0 | DeclarationSpaces::EXPORT_VALUE.0,
-                    );
+                    )
+                } else {
+                    DeclarationSpaces::EXPORT_NAMESPACE
                 }
-                return DeclarationSpaces::EXPORT_NAMESPACE;
             }
             SyntaxKind::ClassDeclaration | SyntaxKind::EnumDeclaration | SyntaxKind::EnumMember => {
-                return DeclarationSpaces(
+                DeclarationSpaces(
                     DeclarationSpaces::EXPORT_TYPE.0 | DeclarationSpaces::EXPORT_VALUE.0,
-                );
+                )
             }
-            SyntaxKind::SourceFile => {
-                return DeclarationSpaces(
-                    DeclarationSpaces::EXPORT_TYPE.0
-                        | DeclarationSpaces::EXPORT_VALUE.0
-                        | DeclarationSpaces::EXPORT_NAMESPACE.0,
-                );
-            }
+            SyntaxKind::SourceFile => DeclarationSpaces(
+                DeclarationSpaces::EXPORT_TYPE.0
+                    | DeclarationSpaces::EXPORT_VALUE.0
+                    | DeclarationSpaces::EXPORT_NAMESPACE.0,
+            ),
             SyntaxKind::ExportAssignment | SyntaxKind::BinaryExpression => {
                 let expression = if is_export_assignment(self.ast, node) {
                     node.expression(self.ast)
                 } else {
                     node.right(self.ast)
                 };
-                // Export assigned entity name expressions act as aliases and should fall through, otherwise they export values.
-                if !is_entity_name_expression(self.ast, expression) || {
+                // Export assigned entity name expressions act as aliases, otherwise they export values.
+                if is_entity_name_expression(self.ast, expression) {
                     let s = self.get_symbol_of_declaration(node);
-                    !self.sym(s).flags.intersects(SymbolFlags::ALIAS)
-                } {
-                    return DeclarationSpaces::EXPORT_VALUE;
+                    if self.sym(s).flags.intersects(SymbolFlags::ALIAS) {
+                        return None;
+                    }
                 }
-                // The below options all declare an Alias, which is allowed to merge with other values within the importing module.
-                resolve_alias_spaces = true;
+                DeclarationSpaces::EXPORT_VALUE
             }
+            // These declare an alias too, which is allowed to merge with other values within the importing module.
             SyntaxKind::ImportEqualsDeclaration
             | SyntaxKind::NamespaceImport
-            | SyntaxKind::ImportClause => {
-                resolve_alias_spaces = true;
-            }
-            SyntaxKind::VariableDeclaration
-            | SyntaxKind::BindingElement
-            | SyntaxKind::FunctionDeclaration
-            | SyntaxKind::ImportSpecifier => return DeclarationSpaces::EXPORT_VALUE,
+            | SyntaxKind::ImportClause => return None,
             SyntaxKind::MethodSignature | SyntaxKind::PropertySignature => {
-                return DeclarationSpaces::EXPORT_TYPE;
+                DeclarationSpaces::EXPORT_TYPE
             }
-            _ => {}
-        }
-        if resolve_alias_spaces {
-            let mut result = DeclarationSpaces::NONE;
-            let s = self.get_symbol_of_declaration(node);
-            let target = self.resolve_alias(s);
-            let declarations = self.sym(target).declarations.clone();
-            for d in declarations {
-                result = DeclarationSpaces(result.0 | self.get_declaration_spaces(d).0);
-            }
-            return result;
-        }
-        panic!(
-            "Unhandled case in getDeclarationSpaces: {:?}",
-            node.kind(self.ast)
-        );
+            // PORT: Go panics on a kind it does not list. An alias reaches
+            // others: `import m = require("./a")` is the method that
+            // `export = A.prototype.m` of that module names. They are values,
+            // as the variables and the functions Go lists.
+            _ => DeclarationSpaces::EXPORT_VALUE,
+        };
+        Some(spaces)
     }
 
     // Go: checker/checker.go:7200 checkTypeParameters

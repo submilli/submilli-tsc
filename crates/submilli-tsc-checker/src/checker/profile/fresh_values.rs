@@ -1879,9 +1879,14 @@ impl Checker<'_> {
     /// tuple's, with each element made there.
     fn fresh_array(&mut self, literal: Node, ty: TypeId, walk: &mut Walk) -> Option<Built> {
         let ast = self.ast;
+        // (A spread of a union's value makes a union of tuples.)
+        let is_tuple = self.is_tuple_type(ty);
+        if !is_tuple && !self.is_array_type(ty) {
+            return None;
+        }
         let elements: Vec<Node> = literal.elements(ast).iter().collect();
         let stated = self.get_type_arguments(ty).to_vec();
-        if self.is_tuple_type(ty) {
+        if is_tuple {
             let spread = elements
                 .iter()
                 .any(|&element| is_spread_element(ast, element));
@@ -1897,9 +1902,6 @@ impl Checker<'_> {
                 });
             }
             return self.held_reference(ty, &parts);
-        }
-        if !self.is_array_type(ty) {
-            return None;
         }
         // (An empty literal's element type is the pin's own.)
         if elements.is_empty() {

@@ -600,7 +600,7 @@ pub(super) fn validate(
             validator.class_declaration(class)?;
         }
     }
-    declares_what_it_names(typed_ast, modules)?;
+    declares_what_it_names(typed_ast, modules, with_errors)?;
     // The exhaustive discriminants are those of the `switch`es that have
     // no `default` and leave nothing unmatched (INT-055).
     if typed_ast.exhaustive_switches != validator.exhaustive {
@@ -946,6 +946,7 @@ fn declared_enums<'t>(
 fn declares_what_it_names(
     typed_ast: &TypedAst,
     modules: &ModuleSet,
+    with_errors: bool,
 ) -> Result<(), CompilerFailure> {
     // Each declaration by its mangled name, with its count of type
     // parameters (an enum here has none).
@@ -1118,6 +1119,10 @@ fn declares_what_it_names(
             ..
         } = ty
             && of.0 == typed_ast.package_name
+            // (A refused declaration is left out of the tree that comes beside
+            // its error, and a type no error covers may name it: a default of
+            // a method's type parameter.)
+            && !(with_errors && !declared.contains_key(mangled))
         {
             let Some(generics) = declared.get(mangled) else {
                 return Err(invalid(
@@ -1131,7 +1136,9 @@ fn declares_what_it_names(
                 | Type::AliasRef { args, .. } => args.len(),
                 _ => 0,
             };
-            if passed != *generics {
+            // (A type parameter declared twice, TypeScript's TS2300, is one of
+            // the declaration's.)
+            if passed != *generics && !with_errors {
                 return Err(invalid(
                     "a type names a declaration of the tree with another count of type arguments than its type parameters",
                 ));
@@ -1321,7 +1328,7 @@ fn names_only(types: Vec<&Type>, allowed: &BTreeSet<&str>) -> Result<(), Compile
 }
 
 /// The type variables bound inside a type being walked: a mapped type's key
-/// in its `as` clause and template, a conditional type's `infer` names in
+/// in its bound, `as` clause and template, a conditional type's `infer` names in
 /// its `extends` type and true branch (CD-004). Each scope is its parent
 /// and the names one type binds, and a walk carries the scope of each type
 /// it has yet to visit; scope `0` binds none.
@@ -1369,8 +1376,9 @@ impl<'t> Binders<'t> {
                 template,
                 ..
             } => {
-                pending.push((constraint, scope));
+                // (The key's bound may name the key: `[K in keyof K]`.)
                 let inner = self.enter(scope, std::slice::from_ref(key));
+                pending.push((constraint, inner));
                 if let Some(name) = name {
                     pending.push((name, inner));
                 }
@@ -2251,7 +2259,9 @@ impl<'t> Validator<'t> {
     /// Whether the type `ty`, of an expression or a local of the function
     /// being walked, names no type parameter but the function's own (a
     /// type of the top level names none). Iterative: a type nests as deep
-    /// as its limits allow; a type found so before is not walked again.
+    /// as its limits allow; a type found so before is not walked again. In a
+    /// tree with errors, TypeScript's recovery gives such types (the result of
+    /// a call of too few type arguments, in the function around it).
     fn type_parameters_in_scope(&mut self, ty: &'t Type) -> Result<(), CompilerFailure> {
         let mut binders = Binders::default();
         let mut pending = vec![(ty, 0)];
@@ -2262,6 +2272,7 @@ impl<'t> Validator<'t> {
                 continue;
             }
             if let Type::TypeVar(name) = ty
+                && !self.with_errors
                 && !self.type_parameters.contains(name.as_str())
                 && !binders.binds(scope, name)
             {
@@ -2599,7 +2610,7 @@ impl<'t> Validator<'t> {
                 match self.functions.get(mangled) {
                     // A generic function is called by a `GenericCall`.
                     Some(callee) if callee.type_parameters == 0 => {
-                        own_predicate(*callee, predicate)?;
+                        self.own_predicate(*callee, predicate)?;
                         if let Some(params) = self.function_params.get(mangled).copied() {
                             for (param, arg) in params.iter().zip(args) {
                                 self.converted_into(&param.ty, [*arg])?;
@@ -2662,7 +2673,7 @@ impl<'t> Validator<'t> {
                                 "a generic call's type arguments do not match its type parameters",
                             ));
                         }
-                        own_predicate(*callee, predicate)?;
+                        self.own_predicate(*callee, predicate)?;
                         let callee = *callee;
                         match self.generic_rest.get(mangled).copied() {
                             Some(rest) => {
@@ -3023,6 +3034,10 @@ impl<'t> Validator<'t> {
                         matches!(elements.as_slice(), [TypedArrayElement::Spread(_)])
                             && *element_ty == Type::Unknown
                     }
+                    // (The rest arguments of a call the checker reported, or
+                    // of a parameter's type it did, `T["a"]` of a `T` of no
+                    // `a`.)
+                    Type::Error | Type::Unknown => self.with_errors,
                     _ => false,
                 };
                 if !typed {
@@ -3098,11 +3113,19 @@ impl<'t> Validator<'t> {
             } => {
                 let viewed = self.typed_ast.try_expr(*value).map_err(arena)?;
                 let mut value_place = Place::Other;
+                if viewed.ty == Type::Error {
+                    // The view of a placeholder (INT-026), as what the value
+                    // it stands for would be viewed as: in a tree with errors
+                    // only, as the placeholder is.
+                    if *target_ty != expression.ty {
+                        return Err(invalid("a cast that is no view of a placeholder"));
+                    }
+                }
                 // A cast a script wrote (`casts`): of the cast's type, its
                 // check none (TypeScript's assignability proved it) or the
                 // cast's type, and no cast to the value's own type, which
                 // is the value.
-                if matches!(viewed.kind, TypedExprKind::VirtualCall { .. }) {
+                else if matches!(viewed.kind, TypedExprKind::VirtualCall { .. }) {
                     // The test of what a virtual package's function handed
                     // back (`calls`' `virtual_call`): checked at the cast's
                     // type, of the call's `unknown`.
@@ -3130,12 +3153,14 @@ impl<'t> Validator<'t> {
                     }
                 } else if self.externals.loop_keys.contains(value) {
                     // The keys a `for…in` iterates, strings, viewed as the
-                    // type of its key (I-611): with no check.
+                    // type of its key (I-611): with no check. (Of a
+                    // program with errors, any: `keyof Pick<T, K>` of no `T`.)
                     let keys = Type::Array(Box::new(Type::String));
                     if check.is_some()
                         || *target_ty != expression.ty
                         || viewed.ty != keys
-                        || !matches!(target_ty, Type::Array(key) if is_loop_key(key))
+                        || !matches!(target_ty, Type::Array(key)
+                            if is_loop_key(key) || self.with_errors)
                     {
                         return Err(invalid("a cast that is no view of a loop's keys"));
                     }
@@ -3210,7 +3235,13 @@ impl<'t> Validator<'t> {
                         ));
                     }
                 } else if self.externals.held_types.contains(&id) {
-                    let own = super::stale_reads::held_type(&viewed.ty);
+                    // (Of a read that may find no value, its type as written
+                    // where the one with `undefined` is none of these: a type
+                    // parameter's view by a bound that is a union itself.)
+                    let own = super::stale_reads::held_type(&viewed.ty).or_else(|| {
+                        let written = self.typed_ast.widened_missing_reads.get(value)?;
+                        super::stale_reads::held_type(written)
+                    });
                     if check.is_some()
                         || *target_ty != expression.ty
                         || own.is_none_or(|own| {
@@ -3258,6 +3289,9 @@ impl<'t> Validator<'t> {
                     // array's holder gave it, D-2013.)
                     let is_of_no_use =
                         viewed.ty == *target_ty && (check.is_none() || *target_ty == Type::Never);
+                    // (Of an enum that declares a member twice, TypeScript's
+                    // TS2300, the test has both of its values.)
+                    let tests_its_type = tests_its_type || self.with_errors;
                     if *target_ty != expression.ty || !tests_its_type || is_of_no_use {
                         return Err(invalid("a written cast that is not of its type"));
                     }
@@ -3410,16 +3444,18 @@ impl<'t> Validator<'t> {
                     if matches!(viewed.kind, TypedExprKind::Cast { .. }) {
                         value_place = Place::Iterated;
                     }
-                } else if place == Place::Operand
-                    && (is_generic_value(&viewed.ty)
-                        || (holds_generic_value(&viewed.ty)
-                            && matches!(target_ty, Type::Refined { .. })))
+                } else if let Some((whole, view)) = self.written_view(*value, viewed, id, target_ty)
+                    && place == Place::Operand
+                    && (is_generic_value(whole)
+                        || (holds_generic_value(whole) && matches!(view, Type::Refined { .. })))
                 {
                     // An operand's view through its bound (an update's held
                     // read among them): the refinement of the value's own
                     // type, a type parameter's or a generic intersection's,
-                    // or a union that holds one (I-216), by its bound.
-                    let of_viewed = matches!(target_ty, Type::Refined { original, .. } if **original == viewed.ty);
+                    // or a union that holds one (I-216), by its bound. (Of a
+                    // read that may find no value, both as they are written.)
+                    let of_viewed =
+                        matches!(view, Type::Refined { original, .. } if **original == *whole);
                     if check.is_some() || !of_viewed || *target_ty != expression.ty {
                         return Err(invalid("a cast that is no operand's view through a bound"));
                     }
@@ -3465,12 +3501,13 @@ impl<'t> Validator<'t> {
                     // member's parameters, viewed as the cast's signature's
                     // function type (`dispatch`'s `cast_field_view`,
                     // I-416), which the script's cast proves: with no
-                    // check, of a function type to another.
+                    // check, of a function type, or a `never` field's, to
+                    // another.
                     if check.is_some()
                         || *target_ty != expression.ty
                         || viewed.ty == *target_ty
                         || !matches!(target_ty, Type::Function { .. })
-                        || !matches!(viewed.ty.peel(), Type::Function { .. })
+                        || !matches!(viewed.ty.peel(), Type::Function { .. } | Type::Never)
                     {
                         return Err(invalid(
                             "a cast that is no view of a field's function through a cast",
@@ -3611,6 +3648,17 @@ impl<'t> Validator<'t> {
                     {
                         return Err(invalid("a cast that is no view of an overload"));
                     }
+                } else if place == Place::Operand
+                    && matches!(target_ty, Type::Refined { original, ty }
+                        if **original == viewed.ty && matches!(**ty, Type::ClassRef { .. }))
+                    && views_part(&viewed.ty, target_ty)
+                {
+                    // The view of an intersection that `instanceof` narrowed
+                    // (`(() => C) & C`) as its class's instance, held while
+                    // a write's key runs: with no check, one of its parts.
+                    if check.is_some() || *target_ty != expression.ty {
+                        return Err(invalid("a cast that is no view of an instance part"));
+                    }
                 } else if place != Place::Receiver {
                     return Err(invalid("a cast that is no receiver's view"));
                 } else if let TypedExprKind::LocalRef { ident, .. } = &viewed.kind
@@ -3685,9 +3733,16 @@ impl<'t> Validator<'t> {
                         .proven_kinds
                         .iter()
                         .filter(|(held, _, _)| *held == ident.name.as_str());
-                    let kind_admitted = kinds
-                        .clone()
-                        .all(|(_, kind, is)| (view_kind == Some(*kind)) == *is);
+                    // (Of an intersection of two kinds, `Uint8Array & []`, the
+                    // test is of one, and the view may be as the other.)
+                    let is_of_kind = |kind: &ObjectKind| {
+                        matches!(target_ty, Type::Refined { original, .. }
+                            if matches!(unlabeled(original), Type::Intersection(parts)
+                                if parts.iter().any(|part| object_kind(part) == Some(*kind))))
+                    };
+                    let kind_admitted = kinds.clone().all(|(_, kind, is)| {
+                        (view_kind == Some(*kind)) == *is || *is && is_of_kind(kind)
+                    });
                     let kind_proven = kinds
                         .clone()
                         .any(|(_, kind, is)| *is && view_kind == Some(*kind))
@@ -3699,7 +3754,10 @@ impl<'t> Validator<'t> {
                             || is_member
                             || holds(&viewed.ty, target_ty)
                             || kind_proven
-                            || (is_kind_view(target_ty) && self.externals.kind_views.contains(&id)))
+                            || (is_kind_view(target_ty) && self.externals.kind_views.contains(&id))
+                            // (A member by its alias in the held value's
+                            // type, written out in the view.)
+                            || self.is_present_view_by_aliases(&viewed.ty, target_ty))
                         || !admitted
                         || !kind_admitted
                         || class_unproven
@@ -3718,7 +3776,7 @@ impl<'t> Validator<'t> {
                     if check.is_some() || *target_ty != expression.ty || !is_kind {
                         return Err(invalid("a cast that is no view of a pattern's value"));
                     }
-                } else if let TypedExprKind::LocalRef { ident, .. } = &viewed.kind
+                } else if let TypedExprKind::LocalRef { ident, .. } = &self.unnarrowed(viewed)?.kind
                     && is_role(&ident.name, super::patterns::PATTERN_TEMPORARY)
                     && matches!(target_ty, Type::Object { .. })
                 {
@@ -3727,6 +3785,7 @@ impl<'t> Validator<'t> {
                     // a defaulted element (`pattern_reads`'
                     // `unknown_property_read`, I-2786): with no check, the
                     // object's own fields and that one, which may be absent.
+                    // (Of a value with a default, its narrowed read.)
                     if check.is_some()
                         || *target_ty != expression.ty
                         || !adds_one_optional_field(&viewed.ty, target_ty)
@@ -3930,7 +3989,8 @@ impl<'t> Validator<'t> {
                         "a narrowed read that is no view of a chain's held value",
                     ));
                 }
-                if !self.reads_path(*source, path)? {
+                let is_placeholder = self.with_errors && read.ty == Type::Error;
+                if !is_placeholder && !self.reads_path(*source, path)? {
                     return Err(invalid(
                         "a narrowed read's path is not the reference its source reads",
                     ));
@@ -4649,6 +4709,8 @@ impl<'t> Validator<'t> {
                     }),
                     _ => true,
                 };
+                // (Beside errors, of no member: `T["a"] | []`, no array.)
+                let fits = fits || self.with_errors;
                 if check.is_some()
                     || !matches!(rest.peel(), Type::Union(_))
                     || target_ty.peel() != rest.peel()
@@ -4769,13 +4831,17 @@ impl<'t> Validator<'t> {
         viewed: &'t submilli_front_end::typed_ast::TypedExpr,
         rest: &Type,
     ) -> Result<(), CompilerFailure> {
+        let with_errors = self.with_errors;
         let declared_slots = |tuple: &submilli_front_end::types::TupleType| {
-            tuple.optional == 0
-                && tuple
-                    .elements
-                    .iter()
-                    .enumerate()
-                    .all(|(position, element)| is_declared_slot(rest, position, element))
+            // (Beside errors, slots of no member: `T["a"] | []` at a `T` that
+            // is not its constraint.)
+            with_errors
+                || tuple.optional == 0
+                    && tuple
+                        .elements
+                        .iter()
+                        .enumerate()
+                        .all(|(position, element)| is_declared_slot(rest, position, element))
         };
         let unknown_array = Type::Array(Box::new(Type::Unknown));
         let elements: Vec<ExprId> = match &viewed.kind {
@@ -4885,7 +4951,9 @@ impl<'t> Validator<'t> {
                 "a call's type arguments do not match its callee's type parameters",
             ));
         }
-        if !typed.any(|arity| arity.predicate == passed.predicate) {
+        // (Of a function with two bodies, TypeScript's TS2393, the call may
+        // be of the one and the declaration the other's.)
+        if !typed.any(|arity| arity.predicate == passed.predicate) && !self.with_errors {
             return Err(invalid(if passed.predicate {
                 "a call has a type predicate its callee has not"
             } else {
@@ -5950,6 +6018,10 @@ impl<'t> Validator<'t> {
             return Err(invalid("a private name its class does not declare"));
         }
         let receiver = self.typed_ast.try_expr(receiver).map_err(arena)?;
+        // (The placeholder of a receiver that has an error, INT-026.)
+        if receiver.ty == Type::Error {
+            return Ok(());
+        }
         let Type::ClassRef { mangled, .. } = receiver.ty.peel() else {
             return Err(invalid(
                 "a private name read on a value that is no class's instance",
@@ -6428,11 +6500,26 @@ impl<'t> Validator<'t> {
         // (A held receiver of a type parameter's value, `T extends A | B`,
         // is an instance of what its bound's members are, I-443, each type
         // parameter among them through its own bound: `bound_members`.)
-        let flattened = self.bound_members(Some(held), held_ty);
-        let members: Vec<&Type> = flattened.iter().collect();
+        // A value of `T & {}` is one of `T`, asked where the form as it is
+        // does not prove the class.
+        [false, true].into_iter().any(|through_refinements| {
+            let members = self.bound_members(Some(held), held_ty, through_refinements);
+            self.proves_class_of(held, &members, class, target_args)
+        })
+    }
+
+    /// [`Self::proves_class`] of a held value of one of `members`.
+    fn proves_class_of(
+        &self,
+        held: &str,
+        members: &[Type],
+        class: &MangledName,
+        target_args: &[Type],
+    ) -> bool {
         // Each member of the class itself holds what its type arguments are
-        // in `target`'s (`unknown` holds any).
-        let arguments_held = |member: &&Type| {
+        // in `target`'s (`unknown` holds any), which are the unions of every
+        // member's.
+        let arguments_held = |member: &Type| {
             class_parts(member)
                 .into_iter()
                 .filter(|(mangled, _)| *mangled == class)
@@ -6441,7 +6528,7 @@ impl<'t> Validator<'t> {
                         && target_args
                             .iter()
                             .zip(args)
-                            .all(|(view, arg)| *view == Type::Unknown || holds(view, arg))
+                            .all(|(view, arg)| *view == Type::Unknown || unites(view, arg))
                 })
         };
         let tests: Vec<(&MangledName, bool)> = self
@@ -6607,7 +6694,7 @@ impl<'t> Validator<'t> {
         self.type_parameter_bounds.get(name.as_str())?;
         // (Only `NonNullable<F>` leaves out the bound's `null`, `undefined`
         // and `void`: a plain `F` of such a bound is no view of a function.)
-        let members = self.bound_members(None, &Type::TypeVar(name.clone()));
+        let members = self.bound_members(None, &Type::TypeVar(name.clone()), false);
         let nullish =
             |member: &Type| matches!(member.peel(), Type::Null | Type::Undefined | Type::Void);
         if !non_nullable && members.iter().any(nullish) {
@@ -6693,23 +6780,25 @@ impl<'t> Validator<'t> {
     /// expanded once: the walk is linear in the bounds in scope. Of the
     /// values the temporary `held` holds, a generic form the lowering noted
     /// is its bound's instance (`Externals`' `instance_bounds`).
-    fn bound_members(&self, held: Option<&str>, ty: &Type) -> Vec<Type> {
+    /// `through_refinements` takes a refined type parameter (`T & {}`) for the
+    /// type parameter.
+    fn bound_members(&self, held: Option<&str>, ty: &Type, through_refinements: bool) -> Vec<Type> {
         // (A type that is neither a union nor a type parameter is its own
         // member, peeled, as a held type was read before.)
         let instances = held.and_then(|held| self.externals.instance_bounds.get(held));
-        let instance = |ty: &Type| {
-            instances
-                .and_then(|instances| instances.get(unlabeled(ty)))
-                .unwrap_or(ty)
-                .clone()
-        };
-        if !matches!(ty.peel(), Type::Union(_) | Type::TypeVar(_)) {
-            return vec![instance(ty)];
-        }
+        let instance = |ty: &Type| instances.and_then(|instances| instances.get(unlabeled(ty)));
         let mut members = Vec::new();
         let mut expanded: BTreeSet<&str> = BTreeSet::new();
         let mut pending: Vec<&Type> = vec![ty];
         while let Some(next) = pending.pop() {
+            if let Some(instance) = instance(next) {
+                members.push(instance.clone());
+                continue;
+            }
+            let next = match refined_parameter(next) {
+                Some(parameter) if through_refinements => parameter,
+                _ => next,
+            };
             match next.peel() {
                 Type::Union(parts) => pending.extend(parts.iter().rev()),
                 Type::TypeVar(name) => match self.type_parameter_bounds.get(name.as_str()) {
@@ -6720,7 +6809,7 @@ impl<'t> Validator<'t> {
                     }
                     None => members.push(next.clone()),
                 },
-                _ => members.push(instance(next)),
+                _ => members.push(next.clone()),
             }
         }
         members
@@ -7060,7 +7149,10 @@ impl<'t> Validator<'t> {
                         // A static accessor's setter called, an own
                         // property's define too (`classes`,
                         // `static_shadows`).
-                        TypedStmtKind::Expr(call) if self.static_setter_call(*call)?.is_some() => {}
+                        // (Beside errors, one of a class whose layout they
+                        // leave unknown.)
+                        TypedStmtKind::Expr(call)
+                            if self.with_errors || self.static_setter_call(*call)?.is_some() => {}
                         TypedStmtKind::If {
                             then_block,
                             else_block,
@@ -7354,6 +7446,54 @@ impl<'t> Validator<'t> {
         ))
     }
 
+    /// A call of the function `callee` of the tree has a predicate exactly
+    /// where the function is a type guard or an assertion. (In a tree with
+    /// errors the function may have two bodies, TypeScript's TS2393, the call
+    /// be of the one, and the declaration the other's.)
+    fn own_predicate(&self, callee: Callee, predicate: bool) -> Result<(), CompilerFailure> {
+        if callee.predicate == predicate || self.with_errors {
+            Ok(())
+        } else if predicate {
+            Err(invalid("a call has a type predicate its callee has not"))
+        } else {
+            Err(invalid(
+                "a call of a type guard or an assertion has no type predicate",
+            ))
+        }
+    }
+
+    /// The expression a narrowed read `read` narrows; any other, itself.
+    fn unnarrowed<'e>(
+        &'e self,
+        read: &'e submilli_front_end::TypedExpr,
+    ) -> Result<&'e submilli_front_end::TypedExpr, CompilerFailure> {
+        match &read.kind {
+            TypedExprKind::Narrowed { source, .. } => {
+                self.typed_ast.try_expr(*source).map_err(arena)
+            }
+            _ => Ok(read),
+        }
+    }
+
+    /// The type of the value `viewed` and the type `target` that the cast
+    /// `cast` views it as, each as it is written where the tree lists the
+    /// value as a read that may find none (`widened_missing_reads`, which
+    /// has the view too, CD-047); `None` where the tree lists one alone.
+    fn written_view<'e>(
+        &'e self,
+        value: ExprId,
+        viewed: &'e submilli_front_end::TypedExpr,
+        cast: ExprId,
+        target: &'e Type,
+    ) -> Option<(&'e Type, &'e Type)> {
+        let widened = &self.typed_ast.widened_missing_reads;
+        match (widened.get(&value), widened.get(&cast)) {
+            (Some(whole), Some(view)) => Some((whole, view)),
+            (None, None) => Some((&viewed.ty, target)),
+            _ => None,
+        }
+    }
+
     /// Whether the index `index` of an element read is the key the path's
     /// `step` names: a number's step a number (or a key of its literal
     /// type), a property's a string of its name (or a key of its literal
@@ -7365,6 +7505,14 @@ impl<'t> Validator<'t> {
         loop {
             let key = self.typed_ast.try_expr(id).map_err(arena)?;
             match (&key.kind, step) {
+                // (The placeholder of a key an error covers, INT-026.)
+                (TypedExprKind::Null, _) if key.ty == Type::Error => return Ok(true),
+                // (A member that its enum declares twice, TypeScript's TS2300,
+                // has the values of both.)
+                (
+                    TypedExprKind::NumberEnumMember { .. } | TypedExprKind::StringEnumMember { .. },
+                    _,
+                ) if self.with_errors => return Ok(true),
                 (
                     TypedExprKind::IntrinsicCall {
                         kind: Intrinsic::ToString,
@@ -7572,6 +7720,30 @@ impl<'t> Validator<'t> {
         )
     }
 
+    /// The value `stmts` and `result` of a sequence hold, where they are a
+    /// value TypeScript rules out read at another type (`ruled_out`'s
+    /// `held_at`): its temporary's declaration, and the read of it.
+    fn held_ruled_out(
+        &self,
+        stmts: &[StmtId],
+        result: ExprId,
+    ) -> Result<Option<ExprId>, CompilerFailure> {
+        let [held] = stmts else {
+            return Ok(None);
+        };
+        let held = &self.typed_ast.try_stmt(*held).map_err(arena)?.kind;
+        let read = &self.typed_ast.try_expr(result).map_err(arena)?.kind;
+        Ok(match (held, read) {
+            (TypedStmtKind::Const { name, value, .. }, TypedExprKind::LocalRef { ident, .. })
+                if ident.name == name.name
+                    && is_role(&name.name, super::ruled_out::ANY_TEMPORARY) =>
+            {
+                Some(*value)
+            }
+            _ => None,
+        })
+    }
+
     /// The body of the alias of the tree that `ty` names at the alias's own
     /// type parameters, as a synthesized alias is named (D-1857).
     fn alias_body(&self, ty: &Type) -> Option<&'t Type> {
@@ -7622,7 +7794,12 @@ impl<'t> Validator<'t> {
             let step = rest.checked_sub(1).and_then(|last| path.chain.get(last));
             // A receiver held while its key runs (`held_key`, INT-031).
             let held = match &read.kind {
-                TypedExprKind::Sequence { stmts, result } => self.held_for_key(stmts, *result)?,
+                TypedExprKind::Sequence { stmts, result } => {
+                    match self.held_ruled_out(stmts, *result)? {
+                        Some(value) => Some(value),
+                        None => self.held_for_key(stmts, *result)?,
+                    }
+                }
                 _ => None,
             };
             match (&read.kind, step) {
@@ -7683,7 +7860,8 @@ impl<'t> Validator<'t> {
                     id = *else_;
                 }
                 // A receiver held while its key runs (`held_key`,
-                // INT-031): the held value, at the same step.
+                // INT-031): the held value, at the same step; so of a value TypeScript
+                // rules out (`ruled_out`'s `held_at`).
                 (TypedExprKind::Sequence { .. }, _) if held.is_some() => {
                     if let Some(value) = held {
                         id = value;
@@ -7856,6 +8034,8 @@ impl<'t> Validator<'t> {
             return Ok(());
         }
         match receiver.ty.peel() {
+            // (A placeholder's, which an error covers, INT-026.)
+            Type::Error => Ok(()),
             Type::Object {
                 fields,
                 index,
@@ -7966,7 +8146,9 @@ impl<'t> Validator<'t> {
             }),
             None => return Err(invalid("an element read of a value no element is read of")),
         };
-        if fits {
+        // (A key that an error covers has the type it is written with: `a
+        // satisfies Unknown`.)
+        if fits || self.with_errors {
             Ok(())
         } else {
             Err(invalid(
@@ -8368,20 +8550,6 @@ fn names_its_subject(predicate: &TypePredicate, params: usize) -> bool {
         || usize::try_from(predicate.parameter_index).is_ok_and(|index| index < params)
 }
 
-/// A call of the function `callee` of the tree has a predicate exactly
-/// where the function is a type guard or an assertion.
-fn own_predicate(callee: Callee, predicate: bool) -> Result<(), CompilerFailure> {
-    if callee.predicate == predicate {
-        Ok(())
-    } else if predicate {
-        Err(invalid("a call has a type predicate its callee has not"))
-    } else {
-        Err(invalid(
-            "a call of a type guard or an assertion has no type predicate",
-        ))
-    }
-}
-
 /// The cast of a call's result that comes back in the erased slot,
 /// `return_cast`, is to the call's type `ty`.
 fn result_cast(return_cast: Option<&Type>, ty: &Type) -> Result<(), CompilerFailure> {
@@ -8443,7 +8611,16 @@ fn views_part(whole: &Type, target: &Type) -> bool {
     }
     **original == *whole
         && matches!(whole.peel(), Type::Intersection(_))
-        && matches!(intersection, Type::Intersection(parts) if parts.contains(&**ty))
+        && matches!(intersection, Type::Intersection(parts)
+            if parts.contains(&**ty) || holds_up_to_aliases(parts, ty))
+}
+
+/// Whether `ty` is one of `parts`, an alias inside it written out where the
+/// part has its reference, or the reverse (`type X = [] & { [k: string]: X }`,
+/// whose index signature's `X` is its back-edge inside `X` itself).
+fn holds_up_to_aliases(parts: &[Type], ty: &Type) -> bool {
+    let ty = as_alias_references(ty);
+    parts.iter().any(|part| as_alias_references(part) == ty)
 }
 
 /// Whether `target` views a value of `whole`, an intersection of several
@@ -8598,9 +8775,10 @@ pub(super) fn is_union_with_interface_member(ty: &Type) -> bool {
 /// Whether `ty` is an intersection with an interface's part (`S & ((a:
 /// number) => string)` of an `S` with a call signature): a callee called
 /// through the interface's signature (`callees`' `lower_signature_view_call`,
-/// I-2042).
+/// I-2042). (Of a primitive's too, `S & number`, which `peel` gives as the
+/// primitive.)
 fn is_intersection_with_interface_part(ty: &Type) -> bool {
-    matches!(ty.peel(), Type::Intersection(parts)
+    matches!(unlabeled(ty), Type::Intersection(parts)
         if parts.iter().any(|part| matches!(part.peel(), Type::InterfaceRef { .. })))
 }
 
@@ -8933,6 +9111,19 @@ fn as_alias_references(ty: &Type) -> Type {
     }
 }
 
+/// The type parameter whose value `ty` refines by a type of no class
+/// (`T & {}`, `T & { e?: number }`), if it is such a refinement.
+fn refined_parameter(ty: &Type) -> Option<&Type> {
+    let Type::Refined { original, .. } = unlabeled(ty) else {
+        return None;
+    };
+    let mut value = &**original;
+    while let Type::Refined { original, .. } = unlabeled(value) {
+        value = original;
+    }
+    (matches!(unlabeled(value), Type::TypeVar(_)) && class_parts(ty).is_empty()).then_some(value)
+}
+
 /// The classes whose instance `ty` is, each with its type arguments: of a
 /// class's instance (`ClassRef`), of one refined (`this & { … }`, the
 /// refinement's original; `A & T`, its refinement), and of each class's part of an intersection
@@ -8967,6 +9158,41 @@ fn is_part_of(whole: &Type, part: &Type) -> bool {
     }
     let whole: BTreeSet<&Type> = members(whole).into_iter().collect();
     members(part).iter().all(|member| whole.contains(member))
+}
+
+/// Whether `united`, a union of types of which `part` is one, holds each
+/// member of `part`: as its own, or in the primitive that a union has in
+/// their place (`"a" | string` is `string`, `E.A | E` and `E | number` are
+/// the enum and `number`), and `never`, which it leaves out.
+fn unites(united: &Type, part: &Type) -> bool {
+    let members = match part.peel() {
+        Type::Union(members) => members.as_slice(),
+        _ => std::slice::from_ref(part),
+    };
+    let is_in_its_primitive = |member: &Type| {
+        let mut whole = member.peel().clone();
+        let primitive = match &mut whole {
+            Type::Never => return true,
+            Type::StringLiteral(_) | Type::TemplateLiteral { .. } => Type::String,
+            Type::NumberLiteral(_) => Type::Number,
+            Type::BigIntLiteral(_) => Type::BigInt,
+            Type::BooleanLiteral(_) => Type::Boolean,
+            Type::NumberEnum { member, .. } => {
+                *member = None;
+                Type::Number
+            }
+            Type::StringEnum { member, .. } => {
+                *member = None;
+                Type::String
+            }
+            _ => return false,
+        };
+        holds(united, &primitive) || holds(united, &whole)
+    };
+    holds(united, part)
+        || members
+            .iter()
+            .all(|member| holds(united, member) || is_in_its_primitive(member))
 }
 
 /// Whether `part`, the view of a dispatch's held receiver of the type
@@ -9006,9 +9232,21 @@ fn holds(whole: &Type, part: &Type) -> bool {
     )));
     let holds_others = whole_members.iter().any(|member| !is_primitive(member));
     let contained = |part: &Type| {
-        members(part)
+        let parts = members(part);
+        parts
             .iter()
             .all(|member| whole_members.contains(member) || (holds_others && is_primitive(member)))
+            || {
+                // (A member whose type names a recursive alias, `type N = string
+                // | { length: N }`: written out in one, its reference in the
+                // other.)
+                let references: BTreeSet<Type> =
+                    whole_members.iter().map(as_alias_references).collect();
+                parts.iter().all(|member| {
+                    references.contains(&as_alias_references(member))
+                        || (holds_others && is_primitive(member))
+                })
+            }
     };
     if let Type::Refined { original, ty } = part {
         // (A part's view of a generic value's view by its bound, an

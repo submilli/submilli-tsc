@@ -644,7 +644,9 @@ impl<'a> Checker<'a> {
                 let container = get_this_container(ast, this, false, false);
                 let class = container.parent(ast);
                 // (A `this` that the member declares is of the type it writes.)
-                if !is_class_like(ast, class)
+                // (The `this` of a module is in no class.)
+                if class.is_nil()
+                    || !is_class_like(ast, class)
                     || is_static(ast, container)
                     || is_function_like(ast, container)
                         && get_this_parameter(ast, container).is_some()

@@ -178,7 +178,23 @@ impl Lowerer<'_, '_> {
         // otherwise than the checker's type says.
         let generic =
             |ty: &Type| submilli_front_end::type_size::any_node(ty, &Type::is_generic_function);
-        if !held.iter().any(generic) {
+        let is_any = held.iter().any(generic);
+        // (A generic right operand of `&&=` instantiated at the target's
+        // plain type, which TypeScript's type of the operator still holds
+        // generic: the parts' own types.)
+        let is_one = |ty: &Type| match ty.peel() {
+            Type::Union(members) => members.iter().any(Type::is_generic_function),
+            ty => ty.is_generic_function(),
+        };
+        let is_held_otherwise = if is_any {
+            is_one(&recorded)
+        } else {
+            generic(&recorded)
+        };
+        if is_held_otherwise && !held.iter().any(is_one) {
+            return Ok(Type::union(held));
+        }
+        if !is_any {
             return Ok(recorded);
         }
         let holds = |slot: &Type| {

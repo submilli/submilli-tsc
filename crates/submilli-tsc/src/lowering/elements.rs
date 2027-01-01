@@ -1236,7 +1236,9 @@ impl<'l> Lowerer<'l, '_> {
         // A class's field written through a union of its subclasses'
         // instances or an intersection with one: the receiver viewed as
         // the class's (`classes`).
-        if let Some(symbol) = member {
+        if let Some(symbol) = member
+            && !self.writes_narrowed_arrays(node, symbol)?
+        {
             self.view_member_receiver(node, symbol)?;
         }
         // A class's static method written (`classes`: one a write names
@@ -1451,6 +1453,43 @@ impl<'l> Lowerer<'l, '_> {
         Ok(self
             .member_key(node)?
             .is_some_and(|(name, _)| array_index(&name.name).is_none()))
+    }
+
+    /// Whether `ty` is a string's, or an intersection's with one.
+    fn holds_string(&self, ty: crate::prelude::TypeId) -> bool {
+        use crate::prelude::TypeFlags;
+        let data = self.checker.ty(ty);
+        data.flags.intersects(TypeFlags::STRING_LIKE)
+            || data.flags.intersects(TypeFlags::INTERSECTION)
+                && data.types().iter().any(|part| {
+                    self.checker
+                        .ty(*part)
+                        .flags
+                        .intersects(TypeFlags::STRING_LIKE)
+                })
+    }
+
+    /// Whether the write `node` of the class's `member` is one of an array's
+    /// element ([`Self::lower_written_element_by_value`]), on no view of the
+    /// array as the class's instance: `u[0]` of a `number[] | []` narrowed by
+    /// `instanceof M`, `(number[] & M) | ([] & M)`, where `M` declares a `0`.
+    pub(super) fn writes_narrowed_arrays(&mut self, node: Node, member: SymbolId) -> Step<bool> {
+        if node.kind(self.ast) != SyntaxKind::ElementAccessExpression
+            || !self.writes_union_elements(node)
+            || self.writes_member_by_name(node, Some(member))?
+        {
+            return Ok(false);
+        }
+        let left = super::expressions::skip_parentheses(self.ast, node.expression(self.ast));
+        let Some(ty) = self.expression_facts(left).map(|facts| facts.ty) else {
+            return Ok(false);
+        };
+        // (Beside an array, a string, whose write throws: `string & M`.)
+        let (arrays, others): (Vec<_>, Vec<_>) = self
+            .union_members(ty)
+            .into_iter()
+            .partition(|member| self.indexed_part_of(*member).is_some());
+        Ok(!arrays.is_empty() && others.into_iter().all(|member| self.holds_string(member)))
     }
 
     /// Whether a value of `ty` holds its properties by name, each read as

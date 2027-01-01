@@ -1155,7 +1155,9 @@ impl Lowerer<'_, '_> {
     /// where the class is defined: [`Self::late_bound_member_name`]).
     pub(super) fn class_member_name(&mut self, member: Node) -> Option<String> {
         let ast = self.ast;
-        let name = member.name(ast);
+        // (A static block has none, with a modifier of its own too, `static
+        // static {}`, the checker's error.)
+        let name = present(member.name(ast))?;
         if name.kind(ast) == SyntaxKind::ComputedPropertyName && !is_literal_name(ast, name) {
             return self.late_bound_member_name(member);
         }

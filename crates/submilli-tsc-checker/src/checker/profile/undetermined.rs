@@ -179,8 +179,10 @@ impl Checker<'_> {
         } else {
             symbol
         };
+        // (An import that resolves to nothing, or to a type, has none.)
         let declaration = self.sym(variable).value_declaration;
-        (is_variable_declaration(self.ast, declaration)
+        (declaration.is_some()
+            && is_variable_declaration(self.ast, declaration)
             && get_combined_node_flags(self.ast, declaration).intersects(NodeFlags::LET)
             && self.is_symbol_assigned(variable))
         .then_some(declaration)

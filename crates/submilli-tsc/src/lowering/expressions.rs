@@ -2326,6 +2326,24 @@ impl Lowerer<'_, '_> {
             } else {
                 self.lower_receiver(node)?
             };
+            // (A value the tree holds as a primitive already, `o.length` of
+            // a `Readonly<T>` that `Array.isArray` narrowed, a `T["length"] &
+            // number`, is no generic value to view.)
+            let held = match &self.expression(viewed)?.kind {
+                TypedExprKind::Cast {
+                    value, check: None, ..
+                } => Some(*value),
+                _ => None,
+            };
+            if let Some(value) = held {
+                let ty = self.expression_type(value)?;
+                if matches!(
+                    ty,
+                    Type::Number | Type::String | Type::Boolean | Type::BigInt
+                ) {
+                    return Ok((value, self.read_type(node, ty)?));
+                }
+            }
             return Ok((viewed, self.read_type(node, viewed_ty)?));
         }
         let (value, ty) = self.lower_expression(node)?;

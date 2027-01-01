@@ -436,10 +436,10 @@ fn a_nested_function_is_created_before_the_declarators_it_reads() {
 }
 
 #[test]
-fn two_declarations_of_one_nested_function_that_wait_are_both_assigned() {
-    // The pin's error (TS2393): the tree is whole, each closure of the one
-    // symbol assigned after the enum both read, whether a statement
-    // between lowers or is refused.
+fn a_second_body_of_a_nested_function_is_left_out() {
+    // The pin's error (TS2393): the tree is whole, with the first function of
+    // the name alone, as at the top level (HRD-001: the name is of the type
+    // of one of them), whether a statement between lowers or is refused.
     for (source, errors) in [
         (
             "function main(): number { function f(): number { return E.A; } function f(): number { return E.A + 1; } const a = 1; enum E { A = 1 } return f() + a; }",
@@ -462,14 +462,18 @@ fn two_declarations_of_one_nested_function_that_wait_are_both_assigned() {
         let tail: Vec<&str> = shapes
             .iter()
             .rev()
-            .take(3)
+            .take(2)
             .rev()
             .map(String::as_str)
             .collect();
-        assert_eq!(tail, ["f = body", "f = body", "return"], "{source}");
-        assert_eq!(typed_ast.nested_function_names.len(), 2);
+        assert_eq!(tail, ["f = body", "return"], "{source}");
+        assert_eq!(
+            shapes.iter().filter(|shape| *shape == "f = body").count(),
+            1
+        );
+        assert_eq!(typed_ast.nested_function_names.len(), 1);
     }
-    // Two that read a local alone are both assigned when the block starts.
+    // So of two that read a local alone, assigned when the block starts.
     let (typed_ast, _) = typecheck_to_typed_ast(
         "function main(): number { function f(): number { return x; } function f(): number { return x + 1; } const x = 1; return f(); }",
         FILE,
@@ -478,9 +482,8 @@ fn two_declarations_of_one_nested_function_that_wait_are_both_assigned() {
         shapes(&typed_ast, "main"),
         [
             "let f = empty",
-            "let f = empty",
             "f = body",
-            "f = body",
+            "expression",
             "const x = value",
             "return"
         ]

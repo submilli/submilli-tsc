@@ -2,6 +2,7 @@
 //! non-null checks and the main dispatch of expression forms.
 
 use crate::prelude::*;
+use submilli_tsc_core::budget::{Bound, limits::MAX_CHECK_DEPTH};
 
 impl<'a> Checker<'a> {
     // Go: checker/checker.go:7527 checkExpressionStatement
@@ -383,10 +384,28 @@ impl<'a> Checker<'a> {
     // PORT: the steps before and after `check_expression_worker` are
     // `enter_check_expression` and `exit_check_expression`, which the binary
     // frames (`check_binary_like_expression`) also run for an operand.
+    // PORT: Go bounds the checks within each other by its stack alone, which
+    // a type that depends on itself overflows, `[{ x: b } = {}] = b`. Past
+    // `Bound::CheckDepth` every check has the error type at once, so that
+    // the checks around it end, and the program ends in the limit (D-2055).
     pub fn check_expression_ex(&mut self, node: Node, check_mode: CheckMode) -> TypeId {
+        let depth = self.check_depth.saturating_add(1);
+        if depth > MAX_CHECK_DEPTH && !self.is_check_too_deep {
+            let ast = self.ast;
+            let _ = ast.budget().check_at(Bound::CheckDepth, depth, || {
+                crate::ast::node_span(ast, node)
+            });
+            self.is_check_too_deep = true;
+        }
+        if self.is_check_too_deep {
+            return self.error_type;
+        }
+        self.check_depth = depth;
         let saved = self.enter_check_expression(node);
         let uninstantiated_type = self.check_expression_worker(node, check_mode);
-        self.exit_check_expression(node, uninstantiated_type, check_mode, saved)
+        let t = self.exit_check_expression(node, uninstantiated_type, check_mode, saved);
+        self.check_depth = depth.saturating_sub(1);
+        t
     }
 
     /// The start of `check_expression_ex` (Go checker.go:7756-7761):

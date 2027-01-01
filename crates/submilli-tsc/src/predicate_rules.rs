@@ -1542,12 +1542,19 @@ impl Rules<'_, '_, '_> {
                 let symbol = self.checker.ty(ty).symbol;
                 if symbol.is_some() && self.is_declared_apart(symbol) {
                     // (A class is tested by itself alone, an interface of
-                    // the prelude's by what the runtime has for it.)
+                    // the prelude's by what the runtime has for it. The
+                    // value of a class, `typeof C`, has the class's symbol
+                    // and is no instance of it.)
                     let is_class = self
                         .checker
                         .sym(symbol)
                         .flags
-                        .intersects(SymbolFlags::CLASS);
+                        .intersects(SymbolFlags::CLASS)
+                        && self
+                            .checker
+                            .ty(ty)
+                            .object_flags
+                            .intersects(ObjectFlags::CLASS | ObjectFlags::REFERENCE);
                     if is_class && self.checker.type_arguments_of(ty).is_empty() {
                         continue;
                     }

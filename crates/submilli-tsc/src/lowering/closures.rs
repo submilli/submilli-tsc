@@ -1706,6 +1706,21 @@ impl Lowerer<'_, '_> {
         // (The header keeps nothing, so this is the placeholder's mark.)
         let mark = self.kept_mark();
         let symbol = self.checker.get_symbol_of_declaration(declaration);
+        // A second implementation of a name (the pin's TS2393), which the
+        // function's type is not of: left out, as at the top level, the name
+        // the first's.
+        if !self.is_refused(symbol)
+            && let Some(first) = self.implementation_before(symbol, declaration)
+        {
+            let first = self.span(first.name(self.ast))?;
+            let stop = self.redeclared(declaration.name(self.ast), first);
+            if matches!(stop, Stop::Covered) {
+                self.report_unlowered_in(declaration)?;
+            }
+            return Ok(Declared::LeftOut(
+                self.statement_placeholder(declaration, mark)?,
+            ));
+        }
         // The implementation after an overload's signatures, each refused
         // where it is: no error of its own, as at the top level.
         let header = if self.is_refused(symbol) && declaration.body(self.ast).is_some() {
@@ -1737,6 +1752,21 @@ impl Lowerer<'_, '_> {
             }
             Err(failure) => Err(failure),
         }
+    }
+
+    /// The first declaration of the function `symbol` that has a body, where
+    /// it is another than `declaration`, which has one.
+    fn implementation_before(&self, symbol: SymbolId, declaration: Node) -> Option<Node> {
+        let ast = self.ast;
+        let has_body = |function: &Node| {
+            function.kind(ast) == SyntaxKind::FunctionDeclaration && function.body(ast).is_some()
+        };
+        if !has_body(&declaration) {
+            return None;
+        }
+        let declarations = &self.checker.sym(symbol).declarations;
+        let first = declarations.iter().copied().find(has_body)?;
+        (first != declaration).then_some(first)
     }
 
     /// The nested function `declaration` (`symbol`, declared by the

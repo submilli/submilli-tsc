@@ -1206,14 +1206,21 @@ impl<'l> Lowerer<'l, '_> {
         };
         let groups = self.methods_by_name(groups, &name);
         // (A class's method too, of a union of instances: `const { has } = m`
-        // of a `Map<K, V> | Set<K>`.)
-        if groups.iter().any(|group| match group.reading {
-            Reading::Method(_) => true,
-            Reading::Class(member) => {
-                matches!(member.kind, super::classes::ClassMemberKind::Method(..))
-            }
-            _ => false,
-        }) {
+        // of a `Map<K, V> | Set<K>`; and one of a `this` that `in` narrowed,
+        // `this & Record<"k", unknown>`, as `this.m` of it is, but not one
+        // that no value reaches.)
+        let of_this = self.holds_class_this(held.checked)
+            && !self.holds_unreached_class_this(held.checked)
+            && self.is_method_of_class(held.checked, &name);
+        if of_this
+            || groups.iter().any(|group| match group.reading {
+                Reading::Method(_) => true,
+                Reading::Class(member) => {
+                    matches!(member.kind, super::classes::ClassMemberKind::Method(..))
+                }
+                _ => false,
+            })
+        {
             return Err(self.refuse_kept_method(at, held, &name));
         }
         // A defaulted read through an index signature (no property

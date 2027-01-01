@@ -9791,7 +9791,8 @@ said:
   reaches at another type, or the harness counts a `never` refusal at a
   place no value reaches (node's run never reaches it) apart from the
   failures.
-- Owner: HRD-001 (fuzzing).
+- Closed by HRD-001 (2027-01-01): TypeScript itself refuses the read now, TS2339 of `never` (PRF-026's type of a caught value),
+  so the generator's script is no longer type-correct and is counted so. Seed 79 at 6,000 scripts, and two others: none refused.
 
 ## I-566 — An object rest of a mapped type over `this` keeps the class's methods
 
@@ -13409,7 +13410,10 @@ said:
   only by that.
 - DIA-005 (2026-12-29): no program of its evaluation set (104) meets a dropped
   root: with the gate's errors repaired by their edits, none has a refusal.
-- Owner: HRD-001 (its fuzzer; take it up with a program that shows one).
+- A program that shows it (HRD-001, 2027-01-01): `const g = [1, 2].map((n) => { var x = n; return x; }).filter;`. The `var` is reported
+  (STC0007) alone; the method read as a value (STC0025), which has nothing to do with it, comes only when the `var` is fixed. One more turn
+  for the author, and no wrong answer.
+- Owner: PRF-205, with the program in the golden (was HRD-001, whose fuzzer looks for failures, not for what is not said).
 
 ## I-749 — Many references to an undeclared global name take quadratic time in the name hints
 
@@ -18589,7 +18593,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   parity crate, the differential fuzz's too) uses `transform`, so it would call the right
   run wrong. No script of `tests/lowering/` has the form (searched by its text).
 - Fix: strip in the mode `strip` where the script has no enum and no parameter property.
-- Owner: HRD-001 (the fuzzers).
+- Closed by HRD-001 (2027-01-01): the harness strips in the mode `strip`, and in `transform` only a script that `strip` refuses (an enum, a
+  parameter property). Test: `node_runs_a_chain_that_parentheses_end_as_it_is_written` (the parity crate's `fuzz.rs`).
 
 ## I-1644 — Values of a predicate's type that a written guard still tells wrongly past a write
 
@@ -21921,8 +21926,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (TypeScript's case `reExportUndefined2.ts`, read as one file).
 - TypeScript (its case is of two files): TS2307 of `./a`. With `var x: number;` ours gives that.
 - Ours: "internal compiler failure during Infer: nil node dereference", so the program publishes nothing.
-- Owner: HRD-002, with the program as a test.
-- Status: open.
+- Status: closed. HRD-001 (2027-01-01), whose fuzzer met it. Test: `crates/submilli-tsc/tests/fuzzed_programs.rs`.
 
 ## I-3117 — The repair of a member read-only in one type of a union spreads a value that may be a `string`
 
@@ -22685,8 +22689,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: its errors (TS2304 among them). Ours: an internal error, before PRF-372 too: `declarations[0]` of an empty list in `get_object_type_instantiation`
   (`instantiation/types.rs`), from `primitive_fit` (`profile.rs`), which `get_type_with_facts` asks of the rest's target.
 - Found by PRF-372's review, by generated programs with errors.
-- Owner: HRD-001.
-- Status: open.
+- Status: closed. HRD-001 (2027-01-01): a type whose symbol has no declaration has no outer type parameters. Test: `crates/submilli-tsc/tests/fuzzed_programs.rs`.
 
 ## I-3566 — An optional call of a local that holds a missing read is an internal failure
 
@@ -23668,4 +23671,95 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: keep, of a conditional and of a join of the flow, TypeScript's type of the branches that no operator made.
 - Found by PRF-426's Rust review.
 - Owner: PRF-455.
+- Status: open.
+
+## I-3896 — Object literals nested some 450 deep take more than 2 GiB
+
+- Program (HRD-001's fuzzer, 2027-01-01): `const x = { a: { a: … } };` of 450 levels and more, within the parser's limit of depth.
+- TypeScript: accepted. Ours: accepted, with memory that grows as the square of the depth and more: each level's type is written out within each
+  level around it. At 250 levels it is some 300 MiB.
+- The fuzzer makes no literal nested past 250 (`OBJECT_LEVELS`, D-2052) until this is done.
+- Owner: HRD-002, with the program as a test; the cap goes then.
+- Status: open.
+
+## I-3897 — An element of an empty array beside a regex match array throws
+
+- Program (HRD-001, 2027-01-01; the base `820e18005` gives the same): `function first(x: string[] | RegExpMatchArray): string { return x[0] ?? "none"; }`
+  called `first([])`; the same of `[] | RegExpMatchArray`.
+- TypeScript: accepted. JavaScript: `"none"`.
+- Ours: `TypeError: type mismatch: expected RegExpMatchArray, got array`: the arrays were viewed as the match array, which the run time tests by
+  its first element.
+- And of `number[] | RegExpMatchArray`, whose arrays INT-460 views as an array of `unknown` (I-563): a group that took no part is read as
+  `undefined` in silence, where the read of a match array's own element throws `MissingValueError` (row `match-array-elements`, O-122). So that view
+  for every such group, which HRD-001 tried, loses that error (parity `833_*`): what is missing is a test that tells an empty array from a match
+  array, with each read as its own.
+- Owner: INT-484.
+- Status: open.
+
+## I-3898 — Arrow functions nested by the hundred take seconds to check
+
+- Program (HRD-001's fuzzer, 2027-01-01; the base `820e18005` takes the same time): `const f = () => () => … 1;`.
+- TypeScript: accepted. Ours: the time grows faster than the square of the depth: 600 levels take 1.4 s, 800 4.3 s, 1,200 10 s; 1,902 take 16 s and end in
+  a limit.
+- Owner: HRD-002 (work), with the program as a test.
+- Status: open.
+
+## I-3899 — Three recursive aliases that spread each other take 17 s and 11 GB
+
+- Program (found by HRD-001's review, 2027-01-01; the base `820e18005` takes the same):
+
+  ```ts
+  type A<T> = [...C<[T]>[number][]] | (Nope extends [] ? {} : { [K in keyof T]: B<T> }) | [...A<T>[number][]];
+  type B<T> = readonly [...C<T>[number][]] | { [K in T]: A<[]> } | [...C<T & 1>[number][]];
+  type C<T> = [...A<{q:T}>[number][]] | (Nope extends T ? B<[T]> : {z: 1});
+  ```
+
+- TypeScript: errors (`Nope` is unknown). Ours: the errors, after 17.5 s and 11 GB, in `pin` mode too: work of the ported checker, which no budget ends.
+- Owner: HRD-002 (the instantiation budget), with the program as a test.
+- Status: open.
+
+## I-3900 — A type that expands a recursive interface by the paths of its keys takes two minutes
+
+- Program (HRD-001's fuzzer, seed 53 over the pin's cases, input 34976, 2027-01-01): the pin's `recursiveConditionalCrash3.ts` (#43529) with
+  `CanBeExpanded<T extends object = 1e400, D = string>` in place of its own: `Expand<X, 'user.role.user.role'>`, 2 m 2 s of the processor.
+- TypeScript: errors (TS2344 three times). Ours: the same, and `STC0002` for the size of `AllKeys<T, 4>`; in `pin` mode too: work of the ported checker.
+- Owner: HRD-002 (the instantiation budget), with the program as a test.
+- Status: open.
+
+## I-3901 — The audit of the typed facts finds a record of another check in a circular initializer
+
+- Program (HRD-001's fuzzer, input 63344 of the gate's seed, run by mistake in a binary with `test-support`, 2027-01-01; the base `820e18005` built so gives
+  the same):
+
+  ```ts
+  class { constructor(init: Partial<Omit<>> = {}) }
+  import function () { const a = Counter({})
+    Object(a, { step: () => 3 })
+    const Counter = `${a.next()} ${a.step() + 2}` }
+  ```
+
+- TypeScript: errors. Ours: the errors; with `test-support`, whose audit of D-230 runs after the lowering, also an internal failure, "the record of the
+  expression at 69..80 is of another check than its operand's". The product has no audit, and publishes the errors: no wrong tree is known.
+- Owner: SAF-012 (the expressions' checks).
+- Status: open.
+
+## I-3902 — A type that depends on itself through a generic call or a construction takes most of a minute to end
+
+- Program (found by HRD-001's review, 2027-01-01): `function id<T>(x: T): T { return x; } function f() { let b; [{ x: b } = {}] = id(b); }`. The same of
+  `Object.assign({}, b)`, of `new C(b)` of a generic class, and of a default `id({})`, which did not end in a minute.
+- TypeScript: each level asks for the type again, with no bound but Go's stack. Ours: the limit of D-2055 after some 47 s and 617 MB; the base
+  `820e18005` had not ended in 4 minutes.
+- Probable cause, not measured: each level resolves the call's arguments more than once, so the 131,072 levels take more than their number.
+- Owner: HRD-002 (work), with the programs as tests.
+- Status: open.
+
+## I-3903 — A member or an element of a union of intersections of a readonly array and another kind of object is an internal failure
+
+- Programs (found by HRD-001's review, 2027-01-01; the base `820e18005` gives the same):
+  1. `function f(v: (RegExp & readonly number[]) | (Map<string, number> & readonly number[])): number { return v.indexOf(1); }`: "a cast that is no view
+     of a held receiver".
+  2. `function f(v: (Set<number> & readonly number[]) | (RegExp & readonly number[])): number { return v[0]; }`: "a cast that is no view through a bound".
+- TypeScript: accepted, by the reading of its rules (the pin was not run). With `number[]` in the place of `readonly number[]` both compile.
+- Cause: not looked for; the validator takes such an intersection for the kind of one of its parts (`is_of_kind`), and may not for a readonly array.
+- Owner: INT-484.
 - Status: open.

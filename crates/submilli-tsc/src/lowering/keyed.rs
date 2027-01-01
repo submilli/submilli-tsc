@@ -363,7 +363,9 @@ impl<'l> Lowerer<'l, '_> {
 
     /// Whether the view as the regex match array among the arrays `types`
     /// holds each of them ([`Self::note_unheld_arrays`]); true where none of
-    /// them is one. One look a type.
+    /// them is one. Another array is no view of a match array that
+    /// `instanceof` narrowed (`RegExpMatchArray & Uint8Array`). One look a
+    /// type.
     fn match_array_holds_all(&mut self, types: &[TypeId]) -> bool {
         let number = self.checker.number_type;
         let flags = crate::prelude::AccessFlags::EXPRESSION_POSITION;
@@ -377,6 +379,13 @@ impl<'l> Lowerer<'l, '_> {
                 match_element =
                     match_element.or_else(|| self.indexed_checker_type(*value, number, flags));
             } else {
+                let is_narrowed = types.len() > 1
+                    && matches!(self.lower_type(*value), Ok(Some(lowered))
+                        if matches!(lowered.peel(), Type::Intersection(parts)
+                            if parts.iter().any(Type::is_regexp_match_array)));
+                if is_narrowed {
+                    return false;
+                }
                 others.push(*value);
             }
         }
@@ -1230,7 +1239,12 @@ impl<'l> Lowerer<'l, '_> {
         let union = self.checker.get_union_type(&group.types);
         let viewed = self.lower_type_at(union, node)?;
         Ok(match viewed.peel() {
-            Type::Union(members) => members.iter().any(Type::is_regexp_match_array),
+            // (Of an array that `instanceof` narrowed too, its part: `RegExpMatchArray &
+            // Uint8Array`.)
+            Type::Union(members) => members.iter().any(|member| match member.peel() {
+                Type::Intersection(parts) => parts.iter().any(Type::is_regexp_match_array),
+                _ => member.is_regexp_match_array(),
+            }),
             _ => false,
         })
     }

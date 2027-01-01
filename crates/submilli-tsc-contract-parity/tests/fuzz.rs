@@ -39,7 +39,8 @@ mod common;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use common::fuzz::{Tally, Verdict, observe};
+use common::back_end::Run;
+use common::fuzz::{Observation, Tally, Verdict, observe};
 use common::generator;
 use submilli_tsc::causes::Cause;
 
@@ -85,6 +86,34 @@ fn scripts_of(dir: &Path) -> Vec<String> {
         .iter()
         .map(|path| std::fs::read_to_string(path).expect("a script"))
         .collect()
+}
+
+/// A chain that parentheses end before another `?.` throws in JavaScript
+/// where the first finds nothing: node strips the script with its
+/// parentheses (I-1616).
+#[test]
+fn node_runs_a_chain_that_parentheses_end_as_it_is_written() {
+    let chain = "function main(): string {
+  const vs: { t: { o?: { z: number } } }[] = [];
+  const i: number = 0;
+  return String((vs[i]?.t).o?.z);
+}
+";
+    let observed = observe(&[chain.to_string()], "chain");
+    let [
+        Observation::Ran {
+            node,
+            run: Run::Ran(ours),
+            ..
+        },
+    ] = observed.as_slice()
+    else {
+        panic!("no run: {observed:#?}");
+    };
+    assert!(
+        node.outcome.is_err() && ours.outcome.is_err(),
+        "{observed:#?}"
+    );
 }
 
 #[test]

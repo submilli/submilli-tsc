@@ -1280,6 +1280,53 @@ The trial established how to thread a parameter through this code base safely.
 5. **Keep the floor byte for byte.** Compare `results.tsv` with the base entry
    by entry, messages included.
 
+## Fuzzing
+
+`crates/submilli-tsc-conformance/src/bin/fuzz` (HRD-001) makes programs and
+runs each through `TscFrontEnd` in `submilli` mode, with every built feature, as
+a script or as a package of one module: parse, bind, check, the rules, the
+lowering and the tree's validator. It is submilli-tsc2's design: on the stable
+toolchain, with no dependency, and with the programs in worker processes, so that
+one that ends its process ends no run.
+
+- **An input** is made of the seed, its number and the seed programs alone. The
+  first are the seed programs as they are (`fuzz-seeds/`: scripts of the parity
+  crate, and some by hand). After them most are one of these with tokens,
+  statements or expressions of it or of another one moved, repeated, removed or
+  replaced; the rest are soups of tokens and one form nested deep.
+- **A defect** is a panic, a process that ended, an internal failure, an input
+  that took more than 60 s of the processor's time or 2 GiB, a diagnostic that does not render, or
+  another answer to the same program (D-2051). Errors and limits are answers. The
+  run names each kind of defect once, with its first inputs as replay files in
+  `target/fuzz`, and fails.
+- **Each defect is fixed** and its least program becomes a regression test
+  (`crates/submilli-tsc/tests/fuzzed_programs.rs`; one TypeScript accepts is run
+  too, parity `1491_*`). There is no list of known failures (D-2052).
+
+The run ends at its time but for an input that has taken 5 s by then, which goes
+on to its end or its limit: a hang is seen in 30 s too.
+
+The gate's stage `fuzz` runs the supervisor's self-test, then 30 s of the seed
+`0x2027`. Longer runs, with other seeds and with more seed programs:
+
+```text
+cargo build --release --locked -p submilli-tsc-conformance --bin fuzz
+target/release/fuzz run --seconds 3600                      # the gate's seed, an hour
+target/release/fuzz run --seconds 3600 --seed 7 \
+  --corpus crates/submilli-tsc-contract-parity/tests/lowering
+target/release/fuzz run --seconds 3600 --seed 8 --jobs 8 \
+  --corpus ~/git/refs/typescript/tsc/testdata/tests/cases/compiler \
+  --corpus ~/git/refs/typescript/tsc/testdata/tests/cases/conformance
+target/release/fuzz replay target/fuzz/<file>.ts            # in this process, with a backtrace
+target/release/fuzz minimize target/fuzz/<file>.ts          # writes <file>.min.ts
+target/release/fuzz show 33117                              # an input by its number
+```
+
+A number names the same program only while the seed programs, the vocabulary and
+the mutations are the same; the replay file holds the program itself. A run after
+a change to the lowering, the rules or the checker's hooks is worth an hour of
+the second and the third command.
+
 ## Port conventions
 
 This section replaces the rules of the upstream `PORTING.md` that still describe

@@ -846,13 +846,20 @@ impl<'a> Checker<'a> {
             let t_object_flags = ty.object_flags;
             let declaration = if t_object_flags.intersects(ObjectFlags::REFERENCE) {
                 // Deferred type reference
-                ty.as_type_reference().node
+                Some(ty.as_type_reference().node)
             } else if t_object_flags.intersects(ObjectFlags::INSTANTIATION_EXPRESSION_TYPE) {
-                ty.as_instantiation_expression_type().node
+                Some(ty.as_instantiation_expression_type().node)
             } else {
-                self.sym(ty.symbol).declarations[0]
+                self.sym(ty.symbol).declarations.first().copied()
             };
             (t_object_flags, declaration)
+        };
+        // PORT: Go indexes the list, and panics where the symbol has no
+        // declaration (the rest of a value whose type's symbol has none,
+        // I-3512). No type parameter is in the scope of none, so the type
+        // is its own instantiation.
+        let Some(declaration) = declaration else {
+            return t;
         };
         let links = self.type_node_links.get(declaration);
         let resolved_type = links.resolved_type;

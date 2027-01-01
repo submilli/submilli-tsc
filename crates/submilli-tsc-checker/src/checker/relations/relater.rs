@@ -78,6 +78,11 @@ pub struct Relater {
     pub maybe_keys_set: RelationKeySet,
     pub source_stack: Vec<TypeId>,
     pub target_stack: Vec<TypeId>,
+    // PORT: Not in Go. The pairs whose union's or intersection's members are
+    // being related (`union_or_intersection_related_to`), each with its
+    // state and the length of `maybe_keys` there: the comparisons of
+    // structure around it.
+    pub union_stack: Vec<(TypeId, TypeId, IntersectionState, usize)>,
     // PORT: perf. Not in Go. `stack_recursion_key` of a prefix of
     // `source_stack` and `target_stack`, one word per entry.
     // `is_deeply_nested_relater_type` fills them to the full stack when it
@@ -216,6 +221,7 @@ impl<'a> Checker<'a> {
                 maybe_keys_set,
                 source_stack,
                 target_stack,
+                union_stack,
                 source_ids,
                 target_ids,
                 maybe_count,
@@ -235,6 +241,7 @@ impl<'a> Checker<'a> {
             clear_maybe_keys_set(maybe_keys_set);
             source_stack.clear();
             target_stack.clear();
+            union_stack.clear();
             source_ids.clear();
             target_ids.clear();
             *maybe_count = 0;

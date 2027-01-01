@@ -34,7 +34,8 @@
 //! the size of a scanned text (`SourceTextBytes`), which `pin` mode charges
 //! too (D-070); SAF-004 the syntax tree's walks (`SyntaxVisitDepth`,
 //! `DynamicImportWalk`, D-071); SAF-005 the binder's (`BindDepth`, `BindWork`,
-//! D-072).
+//! D-072); HRD-001 the checks of an expression within each other
+//! (`CheckDepth`, D-2055).
 
 #![deny(
     clippy::unwrap_used,
@@ -100,6 +101,12 @@ pub mod limits {
     /// each node it binds inside another enters one, and the binder's work
     /// stack binds a chain of binary expressions in one (D-072).
     pub const MAX_BIND_DEPTH: u64 = 4096;
+    /// Checks of an expression within each other (`check_expression_ex`): of
+    /// its parts, and of each declaration whose type it reads, which the pin
+    /// bounds by nothing but Go's stack. The heaviest chain measured takes
+    /// 3.5 KiB of the compile thread's 1 GiB for each, and the limit leaves 8
+    /// (D-2055).
+    pub const MAX_CHECK_DEPTH: u64 = 1 << 17;
     /// Units of the binder's scans over one program whose cost grows faster
     /// than their input, weighted by cost (`binder::work`): 1 for an id compare
     /// in a list (a label's antecedents, a symbol's declarations), 4 for a byte
@@ -214,13 +221,14 @@ pub enum Bound {
     SyntaxVisitDepth,
     DynamicImportWalk,
     BindDepth,
+    CheckDepth,
     ModuleResolutionDepth,
     NestedModuleResolutions,
     ResolutionNameBytes,
 }
 
 impl Bound {
-    pub const ALL: [Bound; 13] = [
+    pub const ALL: [Bound; 14] = [
         Bound::SyntaxHeight,
         Bound::TypeNodes,
         Bound::TypeDepth,
@@ -231,6 +239,7 @@ impl Bound {
         Bound::SyntaxVisitDepth,
         Bound::DynamicImportWalk,
         Bound::BindDepth,
+        Bound::CheckDepth,
         Bound::ModuleResolutionDepth,
         Bound::NestedModuleResolutions,
         Bound::ResolutionNameBytes,
@@ -251,6 +260,7 @@ impl Bound {
             Bound::SyntaxVisitDepth => "MAX_SYNTAX_VISIT_DEPTH",
             Bound::DynamicImportWalk => "MAX_DYNAMIC_IMPORT_WALK",
             Bound::BindDepth => "MAX_BIND_DEPTH",
+            Bound::CheckDepth => "MAX_CHECK_DEPTH",
             Bound::ModuleResolutionDepth => "MAX_MODULE_RESOLUTION_DEPTH",
             Bound::NestedModuleResolutions => "MAX_NESTED_MODULE_RESOLUTIONS",
             Bound::ResolutionNameBytes => "MAX_RESOLUTION_NAME_BYTES",
@@ -271,6 +281,7 @@ impl Bound {
             Bound::SyntaxVisitDepth => limits::MAX_SYNTAX_VISIT_DEPTH,
             Bound::DynamicImportWalk => limits::MAX_DYNAMIC_IMPORT_WALK,
             Bound::BindDepth => limits::MAX_BIND_DEPTH,
+            Bound::CheckDepth => limits::MAX_CHECK_DEPTH,
             Bound::ModuleResolutionDepth => limits::MAX_MODULE_RESOLUTION_DEPTH,
             Bound::NestedModuleResolutions => limits::MAX_NESTED_MODULE_RESOLUTIONS,
             Bound::ResolutionNameBytes => limits::MAX_RESOLUTION_NAME_BYTES,
@@ -308,6 +319,10 @@ impl Bound {
             ),
             Bound::BindDepth => format!(
                 "syntax nests deeper than the compiler's limit of {max} levels for declaring names"
+            ),
+            Bound::CheckDepth => format!(
+                "the type of an expression depends on a chain of more than the compiler's limit \
+                 of {max} others"
             ),
             Bound::ModuleResolutionDepth => format!(
                 "resolving a module nests deeper than the compiler's limit of {max} package.json \
@@ -373,6 +388,11 @@ impl Bound {
             Bound::BindDepth => &[
                 "split long chains (`a.b.c...`, `f()()...`, `a[0][0]...`, `T[][]...`) and \
                  deeply nested code into intermediate declarations",
+            ],
+            Bound::CheckDepth => &[
+                "a value whose type depends on itself asks for it without an end: annotate the \
+                 variables and the results that the expression reads, and split nested code into \
+                 intermediate declarations",
             ],
             Bound::ModuleResolutionDepth => &[
                 "each condition, array and `imports` target of a package.json `exports` or \
@@ -553,6 +573,7 @@ pub struct Limits {
     syntax_visit_depth: u64,
     dynamic_import_walk: u64,
     bind_depth: u64,
+    check_depth: u64,
     module_resolution_depth: u64,
     nested_module_resolutions: u64,
     resolution_name_bytes: u64,
@@ -583,6 +604,7 @@ impl Limits {
         syntax_visit_depth: Bound::SyntaxVisitDepth.maximum(),
         dynamic_import_walk: Bound::DynamicImportWalk.maximum(),
         bind_depth: Bound::BindDepth.maximum(),
+        check_depth: Bound::CheckDepth.maximum(),
         module_resolution_depth: Bound::ModuleResolutionDepth.maximum(),
         nested_module_resolutions: Bound::NestedModuleResolutions.maximum(),
         resolution_name_bytes: Bound::ResolutionNameBytes.maximum(),
@@ -624,6 +646,7 @@ impl Limits {
             Bound::SyntaxVisitDepth => self.syntax_visit_depth,
             Bound::DynamicImportWalk => self.dynamic_import_walk,
             Bound::BindDepth => self.bind_depth,
+            Bound::CheckDepth => self.check_depth,
             Bound::ModuleResolutionDepth => self.module_resolution_depth,
             Bound::NestedModuleResolutions => self.nested_module_resolutions,
             Bound::ResolutionNameBytes => self.resolution_name_bytes,
@@ -654,6 +677,7 @@ impl Limits {
             Bound::SyntaxVisitDepth => &mut self.syntax_visit_depth,
             Bound::DynamicImportWalk => &mut self.dynamic_import_walk,
             Bound::BindDepth => &mut self.bind_depth,
+            Bound::CheckDepth => &mut self.check_depth,
             Bound::ModuleResolutionDepth => &mut self.module_resolution_depth,
             Bound::NestedModuleResolutions => &mut self.nested_module_resolutions,
             Bound::ResolutionNameBytes => &mut self.resolution_name_bytes,
