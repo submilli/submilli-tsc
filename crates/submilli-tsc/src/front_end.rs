@@ -653,6 +653,12 @@ pub(crate) fn submilli_checks(
         files,
         &pin_errors,
     )?);
+    reported.extend(crate::computed_key_rules::check(
+        program,
+        pool,
+        files,
+        &pin_errors,
+    )?);
     reported.extend(crate::exception_rules::check(program, pool, files)?);
     // (Off, the gate rejects every `delete`: its one error.)
     if features.has(crate::features::Feature::Delete) {
@@ -753,10 +759,11 @@ pub(crate) fn submilli_checks(
 /// take, D-989, a type predicate its function does not keep, D-1012, a `flat`,
 /// a spread argument and a tuple's method whose types the run does not
 /// keep, PRF-007; an `Array.from` whose elements are missing, PRF-009; a
-/// declaration named as its catch clause's variable, PRF-158, PRF-225), so
+/// declaration named as its catch clause's variable, PRF-158, PRF-225; a
+/// computed name over a member, PRF-397), so
 /// that the lowering runs as without them, as it runs without the gate's
 /// errors (D-859).
-const UNCOVERING: [crate::diagnostic::Stc; 15] = [
+const UNCOVERING: [crate::diagnostic::Stc; 16] = [
     crate::diagnostic::Stc::UnionMemberWrite,
     crate::diagnostic::Stc::BrandedMemberWrite,
     crate::diagnostic::Stc::GenericLimits,
@@ -772,6 +779,7 @@ const UNCOVERING: [crate::diagnostic::Stc; 15] = [
     crate::diagnostic::Stc::TupleMutators,
     crate::diagnostic::Stc::ArrayFromArrayLike,
     crate::diagnostic::Stc::CatchBlockDeclaration,
+    crate::diagnostic::Stc::ComputedKeyOverMember,
 ];
 
 /// The row whose errors cover nothing either, where its code reports another

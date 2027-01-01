@@ -107,6 +107,7 @@ row	cast-targets	9
 row	cast-write-target	5
 row	catch-binding-error	15
 row	catch-block-function	1
+row	computed-key-over-member	1
 row	decorators	274
 row	default-exports	277
 row	definite-assignment-assertion	65

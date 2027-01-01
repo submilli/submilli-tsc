@@ -380,8 +380,9 @@ fn what_decides_no_part_of_a_value_stays_out_of_it() {
             "const xs = [{SYM}];\nfor (const [a, b] of [[...xs, f(1)]]) {{ const o = {{ a }}; }}"
         ),
         &format!("for (const {{ length }} of [[{SYM}, f(1)]]) {{ const o = {{ length }}; }}"),
-        // A later key of no literal writes no key.
-        &format!("const k = 'a' as string;\nconst w = {{ a: {SYM}, [k]: f(1) }};"),
+        // A later key of no literal writes no key (one that is not `a`: row
+        // `computed-key-over-member`, O-993, rejects the other).
+        &format!("const k = 'b' + 'c';\nconst w = {{ a: {SYM}, [k]: f(1) }};"),
         // An element access of a cast reads its written type too.
         "const v = (f(1) as any)[0];",
         "const v = (f(1) as unknown as symbol[])[0];\nconst o = { v };",

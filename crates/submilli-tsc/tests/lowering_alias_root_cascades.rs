@@ -1045,7 +1045,6 @@ fn a_spread_overrides_only_the_names_it_surely_writes() {
         "const s = { j: $Y }; const t: { j?: S } = {};\n\
          const o = { ...s, ...t };",
         "function f(c: boolean) { const s = { j: $Y }; const t = c ? { j: $C } : { k: 1 }; const o = { ...s, ...t }; }",
-        "function f(key: string) { const s = { j: $Y }; const o = { ...s, [key]: $C }; }",
         r#"const s = { j: $Y }; const key = "k"; const o = { ...s, [key]: $C };"#,
         "const s = { j: $Y }; const o = { ...s, j() { return $C; } };",
         "const s = { j: $Y }; const o = { j: $C, ...s };",
@@ -1063,6 +1062,14 @@ fn a_spread_overrides_only_the_names_it_surely_writes() {
     ] {
         refused_as_once_fixed(body);
     }
+    // A computed name that may be the member, which the fixed program is
+    // rejected for besides (row `computed-key-over-member`, O-993).
+    let body = "function f(key: string) { const s = { j: $Y }; const o = { ...s, [key]: $C }; }";
+    let [found, mut fixed] = both(body);
+    let key = fixed.iter().position(|(.., text)| text == "[key]");
+    fixed.remove(key.expect("the row's error"));
+    assert!(!fixed.is_empty());
+    assert_eq!(found, fixed, "{body}");
 }
 
 #[test]

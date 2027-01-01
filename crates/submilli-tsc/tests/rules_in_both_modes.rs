@@ -1,8 +1,9 @@
-//! Each rejected program of the layer rows of PRF-052, PRF-061, PRF-157 and
-//! PRF-158 in both modes: `pin`
+//! Each rejected program of the layer rows of PRF-052, PRF-061, PRF-157,
+//! PRF-158 and PRF-397 in both modes: `pin`
 //! mode, TypeScript's check, reports nothing of it, and `submilli` mode the
 //! row's one error. The rows' own tests hold the messages and repairs
-//! (`array_method_rules`, `spread_rules`, `absent_member_rules`, `copy_rules`).
+//! (`array_method_rules`, `spread_rules`, `absent_member_rules`, `copy_rules`,
+//! `computed_key_rules`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -44,6 +45,11 @@ fn rejected_by_its_row_alone(code: &str, source: &str) {
 
 /// A program of each row of the layer, and the code that rejects it.
 const REJECTED: &[(&str, &str)] = &[
+    // `computed-key-over-member` (O-993).
+    (
+        "STC0677",
+        "type S = { name?: string; age?: number };\nfunction upd(s: S, field: string, value: string | number): S { return { ...s, [field]: value }; }\nconsole.log(typeof upd({}, \"name\", 7).name);\n",
+    ),
     // `concat-array-element` (O-251).
     (
         "STC0155",

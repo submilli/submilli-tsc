@@ -1954,6 +1954,24 @@ impl Checker<'_> {
             .unwrap_or(true)
     }
 
+    /// Whether a place of the type `target` takes the value of the expression
+    /// `value`, of the type `source`, as the check of a place that it is
+    /// written at has it: [`Checker::is_type_assignable_in_profile`], but that
+    /// a value which no other place holds (the array of a `split`) need not be
+    /// of an invariant type. A query of the layer after the check, which
+    /// reports nothing.
+    pub fn is_value_taken_in_profile(
+        &mut self,
+        value: Node,
+        source: TypeId,
+        target: TypeId,
+    ) -> bool {
+        if self.compiler_options.submilli_scope().is_none() {
+            return self.is_type_assignable_to(source, target);
+        }
+        self.deciding(|c| c.is_taken_by((source, target), value))
+    }
+
     /// Whether a value of the type `source` is, as it is read now, of the
     /// type `target` in the program's profile: as
     /// [`Checker::is_type_assignable_in_profile`], but for the rows that hold

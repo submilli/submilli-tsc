@@ -104,17 +104,22 @@ pub(crate) fn left_at(
 /// The function whose start the walk from the node `node` of `symbol` goes back
 /// to: the declaration's, where nothing assigns it any more.
 fn walk_container(checker: &mut Checker<'_>, node: Node, symbol: SymbolId) -> Node {
-    let declaration = checker.sym(symbol).value_declaration;
     let own = checker.get_control_flow_container(node);
-    let is_settled = declaration.is_some()
-        && (checker.is_constant_variable(symbol)
-            || checker.is_parameter_or_mutable_local_variable(symbol)
-                && checker.is_past_last_assignment(symbol, node));
-    if is_settled {
+    if is_settled(checker, node, symbol) {
+        let declaration = checker.sym(symbol).value_declaration;
         checker.get_control_flow_container(declaration)
     } else {
         own
     }
+}
+
+/// Whether nothing assigns the variable `symbol` from the node `node` on, a
+/// function that it is captured by neither.
+pub(crate) fn is_settled(checker: &mut Checker<'_>, node: Node, symbol: SymbolId) -> bool {
+    checker.sym(symbol).value_declaration.is_some()
+        && (checker.is_constant_variable(symbol)
+            || checker.is_parameter_or_mutable_local_variable(symbol)
+                && checker.is_past_last_assignment(symbol, node))
 }
 
 /// What a walk does at a node.

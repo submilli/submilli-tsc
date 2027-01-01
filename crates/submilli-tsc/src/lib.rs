@@ -72,6 +72,7 @@ mod class_rules;
 pub mod command_line;
 pub mod compile;
 mod compile_thread;
+mod computed_key_rules;
 #[cfg(test)]
 mod condition_value_hook_tests;
 mod conversion_rules;

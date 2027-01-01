@@ -99,7 +99,9 @@ mod instances;
 mod instantiations;
 mod rests;
 
-pub(crate) use assign::{Replaced, is_mistyped_at, replaced_method, replaced_methods};
+pub(crate) use assign::{
+    Replaced, is_mistyped_at, replaced_method, replaced_methods, type_as_given_to,
+};
 
 use std::rc::Rc;
 

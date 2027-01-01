@@ -112,11 +112,12 @@ pub enum Stc {
     ObjectAssignMember,
     CatchBlockDeclaration,
     DeleteOff,
+    ComputedKeyOverMember,
 }
 
 impl Stc {
     /// Every code, in number order.
-    pub const ALL: [Stc; 101] = [
+    pub const ALL: [Stc; 102] = [
         Stc::InternalFailure,
         Stc::CompilerLimit,
         Stc::SplitSurrogatePair,
@@ -218,6 +219,7 @@ impl Stc {
         Stc::ObjectAssignMember,
         Stc::CatchBlockDeclaration,
         Stc::DeleteOff,
+        Stc::ComputedKeyOverMember,
     ];
 
     /// The code's number (`25` of `STC0025`).
@@ -325,6 +327,7 @@ impl Stc {
             Stc::ObjectAssignMember => 175,
             Stc::CatchBlockDeclaration => 371,
             Stc::DeleteOff => 599,
+            Stc::ComputedKeyOverMember => 677,
         }
     }
 
@@ -439,6 +442,7 @@ impl Stc {
             Stc::ObjectAssignMember => "an `Object.assign` of a property the target does not take",
             Stc::CatchBlockDeclaration => "a declaration named as its catch clause's variable",
             Stc::DeleteOff => "`delete`, off in this build",
+            Stc::ComputedKeyOverMember => "a computed name that may be a member of another type",
         }
     }
 
@@ -605,6 +609,7 @@ impl Stc {
             ],
             Stc::CatchBlockDeclaration => &["catch-block-function", "catch-block-declaration"],
             Stc::DeleteOff => &["feature:delete"],
+            Stc::ComputedKeyOverMember => &["computed-key-over-member"],
         }
     }
 

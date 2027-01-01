@@ -836,7 +836,7 @@ fn rewrite(
 
 /// The double-quoted literal of `text`: a quote, a backslash, a line
 /// terminator and every other control character escaped.
-fn string_literal(text: &str) -> String {
+pub(crate) fn string_literal(text: &str) -> String {
     let mut out = String::with_capacity(text.len().saturating_add(2));
     out.push('"');
     for character in text.chars() {

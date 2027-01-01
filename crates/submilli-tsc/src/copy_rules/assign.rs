@@ -833,6 +833,19 @@ struct Given {
     inferred: Vec<Node>,
 }
 
+/// The type of the expression `value` as if it were written where a value of
+/// `place` goes: its literals are typed by it, and its calls infer their type
+/// arguments with it.
+pub(crate) fn type_as_given_to(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    value: Node,
+    place: TypeId,
+) -> TypeId {
+    let given = given_within(checker, ast, vec![skip_parentheses(ast, value)]);
+    checker.type_inferred_again(value, &given.inferred, place)
+}
+
 /// What gives the values of `pending`, expressions and the properties of
 /// object literals.
 fn given_within(checker: &mut Checker<'_>, ast: &Ast, values: Vec<Node>) -> Given {

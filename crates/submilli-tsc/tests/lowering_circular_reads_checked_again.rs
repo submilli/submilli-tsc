@@ -126,7 +126,12 @@ fn a_computed_key_is_checked_at_the_names_types() {
             "const { s, t = { a: 1, [s]: 2 } } = { s: \"a\" as const };",
             &[(REJECTED, "s")],
         ),
-        ("const { s, t = { a: 1, [s]: s } } = { s: \"b\" };", &[]),
+        // (Row `computed-key-over-member`, O-993.)
+        (
+            "const { s, t = { a: 1, [s]: s } } = { s: \"b\" };",
+            &[("`[s]` may be `a`, whose type stays `number`", "[s]")],
+        ),
+        ("const { s, t = { a: 1, [s]: 2 } } = { s: \"b\" };", &[]),
         (
             "const { s, t = { [s]: 1 } } = { s: { k: 1 } };",
             &[(REJECTED, "s")],

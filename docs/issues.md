@@ -23455,3 +23455,62 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Found by INT-545's fix check.
 - Owner: PRF-400.
 - Status: open.
+
+## I-3866 — A spread of a conditional, one way of which has a computed name and the other a member written before, fails internally
+
+- Program: `const f = (s: { b: string }, k: string, v: number) => ({ ...s, ...(k ? { b: "z" } : { [k]: v }) });`; the same where a member or a spread after the conditional gives `b`, of some forms (`const f = (w: boolean, k: string, p: { a: number }) => ({ ...(w ? { a: 1 } : { [k]: 2 }), ...p });`).
+- TypeScript: accepted. Ours: STC0001, "lowering: the typed AST is invalid: an object literal's fields are not its type's fields", before PRF-397 too. With `{ c: "z" }` in the place of `{ b: "z" }` it lowers.
+- The same of a key in a spread after the conditional: `{ ...(c ? { b: "z" } : { b: 1 }), ...{ b: "q", [k]: "x" } }`.
+- Found by PRF-397's generated programs (4 of 8,000), its tests and its behavior review.
+- Fix: write the fields of such a literal by what each way of the spread has (`lowering/literals`), as the forms beside it are written.
+- Owner: INT-558.
+- Status: open.
+
+## I-3867 — A callback's literal of a computed name, whose call goes to a place that takes it, is refused
+
+- Program: `const f = (ks: string[]): Record<string, unknown>[] => ks.map((k) => ({ id: 1, [k]: "x" }));`.
+- TypeScript: accepted, and no value is at a type it is not of: the elements are read as a `Record`'s. Ours: STC0677 (row `computed-key-over-member`, O-993), as TypeScript infers the call's type argument from the literal, `{ [x: string]: string | number; id: number }[]`, in which `id` stays a `number`.
+- The same of a pattern's default, which is read at the pattern's type: `function f(k: string, p: { o?: Record<string, unknown> }) { const { o = { id: 1, [k]: "x" } } = p; return o; }`.
+- Repair, which the error's help leads to: write the callback's type, `(k): Record<string, unknown> => …`. None of INT-159's 10,531 programs has the form.
+- Fix: where the place of the literal is a type argument that its own type gave, follow the call to its place, and ask the member there.
+- Found by PRF-397's probes.
+- Owner: PRF-438.
+- Status: open.
+
+## I-3868 — A type parameter's recursive conditional type of a growing argument hangs the check
+
+- Program: `type Box<T> = { b: T }; type F<T> = T extends string ? "q" : F<T & Box<T>>; export const f = <T>(s: { a: number }, k: F<T>) => ({ ...s, [k]: "x" });`.
+- TypeScript: not run (the pin's Go compiler is read-only data here). Ours: no end within 50 s in `submilli` mode, nor within 20 s in `pin` mode, before PRF-397 too; the rule of PRF-397 is not reached.
+- Found by PRF-397's Rust review.
+- Fix: settle by the Go source whether the pin bounds the constraint's walk (`getResolvedBaseConstraint`'s depth), and bound it under HRD-002's budgets.
+- Owner: HRD-002.
+- Status: open.
+
+## I-3869 — A computed name that cannot be a member's, as the rule of row `computed-key-over-member` does not tell
+
+- Programs, each STC0677 (O-993), accepted by TypeScript and sound: `const f = (i: number) => ({ id: 1, [String(i)]: "x" });` and the same of `i.toString()` (a template, `` `${i}` ``, is told); `const f = (c: boolean, k: string) => { const key = c ? `x_${k}` : "other"; return { id: 1, [key]: "x" }; };`; and a test of a part of the key, `const f = (i: string, v: string) => { if (i === "1") { return {}; } return { item_1: 1, [`item_${i}`]: v }; };`.
+- The same of a text longer than 256 bytes: a template's that differs from a member's name only past its first 128, and one with a lone surrogate.
+- Repair: a template (`` [`${i}`] ``), or a `const` of the key and a test of it.
+- Found by PRF-397's reviews and generated programs; none of INT-159's 10,531 programs has one.
+- Fix: in `computed_key_rules/names.rs`, a call of the library's that gives a number's text, and each way of a conditional.
+- Owner: PRF-438.
+- Status: open.
+
+## I-3870 — An array that another name holds is accepted within a value that a computed name writes, beside one made there
+
+- Program: `const made = <T = string>(): T[] => []; type S = { m: (string | number)[][] }; const f = (s: S, k: string, t: string[]): S => ({ ...s, [k]: [made(), t] }); const t: string[] = ["a"]; f({ m: [] }, "m", t).m[1]!.push(7); console.log(typeof t[1]);`.
+- TypeScript: accepted, and Node prints `number` at a `string`. By the member's name (`m: [made(), t]`) the check gives TS2322 (row `array-invariance`, O-20). Ours: accepted, before PRF-397 too.
+- Cause: `Rules::takes_way` types the value again for the member's type, where `made()` becomes a `(string | number)[]`, and the union of the elements with `string[]` is that alone. Each way of a conditional (`[k]: c ? made() : t`) is asked by itself, and refused.
+- Fix: ask each element and member of a literal by itself, as the check of a write by name does (D-924).
+- Found by PRF-397's Rust review.
+- Owner: PRF-438.
+- Status: open.
+
+## I-3871 — A key read through a name of its own pattern is an `any` to the check, and is not asked
+
+- Programs: `function f(q: string): number { const { s, t = { a: 1, [s.k]: "x" } } = { s: { k: q } }; return t.a; }` with `f("a")`, and the same of `[s!]` of an `s: q`.
+- TypeScript: accepted, and Node gives a `string` at the `number`. Ours: accepted, before PRF-397 too. The name alone, `[s]`, is asked by its type (`type_of_key`, D-2041), and refused.
+- Fix: in `computed_key_rules/writes.rs`, the type of any expression whose `any` comes of such a name, as the check again of the circular reads gives it (`lowering_circular_reads_checked_again`).
+- Found by PRF-397's behavior review.
+- Owner: PRF-438.
+- Status: open.
