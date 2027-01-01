@@ -15,6 +15,7 @@ mod common;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
+use common::time_limits::time_limit;
 use submilli_front_end::{PackageDeclaration, ScriptRequest};
 use submilli_tsc::diagnostic::Diagnostic;
 
@@ -648,6 +649,125 @@ fn an_empty_object_type_is_not_of_a_type_of_index_signatures() {
     }
 }
 
+/// An overload that takes an empty object at a type of index signatures is no
+/// match where a later one takes the arguments (INT-545, D-2030): the call of
+/// `Object.values` and `entries` is of their signature of any object.
+#[test]
+fn an_overload_that_refuses_an_empty_object_gives_way_to_the_next() {
+    for source in [
+        "export function f(c: {}): unknown[] { const k = Object.keys(c); return k.length > 0 ? Object.values(c) : []; }\n",
+        "export function f(c: {}): [string, unknown][] { return Object.entries(c); }\n",
+        "export function f(c: {}): string { return Object.entries(c).map(([k, v]) => k + String(v)).join(); }\n",
+        "export function f(c: string[] | {}): unknown[] { return Object.values(c); }\n",
+        "export function f<T extends {}>(c: T): unknown[] { return Object.values(c); }\n",
+        "interface I { a: string }\nexport function f(c: I, d: object): number { return Object.values(c).length + Object.entries(d).length; }\n",
+        // A `const` and a `let`, read once and twice, annotated and not.
+        "const c = {};\nexport const n = Object.values(c).length + Object.entries(c).length;\n",
+        "const c: {} = 5;\nexport const n = Object.values(c).length;\n",
+        "let c = {};\nc = 5;\nexport const n: [string, unknown][] = Object.entries(c);\n",
+        "export function f(): unknown[] { const c: {} = { a: 1 }; return Object.values(c); }\n",
+        // Beside an object that is written there, which is told as the file ends.
+        "export function f(c: {} | null): unknown[] { return Object.values(c ?? {}); }\n",
+        "export function f(c?: {}): [string, unknown][] { return Object.entries(c ?? {}); }\n",
+        "export function f(c?: {}): unknown[] { return Object.values(c || {}); }\n",
+        "export function f(b: boolean, c: {}): unknown[] { return Object.values(b ? c : {}); }\n",
+        "export function f(p: { opts?: {} }): string[] { return Object.entries(p.opts ?? {}).map(([k]) => k); }\n",
+        "export function f<T>(c: T): unknown[] { return Object.values(c ?? {}); }\n",
+        "export function f<T extends object>(c?: T): unknown[] { return Object.values(c ?? {}); }\n",
+        "export function f(c: {} | null): unknown[] { return Object.values((c ?? {}) as {}); }\n",
+        // Within a relation's own run: a function given to one.
+        "export const fs: ((c: {}) => unknown[])[] = [(c) => Object.values(c)];\n",
+    ] {
+        accepted(source);
+    }
+    // What the next gives is `unknown`, not what the place asks.
+    for (source, at) in [
+        (
+            "export function f(c: {}): string[] { return Object.values(c); }\n",
+            "return",
+        ),
+        (
+            "export function f(c: string[] | {}): string[] { return Object.values(c); }\n",
+            "return",
+        ),
+    ] {
+        let (ours, _) = both(source);
+        let error = ("TS2322".to_string(), at.to_string(), None);
+        assert_eq!(seen(source, &ours), [error], "{source}");
+    }
+}
+
+/// Where no overload takes the empty object the call has the error of the one
+/// TypeScript chose, and so has one whose next overload gives another type, for
+/// what the value is is told after the call has its type (I-3836).
+#[test]
+fn an_empty_object_that_no_overload_takes_is_refused() {
+    // (An overload that a program declares is refused beside it, STC0018.)
+    let calls = |overloads: &str, call: &str| {
+        let source = format!(
+            "interface Calls {{ {overloads} }}\nexport function f(g: Calls, c: {{}}, xs: string[]): unknown {{ return {call}; }}\n"
+        );
+        let (ours, pin) = both(&source);
+        assert!(pin.is_empty(), "{source}{pin:#?}");
+        let mut seen = seen(&source, &ours);
+        seen.retain(|(code, ..)| code != "STC0018");
+        seen
+    };
+    let record = ("TS2345".to_string(), "c".to_string(), ROUTED);
+    let array = (
+        "TS2345".to_string(),
+        "xs".to_string(),
+        Some("array-invariance"),
+    );
+    for (overloads, call, errors) in [
+        (
+            "(r: Record<string, number>): string; (r: Record<string, string>): string",
+            "g(c)",
+            vec![record.clone()],
+        ),
+        (
+            "(r: Record<string, number>): string; (r: {}): number",
+            "g(c)",
+            vec![record],
+        ),
+        (
+            "(r: Record<string, number>): string; (r: {}): string",
+            "g(c)",
+            Vec::new(),
+        ),
+        (
+            "(r: Record<string, number>): string; (r: Record<string, string>): string; (r: {}): string",
+            "g(c)",
+            Vec::new(),
+        ),
+        // Another row's error is no overload passed over.
+        (
+            "(r: {}, xs: (string | number)[]): string; (r: {}, xs: string): string",
+            "g(c, xs)",
+            vec![array],
+        ),
+        // The error is of a member of a literal: of an overload that is asked,
+        // and is not the call's, nothing is reported.
+        (
+            "(r: Record<string, number>, o: { b: {} }): string; (r: {}, o: { b: Record<string, string> }): string; (r: {}, o: { b: {} }): string",
+            "g(c, { b: c })",
+            Vec::new(),
+        ),
+        (
+            "m(o: { b: Record<string, string> }): string; m(o: { b: {} }): string",
+            "g.m({ b: c })",
+            Vec::new(),
+        ),
+        (
+            "(r: Record<string, number>, o: { b: {} }): string; (r: {}, o: { b: Record<string, string> }): string",
+            "g(c, { b: c })",
+            vec![("TS2345".to_string(), "c".to_string(), ROUTED)],
+        ),
+    ] {
+        assert_eq!(calls(overloads, call), errors, "{overloads}");
+    }
+}
+
 /// A type whose signatures the value lacks is failed by TypeScript's own
 /// relation: the error names the row that the union's other member fails by.
 #[test]
@@ -820,5 +940,36 @@ fn the_hooks_cost_what_the_program_does() {
         let time = started.elapsed();
         eprintln!("{time:?}");
         assert!(time < Duration::from_secs(10), "{time:?}");
+    }
+}
+
+#[test]
+fn many_calls_past_an_overload_cost_what_the_program_does() {
+    // 2,000 calls of a `{}`, of a parameter and of `const`s read once; and 20
+    // calls of a function of 200 overloads, of which the last takes it.
+    let mut calls = String::new();
+    for index in 0..1_000 {
+        let _ = writeln!(
+            calls,
+            "export function f{index}(c: {{}}): number {{ const d = {{}}; return Object.values(c).length + Object.entries(d).length; }}"
+        );
+    }
+    let mut overloads = String::from("interface Calls {\n");
+    for index in 0..199 {
+        let _ = writeln!(overloads, "  (r: Record<string, {index}>): string;");
+    }
+    overloads.push_str("  (r: {}): string;\n}\nexport function f(g: Calls, c: {}): void {\n");
+    for _ in 0..20 {
+        overloads.push_str("  g(c);\n");
+    }
+    overloads.push_str("}\n");
+    for source in [calls, overloads] {
+        let start = Instant::now();
+        let (ours, _) = both(&source);
+        let time = start.elapsed();
+        let mut left = seen(&source, &ours);
+        left.retain(|(code, ..)| code != "STC0018");
+        assert!(left.is_empty(), "{left:#?}");
+        assert!(time < time_limit(Duration::from_secs(10)), "{time:?}");
     }
 }

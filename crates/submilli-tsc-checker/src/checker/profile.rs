@@ -271,6 +271,7 @@ mod object_uses;
 mod only_read;
 mod only_read_walk;
 mod overloads;
+mod passed_overloads;
 mod pattern_values;
 mod plain_values;
 mod primitive_views;

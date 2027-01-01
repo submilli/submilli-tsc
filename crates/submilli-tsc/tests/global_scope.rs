@@ -491,26 +491,34 @@ fn coercing_apis_take_their_documented_types() {
         "Argument of type 'number' is not assignable to parameter of type 'string'.",
         "1",
     );
-    rejects(
-        "const n = Number({});",
-        "is not assignable to parameter of type",
-        "{}",
-    );
+    // (`Number` takes any value, as TypeScript's does, since
+    // `submilli-engine` 0.6.9, SUB-2904.)
+    checks("const n: number = Number({}) + Number(null) + Number(undefined) + Number([5]);\n");
     checks("const n: number = Number(\"1\") + Number(2n);\nconst b: boolean = Number.isNaN(n);\n");
 }
 
 #[test]
 fn array_methods_are_the_preludes() {
-    // array-api: `reduce` needs its initial value; `flatMap` returns an array.
+    // array-api: `reduce` needs its initial value.
     rejects(
         "const s = [1, 2].reduce((a, b) => a + b);",
         "Expected 2 arguments, but got 1.",
         "reduce",
     );
+    // (The callback of `flatMap` gives an array or one value, as
+    // TypeScript's, since `submilli-engine` 0.6.9, SUB-2923.)
+    checks(
+        "const a: number[] = [1].flatMap((n) => n);\nconst b: number[] = [1].flatMap((n) => (n > 0 ? [n] : n));\n",
+    );
+    // (A value that is an array by another type is flattened all the same: row
+    // `flat-map-static-type`, `Proposed`.)
+    checks(
+        "const r: object[] = [1].flatMap((n): object => [n]);\nconst l: { length: number }[] = [1].flatMap((n): { length: number } => [n]);\n",
+    );
     rejects(
-        "const m = [1].flatMap((n) => n);",
+        "const m: string[] = [1].flatMap((n) => n);",
         "is not assignable to type",
-        "n",
+        "m",
     );
     checks(
         "const s: number = [1, 2].reduce((a, b) => a + b, 0);\nconst f: number[] = [[1], [2]].flat(1);\nconst m: number[] = [1].flatMap((n) => [n, n]);\n",
@@ -4630,7 +4638,9 @@ fn object_statics_keep_the_preludes_signatures() {
     // `Object.assign`, `values` and `entries` keep the prelude's signatures
     // (D-120, O-112); restored from `40d98b63c` (PRF-011). `assign`'s are
     // TypeScript's since 0.8.0 (SUB-2694): its result holds the sources'
-    // members.
+    // members. `values` and `entries` are TypeScript's too since
+    // `submilli-engine` 0.6.9 (SUB-2899, D-2030): the value type of a record, an
+    // array or a type's members, and `unknown` of any other object.
     checks("const r = Object.assign([1, 2], { x: 1 });\nconst v: number = r.x + r[0];\n");
     checks(
         "const r = Object.assign({ a: 1 }, { b: \"s\" }, { c: true }, { d: 2n });\nconst v: [number, string, boolean, bigint] = [r.a, r.b, r.c, r.d];\n",
@@ -4640,8 +4650,19 @@ fn object_statics_keep_the_preludes_signatures() {
         "does not exist",
         "c",
     );
+    checks(
+        "const r: Record<string, number> = { a: 1 };\nconst xs: number[] = Object.values(r);\nconst es: [string, number][] = Object.entries(r);\nconst ys: (string | number)[] = Object.values({ a: 1, b: \"s\" });\nconst zs: string[] = Object.values([\"a\"]);\n",
+    );
+    // (TypeScript leaves out the `undefined` of an optional member, row
+    // `optional-member-values`, `Proposed`.)
+    checks("const o: { a?: number } = { a: undefined };\nconst xs: number[] = Object.values(o);\n");
     rejects(
-        "const o: { a?: number } = { a: undefined };\nconst xs: number[] = Object.values(o);\n",
+        "interface O { a: number }\nfunction f(o: O): number[] { return Object.values(o); }\n",
+        "is not assignable",
+        "return",
+    );
+    rejects(
+        "const xs: string[] = Object.values({ a: 1 });\n",
         "is not assignable",
         "xs",
     );

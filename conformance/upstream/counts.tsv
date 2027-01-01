@@ -1,26 +1,26 @@
 # The counts of upstream's suites through this compiler (INT-156): the cases
 # of each suite by outcome, and the lines of ledger.tsv by reason (a line of
 # two reasons counts at both). Written by the update, as ledger.tsv.
-fixtures	cases	3170
-fixtures	pass	2673
+fixtures	cases	3173
+fixtures	pass	2676
 fixtures	refused	20
-fixtures	rejected	183
+fixtures	rejected	181
 fixtures	accepted	107
-fixtures	differs	183
-fixtures	fails	4
+fixtures	differs	184
+fixtures	fails	5
 snapshots	cases	45
 snapshots	pass	39
 snapshots	accepted	2
 snapshots	differs	4
-test262	cases	714
-test262	pass	705
+test262	cases	716
+test262	pass	707
 test262	rejected	8
 test262	differs	1
 typescript	cases	995
-typescript	pass	828
-typescript	diverges	167
+typescript	pass	830
+typescript	diverges	165
 reason	class error-line	10
-reason	class global-scope	4
+reason	class global-scope	2
 reason	class runner-held-chain	6
 reason	class runner-same-span	3
 reason	class type-rendering	9
@@ -36,6 +36,7 @@ reason	dropped front-end-grammar-gaps	3
 reason	dropped front-end-limits	6
 reason	dropped generic-defaults	1
 reason	dropped generic-function-inference	2
+reason	dropped implicit-index-hidden-member	1
 reason	dropped instanceof-unrelated	2
 reason	dropped mapped-built-in	1
 reason	dropped namespace-function-value	1
@@ -54,7 +55,7 @@ reason	row absent-globals	3
 reason	row accessor-half-redefinition	4
 reason	row and-falsy-operand	4
 reason	row any-ban	5
-reason	row array-api	4
+reason	row array-api	1
 reason	row array-invariance	17
 reason	row assertion-predicates	3
 reason	row builtin-namespace-write	1
@@ -111,7 +112,7 @@ reason	row setter-only-read	1
 reason	row setter-over-getter	1
 reason	row spread-built-in-instance	2
 reason	row spread-position-shift	1
-reason	row stable-predicate-reference	12
+reason	row stable-predicate-reference	11
 reason	row suppression-directives	4
 reason	row this-outside-class	9
 reason	row throw-error-only	1
@@ -122,8 +123,8 @@ reason	row typed-json-slot	1
 reason	row union-member-write	2
 reason	row unreachable-code	17
 reason	row update-write-soundness	4
-reason	row user-predicates	4
+reason	row user-predicates	3
 reason	row void-member-narrowing	4
 reason	row void-position	7
 reason	row writable-member-invariance	44
-reason	typescript	205
+reason	typescript	204

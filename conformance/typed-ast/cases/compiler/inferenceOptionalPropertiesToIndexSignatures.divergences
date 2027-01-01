@@ -1,4 +1,4 @@
-types: 25 of 71 tsc entries compared, 1 differ
+types: 28 of 71 tsc entries compared, 1 differ
 
 line 19: param2
   tsc:  string

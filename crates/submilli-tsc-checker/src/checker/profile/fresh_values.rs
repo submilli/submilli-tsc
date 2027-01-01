@@ -62,6 +62,7 @@ use super::iterable_members::ITERATOR_METHOD;
 use super::joint_types::Part;
 use super::literal_members::Read;
 use super::member_variance::ARRAY;
+use super::read_once::Step;
 use super::relations::{SignatureHooks, Undecided};
 use super::written_values::{
     cast_value, constructed_array, has_plain_name, holds_itself, is_value, made_elsewhere,
@@ -100,7 +101,7 @@ const MAKES_ARRAYS: [(&str, &str, Filled); 27] = [
     ("ArrayConstructor", "of", Filled::Otherwise),
     ("ObjectConstructor", "keys", Filled::Otherwise),
     ("ObjectConstructor", "values", Filled::Otherwise),
-    ("ObjectConstructor", "entries", Filled::Otherwise),
+    ("ObjectConstructor", "entries", Filled::ByTuples),
     ("String", "split", Filled::Otherwise),
     ("Array", "sort", Filled::Receiver),
     ("Array", "reverse", Filled::Receiver),
@@ -126,6 +127,19 @@ const MAKES_ENTRIES: [(&str, &str); 8] = [
 /// elements, by the names of their owner's type and their own.
 const GIVES_ELEMENTS: [(&str, &str); 2] = [("Array", "values"), ("ReadonlyArray", "values")];
 
+/// The default library's methods that return an element of an array, by the names
+/// of their owner's type and their own.
+const GIVES_AN_ELEMENT: [(&str, &str); 8] = [
+    ("Array", "at"),
+    ("Array", "find"),
+    ("Array", "findLast"),
+    ("Array", "pop"),
+    ("Array", "shift"),
+    ("ReadonlyArray", "at"),
+    ("ReadonlyArray", "find"),
+    ("ReadonlyArray", "findLast"),
+];
+
 /// What the elements of an array the default library makes are.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Filled {
@@ -134,7 +148,8 @@ pub(super) enum Filled {
     /// What the callback at the second argument returns; with none, what the
     /// first gives as it is iterated.
     FromIterable,
-    /// The elements of the arrays the callback at this argument returns.
+    /// What the callback at this argument returns, and the elements of each
+    /// array it returns.
     ByCallbacksArrays(usize),
     /// Elements of the receiver.
     FromReceiver,
@@ -143,6 +158,8 @@ pub(super) enum Filled {
     /// It is the receiver itself, with this argument at some positions, or
     /// at each where it is the only one.
     ReceiverGiven(usize),
+    /// Tuples that the method makes, of values that another place holds.
+    ByTuples,
     /// Other values.
     Otherwise,
 }
@@ -329,6 +346,9 @@ impl Checker<'_> {
         let &[value] = check.site_values.as_slice() else {
             return Ok(Vec::new());
         };
+        if is_spread_element(ast, value) {
+            return self.fresh_spread_argument(value, source);
+        }
         if check.aliased || check.unhooked || !is_value(ast, value) {
             return Ok(Vec::new());
         }
@@ -371,6 +391,37 @@ impl Checker<'_> {
             }
         }
         Ok(sources)
+    }
+
+    /// [`Checker::fresh_site_sources`] of the argument `spread`, which gives each
+    /// element of a value, of the pin's type `source`, to a parameter.
+    fn fresh_spread_argument(
+        &mut self,
+        spread: Node,
+        source: TypeId,
+    ) -> Result<Vec<TypeId>, Undecided> {
+        let ast = self.ast;
+        let check = &self.strict_check;
+        if check.aliased || check.unhooked {
+            return Ok(Vec::new());
+        }
+        // (What it gives may be made as it is given, a `Map`'s entries.)
+        if !check.deciding {
+            return Err(Undecided);
+        }
+        let (below, given) = (check.below, spread.expression(ast));
+        // (Not the array that a generic rest packs its arguments into.)
+        let own = self.type_of_value(spread);
+        if !self.is_the_sites_type(own, source) {
+            return Ok(Vec::new());
+        }
+        let element = self.followed(|c, walk| {
+            walk.seen.below = below;
+            let element = c.elements_given(given, walk);
+            walk.seen = Seen::default();
+            element.and_then(|element| c.element_taken(element, &[]))
+        });
+        Ok(element.into_iter().map(|element| element.ty).collect())
     }
 
     /// What `build` gives of a value with a cast, first where each cast is taken
@@ -546,6 +597,7 @@ impl Checker<'_> {
     fn may_be_made(&mut self, part: Node) -> bool {
         if part.kind(self.ast) == SyntaxKind::Identifier {
             return self.read_once(part).is_some()
+                || self.step_read_once(part).is_some()
                 || self.copy_named(part).is_some()
                 || self.aliased_empty_array(part).is_some()
                 || self.is_narrowed(part)
@@ -570,7 +622,8 @@ impl Checker<'_> {
                     && (constructed_array(self.ast, call).is_some()
                         || self.fills_an_array(declaration).is_some()
                         || self.makes_entries(declaration)
-                        || self.gives_elements(declaration)))
+                        || self.gives_elements(declaration)
+                        || self.gives_an_element(declaration)))
     }
 
     /// The type of what the function of the signature `source` returns,
@@ -1140,6 +1193,9 @@ impl Checker<'_> {
             !(is_of_a_place && self.is_aliasing_assignment(past_transparent(self.ast, value)))
         });
         let Some(value) = alone else {
+            if let Some(element) = self.fresh_step(name, walk) {
+                return Some(element);
+            }
             if !walk.seen.joint {
                 return None;
             }
@@ -1187,6 +1243,36 @@ impl Checker<'_> {
             called: true,
             ..built
         })
+    }
+
+    /// The element that `name` alone reads at each step of what gives it
+    /// ([`Checker::step_read_once`]), of an array or an iterator made there.
+    fn fresh_step(&mut self, name: Node, walk: &mut Walk) -> Option<Built> {
+        let given = match self.step_read_once(name)? {
+            Step::Iterated(given) => given,
+            Step::Given(call) => {
+                let method = self.method_of_the_library(call)?;
+                let (owner, _) = self.names_of_a_librarys(method)?;
+                if !matches!(owner, "Array" | "ReadonlyArray") {
+                    return None;
+                }
+                self.receiver_of(call)?
+            }
+        };
+        // (What an empty array is of is told by the places it is at.)
+        if self.may_hold_an_empty_array(name) || self.is_narrowed(name) {
+            return None;
+        }
+        // (A primitive of the element is the pin's: what gives it takes no step.)
+        self.read_through(name)?;
+        let seen = walk.see(Seen {
+            below: false,
+            listed: true,
+            ..walk.seen
+        });
+        let element = self.elements_given(given, walk);
+        walk.seen = seen;
+        element.and_then(|element| self.element_taken(element, &[]))
     }
 
     /// The member or the element that `access` reads of a value made there,
@@ -2090,9 +2176,37 @@ impl Checker<'_> {
         })
     }
 
+    /// The elements that `flatMap` makes of `given`, what its callback
+    /// returns: those of each array, and any other value itself. None where a
+    /// value may be an array of another type: an interface over one, or a type
+    /// parameter's.
+    fn elements_flattened(&mut self, given: Built) -> Option<Built> {
+        let mut types = Vec::new();
+        for member in self.union_members(given.ty) {
+            if !self.is_array_type(member) && !self.is_tuple_type(member) {
+                if self.ty(member).flags.intersects(TypeFlags::INSTANTIABLE)
+                    || self.is_array_like_type(member)
+                {
+                    return None;
+                }
+                types.push(member);
+                continue;
+            }
+            let array = Built {
+                ty: member,
+                ..given
+            };
+            types.push(self.elements_of(array)?.ty);
+        }
+        Some(Built {
+            ty: self.get_union_type_ex(&types, UnionReduction::LITERAL, None, TypeId::NIL),
+            ..given
+        })
+    }
+
     /// The result of the call `call`, of a function the callee surely is, of
     /// the default library's `Array`, or of a method of the library's that makes
-    /// an array.
+    /// an array or gives an element of one.
     fn fresh_call(&mut self, call: Node, walk: &mut Walk) -> Option<Built> {
         let signature = self.resolved_call(call)?;
         let declaration = self.declared_as(signature);
@@ -2115,6 +2229,9 @@ impl Checker<'_> {
             }
             if self.gives_elements(declaration) {
                 return self.library_elements(call, declaration, walk);
+            }
+            if self.gives_an_element(declaration) {
+                return self.library_element(call, declaration, walk);
             }
             return self.library_array(call, declaration, walk);
         }
@@ -2225,6 +2342,13 @@ impl Checker<'_> {
             .is_some_and(|names| GIVES_ELEMENTS.contains(&names))
     }
 
+    /// Whether the default library's method `declaration` returns an element of an
+    /// array ([`GIVES_AN_ELEMENT`]).
+    fn gives_an_element(&self, declaration: Node) -> bool {
+        self.names_of_a_librarys(declaration)
+            .is_some_and(|names| GIVES_AN_ELEMENT.contains(&names))
+    }
+
     /// The receiver of `call`, of a method, where it is written as one.
     pub(super) fn receiver_of(&self, call: Node) -> Option<Node> {
         let ast = self.ast;
@@ -2287,6 +2411,42 @@ impl Checker<'_> {
         })
     }
 
+    /// The element that `call` of the default library's method `declaration` gives
+    /// ([`GIVES_AN_ELEMENT`]) of an array made there, which the call's arguments do
+    /// not keep; or the `undefined` of none.
+    fn library_element(&mut self, call: Node, declaration: Node, walk: &mut Walk) -> Option<Built> {
+        let receiver = self.receiver_of(call)?;
+        let arguments = call.arguments(self.ast);
+        if !self.is_a_librarys(receiver, declaration.parent(self.ast))
+            || !arguments
+                .iter()
+                .all(|argument| self.keeps_no_argument(argument))
+        {
+            return None;
+        }
+        let array = self.fresh_type(receiver, None, walk);
+        let element = self.elements_of(array)?;
+        let stated = self.type_of_value(call);
+        let missing = self.primitives_of(stated);
+        self.element_taken(element, &missing)
+    }
+
+    /// `element`, one of an array's that is read there alone, or a value of
+    /// `besides`.
+    fn element_taken(&mut self, element: Built, besides: &[TypeId]) -> Option<Built> {
+        let members = self.union_members(element.ty);
+        if !element.held || !members.into_iter().any(|ty| self.is_held_type(ty)) {
+            return None;
+        }
+        let mut types = vec![element.ty];
+        types.extend_from_slice(besides);
+        Some(Built {
+            ty: self.get_union_type_ex(&types, UnionReduction::LITERAL, None, TypeId::NIL),
+            called: true,
+            ..element
+        })
+    }
+
     /// Whether the value of `receiver` is an instance of the prelude's container
     /// `owner`, or of a class or an interface over it, whatever that declares.
     fn is_a_containers(&mut self, receiver: Node, owner: &str) -> bool {
@@ -2325,7 +2485,7 @@ impl Checker<'_> {
             Filled::ByCallbacksArrays(position) => arguments
                 .get(position)
                 .and_then(|&callback| self.fresh_callback(callback, walk))
-                .and_then(|built| self.elements_of(built)),
+                .and_then(|built| self.elements_flattened(built)),
             Filled::FromReceiver | Filled::Receiver => {
                 if arguments
                     .iter()
@@ -2342,6 +2502,14 @@ impl Checker<'_> {
                 } else {
                     None
                 }
+            }
+            Filled::ByTuples => {
+                let stated = self.type_of_value(call);
+                let stated = self.seen_through(stated, &walk.mappers);
+                let entry = self.get_type_arguments(stated).first().copied();
+                entry
+                    .filter(|&entry| self.is_tuple_type(entry))
+                    .and_then(|entry| self.made_entry(entry))
             }
             Filled::ReceiverGiven(_) | Filled::Otherwise => None,
         };
@@ -2460,12 +2628,9 @@ impl Checker<'_> {
         }
         let mut names: FxHashSet<Name> = FxHashSet::default();
         for parameter in argument.parameters(ast).iter() {
-            let name = parameter.name(ast);
-            // (An initializer runs too, and may read another parameter.)
-            if name.kind(ast) != SyntaxKind::Identifier || parameter.initializer(ast).is_some() {
+            if !self.adds_names_bound(parameter, &mut names) {
                 return false;
             }
-            names.insert(name.text_name(ast));
         }
         let mut pending = vec![argument.body(ast)];
         while let Some(node) = pending.pop() {
@@ -2493,6 +2658,40 @@ impl Checker<'_> {
         true
     }
 
+    /// Adds the names that `parameter` binds, its own or its pattern's, each a
+    /// part of what the function is given. Not where an initializer or a
+    /// computed key runs, which may read another parameter, or where a
+    /// pattern's iterator may be a program's, which is given the value itself.
+    fn adds_names_bound(&mut self, parameter: Node, names: &mut FxHashSet<Name>) -> bool {
+        let ast = self.ast;
+        let mut pending = vec![parameter];
+        while let Some(bound) = pending.pop() {
+            let name = bound.name(ast);
+            if name.is_nil() {
+                // (A hole of an array pattern.)
+                continue;
+            }
+            if bound.initializer(ast).is_some() || has_computed_key(ast, bound) {
+                return false;
+            }
+            match name.kind(ast) {
+                SyntaxKind::Identifier => {
+                    names.insert(name.text_name(ast));
+                }
+                SyntaxKind::ObjectBindingPattern => pending.extend(name.elements(ast).iter()),
+                SyntaxKind::ArrayBindingPattern => {
+                    let ty = self.get_type_of_node(name);
+                    if !self.is_array_type(ty) && !self.is_tuple_type(ty) {
+                        return false;
+                    }
+                    pending.extend(name.elements(ast).iter());
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+
     /// Whether `argument` names one of the library's functions that keep
     /// nothing they are given ([`READS_ONLY`]).
     pub(super) fn names_a_reader(&mut self, argument: Node) -> bool {
@@ -2507,24 +2706,36 @@ impl Checker<'_> {
     }
 
     /// Whether the read `name` of a parameter of a function whose caller
-    /// drops its result gives no other place an object of the argument: a
-    /// member's, of a primitive type, or as the result.
+    /// drops its result gives no other place an object of the argument: its own
+    /// or a member's, of a primitive type, or as the result.
     fn reads_no_part(&mut self, name: Node) -> bool {
-        let ast = self.ast;
-        let mut node = name;
-        let mut parent = node.parent(ast);
-        while parent.kind(ast) == SyntaxKind::PropertyAccessExpression {
-            node = parent;
-            parent = node.parent(ast);
-            let ty = self.type_of_value(node);
-            if self.is_all_primitive(ty) {
-                return true;
-            }
-        }
+        let Some(read) = self.read_through(name) else {
+            return true;
+        };
         matches!(
-            parent.kind(ast),
+            read.parent(self.ast).kind(self.ast),
             SyntaxKind::ArrowFunction | SyntaxKind::ReturnStatement
         )
+    }
+
+    /// The outermost access that reads `name`, or a member or an element of it;
+    /// none where one of these is a primitive, which no other place can hold.
+    fn read_through(&mut self, name: Node) -> Option<Node> {
+        let ast = self.ast;
+        let mut node = name;
+        loop {
+            let ty = self.type_of_value(node);
+            if self.is_all_primitive(ty) {
+                return None;
+            }
+            let parent = node.parent(ast);
+            match parent.kind(ast) {
+                SyntaxKind::PropertyAccessExpression => {}
+                SyntaxKind::ElementAccessExpression if parent.expression(ast) == node => {}
+                _ => return Some(node),
+            }
+            node = parent;
+        }
     }
 }
 
@@ -2596,4 +2807,13 @@ impl Walk {
             self.depth = self.depth.saturating_add(1);
         }
     }
+}
+
+/// Whether the element `bound` of an object pattern is named by a computed key.
+fn has_computed_key(ast: &Ast, bound: Node) -> bool {
+    if bound.kind(ast) != SyntaxKind::BindingElement {
+        return false;
+    }
+    let key = bound.property_name(ast);
+    key.is_some() && key.kind(ast) == SyntaxKind::ComputedPropertyName
 }

@@ -941,15 +941,20 @@ impl Rules<'_, '_, '_> {
                 }
             }
         } else if matches!(method, "flatMap" | "map") && self.is_array_value(of) {
-            // (What the function gives is an element, or a list of them.)
-            let steps = if method == "map" { rest } else { steps };
+            // (What the function gives is an element, or, to `flatMap`, a list of them.)
+            let gives_lists = method == "flatMap";
             let function = arguments().next().map(|one| skip_parentheses(ast, one));
             let functions = function
-                .filter(|_| !steps.is_empty())
+                .filter(|_| gives_lists || !rest.is_empty())
                 .and_then(|one| self.functions_given(one));
             for function in functions.into_iter().flatten() {
                 for value in given_back(ast, function) {
-                    left(value, steps.to_vec());
+                    if gives_lists {
+                        left(value, steps.to_vec());
+                    }
+                    if !rest.is_empty() && !(gives_lists && self.is_array_value(value)) {
+                        left(value, rest.to_vec());
+                    }
                 }
             }
         }

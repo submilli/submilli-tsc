@@ -1155,22 +1155,7 @@
                 "Union": [
                   "String",
                   "Uint8Array",
-                  {
-                    "Object": {
-                      "fields": {},
-                      "index": {
-                        "string_keyof_includes_number": false,
-                        "key": "String",
-                        "value": "Unknown",
-                        "readonly": false
-                      }
-                    }
-                  },
-                  {
-                    "Readonly": {
-                      "Array": "Unknown"
-                    }
-                  },
+                  "NonPrimitive",
                   "Null",
                   "Undefined"
                 ]
@@ -1223,7 +1208,7 @@
             "span": {
               "file": 4294967293,
               "start": 0,
-              "end": 1002
+              "end": 1080
             },
             "summary": "Issue a synchronous HTTP PATCH. Returns the full response (status, headers, UTF-8-decoded body). Traps on transport failure (DNS, connect, TLS, timeout) — surfaced as a guest `Error`.",
             "params": [
@@ -1253,19 +1238,19 @@
                   "start": 338,
                   "end": 342
                 },
-                "description": "Optional request body. `string` is UTF-8 encoded and auto-tagged `Content-Type: text/plain; charset=utf-8` unless the caller overrides; a structural object or array is JSON-encoded and auto-tagged `Content-Type: application/json` unless the caller overrides; `Uint8Array` sends the bytes verbatim with no defaulted Content-Type; `null` sends the JSON payload `null` with default `Content-Type: application/json`; `undefined` (or omitted) sends an empty body."
+                "description": "Optional request body. `string` is UTF-8 encoded and auto-tagged `Content-Type: text/plain; charset=utf-8` unless the caller overrides; `Uint8Array` sends the bytes verbatim with no defaulted Content-Type; any other object or array is JSON-encoded as by `JSON.stringify` and auto-tagged `Content-Type: application/json` unless the caller overrides; a function or a `Set` has no JSON and throws `TypeError`; `null` sends the JSON payload `null` with default `Content-Type: application/json`; `undefined` (or omitted) sends an empty body."
               },
               {
                 "tag_span": {
                   "file": 4294967293,
-                  "start": 805,
-                  "end": 811
+                  "start": 883,
+                  "end": 889
                 },
                 "name": "headers",
                 "name_span": {
                   "file": 4294967293,
-                  "start": 812,
-                  "end": 819
+                  "start": 890,
+                  "end": 897
                 },
                 "description": "Optional request headers. Omit or pass `undefined` to send no extra headers."
               }
@@ -1275,22 +1260,22 @@
               {
                 "tag_span": {
                   "file": 4294967293,
-                  "start": 900,
-                  "end": 911
+                  "start": 978,
+                  "end": 989
                 },
                 "capability": "http.patch",
                 "capability_span": {
                   "file": 4294967293,
-                  "start": 912,
-                  "end": 922
+                  "start": 990,
+                  "end": 1000
                 },
                 "bindings": [
                   {
                     "field": "host",
                     "field_span": {
                       "file": 4294967293,
-                      "start": 925,
-                      "end": 929
+                      "start": 1003,
+                      "end": 1007
                     },
                     "kind": {
                       "Parameter": {
@@ -1300,8 +1285,8 @@
                         ],
                         "span": {
                           "file": 4294967293,
-                          "start": 931,
-                          "end": 940
+                          "start": 1009,
+                          "end": 1018
                         }
                       }
                     }
@@ -1310,8 +1295,8 @@
                     "field": "path",
                     "field_span": {
                       "file": 4294967293,
-                      "start": 942,
-                      "end": 946
+                      "start": 1020,
+                      "end": 1024
                     },
                     "kind": {
                       "Parameter": {
@@ -1321,8 +1306,8 @@
                         ],
                         "span": {
                           "file": 4294967293,
-                          "start": 948,
-                          "end": 957
+                          "start": 1026,
+                          "end": 1035
                         }
                       }
                     }
@@ -1331,16 +1316,16 @@
                     "field": "body_size",
                     "field_span": {
                       "file": 4294967293,
-                      "start": 959,
-                      "end": 968
+                      "start": 1037,
+                      "end": 1046
                     },
                     "kind": {
                       "Type": {
                         "name": "number",
                         "span": {
                           "file": 4294967293,
-                          "start": 970,
-                          "end": 976
+                          "start": 1048,
+                          "end": 1054
                         }
                       }
                     }
@@ -1349,16 +1334,16 @@
                     "field": "timeout_ms",
                     "field_span": {
                       "file": 4294967293,
-                      "start": 978,
-                      "end": 988
+                      "start": 1056,
+                      "end": 1066
                     },
                     "kind": {
                       "Type": {
                         "name": "number",
                         "span": {
                           "file": 4294967293,
-                          "start": 990,
-                          "end": 996
+                          "start": 1068,
+                          "end": 1074
                         }
                       }
                     }
@@ -1404,22 +1389,7 @@
                 "Union": [
                   "String",
                   "Uint8Array",
-                  {
-                    "Object": {
-                      "fields": {},
-                      "index": {
-                        "string_keyof_includes_number": false,
-                        "key": "String",
-                        "value": "Unknown",
-                        "readonly": false
-                      }
-                    }
-                  },
-                  {
-                    "Readonly": {
-                      "Array": "Unknown"
-                    }
-                  },
+                  "NonPrimitive",
                   "Null",
                   "Undefined"
                 ]
@@ -1472,7 +1442,7 @@
             "span": {
               "file": 4294967293,
               "start": 0,
-              "end": 1000
+              "end": 1078
             },
             "summary": "Issue a synchronous HTTP POST. Returns the full response (status, headers, UTF-8-decoded body). Traps on transport failure (DNS, connect, TLS, timeout) — surfaced as a guest `Error`.",
             "params": [
@@ -1502,19 +1472,19 @@
                   "start": 337,
                   "end": 341
                 },
-                "description": "Optional request body. `string` is UTF-8 encoded and auto-tagged `Content-Type: text/plain; charset=utf-8` unless the caller overrides; a structural object or array is JSON-encoded and auto-tagged `Content-Type: application/json` unless the caller overrides; `Uint8Array` sends the bytes verbatim with no defaulted Content-Type; `null` sends the JSON payload `null` with default `Content-Type: application/json`; `undefined` (or omitted) sends an empty body."
+                "description": "Optional request body. `string` is UTF-8 encoded and auto-tagged `Content-Type: text/plain; charset=utf-8` unless the caller overrides; `Uint8Array` sends the bytes verbatim with no defaulted Content-Type; any other object or array is JSON-encoded as by `JSON.stringify` and auto-tagged `Content-Type: application/json` unless the caller overrides; a function or a `Set` has no JSON and throws `TypeError`; `null` sends the JSON payload `null` with default `Content-Type: application/json`; `undefined` (or omitted) sends an empty body."
               },
               {
                 "tag_span": {
                   "file": 4294967293,
-                  "start": 804,
-                  "end": 810
+                  "start": 882,
+                  "end": 888
                 },
                 "name": "headers",
                 "name_span": {
                   "file": 4294967293,
-                  "start": 811,
-                  "end": 818
+                  "start": 889,
+                  "end": 896
                 },
                 "description": "Optional request headers. Omit or pass `undefined` to send no extra headers."
               }
@@ -1524,22 +1494,22 @@
               {
                 "tag_span": {
                   "file": 4294967293,
-                  "start": 899,
-                  "end": 910
+                  "start": 977,
+                  "end": 988
                 },
                 "capability": "http.post",
                 "capability_span": {
                   "file": 4294967293,
-                  "start": 911,
-                  "end": 920
+                  "start": 989,
+                  "end": 998
                 },
                 "bindings": [
                   {
                     "field": "host",
                     "field_span": {
                       "file": 4294967293,
-                      "start": 923,
-                      "end": 927
+                      "start": 1001,
+                      "end": 1005
                     },
                     "kind": {
                       "Parameter": {
@@ -1549,8 +1519,8 @@
                         ],
                         "span": {
                           "file": 4294967293,
-                          "start": 929,
-                          "end": 938
+                          "start": 1007,
+                          "end": 1016
                         }
                       }
                     }
@@ -1559,8 +1529,8 @@
                     "field": "path",
                     "field_span": {
                       "file": 4294967293,
-                      "start": 940,
-                      "end": 944
+                      "start": 1018,
+                      "end": 1022
                     },
                     "kind": {
                       "Parameter": {
@@ -1570,8 +1540,8 @@
                         ],
                         "span": {
                           "file": 4294967293,
-                          "start": 946,
-                          "end": 955
+                          "start": 1024,
+                          "end": 1033
                         }
                       }
                     }
@@ -1580,16 +1550,16 @@
                     "field": "body_size",
                     "field_span": {
                       "file": 4294967293,
-                      "start": 957,
-                      "end": 966
+                      "start": 1035,
+                      "end": 1044
                     },
                     "kind": {
                       "Type": {
                         "name": "number",
                         "span": {
                           "file": 4294967293,
-                          "start": 968,
-                          "end": 974
+                          "start": 1046,
+                          "end": 1052
                         }
                       }
                     }
@@ -1598,16 +1568,16 @@
                     "field": "timeout_ms",
                     "field_span": {
                       "file": 4294967293,
-                      "start": 976,
-                      "end": 986
+                      "start": 1054,
+                      "end": 1064
                     },
                     "kind": {
                       "Type": {
                         "name": "number",
                         "span": {
                           "file": 4294967293,
-                          "start": 988,
-                          "end": 994
+                          "start": 1066,
+                          "end": 1072
                         }
                       }
                     }
@@ -1653,22 +1623,7 @@
                 "Union": [
                   "String",
                   "Uint8Array",
-                  {
-                    "Object": {
-                      "fields": {},
-                      "index": {
-                        "string_keyof_includes_number": false,
-                        "key": "String",
-                        "value": "Unknown",
-                        "readonly": false
-                      }
-                    }
-                  },
-                  {
-                    "Readonly": {
-                      "Array": "Unknown"
-                    }
-                  },
+                  "NonPrimitive",
                   "Null",
                   "Undefined"
                 ]
@@ -1721,7 +1676,7 @@
             "span": {
               "file": 4294967293,
               "start": 0,
-              "end": 998
+              "end": 1076
             },
             "summary": "Issue a synchronous HTTP PUT. Returns the full response (status, headers, UTF-8-decoded body). Traps on transport failure (DNS, connect, TLS, timeout) — surfaced as a guest `Error`.",
             "params": [
@@ -1751,19 +1706,19 @@
                   "start": 336,
                   "end": 340
                 },
-                "description": "Optional request body. `string` is UTF-8 encoded and auto-tagged `Content-Type: text/plain; charset=utf-8` unless the caller overrides; a structural object or array is JSON-encoded and auto-tagged `Content-Type: application/json` unless the caller overrides; `Uint8Array` sends the bytes verbatim with no defaulted Content-Type; `null` sends the JSON payload `null` with default `Content-Type: application/json`; `undefined` (or omitted) sends an empty body."
+                "description": "Optional request body. `string` is UTF-8 encoded and auto-tagged `Content-Type: text/plain; charset=utf-8` unless the caller overrides; `Uint8Array` sends the bytes verbatim with no defaulted Content-Type; any other object or array is JSON-encoded as by `JSON.stringify` and auto-tagged `Content-Type: application/json` unless the caller overrides; a function or a `Set` has no JSON and throws `TypeError`; `null` sends the JSON payload `null` with default `Content-Type: application/json`; `undefined` (or omitted) sends an empty body."
               },
               {
                 "tag_span": {
                   "file": 4294967293,
-                  "start": 803,
-                  "end": 809
+                  "start": 881,
+                  "end": 887
                 },
                 "name": "headers",
                 "name_span": {
                   "file": 4294967293,
-                  "start": 810,
-                  "end": 817
+                  "start": 888,
+                  "end": 895
                 },
                 "description": "Optional request headers. Omit or pass `undefined` to send no extra headers."
               }
@@ -1773,22 +1728,22 @@
               {
                 "tag_span": {
                   "file": 4294967293,
-                  "start": 898,
-                  "end": 909
+                  "start": 976,
+                  "end": 987
                 },
                 "capability": "http.put",
                 "capability_span": {
                   "file": 4294967293,
-                  "start": 910,
-                  "end": 918
+                  "start": 988,
+                  "end": 996
                 },
                 "bindings": [
                   {
                     "field": "host",
                     "field_span": {
                       "file": 4294967293,
-                      "start": 921,
-                      "end": 925
+                      "start": 999,
+                      "end": 1003
                     },
                     "kind": {
                       "Parameter": {
@@ -1798,8 +1753,8 @@
                         ],
                         "span": {
                           "file": 4294967293,
-                          "start": 927,
-                          "end": 936
+                          "start": 1005,
+                          "end": 1014
                         }
                       }
                     }
@@ -1808,8 +1763,8 @@
                     "field": "path",
                     "field_span": {
                       "file": 4294967293,
-                      "start": 938,
-                      "end": 942
+                      "start": 1016,
+                      "end": 1020
                     },
                     "kind": {
                       "Parameter": {
@@ -1819,8 +1774,8 @@
                         ],
                         "span": {
                           "file": 4294967293,
-                          "start": 944,
-                          "end": 953
+                          "start": 1022,
+                          "end": 1031
                         }
                       }
                     }
@@ -1829,16 +1784,16 @@
                     "field": "body_size",
                     "field_span": {
                       "file": 4294967293,
-                      "start": 955,
-                      "end": 964
+                      "start": 1033,
+                      "end": 1042
                     },
                     "kind": {
                       "Type": {
                         "name": "number",
                         "span": {
                           "file": 4294967293,
-                          "start": 966,
-                          "end": 972
+                          "start": 1044,
+                          "end": 1050
                         }
                       }
                     }
@@ -1847,16 +1802,16 @@
                     "field": "timeout_ms",
                     "field_span": {
                       "file": 4294967293,
-                      "start": 974,
-                      "end": 984
+                      "start": 1052,
+                      "end": 1062
                     },
                     "kind": {
                       "Type": {
                         "name": "number",
                         "span": {
                           "file": 4294967293,
-                          "start": 986,
-                          "end": 992
+                          "start": 1064,
+                          "end": 1070
                         }
                       }
                     }
@@ -1909,22 +1864,7 @@
                 "Union": [
                   "String",
                   "Uint8Array",
-                  {
-                    "Object": {
-                      "fields": {},
-                      "index": {
-                        "string_keyof_includes_number": false,
-                        "key": "String",
-                        "value": "Unknown",
-                        "readonly": false
-                      }
-                    }
-                  },
-                  {
-                    "Readonly": {
-                      "Array": "Unknown"
-                    }
-                  },
+                  "NonPrimitive",
                   "Null",
                   "Undefined"
                 ]
@@ -1977,7 +1917,7 @@
             "span": {
               "file": 4294967293,
               "start": 0,
-              "end": 1182
+              "end": 1260
             },
             "summary": "Issue an HTTP request with a runtime-chosen verb. Returns the full response (status, headers, UTF-8-decoded body). Traps on transport failure (DNS, connect, TLS, timeout) — surfaced as a guest `Error`.",
             "params": [
@@ -2021,19 +1961,19 @@
                   "start": 499,
                   "end": 503
                 },
-                "description": "Optional request body. `string` is UTF-8 encoded and auto-tagged `Content-Type: text/plain; charset=utf-8` unless the caller overrides; a structural object or array is JSON-encoded and auto-tagged `Content-Type: application/json` unless the caller overrides; `Uint8Array` sends the bytes verbatim with no defaulted Content-Type; `null` sends the JSON payload `null` with default `Content-Type: application/json`; `undefined` (or omitted) sends an empty body."
+                "description": "Optional request body. `string` is UTF-8 encoded and auto-tagged `Content-Type: text/plain; charset=utf-8` unless the caller overrides; `Uint8Array` sends the bytes verbatim with no defaulted Content-Type; any other object or array is JSON-encoded as by `JSON.stringify` and auto-tagged `Content-Type: application/json` unless the caller overrides; a function or a `Set` has no JSON and throws `TypeError`; `null` sends the JSON payload `null` with default `Content-Type: application/json`; `undefined` (or omitted) sends an empty body."
               },
               {
                 "tag_span": {
                   "file": 4294967293,
-                  "start": 966,
-                  "end": 972
+                  "start": 1044,
+                  "end": 1050
                 },
                 "name": "headers",
                 "name_span": {
                   "file": 4294967293,
-                  "start": 973,
-                  "end": 980
+                  "start": 1051,
+                  "end": 1058
                 },
                 "description": "Optional request headers. Omit or pass `undefined` to send no extra headers."
               }
@@ -2043,22 +1983,22 @@
               {
                 "tag_span": {
                   "file": 4294967293,
-                  "start": 1061,
-                  "end": 1072
+                  "start": 1139,
+                  "end": 1150
                 },
                 "capability": "http.request",
                 "capability_span": {
                   "file": 4294967293,
-                  "start": 1073,
-                  "end": 1085
+                  "start": 1151,
+                  "end": 1163
                 },
                 "bindings": [
                   {
                     "field": "method",
                     "field_span": {
                       "file": 4294967293,
-                      "start": 1088,
-                      "end": 1094
+                      "start": 1166,
+                      "end": 1172
                     },
                     "kind": {
                       "Parameter": {
@@ -2066,8 +2006,8 @@
                         "path": [],
                         "span": {
                           "file": 4294967293,
-                          "start": 1096,
-                          "end": 1103
+                          "start": 1174,
+                          "end": 1181
                         }
                       }
                     }
@@ -2076,8 +2016,8 @@
                     "field": "host",
                     "field_span": {
                       "file": 4294967293,
-                      "start": 1105,
-                      "end": 1109
+                      "start": 1183,
+                      "end": 1187
                     },
                     "kind": {
                       "Parameter": {
@@ -2087,8 +2027,8 @@
                         ],
                         "span": {
                           "file": 4294967293,
-                          "start": 1111,
-                          "end": 1120
+                          "start": 1189,
+                          "end": 1198
                         }
                       }
                     }
@@ -2097,8 +2037,8 @@
                     "field": "path",
                     "field_span": {
                       "file": 4294967293,
-                      "start": 1122,
-                      "end": 1126
+                      "start": 1200,
+                      "end": 1204
                     },
                     "kind": {
                       "Parameter": {
@@ -2108,8 +2048,8 @@
                         ],
                         "span": {
                           "file": 4294967293,
-                          "start": 1128,
-                          "end": 1137
+                          "start": 1206,
+                          "end": 1215
                         }
                       }
                     }
@@ -2118,16 +2058,16 @@
                     "field": "body_size",
                     "field_span": {
                       "file": 4294967293,
-                      "start": 1139,
-                      "end": 1148
+                      "start": 1217,
+                      "end": 1226
                     },
                     "kind": {
                       "Type": {
                         "name": "number",
                         "span": {
                           "file": 4294967293,
-                          "start": 1150,
-                          "end": 1156
+                          "start": 1228,
+                          "end": 1234
                         }
                       }
                     }
@@ -2136,16 +2076,16 @@
                     "field": "timeout_ms",
                     "field_span": {
                       "file": 4294967293,
-                      "start": 1158,
-                      "end": 1168
+                      "start": 1236,
+                      "end": 1246
                     },
                     "kind": {
                       "Type": {
                         "name": "number",
                         "span": {
                           "file": 4294967293,
-                          "start": 1170,
-                          "end": 1176
+                          "start": 1248,
+                          "end": 1254
                         }
                       }
                     }

@@ -1141,6 +1141,21 @@ impl Checker<'_> {
             .map(|held| held.within(Part::Element))
     }
 
+    /// What of `held`, of what the callback of a `flatMap` returns, the array that this makes has:
+    /// what an array that is spread has, or the value itself as an element.
+    pub(super) fn part_flattened(&mut self, held: HeldPart) -> Option<HeldPart> {
+        let is_of_an_array = match held.way.first() {
+            Some(Some(Part::Member(name))) => self.ast.names.text(name).parse::<u32>().is_ok(),
+            Some(_) => true,
+            None => held.holder == Holder::NoOne || self.is_array_like_type(held.own),
+        };
+        if is_of_an_array {
+            self.part_spread(held)
+        } else {
+            Some(held.within(Part::Element))
+        }
+    }
+
     /// The type of what a loop over a value of the type `ty` has at each step; nil where it is
     /// not iterated.
     pub(super) fn type_of_a_step(&mut self, ty: TypeId) -> TypeId {

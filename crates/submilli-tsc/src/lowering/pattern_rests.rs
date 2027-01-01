@@ -37,6 +37,7 @@ use submilli_front_end::{
     BinOp, BindingKind, ExprId, ForOfKind, Ident, ObjectField, StmtId, Type, ValueKind,
 };
 
+use super::calls::Method;
 use super::patterns::{
     Declared, Held, PATTERN_TEMPORARY, PatternElement, Read, pattern_elements, slot_read,
 };
@@ -503,10 +504,19 @@ impl<'l> Lowerer<'l, '_> {
 
     /// `Object.entries(#p)` of `held`, at the current level, its parts a
     /// level below: the prelude's `ObjectConstructor#entries`, called on
-    /// the global scope's `Object`.
+    /// the global scope's `Object`, by its signature of any object, whose
+    /// entries hold `unknown` (the other infers one type for them all).
     fn entries_call(&mut self, at: Node, held: &Held) -> Step<ExprId> {
         let span = self.span(at)?;
         let method = self.prelude_method(at, "ObjectConstructor", "entries", "an object rest")?;
+        let method = Method {
+            overload: method
+                .sig
+                .overloads
+                .iter()
+                .find(|overload| overload.generics.is_empty()),
+            ..method
+        };
         let Some(object) = self.library.prelude_value("Object") else {
             return Err(
                 self.refuse_syntax(at, "an object rest with no `Object` in the global scope")
@@ -535,7 +545,7 @@ impl<'l> Lowerer<'l, '_> {
             elements: vec![Type::String, Type::Unknown],
             optional: 0,
         })));
-        let facts = self.parameter_facts(&method.sig.params);
+        let facts = self.parameter_facts(method.params());
         let call = self.method_call(
             at,
             &method,

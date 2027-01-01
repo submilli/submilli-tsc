@@ -157,7 +157,7 @@ row	nominal-enums	12
 row	nominal-method-interfaces	7
 row	not-lowered	628
 row	object-type-truthiness	1
-row	optional-member-width	35
+row	optional-member-width	34
 row	overload-type-parameter-erasure	3
 row	prototype-mutation	35
 row	readonly-member-view	38

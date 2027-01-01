@@ -843,8 +843,8 @@ help: interface Array<T> {
   findLast(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): T | undefined;
   /** Returns the index of the last element for which `callback` returns a truthy value, or `-1` if none match. Scans from the end. */
   findLastIndex(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): number;
-  /** Maps each element to an array via `callback`, then flattens the results one level. */
-  flatMap<U>(callback: (arg0: T, arg1: number, arg2: T[]) => U[]): U[];
+  /** Maps each element via `callback` into a new array, adding the elements of a returned array one by one and any other result as one element. */
+  flatMap<U>(callback: (arg0: T, arg1: number, arg2: T[]) => U | readonly U[]): U[];
   /** Calls `callback(value, index, array)` once for each element in order. */
   forEach(callback: (arg0: T, arg1: number, arg2: T[]) => void): void;
   /** Returns `true` if some element at or after `fromIndex` equals `elem`. Equality dispatches through each element's `equals`. */
@@ -944,8 +944,8 @@ help: interface Array<T> {
   findLast(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): T | undefined;
   /** Returns the index of the last element for which `callback` returns a truthy value, or `-1` if none match. Scans from the end. */
   findLastIndex(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): number;
-  /** Maps each element to an array via `callback`, then flattens the results one level. */
-  flatMap<U>(callback: (arg0: T, arg1: number, arg2: T[]) => U[]): U[];
+  /** Maps each element via `callback` into a new array, adding the elements of a returned array one by one and any other result as one element. */
+  flatMap<U>(callback: (arg0: T, arg1: number, arg2: T[]) => U | readonly U[]): U[];
   /** Calls `callback(value, index, array)` once for each element in order. */
   forEach(callback: (arg0: T, arg1: number, arg2: T[]) => void): void;
   /** Returns `true` if some element at or after `fromIndex` equals `elem`. Equality dispatches through each element's `equals`. */
@@ -1057,8 +1057,8 @@ help: interface Array<T> {
   findLast(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): T | undefined;
   /** Returns the index of the last element for which `callback` returns a truthy value, or `-1` if none match. Scans from the end. */
   findLastIndex(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): number;
-  /** Maps each element to an array via `callback`, then flattens the results one level. */
-  flatMap<U>(callback: (arg0: T, arg1: number, arg2: T[]) => U[]): U[];
+  /** Maps each element via `callback` into a new array, adding the elements of a returned array one by one and any other result as one element. */
+  flatMap<U>(callback: (arg0: T, arg1: number, arg2: T[]) => U | readonly U[]): U[];
   /** Calls `callback(value, index, array)` once for each element in order. */
   forEach(callback: (arg0: T, arg1: number, arg2: T[]) => void): void;
   /** Returns `true` if some element at or after `fromIndex` equals `elem`. Equality dispatches through each element's `equals`. */
@@ -1265,7 +1265,7 @@ help: interface ReadonlyArray<T> {
   findLast<S extends T>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => arg0 is S): S | undefined;
   findLast(callback: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): T | undefined;
   findLastIndex(callback: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): number;
-  flatMap<U>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => U[]): U[];
+  flatMap<U>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => U | readonly U[]): U[];
   forEach(callback: (arg0: T, arg1: number, arg2: readonly T[]) => void): void;
   includes(elem: T, fromIndex?: number | undefined): boolean;
   indexOf(elem: T, fromIndex?: number | undefined): number;

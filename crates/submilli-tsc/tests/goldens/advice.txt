@@ -482,7 +482,7 @@ function f(xs: readonly number[], m: ReadonlyMap<string, number>, s: ReadonlySet
   findLast<S extends T>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => arg0 is S): S | undefined;
   findLast(callback: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): T | undefined;
   findLastIndex(callback: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): number;
-  flatMap<U>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => U[]): U[];
+  flatMap<U>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => U | readonly U[]): U[];
   forEach(callback: (arg0: T, arg1: number, arg2: readonly T[]) => void): void;
   includes(elem: T, fromIndex?: number | undefined): boolean;
   indexOf(elem: T, fromIndex?: number | undefined): number;
@@ -523,7 +523,7 @@ function f(xs: readonly number[], m: ReadonlyMap<string, number>, s: ReadonlySet
   findLast<S extends T>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => arg0 is S): S | undefined;
   findLast(callback: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): T | undefined;
   findLastIndex(callback: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): number;
-  flatMap<U>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => U[]): U[];
+  flatMap<U>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => U | readonly U[]): U[];
   forEach(callback: (arg0: T, arg1: number, arg2: readonly T[]) => void): void;
   includes(elem: T, fromIndex?: number | undefined): boolean;
   indexOf(elem: T, fromIndex?: number | undefined): number;
@@ -613,7 +613,7 @@ function f(xs: readonly number[]): void { xs.nope(); }
   findLast<S extends T>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => arg0 is S): S | undefined;
   findLast(callback: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): T | undefined;
   findLastIndex(callback: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): number;
-  flatMap<U>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => U[]): U[];
+  flatMap<U>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => U | readonly U[]): U[];
   forEach(callback: (arg0: T, arg1: number, arg2: readonly T[]) => void): void;
   includes(elem: T, fromIndex?: number | undefined): boolean;
   indexOf(elem: T, fromIndex?: number | undefined): number;

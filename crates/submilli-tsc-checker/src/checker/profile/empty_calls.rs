@@ -132,7 +132,7 @@ impl Checker<'_> {
             let is_of_arrays = matches!(filled, Some(Filled::ByCallbacksArrays(_)));
             for held in self.given_by_a_callback(call, position) {
                 found.extend(if is_of_arrays {
-                    self.part_spread(held)
+                    self.part_flattened(held)
                 } else {
                     Some(held.within(Part::Element))
                 });

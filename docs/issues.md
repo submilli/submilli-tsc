@@ -515,6 +515,10 @@ fixes an entry removes it in the same change. IDs are never reused.
 
 ## I-043 — `Object.assign`, `values` and `entries` keep the prelude's loose types
 
+- Closed by INT-545 (2027-01-01, D-2030): fixed upstream at `d77f62a4` (SUB-2899; also SUB-2841): the
+  prelude declares TypeScript's two signatures of `Object.values` and `entries`, so
+  the value type of a record, an array or an object's members is kept, and any other
+  object gives `unknown`. What it opens: I-3837.
 - INT-157 (2026-12-27): upstream issue SUB-2841 (the Submilli team's
   `interpreter` project), for the two that are left. Upstream's cases it
   reaches: `loops/for_head_disambiguation.ts`,
@@ -3010,6 +3014,10 @@ INT-030.
 
 ## I-204 — Upstream note: an interface whose base is an array type fails in codegen
 
+- Closed by INT-545 (2027-01-01, D-2030): fixed upstream at `d77f62a4` (SUB-2390): a method that such an
+  interface inherits from the array runs. Parity `361_interface_over_an_array.ts` and
+  `1475_a_method_of_a_rest_of_an_interface_over_a_tuple.ts` left the ledger. A `for…of`
+  over one is I-1707's.
 - Restated by INT-446 (2026-12-30, D-1750): since `8f37a4b9` such an interface compiles, and `xs.length`
   and an element are right (parity `1202_elements_of_an_interface_over_a_tuple.ts`
   left the ledger). What is left: a call of a method it inherits from the array,
@@ -11985,13 +11993,15 @@ said:
   switch to this compiler, which does not give the effect.
 - Owner: upstream, by INT-009's adoption list (`docs/integration-proof.md`
   § "The engine's analyses"); the curated comparison lists the lines
-  (cause `I-670`) of `fathom`, `github` and `notion` (`salesforce` stops at
-  I-801's errors); the
+  (cause `I-670`) of `fathom`, and since INT-545, which has them compile, of
+  `gmail` and `notion`; the
   rules test `check_discipline` keeps the cause
   (`harness::BUILT_IN_CONSTRUCTED`).
 
 ## I-671 — Upstream's curated packages use forms TypeScript rejects
 
+- Closed by INT-545 (2027-01-01, D-2030): fixed upstream at `d77f62a4` (SUB-2902, SUB-2903, SUB-2907): each of the 27
+  curated packages compiles through this compiler. Its lines left the curated comparison.
 - Programs (INT-009, the curated comparison):
   - a reserved word bound by an import, `import { get, delete } from
     "submilli:http";` (`github`, `gmail`, `google-calendar`,
@@ -14484,6 +14494,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `strict_check_sites.rs`.
 ## I-801 — Upstream note: the runtime's declarations type read-only inputs as mutable arrays
 
+- Since `d77f62a4` (INT-545, D-2030; SUB-2902, SUB-2907) the curated packages' own programs below
+  compile too.
 - Closed by INT-446 (2026-12-30, D-1750): fixed upstream at `8f37a4b9` (SUB-2773): each array a host
   function only reads is `readonly` in its declaration (`llm.batch` and `texts`,
   `http`'s bodies, `csv`, `code`, `embedding`, `git`, `human`, `ws`), so upstream's
@@ -17259,6 +17271,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-1106 — Upstream note: codegen fails on a host call at a generic interface nested in its own type argument
 
+- Since `d77f62a4` (INT-545, D-2030; SUB-2848) its JSON Schema is right too: the engine
+  no longer stops at an interface inside its own type argument.
 - Closed by INT-446 (2026-12-30, D-1750): fixed upstream at `8f37a4b9` (SUB-2848, by SUB-2270's
   change). Parity `1151_a_host_type_argument_nested_in_itself.ts` runs with no
   ledger entry.
@@ -18300,6 +18314,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-1554 — Upstream note: a `for…of` head's variable that is assigned and then captured gives a module that does not load
 
+- Closed by INT-545 (2027-01-01, D-2030): fixed upstream at `d77f62a4` (SUB-2908). Parity
+  `1494_a_loop_variable_written_and_captured.ts`, with no ledger entry.
 - Program (INT-147's generated programs; at the review base too, and with no
   read that may miss): `function run(ws: (number | undefined)[]): string { for
   (let r of ws) { r = 5; const g = () => r; return String(g() ?? 4); } return
@@ -18316,8 +18332,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `captured-loop-variable-write` (§12). The parity script (the program above, `// result: 5`) and
   its ledger entry (`load`, the message above) wait for the issue's id.
 - Still so at the contract pin (INT-459). The tree's test: `crates/submilli-tsc/tests/lowering_closing_audit.rs`,
-  `programs_of_the_upstream_notes_that_wait_for_an_issue_lower`.
-- Owner: INT-479 (the script and its entry, once the operator has filed the issue; D-1837).
+  `a_loop_variable_that_is_assigned_and_captured_lowers`.
+- Owner: none left.
 ## I-1555 — A use whose type TypeScript infers from a local that holds a stored read throws
 
 - Program (INT-147): `let G: number | undefined = 1; const xs: number[] = [];
@@ -19522,6 +19538,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-2034 — Upstream note: a direct call of an overload shorter than the function's merged parameters does not compile
 
+- Closed by INT-545 (2027-01-01, D-2030): fixed upstream at `d77f62a4` (SUB-2882): a direct call passes what
+  the implementation takes. The two package cases below left the ledger.
 - Program (INT-125, 2026-12-28): a package declares `parse(text: string): number;
   parse(text: string, radix: number): number;` over one implementation, `parse(text:
   string, radix?: number)`; a script calls `parse("7")`. A generic one: `box<T>(value: T):
@@ -20157,6 +20175,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-1826 — Upstream note: the curated packages type a JSON body `{}`
 
+- Closed by INT-545 (2027-01-01, D-2030): fixed upstream at `d77f62a4` (SUB-2902): an HTTP body is `string |
+  Uint8Array | object | null`. Its lines left the curated comparison.
 - Program (PRF-112): `@submilli/github`'s `function githubPost(path: string, body: string | {}):
   Response { return requireOk(post(GITHUB_API + path.slice(1), body, authHeaders())); }`, and the same
   in `@submilli/notion`, `@submilli/google-drive`, `@submilli/slack-bot` and `@submilli/slack-user`.
@@ -20477,7 +20497,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   its body at each level. Upstream issue: to file (this session has no Linear access). Records: row
   `recursive-collection-alias` (§12); the parity script waits for the issue's id.
 - Still so at the contract pin (INT-459). The tree's test: `crates/submilli-tsc/tests/lowering_closing_audit.rs`,
-  `programs_of_the_upstream_notes_that_wait_for_an_issue_lower`.
+  `a_program_of_an_upstream_note_that_waits_for_its_script_lowers`.
 - Owner: INT-479 (the script and its entry, once the operator has filed the issue; D-1837).
 ## I-2310 — Classes that stop each other through a static getter leave a broken tree where one is used
 
@@ -21091,6 +21111,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-2548 — Upstream note: a method of an array on a narrowed type parameter gives a module that does not load
 
+- Closed by INT-545 (2027-01-01, D-2030): fixed upstream at `d77f62a4` (SUB-2910). Parity
+  `1495_an_array_method_on_a_narrowed_type_parameter.ts`, with no ledger entry. (A parameter typed
+  `T & unknown[]` called with a `number[]` is STC0036 here, as it was: `T & unknown[]` has two `map`s.)
 - Program (found by PRF-233's search, the same at its review base): `function f<T>(t: T): number { if (Array.isArray(t))
   return t.slice().length; return 0; }`, `f([1, 2])`; the same of `indexOf`, `join` and `map`, and of a parameter typed
   `T & unknown[]`. The guard's program of I-2398, `return t.slice() as unknown as T;`, is one.
@@ -23357,4 +23380,78 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   refused, or took as long, since PRF-403: the bound is D-1979's (`FLOW_STEPS`), which holds for `object` too since D-2020.
 - To do: keep what the walk back from one read gives for the next one, as the flow of the two is one but for its end.
 - Owner: HRD-002, with the programs as tests.
+
+## I-3836 — An overload of another result type is not taken for a `{}` that is told as the file ends
+
+- Program: `interface F { (r: Record<string, number>): string; (r: {}): number }`, `function f(g: F, c: {}): number { return g(c); }`.
+- TypeScript: takes the first overload, so the call is a `string` (TS2322 at the `return`). Row `routed-primitive-view` (O-597)
+  refuses `c` at the record: JavaScript calls `g` with what may be a number. INT-545 (D-2030) makes that overload no match, and the
+  next the call's, where both give one type; here the call keeps TypeScript's type and has the row's TS2345, as before.
+- Cause: what a `{}` is (a `const` of a literal is an object) is told as the file's check ends, when the call has its type.
+- Reached by no program that the profile takes: overloads are refused (STC0018, row `overloads`), and of the runtime's declarations
+  only `Object.values` and `Object.entries` have such a pair, which give one type.
+- And `g({ b: c })` of an `interface G { (o: { b: Record<string, string> }): string; (o: { b: {} }): string }`: whether the function only
+  reads its argument is told as the file ends too, and the argument is no `{}` itself, so the first overload's error stands.
+- Fix: tell at the call of a parameter's `{}`, or of one that no literal gives, which needs no wait.
+- Found by INT-545.
+- Owner: the row that takes the overloads of a program (row `overloads`).
+- Status: open.
+
+## I-3837 — The `undefined` of an optional member is lost at a type of index signatures
+
+- Program: `function total(o: { a?: number; b: number }): number { return Object.values(o).reduce((t, n) => t + n, 0); }`, called
+  `total({ a: undefined, b: 1 })`; `Object.values(o).map((s) => s.toUpperCase())` of a `{ a?: string }`; `const r: Record<string, number> = o;`.
+- TypeScript: accepts each. JavaScript: `NaN`; a `TypeError`; a record whose `a` is `undefined`. Ours: the same (a read of `r["a"]`
+  throws, row `missing-value`).
+- Of the record so at the base; of the two calls since the prelude has TypeScript's signatures (SUB-2899).
+- Row: `optional-member-values`, `Proposed`, with both ways.
+- Found by INT-545.
+- Owner: the operator (the row).
+- Status: open.
+
+## I-3838 — Some uses of the pairs of `Object.entries` are refused at a wider tuple though nothing else holds them
+
+- Programs, of an `r: Record<string, string>`, each at a `[string, unknown][]` or a `[string, unknown]`:
+  - a chain: `Object.entries(r).map((z) => z)`, `.flatMap((z) => [z])`, `.concat([["z", "z"] as [string, string]])`,
+    `Object.entries(r).entries()` read by `z[1]`;
+  - a callback that keeps nothing: `.filter((p) => { const [k] = p; return k !== ""; })`, `.filter(([...q]) => q.length > 0)`,
+    `.filter((p) => { const g = () => p; return g() !== undefined; })`;
+  - a function by its name, that only reads: `.map(g)` and `.filter(g)` of a `function g(e: [string, unknown])`;
+  - a name read twice, one a test: `const q = Object.entries(r).find(([k]) => k === "a"); if (q) { all.push(q); }`;
+  - a container made of them: `return new Map(Object.entries(r))` at a `Map<string, unknown>`, `all.push(...new Set(Object.entries(r)))`.
+- TypeScript: accepts each, and JavaScript runs them. Ours: TS2322 or TS2345, row `array-invariance` (O-20), as of each
+  `[string, string][]` that a `map` makes, at the base too. Of `Object.entries` the base accepted them, for its pairs were
+  `[string, unknown]` by the prelude; so it did `const es = Object.entries(r); f(es); g(es);` of an `f` that takes a
+  `[string, unknown][]`, which the row refuses by the operator's words, since `es` holds them at `[string, string][]` too (repair:
+  `const es: [string, unknown][] = …`).
+- None of the 7,726 programs of the transcripts that compile to a check has one.
+- Fix: what `map`'s callback gives of its own parameter is the receiver's part (`GivenBy`; `Checker::step_read_once` tells the
+  parameter), what `concat` is given is asked as an array literal's part is, a pattern in the callback's body is followed as its
+  parameter's is (`adds_names_bound`), a test is no read that holds (`is_the_one_read`), a function by its name is asked as one that
+  only reads (PRF-367), and a `Map` or a `Set` made there as an array is (`fresh_construction`).
+- Found by INT-545's generated programs and its review.
+- Owner: PRF-389.
+- Status: open.
+
+## I-3839 — `flatMap` of one value that is an array is typed as not flattened
+
+- Programs: `const r: object[] = [1].flatMap((n): object => [5]);`, where `typeof r[0]` is `"number"`; and of a callback that gives a
+  `{ length: number }`, whose `r[0].length` is `undefined` in JavaScript and a `TypeError` here.
+- TypeScript: accepts both (`U | ReadonlyArray<U>`, where `U` is the callback's type, which may be an array's). JavaScript flattens by
+  the value. Ours: as TypeScript, since the prelude has its signature (SUB-2923, INT-545); before, the prelude's `U[]` refused both.
+- Row: `flat-map-static-type`, `Proposed`, as row `flat-static-type` is of `flat`.
+- Found by INT-545's behavior review.
+- Owner: the operator (the row).
+- Status: open.
+
+## I-3840 — An assignment in a literal that an argument spreads gives its value to two places
+
+- Program: `interface V { v: string | number }`, `const kept: { v: string }[] = [{ v: "a" }];`, `const all: V[] = [];`,
+  `all.push(...[(kept[0] = { v: "q" })]);`, then `all[0].v = 5; kept[0].v.toUpperCase();`.
+- TypeScript: accepts it; JavaScript throws a `TypeError`. Ours: the same, before INT-545 and after. Rows `writable-member-invariance`
+  (O-21) and `array-invariance` (O-20) have it an error, as `all.push((kept[0] = { v: "q" }))` is (TS2345).
+- Cause: the spread argument is asked as a value of its own, and the assignment within its literal is not found (`value_hold`).
+- Fix: an argument's spread is asked as a literal's part is, as of I-3598's.
+- Found by INT-545's fix check.
+- Owner: PRF-400.
 - Status: open.

@@ -3,53 +3,31 @@
 # `errors` lines are our check's errors (TypeScript's, at the pin); the other
 # parts are what the engine gives on one tree and not the other. The causes:
 # - I-670: a built-in constructed (`new TextEncoder()`), an unresolved direct
-#   call target on the engine's front end's tree, a runtime's callable on ours;
-# - I-671: upstream's dialect TypeScript rejects (an interface's value at a
-#   type of a string index signature);
-# - I-801: a package's program that the rows of PRF-020 (D-933) reject, as the
-#   operator approved them (an options object at a type of more optional
-#   members, an array of a narrower element), the package then compiling on the engine's tree alone;
-# - I-1826: a JSON body typed `{}`, which may be a primitive and so is not of
-#   the runtime's record of `unknown` (row `routed-primitive-view`, O-597), the
-#   package then compiling on the engine's tree alone;
-# (The rows `catch-binding-error`, `typed-multi-catch` and
-# `named-iterator-protocol` stopped three packages until PRF-012 built them,
-# D-791: `browserbase-stagehand`, `google-docs` and `posthog` compile since.)
+#   call target on the engine's front end's tree, a runtime's callable on ours.
+# Every package compiles through this compiler since `submilli-engine` 0.6.9
+# (SUB-2902, SUB-2903 and SUB-2907; INT-545): the errors of I-671, I-801 and
+# I-1826 are gone.
 @submilli/fathom	authority	callable Function downloadTranscript: direct the engine's alone: unresolved unresolved direct call target	I-670
 @submilli/fathom	authority	edge the engine's alone: edge Function downloadTranscript -> ? unresolved unresolved direct call target	I-670
-@submilli/github	compiles	the engine's alone compiles	I-1826
-@submilli/github	errors	lib:2775: Argument of type 'string | {}' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
-@submilli/github	errors	lib:2791: Argument of type 'string | {}' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
-@submilli/gmail	compiles	the engine's alone compiles	I-671
-@submilli/gmail	errors	lib:582: Argument of type 'DraftRequest' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/gmail	errors	lib:652: Argument of type 'RawMessageRequest' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/gmail	errors	lib:702: Argument of type 'LabelCreateRequest' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/gmail	errors	lib:728: Argument of type 'LabelModifyRequest' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/gmail	errors	lib:756: Argument of type 'LabelModifyRequest' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/google-calendar	compiles	the engine's alone compiles	I-671
-@submilli/google-calendar	errors	lib:588: Argument of type 'EventCreateBody' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/google-calendar	errors	lib:667: Argument of type 'EventUpdateBody' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/google-calendar	errors	lib:828: Argument of type 'FreeBusyRequest' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/google-docs	compiles	the engine's alone compiles	I-801
-@submilli/google-docs	errors	request:1128: Type 'URL' is not assignable to type '{ protocol: string; host: string; port?: number | undefined; path: string; }'.	I-801
-@submilli/google-drive	compiles	the engine's alone compiles	I-671
-@submilli/google-drive	errors	lib:1022: Argument of type 'ContentUpdateBody' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/google-drive	errors	lib:1085: Argument of type '{}' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
-@submilli/google-drive	errors	lib:585: Argument of type 'FileUploadMetadata' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/google-drive	errors	lib:636: Argument of type 'FileCreateBody' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/google-drive	errors	lib:656: Argument of type 'FileCopyBody' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/google-drive	errors	lib:774: Argument of type 'PermissionCreateBody' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/google-drive	errors	lib:922: Argument of type 'CommentCreateBody' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/google-drive	errors	lib:947: Argument of type 'ContentUpdateBody' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/google-drive	errors	lib:995: Argument of type 'ReplyCreateBody' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
-@submilli/notion	compiles	the engine's alone compiles	I-1826
-@submilli/notion	errors	transport:239: Argument of type 'string | unknown[] | Uint8Array | {} | undefined' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
-@submilli/notion	errors	transport:243: Argument of type 'string | unknown[] | Uint8Array | {}' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
+@submilli/gmail	authority	callable Function decodeEncodedWord: direct the engine's alone: unresolved unresolved direct call target; transitive the engine's alone: unresolved unresolved direct call target	I-670
+@submilli/gmail	authority	callable Function decodeHeader: transitive the engine's alone: unresolved unresolved direct call target	I-670
+@submilli/gmail	authority	callable Function encodeHeader: direct the engine's alone: unresolved unresolved direct call target; transitive the engine's alone: unresolved unresolved direct call target	I-670
+@submilli/gmail	authority	callable Function encodeRawMessage: direct the engine's alone: unresolved unresolved direct call target; transitive the engine's alone: unresolved unresolved direct call target	I-670
+@submilli/gmail	authority	callable Function headersFrom: transitive the engine's alone: unresolved unresolved direct call target	I-670
+@submilli/gmail	authority	callable Function messageFrom: transitive the engine's alone: unresolved unresolved direct call target	I-670
+@submilli/gmail	authority	callable Function parseChildPart: transitive the engine's alone: unresolved unresolved direct call target	I-670
+@submilli/gmail	authority	callable Function parseLeafPart: transitive the engine's alone: unresolved unresolved direct call target	I-670
+@submilli/gmail	authority	callable Function parsePart: transitive the engine's alone: unresolved unresolved direct call target	I-670
+@submilli/gmail	authority	callable Function parsePartBody: direct the engine's alone: unresolved unresolved direct call target; transitive the engine's alone: unresolved unresolved direct call target	I-670
+@submilli/gmail	authority	callable Function threadFrom: transitive the engine's alone: unresolved unresolved direct call target	I-670
+@submilli/gmail	authority	callable Function threadSubject: transitive the engine's alone: unresolved unresolved direct call target	I-670
+@submilli/gmail	authority	edge the engine's alone: edge Function decodeEncodedWord -> ? unresolved unresolved direct call target	I-670
+@submilli/gmail	authority	edge the engine's alone: edge Function encodeHeader -> ? unresolved unresolved direct call target	I-670
+@submilli/gmail	authority	edge the engine's alone: edge Function encodeRawMessage -> ? unresolved unresolved direct call target	I-670
+@submilli/gmail	authority	edge the engine's alone: edge Function parsePartBody -> ? unresolved unresolved direct call target	I-670
+@submilli/notion	authority	callable Function multipartBody: direct the engine's alone: unresolved unresolved direct call target; transitive the engine's alone: unresolved unresolved direct call target	I-670
+@submilli/notion	authority	callable Function validateUploadOptions: direct the engine's alone: unresolved unresolved direct call target; transitive the engine's alone: unresolved unresolved direct call target	I-670
+@submilli/notion	authority	edge the engine's alone: edge Function multipartBody -> ? unresolved unresolved direct call target	I-670
+@submilli/notion	authority	edge the engine's alone: edge Function validateUploadOptions -> ? unresolved unresolved direct call target	I-670
 @submilli/salesforce	authority	callable Function noteContent: direct the engine's alone: unresolved unresolved direct call target; transitive the engine's alone: unresolved unresolved direct call target	I-670
 @submilli/salesforce	authority	edge the engine's alone: edge Function noteContent -> ? unresolved unresolved direct call target	I-670
-@submilli/slack-bot	compiles	the engine's alone compiles	I-801
-@submilli/slack-bot	errors	lib:546: Argument of type 'HistoryRequest' is not assignable to parameter of type 'PageRequest'.	I-801
-@submilli/slack-bot	errors	lib:568: Argument of type '{}' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
-@submilli/slack-user	compiles	the engine's alone compiles	I-801
-@submilli/slack-user	errors	lib:797: Argument of type 'HistoryRequest' is not assignable to parameter of type 'PageRequest'.	I-801
-@submilli/slack-user	errors	lib:819: Argument of type '{}' is not assignable to parameter of type 'string | readonly unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826

@@ -9,8 +9,8 @@ its own change: re-survey, update this file, the versions and the three
 lines of `scripts/fetch-references.sh` that `scripts/check-contract.py`
 holds the manifests, the locks and the releases to, and propose a row for
 anything that cannot follow upstream.
-PIN: 8f37a4b9 (2026-12-30, "Release v0.6.8"), INT-446's re-pin (D-1748,
-D-1750): the source of `submilli-engine` 0.6.8, and of `submilli-front-end`
+PIN: d77f62a4 (2027-01-01, "Release v0.6.9"), INT-545's re-pin (D-2008,
+D-2030): the source of `submilli-engine` 0.6.9, and of `submilli-front-end`
 0.9.0 (made from 4db80b63, whose contract sources are the pin's). Section 13 lists every contract change from b13b1727 to
 aa40a204 and is the description of the API (§13.1); section 14 lists every
 change from aa40a204 to 3f7ba121, section 15 every change from 3f7ba121
@@ -21,8 +21,8 @@ section 20 every change from d9907470 to a9c910fb, section 21 every
 change from a9c910fb to 465e9495, section 22 every change from
 465e9495 to 4df3e80e, section 23 every change from 4df3e80e to 19268bf9,
 section 24 every change from 19268bf9 to e319ffe7, section 25 every
-change from e319ffe7 to f354577a, and section 26 every change from f354577a
-to the pin. Sections 1 to 7 and
+change from e319ffe7 to f354577a, section 26 every change from f354577a
+to 8f37a4b9, and section 27 every change from 8f37a4b9 to the pin. Sections 1 to 7 and
 9 were
 surveyed at b13b1727 (first at e983a4f3, re-surveyed at ecfff0c7 for
 INT-001, moved to 88625380 for INT-012 and to b13b1727 for INT-017, §10 to
@@ -31,10 +31,10 @@ citations of the contract's files are at b13b1727 (`git show
 b13b1727:<path>`), whose files aa40a204 moved to
 `crates/submilli-front-end/src/` (§13). Section 8 is history.
 -->
-# Submilli compiler/runtime contract (submilli-public, pin 8f37a4b9)
+# Submilli compiler/runtime contract (submilli-public, pin d77f62a4)
 
-Read-only survey. Repository: `~/git/submilli-public` at the pin `8f37a4b9`
-(2026-12-30, "Release v0.6.8"). The original survey (2026-10-28) was at
+Read-only survey. Repository: `~/git/submilli-public` at the pin `d77f62a4`
+(2027-01-01, "Release v0.6.9"). The original survey (2026-10-28) was at
 `e983a4f3`; sections 1 to 9 were re-surveyed at `ecfff0c7` on 2026-11-07
 for INT-001, moved to `88625380` on 2026-11-09 for INT-012 (§11.10), to
 `b13b1727` on 2026-11-13 for INT-017 (§12.9), their changes to `aa40a204`
@@ -43,8 +43,8 @@ are §13 (INT-018), those to `3f7ba121` §14 (INT-029), those to `00c48549`
 §17 (INT-045), those to `e8c43808` §18 (INT-024), those to `d9907470`
 §19 (INT-054), those to `a9c910fb` §20 (INT-070), those to `465e9495`
 §21 (INT-091), those to `4df3e80e` §22 (INT-123), those to `19268bf9`
-§23 (INT-128), those to `e319ffe7` §24 (INT-150), those to `f354577a` §25 (INT-160), and those to
-the pin §26 (INT-446). Paths below are under `crates/interpreter/src/` unless
+§23 (INT-128), those to `e319ffe7` §24 (INT-150), those to `f354577a` §25 (INT-160), those to
+`8f37a4b9` §26 (INT-446), and those to the pin §27 (INT-545). Paths below are under `crates/interpreter/src/` unless
 they name another crate; sections 1 to 7 cite lines at `b13b1727`.
 Signatures are abbreviated (`PD` = `PackageDeclaration`).
 
@@ -4163,3 +4163,57 @@ others are byte for byte the same.
 `1451`), the last with an entry (SUB-2877). The curated packages' authority lines of I-664 and I-665 are gone. Of
 upstream's suites (`conformance/upstream`), whose fixtures changed in some 1,080
 files, no line has the reason `?`; `counts.tsv` holds the counts.
+
+## 27. Drift, 8f37a4b9 to d77f62a4 (surveyed 2027-01-01)
+
+`8f37a4b9` is an ancestor of `d77f62a4` (2027-01-01, "Release v0.6.9"), five
+commits. `submilli-engine` 0.6.9 is made from it; `submilli-front-end` stays
+0.9.0. Method as in §17.
+
+**27.1 The contract crate.** No file of it changed.
+
+**27.2 The engine.**
+
+- A call by name of an overload passes what the implementation takes (SUB-2882,
+  row `overload-direct-call`).
+- A method called on a type parameter's value that a test narrowed to an array
+  takes the array out of its slot (SUB-2910, row `narrowed-parameter-array-method`),
+  and so does one on an interface whose base is an array (SUB-2390, row `array-base`).
+- The variable of a `for…of` that is assigned and captured keeps its type with
+  `null` (SUB-2908, row `captured-loop-variable-write`).
+- An interface nested in its own type argument has a JSON Schema (SUB-2848).
+- A run-time check that nests through too many interfaces is a compile error,
+  where it overflowed the stack (SUB-2919).
+- `Number(value)` converts any value as JavaScript does, by `valueOf` and then
+  `toString`, and charges fuel for it (SUB-2904); a `bigint` too.
+- `flatMap` takes what its callback gives as one element where it is no array
+  (SUB-2923).
+- Upstream's own front end types `Object.values` and `entries` by their argument and
+  tests the values of fields at the call (SUB-2899): a `TypeError` where a value
+  is not of its field's type. This compiler writes no such test (D-2032).
+- `ARTIFACT_SCHEMA_VERSION` is 27: an artifact compiled before is compiled again.
+
+**27.3 The runtime's declarations.** The prelude and `submilli:http` differ; the
+others are byte for byte the same.
+
+- `ObjectConstructor.values` and `entries`, from `(obj: unknown)` to TypeScript's two
+  signatures: `values<T>(obj: { readonly [key: string]: T } | { readonly length:
+  number; readonly [key: number]: T }): T[]` and `values(obj: {}): unknown[]`, and the
+  same of `entries` with `[string, T][]` and `[string, unknown][]` (row `array-api`).
+  A value typed `unknown`, which they took, is TypeScript's TS2769 now. The second
+  signature gives `unknown` where TypeScript's gives `any`, so what it gives is such
+  a value too.
+- `NumberConstructor`'s call and its function take `unknown`, from a union of the
+  primitives.
+- `Array.flatMap`'s callback gives `readonly U[] | U`, from `U[]`.
+- `submilli:http`: the body of `post`, `put`, `patch` and `request` is `string |
+  Uint8Array | object | null`, from `string | readonly unknown[] | Uint8Array |
+  Record<string, unknown> | null | undefined` (SUB-2902). A function there throws a
+  `TypeError`.
+
+**27.4 The ledgers.** Four entries leave the parity ledger: scripts 361 and 1475
+(SUB-2390), and the package cases `overloaded_direct_call_of_fewer_arguments` and
+`overloaded_generic_direct_call_of_fewer_arguments` (SUB-2882). Six scripts are added
+(`1490` to `1495`), none with an entry. The 27 curated packages compile, and the one
+cause left in their comparison is I-670. Of upstream's suites
+(`conformance/upstream`) no line has the reason `?`.

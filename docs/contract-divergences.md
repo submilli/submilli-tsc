@@ -4,21 +4,22 @@ The runtime contract is the `FrontEnd` trait, `PackageDeclaration` and
 `TypedAst` (with the types they carry: `Type`, `Diagnostic`, `CompileError`,
 `CompilerFailure`, `Span`, `FileId`, `Shape`, ...). Here, "upstream" means
 the runtime that defines it: `~/git/submilli-public` at the pinned commit
-`8f37a4b9` (2026-12-30, "Release v0.6.8", D-1748, D-1750), whose crate
+`d77f62a4` (2027-01-01, "Release v0.6.9", D-2008, D-2030), whose crate
 `submilli-front-end` holds the contract since SUB-2285 (before it, the
 engine `submilli-engine` did). The pin is `CONTRACT_PIN` of
 `scripts/fetch-references.sh`, the source commit of the releases this
-repository depends on (`submilli-front-end` 0.9.0, `submilli-engine` 0.6.8,
+repository depends on (`submilli-front-end` 0.9.0, `submilli-engine` 0.6.9,
 D-994), and the `contract` stage holds the manifests, the locks and the
 releases to it (INT-001 pinned `ecfff0c7`, INT-012
 `88625380`, INT-017 `b13b1727`, INT-018 `aa40a204`, INT-029 `3f7ba121`, INT-041 `00c48549`, INT-043 `fe70ef28`, INT-045 `15a099b1`, INT-024 `e8c43808`, INT-054
-`d9907470`, INT-070 `a9c910fb`, INT-091 `465e9495`, INT-123 `4df3e80e`, INT-128 `19268bf9`, INT-150 `e319ffe7`, INT-160 `f354577a`, INT-446 the pin). The survey in
+`d9907470`, INT-070 `a9c910fb`, INT-091 `465e9495`, INT-123 `4df3e80e`, INT-128 `19268bf9`, INT-150 `e319ffe7`, INT-160 `f354577a`, INT-446 `8f37a4b9`, INT-545 the pin). The survey in
 `docs/runtime-contract.md` was taken at `e983a4f3`, re-surveyed at
 `ecfff0c7` (its §10), moved to `88625380` (§11), `b13b1727` (§12),
 `aa40a204` (§13), `3f7ba121` (§14), `00c48549` (§15), `fe70ef28` (§16),
 `15a099b1` (§17), `e8c43808` (§18), `d9907470` (§19), `a9c910fb` (§20),
 `465e9495` (§21), `4df3e80e` (§22), `19268bf9` (§23), `e319ffe7` (§24),
-`f354577a` (§25) and the pin (§26).
+`f354577a` (§25), `8f37a4b9` (§26) and the pin (§27), whose contract crate is
+the one of `8f37a4b9`.
 Moving the pin again is the operator's call, recorded as a
 decision. The "Upstream at the pin" citations of the rows below were taken
 at `e983a4f3`, `ecfff0c7` or `88625380`, as each row says; a row's owner

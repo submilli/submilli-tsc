@@ -15,6 +15,12 @@
 //! (a shorthand `{ r }` is a read). A second variable of the name in an inner
 //! scope so counts as a read, and the value keeps the pin's type.
 //!
+//! A variable of no initializer may have one read too: that of a `for…of`, and
+//! the first parameter of an arrow function given to a method that calls it with
+//! each element and keeps none (`forEach`, `map`, `flatMap`). Each step gives it
+//! an element ([`Checker::step_read_once`]), which the place of the read holds
+//! besides what the elements are of.
+//!
 //! SUBMILLI INTERVENTION (D-231): this module is Submilli's, a part of the
 //! profile hooks' module, with no counterpart in the pin; Go: none.
 
@@ -47,7 +53,24 @@ pub(super) struct ReadOnce {
     names: Option<FxHashMap<Node, NamePositions>>,
     /// By the read of a name: the value it alone reads.
     values: FxHashMap<Node, Option<Node>>,
+    /// By the read of a name: what gives the elements of which it alone reads
+    /// each.
+    steps: FxHashMap<Node, Option<Step>>,
 }
+
+/// What gives the elements of which a name reads each.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Step {
+    /// The value that a `for…of` goes over.
+    Iterated(Node),
+    /// The call of a method named as one of [`GIVES_EACH`], to its first
+    /// argument: whose method it is, is not told while the call is checked.
+    Given(Node),
+}
+
+/// The methods of the default library's arrays that give a function each
+/// element, and give it to no other.
+const GIVES_EACH: [&str; 3] = ["forEach", "map", "flatMap"];
 
 type NamePositions = FxHashMap<Name, Vec<(i32, Node)>>;
 
@@ -66,6 +89,31 @@ pub(super) fn names_a_member(ast: &Ast, node: Node) -> bool {
             | SyntaxKind::GetAccessor
             | SyntaxKind::SetAccessor
     ) && parent.name(ast) == node
+}
+
+/// The call of a method named as one of [`GIVES_EACH`] whose first argument the
+/// function `function` is.
+fn call_giving_each(ast: &Ast, function: Node) -> Option<Node> {
+    let mut argument = function;
+    while argument.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
+        argument = argument.parent(ast);
+    }
+    let call = argument.parent(ast);
+    if call.kind(ast) != SyntaxKind::CallExpression
+        || call.arguments(ast).iter().next() != Some(argument)
+    {
+        return None;
+    }
+    let callee = past_transparent(ast, call.expression(ast));
+    (callee.kind(ast) == SyntaxKind::PropertyAccessExpression
+        && GIVES_EACH.contains(&callee.name(ast).text(ast)))
+    .then_some(call)
+}
+
+/// Whether the variable or the parameter `variable` is one name, of no written
+/// type.
+fn is_plain(ast: &Ast, variable: Node) -> bool {
+    variable.type_(ast).is_nil() && variable.name(ast).kind(ast) == SyntaxKind::Identifier
 }
 
 /// `file`'s identifiers by their text, but the names of members, which name no
@@ -121,8 +169,7 @@ impl Checker<'_> {
         let variable = self.sym(symbol).value_declaration;
         if variable.is_nil()
             || variable.kind(ast) != SyntaxKind::VariableDeclaration
-            || variable.type_(ast).is_some()
-            || variable.name(ast).kind(ast) != SyntaxKind::Identifier
+            || !is_plain(ast, variable)
             || get_combined_modifier_flags(ast, variable).intersects(ModifierFlags::EXPORT)
             || !(is_var_const(ast, variable) || self.is_never_assigned(symbol))
         {
@@ -130,17 +177,76 @@ impl Checker<'_> {
         }
         let value = Some(past_transparent(ast, variable.initializer(ast)))
             .filter(|value| value.is_some())?;
-        // (From the read out to the variable's scope, no function or class.)
         let scope = get_enclosing_block_scope_container(ast, variable);
+        self.is_the_one_read(name, scope).then_some(value)
+    }
+
+    /// Whether the read `name` of a variable of the scope `scope` is the one
+    /// that there is, in the variable's own function.
+    fn is_the_one_read(&mut self, name: Node, scope: Node) -> bool {
+        let ast = self.ast;
+        // (From the read out to the variable's scope, no function or class.)
         let mut around = name.parent(ast);
         while around != scope {
             if around.is_nil() || is_function_like(ast, around) || is_class_like(ast, around) {
-                return None;
+                return false;
             }
             around = around.parent(ast);
         }
         let text = name.text_name(ast);
-        (self.times_named(scope, &text) == 2).then_some(value)
+        self.times_named(scope, &text) == 2
+    }
+
+    /// What gives the elements of which the expression `name`, an identifier,
+    /// alone reads each: the value that a `for…of` goes over, where `name` is the
+    /// one read of its variable, or the call of a method that calls an arrow
+    /// function with each ([`GIVES_EACH`]), where it is that of its first
+    /// parameter and the function takes no array.
+    pub(super) fn step_read_once(&mut self, name: Node) -> Option<Step> {
+        if let Some(&known) = self.strict_check.read_once.steps.get(&name) {
+            return known;
+        }
+        let found = self.find_step_read_once(name);
+        self.strict_check.read_once.steps.insert(name, found);
+        found
+    }
+
+    /// See [`Checker::step_read_once`].
+    fn find_step_read_once(&mut self, name: Node) -> Option<Step> {
+        let ast = self.ast;
+        let mut names = self.written_names();
+        let symbol = self.sure_value(name, &mut names)?;
+        let variable = self.sym(symbol).value_declaration;
+        if variable.is_nil() || !is_plain(ast, variable) {
+            return None;
+        }
+        let holder = variable.parent(ast);
+        let (scope, given) = match variable.kind(ast) {
+            SyntaxKind::VariableDeclaration => {
+                let statement = holder.parent(ast);
+                let is_kept = is_var_const(ast, variable) || self.is_never_assigned(symbol);
+                if statement.kind(ast) != SyntaxKind::ForOfStatement || !is_kept {
+                    return None;
+                }
+                (statement, Step::Iterated(statement.expression(ast)))
+            }
+            SyntaxKind::Parameter => {
+                if holder.kind(ast) != SyntaxKind::ArrowFunction
+                    || holder.parameters(ast).len() > 2
+                    || holder.parameters(ast).iter().next() != Some(variable)
+                    || holder
+                        .parameters(ast)
+                        .iter()
+                        .any(|parameter| has_dot_dot_dot_token(ast, parameter))
+                    || self.is_symbol_assigned(symbol)
+                {
+                    return None;
+                }
+                (holder, Step::Given(call_giving_each(ast, holder)?))
+            }
+            _ => return None,
+        };
+        self.is_the_one_read(name, scope).then_some(given)
     }
 
     /// How many identifiers of the text `text` the block `scope` holds, of a

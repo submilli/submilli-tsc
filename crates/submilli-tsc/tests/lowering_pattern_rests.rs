@@ -614,7 +614,7 @@ fn a_rest_of_no_field_beside_a_key_of_no_literal_type_is_copied_entry_by_entry()
     let typed_ast = lowered(source);
     let body = body_of(&typed_ast, "f");
     for expected in [
-        ": [string, unknown] of Object.submilli:prelude#ObjectConstructor#entries(#pattern_",
+        ": [string, unknown] of Object.entries(#pattern_",
         "[0] Eq \"a\")) { continue }",
         "[0] Eq ToString(#pattern_",
         "<AssignIndex",
@@ -622,7 +622,7 @@ fn a_rest_of_no_field_beside_a_key_of_no_literal_type_is_copied_entry_by_entry()
         assert!(body.contains(expected), "{expected}\n{body}");
     }
     let top = top_level(&typed_ast).join("; ");
-    assert!(top.contains("#ObjectConstructor#entries("), "{top}");
+    assert!(top.contains("Object.entries("), "{top}");
 }
 
 #[test]
@@ -665,16 +665,16 @@ fn an_object_rest_beside_keys_of_many_literals_or_of_fields_is_copied() {
         "function f(o: {{ {} }}, a: {keys}, b: {keys}): number {{\n  const {{ [a]: x, [b]: y, ...rest }} = o;\n  return x + y;\n}}\nfunction main(): number {{ return 0; }}\n",
         fields.join("; ")
     );
-    assert!(!body_of(&lowered(&chained), "f").contains("#entries("));
+    assert!(!body_of(&lowered(&chained), "f").contains("Object.entries("));
     let copied = format!(
         "function f(o: {{ {} }}, a: {keys}, b: {keys}, c: \"k8\" | \"k0\"): number {{\n  const {{ [a]: x, [b]: y, [c]: z, ...rest }} = o;\n  return x + y + z;\n}}\nfunction main(): number {{ return 0; }}\n",
         fields.join("; ")
     );
     let body = body_of(&lowered(&copied), "f");
-    assert!(body.contains("#entries("), "{body}");
+    assert!(body.contains("Object.entries("), "{body}");
     let source = "function f(o: { a: number; [n: number]: string }, k: number): number {\n  const { [k]: v, ...rest } = o;\n  return rest.a;\n}\nfunction main(): number { return 0; }\n";
     let body = body_of(&lowered(source), "f");
-    assert!(body.contains("#entries("), "{body}");
+    assert!(body.contains("Object.entries("), "{body}");
     assert!(
         body.contains("viewed { a: number; [key: number]: string })"),
         "{body}"

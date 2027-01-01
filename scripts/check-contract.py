@@ -306,7 +306,7 @@ def check():
 def selftest():
     commit = "a" * 40
     other = "b" * 40
-    pin = {"commit": commit, FRONT_END: "0.9.0", ENGINE: "0.6.8"}
+    pin = {"commit": commit, FRONT_END: "0.9.0", ENGINE: "0.6.9"}
     failures = []
 
     def expect(label, problems, wanted):
@@ -314,10 +314,10 @@ def selftest():
         if (wanted == "") != (not problems) or wanted not in text:
             failures.append(f"{label}: expected {wanted!r}, got {problems!r}")
 
-    lines = f"x\nCONTRACT_PIN={commit}\nCONTRACT_FRONT_END=0.9.0\nCONTRACT_ENGINE=0.6.8\n"
+    lines = f"x\nCONTRACT_PIN={commit}\nCONTRACT_FRONT_END=0.9.0\nCONTRACT_ENGINE=0.6.9\n"
     expect("the pin is read", [] if pin_of(lines) == pin else ["no"], "")
     expect("a short commit is none", [] if pin_of(lines.replace(commit, "abc")) is None else ["read"], "")
-    expect("a missing version is none", [] if pin_of(lines.replace("CONTRACT_ENGINE=0.6.8", "")) is None else ["read"], "")
+    expect("a missing version is none", [] if pin_of(lines.replace("CONTRACT_ENGINE=0.6.9", "")) is None else ["read"], "")
     git = f'git = "https://{UPSTREAM}"'
     section = "[dependencies]\n"
     good = section + 'submilli-front-end = "0.9"\n'

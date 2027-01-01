@@ -760,6 +760,11 @@ impl<'a> Checker<'a> {
             // again with the strict check, which may add its errors; the
             // choice stands (`profile::relations`); Go: checker/checker.go:resolveCall.
             if report_errors {
+                // SUBMILLI INTERVENTION (O-597): an overload that takes an
+                // empty object at a type of index signatures is no match where
+                // another takes the arguments (`hook_overload_past_empty_object`,
+                // D-2030); Go: checker/checker.go:resolveCall
+                result = self.hook_overload_past_empty_object(&mut s, result);
                 self.strict_check_call(s.node, &s.args, &s.type_arguments, result);
             }
             return result;

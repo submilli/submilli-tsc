@@ -1,1 +1,9 @@
-types: 4 of 16 tsc entries compared, 0 differ
+types: 12 of 16 tsc entries compared, 2 differ
+
+line 3: (): ReadonlyArray<number> => []
+  tsc:  () => ReadonlyArray<number>
+  ours: () => readonly number[]
+
+line 4: (): ReadonlyArray<number> => []
+  tsc:  () => ReadonlyArray<number>
+  ours: () => readonly number[]

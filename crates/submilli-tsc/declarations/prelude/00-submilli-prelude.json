@@ -203,9 +203,9 @@
             "span": {
               "file": 4294967295,
               "start": 0,
-              "end": 109
+              "end": 84
             },
-            "summary": "The `Number` constructor — call `Number(x)` to convert a `number`, `string` or `bigint` to a number.",
+            "summary": "The `Number` constructor — call `Number(x)` to convert a value to a number.",
             "params": [],
             "returns": null,
             "capabilities": [],
@@ -3428,15 +3428,7 @@
           "params": [
             {
               "name": "value",
-              "ty": {
-                "Union": [
-                  "Number",
-                  "Boolean",
-                  "String",
-                  "BigInt",
-                  "Undefined"
-                ]
-              },
+              "ty": "Unknown",
               "default": {
                 "OmittedNumber": {
                   "omitted": 0.0,
@@ -14720,9 +14712,18 @@
                       ],
                       "optional": 0,
                       "ret": {
-                        "Array": {
-                          "TypeVar": "U"
-                        }
+                        "Union": [
+                          {
+                            "Readonly": {
+                              "Array": {
+                                "TypeVar": "U"
+                              }
+                            }
+                          },
+                          {
+                            "TypeVar": "U"
+                          }
+                        ]
                       },
                       "predicate": null,
                       "has_rest": false
@@ -14743,23 +14744,23 @@
                 "span": {
                   "file": 4294967295,
                   "start": 0,
-                  "end": 195
+                  "end": 269
                 },
-                "summary": "Maps each element to an array via `callback`, then flattens the results one level.",
+                "summary": "Maps each element via `callback` into a new array, adding the elements of a returned array one by one and any other result as one element.",
                 "params": [
                   {
                     "tag_span": {
                       "file": 4294967295,
-                      "start": 93,
-                      "end": 99
+                      "start": 149,
+                      "end": 155
                     },
                     "name": "callback",
                     "name_span": {
                       "file": 4294967295,
-                      "start": 100,
-                      "end": 108
+                      "start": 156,
+                      "end": 164
                     },
-                    "description": "Function called with `(value, index, array)`, returning an array for each element."
+                    "description": "Function called with `(value, index, array)`, returning an array or a single value for each element."
                   }
                 ],
                 "returns": null,
@@ -20545,15 +20546,7 @@
             "params": [
               {
                 "name": "value",
-                "ty": {
-                  "Union": [
-                    "Number",
-                    "Boolean",
-                    "String",
-                    "BigInt",
-                    "Undefined"
-                  ]
-                },
+                "ty": "Unknown",
                 "default": {
                   "OmittedNumber": {
                     "omitted": 0.0,
@@ -20570,9 +20563,9 @@
               "span": {
                 "file": 4294967295,
                 "start": 0,
-                "end": 390
+                "end": 492
               },
-              "summary": "Convert a `number`, `boolean`, `string`, `bigint`, or `undefined` to a `number`. - A number is returned as it is; called with no argument, the result is 0. - A boolean becomes 1 for true or 0 for false. - String input is parsed (empty / whitespace → 0, malformed → NaN); undefined becomes NaN. - BigInt input is converted lossily to the nearest representable f64.",
+              "summary": "Convert any value to a `number`, as JavaScript does. - A number is returned as it is; called with no argument, the result is 0. - A boolean becomes 1 for true or 0 for false; null becomes 0 and undefined becomes NaN. - String input is parsed (empty / whitespace → 0, malformed → NaN). - BigInt input is converted lossily to the nearest representable f64. - An object is converted by its `valueOf`, then its `toString`: `Number([5])` is 5 and `Number({})` is NaN.",
               "params": [],
               "returns": null,
               "capabilities": [],
@@ -21099,15 +21092,87 @@
               }
             },
             "entries": {
+              "overloads": [
+                {
+                  "generics": {
+                    "names": [],
+                    "constraints": {}
+                  },
+                  "params": [
+                    {
+                      "name": "obj",
+                      "ty": {
+                        "Object": {
+                          "fields": {},
+                          "index": null
+                        }
+                      },
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    }
+                  ],
+                  "ret": {
+                    "Array": {
+                      "Tuple": {
+                        "elements": [
+                          "String",
+                          "Unknown"
+                        ],
+                        "optional": 0
+                      }
+                    }
+                  },
+                  "predicate": null
+                }
+              ],
               "optional": false,
               "generics": {
-                "names": [],
+                "names": [
+                  "T"
+                ],
                 "constraints": {}
               },
               "params": [
                 {
                   "name": "obj",
-                  "ty": "Unknown",
+                  "ty": {
+                    "Union": [
+                      {
+                        "Object": {
+                          "fields": {},
+                          "index": {
+                            "string_keyof_includes_number": false,
+                            "key": "String",
+                            "value": {
+                              "TypeVar": "T"
+                            },
+                            "readonly": true
+                          }
+                        }
+                      },
+                      {
+                        "Object": {
+                          "fields": {
+                            "length": {
+                              "ty": "Number",
+                              "optional": false,
+                              "readonly": true,
+                              "method": false
+                            }
+                          },
+                          "index": {
+                            "string_keyof_includes_number": false,
+                            "key": "Number",
+                            "value": {
+                              "TypeVar": "T"
+                            },
+                            "readonly": true
+                          }
+                        }
+                      }
+                    ]
+                  },
                   "default": null,
                   "optional": false,
                   "rest": false
@@ -21118,7 +21183,9 @@
                   "Tuple": {
                     "elements": [
                       "String",
-                      "Unknown"
+                      {
+                        "TypeVar": "T"
+                      }
                     ],
                     "optional": 0
                   }
@@ -21548,22 +21615,88 @@
               }
             },
             "values": {
+              "overloads": [
+                {
+                  "generics": {
+                    "names": [],
+                    "constraints": {}
+                  },
+                  "params": [
+                    {
+                      "name": "obj",
+                      "ty": {
+                        "Object": {
+                          "fields": {},
+                          "index": null
+                        }
+                      },
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    }
+                  ],
+                  "ret": {
+                    "Array": "Unknown"
+                  },
+                  "predicate": null
+                }
+              ],
               "optional": false,
               "generics": {
-                "names": [],
+                "names": [
+                  "T"
+                ],
                 "constraints": {}
               },
               "params": [
                 {
                   "name": "obj",
-                  "ty": "Unknown",
+                  "ty": {
+                    "Union": [
+                      {
+                        "Object": {
+                          "fields": {},
+                          "index": {
+                            "string_keyof_includes_number": false,
+                            "key": "String",
+                            "value": {
+                              "TypeVar": "T"
+                            },
+                            "readonly": true
+                          }
+                        }
+                      },
+                      {
+                        "Object": {
+                          "fields": {
+                            "length": {
+                              "ty": "Number",
+                              "optional": false,
+                              "readonly": true,
+                              "method": false
+                            }
+                          },
+                          "index": {
+                            "string_keyof_includes_number": false,
+                            "key": "Number",
+                            "value": {
+                              "TypeVar": "T"
+                            },
+                            "readonly": true
+                          }
+                        }
+                      }
+                    ]
+                  },
                   "default": null,
                   "optional": false,
                   "rest": false
                 }
               ],
               "ret": {
-                "Array": "Unknown"
+                "Array": {
+                  "TypeVar": "T"
+                }
               },
               "predicate": null,
               "doc": {

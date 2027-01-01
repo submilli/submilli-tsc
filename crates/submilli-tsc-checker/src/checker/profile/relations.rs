@@ -13,7 +13,9 @@
 //!   `checkTypeRelatedToAndOptionallyElaborate` where the pin relates
 //!   ([`Checker::strict_check_related`]);
 //! - a call whose resolution succeeded ([`Checker::strict_check_call`],
-//!   D-907), so the pin's choice and inference stand: its written type
+//!   D-907), so the pin's choice and inference stand (but of an overload
+//!   that takes an empty object, [`super::passed_overloads`], before it): its
+//!   written type
 //!   arguments against their constraints (TS2344); an inferred type
 //!   argument the strict check rejects at its constraint is taken as the
 //!   constraint, as the pin's inference does for one that fails the pin's;
@@ -398,6 +400,14 @@ pub(crate) struct Applicable {
     pairs: Vec<ApplicablePair>,
 }
 
+impl Applicable {
+    /// The types of each relation: an argument's and its parameter's.
+    pub(super) fn types(&self) -> Vec<(TypeId, TypeId)> {
+        let types = self.pairs.iter().map(|pair| (pair.source, pair.target));
+        types.collect()
+    }
+}
+
 /// Which side of a cast's strict comparability its value is at the
 /// signatures being compared (D-907): the cast's hook (O-172) asks which
 /// signature is the value's, and a pair related one way is no answer for
@@ -537,6 +547,10 @@ pub struct StrictCheck {
     /// strict check of the call it resolves relates again (D-907): the
     /// types the pin checked, so no argument is checked again.
     applicable: Option<Applicable>,
+    /// While an overload is asked whether it takes a call's arguments
+    /// ([`Checker::ask_overload`]): the rows of the errors, which are not
+    /// reported.
+    asked: Option<Vec<&'static str>>,
     /// The error node of the relation of an applicability check that is
     /// running (none outside one): its strict check is the call's (site
     /// 2), not site 1's. A check that relation starts (a return type it
@@ -1193,6 +1207,7 @@ impl Default for StrictCheck {
             cast_value: None,
             cast_node: None,
             applicable: None,
+            asked: None,
             applicability_node: None,
             running: 0,
             deciding: false,
@@ -3186,6 +3201,12 @@ impl Checker<'_> {
         reported: Vec<Diagnostic>,
         mut output: Option<&mut Vec<Diagnostic>>,
     ) {
+        if output.is_none()
+            && let Some(asked) = &mut self.strict_check.asked
+        {
+            asked.extend(reported.iter().filter_map(|part| part.submilli_rule));
+            return;
+        }
         for diagnostic in reported {
             self.report_diagnostic(diagnostic, output.as_deref_mut());
         }
@@ -3237,6 +3258,10 @@ impl Checker<'_> {
         mut output: Option<&mut Vec<Diagnostic>>,
     ) {
         if output.is_none() && !reported.is_empty() {
+            if let Some(asked) = &mut self.strict_check.asked {
+                asked.push(row);
+                return;
+            }
             self.note_shared_type_parameter_values(row);
         }
         for mut diagnostic in reported {
@@ -3316,6 +3341,48 @@ impl Checker<'_> {
                 pairs,
             });
         }
+    }
+
+    /// The last applicability check that held, where it is of the call `node`
+    /// at `signature`: taken, for the strict check not to relate it
+    /// ([`Checker::keep_applicable`] gives one back).
+    pub(super) fn take_applicable(
+        &mut self,
+        node: Node,
+        signature: SignatureId,
+    ) -> Option<Applicable> {
+        let applicable = self.strict_check.applicable.take();
+        applicable.filter(|kept| kept.node == node && kept.signature == signature)
+    }
+
+    /// Makes `applicable` the check that [`Checker::strict_check_call`] takes.
+    pub(super) fn keep_applicable(&mut self, applicable: Applicable) {
+        self.strict_check.applicable = Some(applicable);
+    }
+
+    /// Whether a run of the strict check is in progress, which no other is to
+    /// nest in ([`Checker::defers_nested`]).
+    pub(super) fn is_in_strict_run(&self) -> bool {
+        self.strict_check.only_read.walking || self.strict_check.running > 0
+    }
+
+    /// What the strict check of the call `s` at the overload of `applicable`
+    /// finds, with the row of its first error, of which nothing is reported.
+    pub(super) fn ask_overload(
+        &mut self,
+        s: &CallState,
+        applicable: &Applicable,
+    ) -> (Outcome, Option<&'static str>) {
+        let around = self.strict_check.asked.replace(Vec::new());
+        let outcome = self.strict_check_applicable(
+            s.node,
+            &s.args,
+            &s.type_arguments,
+            applicable.signature,
+            &applicable.pairs,
+        );
+        let rows = std::mem::replace(&mut self.strict_check.asked, around);
+        (outcome, rows.and_then(|rows| rows.first().copied()))
     }
 
     /// Site (2) of the strict check (D-906, D-907): the call `node`, of the

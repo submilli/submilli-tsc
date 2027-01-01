@@ -431,7 +431,13 @@ const INTERNAL_ONLY: [&str; 10] = [
 
 /// The types whose lowering is not the type their declaration holds
 /// (compared without the labels of aliases, [`plain`]).
-const NOT_AS_DECLARED: [&str; 9] = [
+const NOT_AS_DECLARED: [&str; 11] = [
+    // (The parameter of `Object.entries` and `values`, SUB-2899: the mark
+    // `string_keyof_includes_number` of the array-like member's signature, which
+    // the lowering sets as upstream's front end does of a written one, and the
+    // runtime's own declaration does not. Only `keyof` reads it.)
+    "submilli.globals.d.ts:ObjectConstructor.entries(0): { readonly [key: string]: T } | { readonly length: number; readonly [key: number]: T } / { readonly [key: string]: T } | { readonly length: number; readonly [key: number]: T }",
+    "submilli.globals.d.ts:ObjectConstructor.values(0): { readonly [key: string]: T } | { readonly length: number; readonly [key: number]: T } / { readonly [key: string]: T } | { readonly length: number; readonly [key: number]: T }",
     // `Question`, `Answer` and `AnswerValue`, aliases of unions of
     // interfaces, and
     // `Completion<T>`, an alias of a union of interfaces, which the
@@ -457,7 +463,7 @@ fn every_type_of_the_runtimes_declarations_lowers() {
     // packages and the standard library hold (a value's, each parameter
     // and result of a function, of a method and of a call signature, each
     // property, each alias's body) lowers, with the declaration's own
-    // type parameters by their names; and but for the nine listed it
+    // type parameters by their names; and but for the eleven listed it
     // lowers to the type the declaration holds.
     let sweep = sweep(&[]);
     assert_eq!(sweep.unexpressed, INTERNAL_ONLY);

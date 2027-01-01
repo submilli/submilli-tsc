@@ -36,7 +36,6 @@ callers/a host writer at a method interface	SUB-664	throws	TypeError: Cannot rea
 139_json_stringify_bytes.ts	SUB-2271	result	"AQID"	(nothing)
 limits/validator-steps/a fan of interfaces	SUB-2272	codegen	the runtime check of `F1` exceeds the compiler limit of 32768 steps
 limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too deep: found depth 64, cannot exceed depth 63
-361_interface_over_an_array.ts	SUB-2390	load	type mismatch: expected (ref $type), found (ref $type)
 223_in_inherited_member.ts	SUB-2340	result	1	(nothing)
 253_intersection_member_of_a_built_in.ts	SUB-2357	codegen	cannot assign to named property `tag` on an array
 236_array_method_write.ts	SUB-2391	throws	TypeError: Object.assign cannot add named properties to an array	(nothing)
@@ -117,11 +116,8 @@ packages/modules/test_function_identity	SUB-2854	result	2 false	(nothing)
 1275_an_iterator_in_a_record_of_iterables.ts	SUB-2876	throws	TypeError: type mismatch: expected Iterable<number>, got object at $["iterator"] (expected () => Iterator<number>, got undefined)	(nothing)
 1276_an_array_at_the_iterator_member_of_an_iterable.ts	SUB-2877	throws	TypeError: type mismatch: expected () => Iterator<number>, got undefined	(nothing)
 1287_a_local_narrowed_to_a_type_it_is_not_of.ts	SUB-2880	throws	cast failure	(nothing)
-packages/modules/overloaded_direct_call_of_fewer_arguments	SUB-2882	codegen	direct-call argument count mismatch
-packages/modules/overloaded_generic_direct_call_of_fewer_arguments	SUB-2882	load	type mismatch: expected (ref null $type) but nothing on stack
 packages/modules/overloaded_value_at_a_rest_type	SUB-1828	result	a/1,2 a/	(nothing)
 1316_a_method_read_through_an_index_signature_by_an_element.ts	SUB-2816	result	TypeError: type mismatch: expected X & { [key: string]: number }, got array / TypeError: type mismatch: expected X & { [key: string]: number }, got array / TypeError: type mismatch: expected X & { [key: string]: number }, got array	(nothing)
 1397_inherited_members_of_empty_utilities.ts	SUB-2526	result	function,undefined / function3,undefinedundefined	(nothing)
 1451_a_loop_over_an_interface_over_an_array.ts	SUB-2877	throws	TypeError: Value is not callable	(nothing)
 1474_a_loop_over_a_rest_of_an_interface_over_a_tuple.ts	SUB-2877	throws	TypeError: Value is not callable	(nothing)
-1475_a_method_of_a_rest_of_an_interface_over_a_tuple.ts	SUB-2390	load	type mismatch: expected (ref $type), found (ref $type)

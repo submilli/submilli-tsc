@@ -1,8 +1,8 @@
 # The outcomes of the TypedAst conformance (INT-028): outcome, construct, owner, cases.
 # A refused case counts once as `refused` and once per construct it refuses.
 # Written by `UPDATE_TYPED_AST=1`; any change fails the `typed` stage.
-compared			2883
-compared-with-errors			4905
+compared			2887
+compared-with-errors			4901
 limit			12
 not-a-script	.cjs		8
 not-a-script	.css		1

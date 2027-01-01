@@ -855,6 +855,32 @@ fn a_call_s_result_is_held_by_its_site_where_the_function_makes_it() {
         "function f(bs: boolean[]): O[] { return bs.map((b) => ({ o: { v: \"a\" } })); }",
         "function f(bs: boolean[]): (string | null)[] { return bs.map((b) => \"a\"); }",
         "function f(bs: boolean[]): V[] { return bs.flatMap((b) => (b ? [{ v: \"a\" }] : [])); }",
+        // One value, or a list of them (INT-545).
+        "function f(bs: boolean[]): V[] { return bs.flatMap((b) => ({ v: \"a\" })); }",
+        "function f(bs: boolean[]): V[] { return bs.flatMap((b) => (b ? [{ v: \"a\" }, { v: \"b\" }] : { v: \"c\" })); }",
+        "function f(bs: boolean[]): (string | null)[] { return bs.flatMap((b) => \"a\"); }",
+        "function f(bs: boolean[], r: readonly string[]): (string | null)[] { return bs.flatMap(() => r); }",
+        // The pairs of `Object.entries` (INT-545, D-2031).
+        "function f(r: Record<string, string>): [string, unknown][] { return Object.entries(r); }",
+        "const x: [string, string | null][] = Object.entries({ a: \"b\", c: \"d\" });",
+        "const x: { l: [string, string | number][] } = { l: [...Object.entries({ a: \"b\" }), [\"c\", 1]] };",
+        "function f(r: Record<string, string>): (string | null)[] { return Object.values(r); }",
+        "function f(r: Record<string, string>): [string, unknown][] { return Object.entries(r).filter(([k, v]) => k !== v); }",
+        "function f(r: Record<string, string>): [string, unknown][] { return Object.entries(r).filter((p, i) => p[0] !== \"x\" && i > 0); }",
+        "function f(r: Record<string, string>): [string, unknown][] { return Object.entries(r).toSorted(([a], [b]) => a.length - b.length); }",
+        // Each element is one that a single place takes: an argument by a spread,
+        // a loop's variable, a callback's parameter, what `find` gives.
+        "function f(r: Record<string, string>): unknown { const all: [string, unknown][] = []; all.push(...Object.entries(r)); all.unshift([\"a\", 1], ...Object.entries(r)); return all; }",
+        "function f(r: Record<string, string>): unknown { const all: [string, unknown][] = []; for (const e of Object.entries(r)) { all.push(e); } return all; }",
+        "function f(r: Record<string, string>): unknown { const all: [string, unknown][] = []; Object.entries(r).forEach((e) => { all.push(e); }); Object.entries(r).forEach((e, i) => all.push(e)); return all; }",
+        "function f(r: Record<string, string>): [string, unknown] | undefined { return Object.entries(r).find(([k]) => k === \"a\"); }",
+        "function f(r: Record<string, string>): [string, unknown] | undefined { for (const e of Object.entries(r)) { return e; } return undefined; }",
+        "function f(r: Record<string, string>): string { return JSON.stringify([[\"h\", 1], ...Object.entries(r)]); }",
+        "const all: V[] = [];\nall.push(...ks.map((k) => ({ v: k })));\nfor (const e of ks.map((k) => ({ v: k }))) { all.push(e); }\nconst last: V | undefined = ks.map((k) => ({ v: k })).pop();",
+        "const all: V[] = [];\nconst made = ks.map((k) => ({ v: k }));\nmade.forEach((e) => { all.push(e); });",
+        "function f(m: Map<string, string>): unknown { const all: [string, unknown][] = []; for (const e of m) { all.push(e); } all.push(...m); return all; }",
+        "function f(bs: boolean[]): V[] { return bs.map((b) => ({ v: \"a\" })).filter(({ v }) => v !== \"b\"); }",
+        "function f(bs: boolean[]): [V, string][] { return bs.map((b): [{ v: string }, string] => [{ v: \"a\" }, \"b\"]).filter(([{ v }, , ]) => v !== \"b\"); }",
         "const x: V[] = Array.from({ length: 2 }, () => ({ v: \"a\" }));",
         "function f(bs: boolean[]): O[] { return bs.filter((b) => b).map((b) => ({ o: { v: \"a\" } })).slice(0, 2); }",
         "function f(bs: boolean[]): V[] { return bs.map((b) => ({ v: \"a\" })).filter((x) => x.v !== \"b\"); }",
@@ -1578,6 +1604,95 @@ fn a_function_typed_by_a_librarys_method_makes_no_array() {
     }
 }
 
+/// A callback that reads a primitive of its element follows no value for it: each
+/// array of a large table, and each link of a long chain, takes the steps that it took.
+#[test]
+fn a_primitive_read_of_an_element_takes_no_step_of_what_gives_it() {
+    let entry = "ks.map((k) => ({ v: k })).map((q) => ({ v: q.v }))";
+    let table = format!("{entry},\n").repeat(1_000);
+    accepted(&beside_another(&format!("const x: V[][] = [\n{table}];")));
+    let table = format!("...{entry},\n").repeat(1_000);
+    accepted(&beside_another(&format!("const x: V[] = [\n{table}];")));
+    let chain = "\n.map((q) => ({ v: q.v }))".repeat(800);
+    accepted(&beside_another(&format!(
+        "const x: V[] = ks.map((k) => ({{ v: k }})){chain};"
+    )));
+    let chain = "\n.filter((q) => q.v !== \"\").map((q) => ({ v: q.v }))".repeat(480);
+    accepted(&beside_another(&format!(
+        "const x: V[] = ks.map((k) => ({{ v: k }})){chain};"
+    )));
+}
+
+/// An element that each step gives is the one place's that takes it, where that is
+/// all that has it (INT-545, D-2031): not where two places take it, where a function
+/// within runs later, or where the array is not made there.
+#[test]
+fn an_element_that_another_place_has_is_not_the_place_s_that_takes_it() {
+    for (another, at) in [
+        (
+            "const all: V[] = [];\nconst mine: { v: string }[] = [];\nfor (const e of ks.map((k) => ({ v: k }))) { mine.push(e); all.push(e); }",
+            "e",
+        ),
+        (
+            "const all: V[] = [];\nfor (const e of ks.map((k) => kept)) { all.push(e); }",
+            "e",
+        ),
+        (
+            "const all: V[] = [];\nconst made = ks.map((k) => ({ v: k }));\nfor (const e of made) { all.push(e); }\nmade;",
+            "e",
+        ),
+        (
+            "const all: V[] = [];\nks.map((k) => ({ v: k })).forEach((e) => { const g = () => { all.push(e); }; g(); });",
+            "e",
+        ),
+        (
+            "const all: V[] = [];\nlet mine: { v: string }[] = [];\nks.map((k) => ({ v: k })).forEach((e, i, a) => { mine = a; all.push(e); });",
+            "e",
+        ),
+        (
+            "const all: V[] = [];\nconst mine: { v: string }[] = [];\nmine.forEach((e) => { all.push(e); });",
+            "e",
+        ),
+        (
+            "const all: V[] = [];\nconst mine: { v: string }[] = [];\nall.push(...mine);",
+            "...mine",
+        ),
+        (
+            "const all: V[] = [];\nall.push(...ks.map((k) => kept));",
+            "...ks.map((k) => kept)",
+        ),
+        (
+            "const all: V[] = [];\nconst made = ks.map((k) => ({ v: k }));\nall.push(...made);\nmade;",
+            "...made",
+        ),
+        (
+            "const mine: { v: string }[] = [];\nconst x: V | undefined = mine.find((e) => e.v === \"a\");",
+            "x",
+        ),
+        (
+            "const mine: { v: string }[] = [];\nconst x: V | undefined = ks.map((k) => ({ v: k })).find((e) => mine.push(e) > 0);",
+            "x",
+        ),
+        (
+            "const made = ks.map((k) => ({ v: k }));\nconst x: V | undefined = made.at(0);\nmade;",
+            "x",
+        ),
+        (
+            "const r: Record<string, { v: string }> = { a: kept };\nconst all: [string, V][] = [];\nall.push(...Object.entries(r));",
+            "...Object.entries(r)",
+        ),
+    ] {
+        // (An argument's error has a code of its own.)
+        let code = if at == "x" { "TS2322" } else { "TS2345" };
+        rejected(
+            &beside_another(another),
+            code,
+            at,
+            WRITABLE_MEMBER_INVARIANCE,
+        );
+    }
+}
+
 /// What a call makes is another's where the function or a callback keeps it;
 /// and it is the site's where nothing does.
 #[test]
@@ -1610,6 +1725,47 @@ fn a_call_s_result_is_another_s_where_what_makes_it_keeps_it() {
             "x",
         ),
         ("const x: V[] = ks.flatMap((k) => [kept]);", "x"),
+        ("const x: V[] = ks.flatMap((k) => kept);", "x"),
+        (
+            "const x: V[] = ks.flatMap((k) => (k === \"a\" ? [{ v: k }] : kept));",
+            "x",
+        ),
+        // An array of a type of its own is flattened, and its elements are kept.
+        (
+            "interface Sub extends Array<{ v: string }> {}\nfunction mk(l: { v: string }[]): Sub { return l; }\nconst sub = mk([kept]);\nconst x: (V | Sub)[] = ks.flatMap((k) => (k === \"a\" ? [{ v: k }] : sub));",
+            "x",
+        ),
+        (
+            "function f<T extends { v: string }[]>(t: T): void { const x: (V | T)[] = ks.flatMap((k) => (k === \"a\" ? [{ v: k }] : t)); }",
+            "x",
+        ),
+        // The values of a record are its own.
+        (
+            "const r: Record<string, { v: string }> = { a: kept };\nconst x: V[] = Object.values(r);",
+            "x",
+        ),
+        (
+            "const r: Record<string, { v: string }> = { a: kept };\nconst x: [string, V][] = Object.entries(r);",
+            "x",
+        ),
+        // A callback whose pattern takes an element, by a name, a rest, a
+        // default or a computed key that runs.
+        (
+            "const all: { v: string }[] = [];\nconst x: [V, string][] = ks.map((k): [{ v: string }, string] => [{ v: k }, k]).filter(([o]) => all.push(o) > 0);",
+            "x",
+        ),
+        (
+            "const all: { v: string }[] = [];\nconst x: [V, string][] = ks.map((k): [{ v: string }, string] => [{ v: k }, k]).filter((p) => all.push(p[0]) > 0);",
+            "x",
+        ),
+        (
+            "const all: { v: string }[] = [];\nconst x: V[] = ks.map((k) => ({ v: k })).filter((m, i, [n] = [m]) => all.push(n!) > 0);",
+            "x",
+        ),
+        (
+            "const all: { v: string }[] = [];\nconst x: V[] = ks.map((k) => ({ v: k })).filter((m, i, { [all.push(m)]: n }) => true);",
+            "x",
+        ),
         // A computed key's value that an assignment holds too.
         (
             "let last = kept;\nfunction mk(k: string) { return { [k]: (last = { v: \"a\" }) }; }\nconst x: Record<string, V> = mk(\"a\");",

@@ -291,8 +291,9 @@ The earlier `Approved` rows are `Implemented` at the pin.
 ### Upstream's sources, tests and fixtures
 
 - I-671: the curated packages rewritten where TypeScript rejects them.
-  Done for `import { delete }` and `in` of `unknown` (SUB-2692); left: an
-  interface's value as an HTTP body.
+  Done for `import { delete }` and `in` of `unknown` (SUB-2692), and for an
+  interface's value as an HTTP body at `d77f62a4` (SUB-2902, SUB-2903, SUB-2907;
+  INT-545): all 27 compile.
 - `ts-rejects`, `wording`, `diagnostic-count`: tests and fixtures
   restated in TypeScript's terms (D-173).
 - `upstream-rejects`: a fixture that expects an error TypeScript does not

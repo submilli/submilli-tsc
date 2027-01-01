@@ -11,7 +11,7 @@ use common::on_big_stack;
 
 /// The statements of `f`, whose `users["z"]` is missing, JavaScript's result, and
 /// what the program catches, or the trap that ends it.
-const THROWN: [(&str, &str, &str); 18] = [
+const THROWN: [(&str, &str, &str); 17] = [
     // A member that the back end finds by the type of a library's value.
     (
         "return Log.list(!users['z'] || ['a']);",
@@ -73,11 +73,6 @@ const THROWN: [(&str, &str, &str); 18] = [
         "return 'abc'.replace('b', !users['z'] || ',');",
         "atruec",
         "other",
-    ),
-    (
-        "return String(Number((!users['z'] && {}) || 's'));",
-        "NaN",
-        "TypeError",
     ),
     (
         "return encodeURIComponent((!users['z'] && {}) || 's');",

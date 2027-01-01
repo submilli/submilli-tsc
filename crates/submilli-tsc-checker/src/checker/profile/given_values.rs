@@ -401,6 +401,7 @@ impl Checker<'_> {
             Filled::ByCallbacksArrays(_)
             | Filled::FromReceiver
             | Filled::FromIterable
+            | Filled::ByTuples
             | Filled::Otherwise => self.gives_unwritten_elements(ty, seen, walk),
         }
     }

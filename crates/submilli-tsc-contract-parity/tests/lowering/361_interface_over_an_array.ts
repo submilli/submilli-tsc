@@ -2,8 +2,8 @@
 // An interface whose base is an array type (INT-036): it inherits
 // `Array#flat`, whose `this` parameter is no parameter of the contract's
 // method, and a value of it is an array. A call of a method inherited from
-// the array makes a module that does not load until SUB-2390 (row
-// `array-base`; the ledger holds this script to that failure).
+// the array makes a module that loads since `submilli-engine` 0.6.9 (SUB-2390,
+// row `array-base`).
 interface Tagged extends Array<number> {
   tag?: string;
 }
