@@ -1403,6 +1403,55 @@ function f(x: string | null, b: Box): void {
 [note] `declare` describes what something else provides, and nothing provides a script's: give the declaration its value without `declare`, or remove an ambient block (`declare global`, `declare module`)
 [rewrite] give it its body without `declare`: `function other(): Box { throw new Error("not implemented"); }`
   applied: TS18047, TS18047, STC0032
+=== 18047-write-asserted: a path with a `!` in it, a part of which is assigned after its check
+interface Box { a?: { v: string | null } }
+declare function other(): Box;
+function f(b: Box): void {
+  if (b.a!.v === null) { return; }
+  const late = () => b.a!.v.length;
+  b = other();
+  console.log(b.a!.v.length, late());
+}
+--- TS2531 Object is possibly 'null'.
+(at) b.a!.v
+[note] what `b.a!.v` is known to be outside this function (by a check, or by an assignment) does not hold in it, as TypeScript takes a property in a function by the type it is declared with: read `b.a!.v` into a `const` before the function and use that here, or check `b.a!.v` in the function itself
+[rewrite] assert it is not `null` (checked: a `TypeError` at run time where it is): `b.a!.v!`
+  applied: TS2531, STC0032
+[rewrite] use `""` where it is `null`: `(b.a!.v ?? "")`
+  applied: TS2531, STC0032
+[note] or store it in a `const` and check that first: `const value = b.a!.v; if (value !== null) { … }`
+--- TS2531 Object is possibly 'null'.
+(at) b.a!.v
+[note] what `b.a!.v` is known to be before an assignment (by a check, or by an earlier one) does not hold after it: check `b.a!.v` after the assignment
+[rewrite] read it only where it is not `null` (the read gives `undefined` where it is): `b.a!.v?.`
+  applied: TS2531, STC0032
+[rewrite] assert it is not `null` (checked: a `TypeError` at run time where it is): `b.a!.v!`
+  applied: TS2531, STC0032
+[rewrite] use `""` where it is `null`: `(b.a!.v ?? "")`
+  applied: TS2531, STC0032
+[note] or store it in a `const` and check that first: `const value = b.a!.v; if (value !== null) { … }`
+--- STC0032 `declare` is not allowed in a script
+(at) declare
+[note] `declare` describes what something else provides, and nothing provides a script's: give the declaration its value without `declare`, or remove an ambient block (`declare global`, `declare module`)
+[rewrite] give it its body without `declare`: `function other(): Box { throw new Error("not implemented"); }`
+  applied: TS2531, TS2531
+=== 2339-never-asserted: a `!` around a path that the tests leave nothing of, and within one
+type S = { k: "a"; x: number } | { k: "b"; y: string };
+function f(s: { v: S; w?: { v: S } }): void {
+  if (s.v.k === "a") { return; }
+  if (s.v.k === "b") { return; }
+  console.log(s.v!.k);
+  if (s.w!.v.k === "a") { return; }
+  if (s.w!.v.k === "b") { return; }
+  console.log(s.w!.v.k);
+}
+f({ v: { k: "a", x: 1 } });
+--- TS2339 Property 'k' does not exist on type 'never'.
+(at) k
+[note] an expression of the type `never` gives no value, so there is no member to read: remove the read, or correct the type of the expression
+--- TS2339 Property 'k' does not exist on type 'never'.
+(at) k
+[note] the type of `s.w!.v` is `never` here: the tests and the assignments before this leave none of the types it is declared with, and TypeScript counts no assignment that a callback or a called function makes. Correct the test that rules out too much; or, where such an assignment gives the value, hold `s.w!.v as S` in a `const` before the tests and test that
 === 18047-write: not where nothing checked it, nor past a join
 declare function next(): string | null;
 function f(x: string | null, y: string | null): void {

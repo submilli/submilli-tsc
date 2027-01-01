@@ -58,6 +58,8 @@ mod any_rules;
 mod array_rules;
 mod asserted;
 #[cfg(test)]
+mod asserted_path_hook_tests;
+#[cfg(test)]
 mod asserted_write_hook_tests;
 mod bindings;
 pub mod boundary;

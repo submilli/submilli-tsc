@@ -899,6 +899,19 @@ impl<'a> Checker<'a> {
                 source = source.expression(self.ast);
                 source_kind = source.kind(self.ast);
             }
+            // SUBMILLI INTERVENTION (O-1087): a `!` and parentheses are no end
+            // of the path (`t = …` of `t[0]!.q`), as they are none of the
+            // comparison of each step; in `pin` mode the walk ends there (row
+            // `asserted-path-narrowing`); Go:
+            // checker/flow.go:containsMatchingReference
+            while matches!(
+                source_kind,
+                SyntaxKind::NonNullExpression | SyntaxKind::ParenthesizedExpression
+            ) && self.compiler_options.submilli_scope().is_some()
+            {
+                source = source.expression(self.ast);
+                source_kind = source.kind(self.ast);
+            }
             if self.is_matching_reference_kinds(source, source_kind, target, target.kind(self.ast))
             {
                 return true;

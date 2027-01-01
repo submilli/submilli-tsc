@@ -432,6 +432,26 @@ function f(x: string | null, b: Box): void {
   b = other();
   console.log(b.v.length);
 }
+=== 18047-write-asserted: a path with a `!` in it, a part of which is assigned after its check
+interface Box { a?: { v: string | null } }
+declare function other(): Box;
+function f(b: Box): void {
+  if (b.a!.v === null) { return; }
+  const late = () => b.a!.v.length;
+  b = other();
+  console.log(b.a!.v.length, late());
+}
+=== 2339-never-asserted: a `!` around a path that the tests leave nothing of, and within one
+type S = { k: "a"; x: number } | { k: "b"; y: string };
+function f(s: { v: S; w?: { v: S } }): void {
+  if (s.v.k === "a") { return; }
+  if (s.v.k === "b") { return; }
+  console.log(s.v!.k);
+  if (s.w!.v.k === "a") { return; }
+  if (s.w!.v.k === "b") { return; }
+  console.log(s.w!.v.k);
+}
+f({ v: { k: "a", x: 1 } });
 === 18047-write: not where nothing checked it, nor past a join
 declare function next(): string | null;
 function f(x: string | null, y: string | null): void {

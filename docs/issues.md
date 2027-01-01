@@ -23514,3 +23514,25 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Found by PRF-397's behavior review.
 - Owner: PRF-438.
 - Status: open.
+
+## I-3956 — A long path with a `!` at each step costs its length at every assignment that its walk passes
+
+- Programs: a path of `D` steps with a `!` at each (`t.n!.n!….v`), tested, then `W` assignments of another variable (`u = { n: u, v: 1 };`), or of a path as long (`u.n!.n!… = u;`), then the path read.
+- Measured on a loaded machine: `D` 1,000 and `W` 3,000 of a variable (78 KB), 20 s, where the same path without the `!` takes 12 s, before PRF-446 too, and with it took 0.2 s; `D` 40 and `W` 160 of a path (21 KB), 13 s, 5 s and 2.4 s.
+- Cause: TypeScript's comparison of a path with what is assigned (`containsMatchingReference`) goes through each part of the path, and each part of the path is a read with a walk of its own. At a `!` it stopped; since row `asserted-path-narrowing` (O-1087) it goes on in `submilli` mode. It ends, at 1.5 to 2.5 times the plain path's cost.
+- Found by PRF-446's Rust review.
+- Fix: with I-006's, a budget of the flow walk, or the parts of a path kept for the walk.
+- Owner: HRD-002.
+- Status: open.
+
+## I-3957 — The help of a write of a member that one part of a union has `readonly` tells to narrow a getter's value in place
+
+- Program: `type A = { readonly x: number; a: 1 }; type B = { x: number; b: 2 }; class C { get v(): A | B { return { x: 1, b: 2 }; } } function f(c: C): void { c.v.x = 1; }`.
+- Ours: the help of the error is to narrow `c.v` before the write, `if ("b" in c.v) { … }`, before PRF-446 too. The program so repaired is STC0079 (row `getter-narrowing`): a getter's value is to be held in a `const` first.
+- The same of a path with a `!` within it, since PRF-446: `h.c!.v.x = 1` of an `h: { c?: C }`, which was told to hold `h.c!.v` first (a path with a `!` was no path to the helps).
+- TypeScript: the error alone (TS2540).
+- Cause: `Hinter::is_narrowable` asks the narrowings that a row refused at the read, and none is refused where nothing tests it yet.
+- Fix: in `hints/read_only.rs`, a path whose member is a getter's is held first.
+- Found by PRF-446's Rust review.
+- Owner: PRF-205.
+- Status: open.

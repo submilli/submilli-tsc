@@ -1304,34 +1304,6 @@ impl<'a> Checker<'a> {
         told.or((f.reference_kind != SyntaxKind::Identifier).then_some(f.declared_type))
     }
 
-    /// Row `empty-object-type` (O-26): the type that is asked of, in the walk that asks
-    /// which values the reference of `f` may have, where the assignment of `node` gives
-    /// what that is a part of: past a `!` too (`t = [r]`, of `t[0]!.q`), which the pin's
-    /// comparison stops at, so that what `t[0]!.q = {}` gave before would be the value of
-    /// the new one. None in any other walk.
-    #[inline]
-    pub(crate) fn hook_told_around_assignment(
-        &mut self,
-        f: &FlowState<'a>,
-        node: Node,
-    ) -> Option<TypeId> {
-        if !matches!(f.walk, WalkKind::Objects(_)) {
-            return None;
-        }
-        let ast = self.ast;
-        let mut source = f.reference;
-        while matches!(
-            source.kind(ast),
-            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-        ) {
-            source = past_non_null(ast, past_transparent(ast, source.expression(ast)));
-            if self.is_matching_reference(source, node) {
-                return Some(f.declared_type);
-            }
-        }
-        None
-    }
-
     /// Row `empty-object-type` (O-26): how the walk `f` makes the union of what the ways into a
     /// join give, which the pin makes by `reduction`. In the walk that asks which values the
     /// reference may have each is kept: the pin has an object literal's `{}` and a `{}` that

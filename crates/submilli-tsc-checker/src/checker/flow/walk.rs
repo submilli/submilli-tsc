@@ -970,16 +970,6 @@ impl<'a> Checker<'a> {
                 incomplete: false,
             };
         }
-        // SUBMILLI INTERVENTION (O-26): in the walk that asks which values the
-        // reference may have, an assignment of what it is a part of past a `!`
-        // gives it its declared type too (`hook_told_around_assignment`, row
-        // `empty-object-type`); Go: checker/flow.go:getTypeAtFlowAssignment
-        if let Some(t) = self.hook_told_around_assignment(f, node) {
-            return FlowType {
-                t,
-                incomplete: false,
-            };
-        }
         // for (const _ in ref) acts as a nonnull on ref
         if node_kind == SyntaxKind::VariableDeclaration && {
             let grand_parent = node_ref.parent(self.ast).parent(self.ast);

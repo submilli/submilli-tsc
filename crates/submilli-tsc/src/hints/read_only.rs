@@ -309,7 +309,7 @@ impl Hinter<'_, '_, '_, '_> {
     }
 
     /// Whether a test narrows the expression `node`: a variable, `this` or a
-    /// path of properties, whose narrowing no row refuses.
+    /// path of properties, a `!` within it or not, whose narrowing no row refuses.
     pub(super) fn is_narrowable(&mut self, node: Node) -> bool {
         let ast = self.ast;
         let read = skip_parentheses(ast, node);
@@ -325,6 +325,11 @@ impl Hinter<'_, '_, '_, '_> {
                         .is_some_and(|cause| cause.refuses_every_test());
                 }
                 SyntaxKind::PropertyAccessExpression => {
+                    at = skip_parentheses(ast, at.expression(ast));
+                }
+                // (Of a `!` around it all, what is declared and what a row
+                // refuses are its operand's.)
+                SyntaxKind::NonNullExpression if at != read => {
                     at = skip_parentheses(ast, at.expression(ast));
                 }
                 _ => return false,
