@@ -37,10 +37,13 @@
 
 use super::held_empties::{DEPTH, HeldPart, Holder, STEPS};
 use super::member_variance::ARRAY_INVARIANCE;
-use super::met_values::function_around;
+use super::met_values::{Read, function_around};
 use super::written_types::makes_a_number;
-use super::written_values::past_transparent;
+use super::written_values::{object_ways, past_non_null, past_transparent};
 use crate::prelude::*;
+
+/// Most values that one operand is followed to, for what no operator made.
+const WAYS: usize = 256;
 
 /// What TypeScript types by the types of its operands.
 #[derive(Clone, Copy, Debug)]
@@ -363,7 +366,7 @@ impl Checker<'_> {
                 .iter()
                 .any(|held| held.is_made && c.is_an_element(held))
             {
-                c.never_type
+                c.type_beside_what_was_made(operand, own)
             } else {
                 own
             };
@@ -378,6 +381,126 @@ impl Checker<'_> {
         };
         let (own, held) = ((first.0, second.0), (first.1, second.1));
         is_known(own, operation).then_some((own, held))
+    }
+
+    /// TypeScript's type of those values that `operand`, of its type `own`, may be which no
+    /// operator made of an element of an empty array (`w ? c[0]! + 1 : 5`, D-2108): of a `never`
+    /// where that is not told of each.
+    fn type_beside_what_was_made(&mut self, operand: Node, own: TypeId) -> TypeId {
+        let never = self.never_type;
+        // (What is asked within is one of the values itself.)
+        if self.is_never(own) || self.strict_check.held_empties.is_asking_beside {
+            return never;
+        }
+        self.strict_check.held_empties.is_asking_beside = true;
+        let mut left = WAYS;
+        let types = self.types_beside_what_was_made(operand, &mut left);
+        self.strict_check.held_empties.is_asking_beside = false;
+        // (What a test of the operand leaves.)
+        let given = types.map_or(never, |types| self.get_union_type(&types));
+        let mut of_own = self.union_members(given);
+        of_own.retain(|&member| self.is_type_assignable_to(member, own));
+        self.get_union_type(&of_own)
+    }
+
+    /// See [`Checker::type_beside_what_was_made`]: the type of each of these values, in `left`
+    /// steps.
+    fn types_beside_what_was_made(
+        &mut self,
+        operand: Node,
+        left: &mut usize,
+    ) -> Option<Vec<TypeId>> {
+        let mut types = Vec::new();
+        for value in self.values_it_may_be(operand, left)? {
+            if !self.is_made_of_none(value, left)? {
+                let ty = self.type_of_value(value);
+                types.push(self.get_base_type_of_literal_type(ty));
+            }
+        }
+        (!types.contains(&TypeId::NIL)).then_some(types)
+    }
+
+    /// Whether `value` is what an operator made of a value that TypeScript types `never`, of one
+    /// that another made so, or has one of these.
+    fn is_made_of_none(&mut self, value: Node, left: &mut usize) -> Option<bool> {
+        let ast = self.ast;
+        let mut met: FxHashSet<Node> = FxHashSet::default();
+        let mut pending = vec![value];
+        while let Some(value) = pending.pop() {
+            if !met.insert(value) {
+                continue;
+            }
+            let operands = operands_of(ast, value);
+            if operands.is_empty() {
+                let found = self.empties_at(value);
+                if (found.iter()).any(|held| held.is_made && held.way.is_empty()) {
+                    return Some(true);
+                }
+            }
+            for operand in operands {
+                let ty = self.type_of_value(operand);
+                if ty.is_some() && self.is_never(ty) {
+                    return Some(true);
+                }
+                pending.extend(self.values_it_may_be(operand, left)?);
+            }
+        }
+        Some(false)
+    }
+
+    /// The values that `value` may be, past the ways out of it and the names of variables that the
+    /// flow leads them to; none where that is not told of each, or takes more than `left` steps.
+    fn values_it_may_be(&mut self, value: Node, left: &mut usize) -> Option<Vec<Node>> {
+        let ast = self.ast;
+        let mut found = Vec::new();
+        let mut met: FxHashSet<Node> = FxHashSet::default();
+        let mut pending = vec![value];
+        while let Some(value) = pending.pop() {
+            *left = left.checked_sub(1)?;
+            let value = past_non_null(ast, value);
+            if value.is_nil() {
+                return None;
+            }
+            if !met.insert(value) || object_ways(ast, value, &mut pending) {
+                continue;
+            }
+            if value.kind(ast) == SyntaxKind::Identifier {
+                pending.extend(self.values_that_a_name_meets(value)?);
+            } else {
+                found.push(value);
+            }
+        }
+        Some(found)
+    }
+
+    /// The values that the flow leads to `name`, of a variable; none where one of them is no value
+    /// that is written there.
+    fn values_that_a_name_meets(&mut self, name: Node) -> Option<Vec<Node>> {
+        let ast = self.ast;
+        let declaration = self.variable_named(name)?;
+        if declaration.kind(ast) != SyntaxKind::VariableDeclaration {
+            return None;
+        }
+        let given = self.places_given(declaration)?;
+        let met = self.places_met(name, Read::Variable(declaration), &given);
+        met.iter()
+            .map(|&place| {
+                if place.kind(ast) == SyntaxKind::VariableDeclaration {
+                    return Some(place.initializer(ast)).filter(|value| value.is_some());
+                }
+                let target = self.hook_marked_target(place);
+                let assignment = target.parent(ast);
+                let is_given_alone = assignment.kind(ast) == SyntaxKind::BinaryExpression
+                    && assignment.left(ast) == target;
+                is_given_alone.then(|| {
+                    if self.is_aliasing_assignment(assignment) {
+                        assignment.right(ast)
+                    } else {
+                        assignment
+                    }
+                })
+            })
+            .collect()
     }
 
     /// The type of a value with what the holders of `found` give it, of an element of an empty

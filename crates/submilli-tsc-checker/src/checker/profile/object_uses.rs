@@ -154,6 +154,8 @@ pub(super) struct Found {
     /// others' positions since (`reverse`, `shift`, a function that is given one it may
     /// write).
     moves: bool,
+    /// The ways to the arrays whose own elements may be.
+    moved: Vec<Vec<Part>>,
 }
 
 /// What a variable, or one that its uses give what it holds, may do.
@@ -251,6 +253,7 @@ impl Found {
             holds: holds.collect(),
             links: links.collect(),
             moves: self.moves,
+            moved: self.moved.clone(),
         }
     }
 }
@@ -425,6 +428,44 @@ impl<'a> Checker<'a> {
         false
     }
 
+    /// Whether a use that is known may move the elements of the array at `way` of what `variable`
+    /// holds: of `variable`, or of one that its uses give the array or what it is within. Those of
+    /// an array that is an element of it are others. Past [`VARIABLES`] none is known.
+    pub(super) fn may_move_the_array(&mut self, variable: SymbolId, way: &[Part]) -> bool {
+        let is_at = |moved: &[Part], way: &[Part]| {
+            moved.len() == way.len() && moved.iter().zip(way).all(|(one, other)| one.may_be(other))
+        };
+        let mut pending = vec![(variable, way.to_vec())];
+        let mut seen = FxHashSet::default();
+        while let Some(at) = pending.pop() {
+            if !seen.insert(at.clone()) {
+                continue;
+            }
+            if seen.len() > VARIABLES {
+                return false;
+            }
+            let (variable, way) = at;
+            let found = self.found_of(variable);
+            if found.moved.iter().any(|moved| is_at(moved, &way)) {
+                return true;
+            }
+            for link in &found.links {
+                let Some((before, beyond)) = way.split_at_checked(link.down.len()) else {
+                    continue;
+                };
+                // (A copy has the same arrays within, and is another itself.)
+                if !is_at(&link.down, before) || link.copied && beyond.is_empty() {
+                    continue;
+                }
+                let within: Vec<Part> = link.up.iter().chain(beyond).cloned().collect();
+                if within.len() <= LEVELS_OF_A_PART {
+                    pending.push((link.variable, within));
+                }
+            }
+        }
+        false
+    }
+
     /// Whether `hold` may write a primitive, or a value that has one where another
     /// has an object.
     fn may_write_a_primitive(&mut self, hold: &Hold) -> bool {
@@ -529,11 +570,14 @@ impl<'a> Checker<'a> {
             found.holds.extend(used.holds);
             found.links.extend(used.links);
             found.moves |= used.moves;
+            found.moved.extend(used.moved);
         }
         let mut known = FxHashSet::default();
         found.holds.retain(|hold| known.insert(hold.clone()));
         let mut known = FxHashSet::default();
         found.links.retain(|link| known.insert(link.clone()));
+        let mut known = FxHashSet::default();
+        found.moved.retain(|way| known.insert(way.clone()));
         let found = Rc::new(found);
         let known = &mut self.strict_check.objects.found;
         known.insert(variable, Rc::clone(&found));
@@ -737,7 +781,12 @@ impl<'a> Checker<'a> {
             }
         }
         let element = self.part_type_held(ty, &Part::Element(None));
-        found.moves |= element.is_some_and(|(_, is_writable)| is_writable);
+        if element.is_some_and(|(_, is_writable)| is_writable) {
+            found.moves = true;
+            if !way.copied {
+                found.moved.push(way.down.clone());
+            }
+        }
         found.holds.push(Hold {
             path: way.down.clone(),
             ty,
@@ -934,7 +983,12 @@ impl<'a> Checker<'a> {
             self.given_to_a_callback(call, (takes, name), &way, value, found);
         }
         let way = if moves {
-            found.moves |= !self.has_primitives_alone(way.held);
+            if !self.has_primitives_alone(way.held) {
+                found.moves = true;
+                if way.up.is_empty() && !way.copied {
+                    found.moved.push(way.down.clone());
+                }
+            }
             let list = way.held;
             way.moved(list)
         } else {

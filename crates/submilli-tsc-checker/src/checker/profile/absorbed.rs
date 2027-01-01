@@ -794,6 +794,7 @@ impl<'a> Checker<'a> {
         {
             return;
         }
+        self.note_checked_file(source_file);
         let mut checked = Checked {
             shared: std::mem::take(&mut self.strict_check.absorbed),
             ..Checked::default()

@@ -187,6 +187,8 @@ pub(super) struct FreshValues {
     /// While a value is checked again: the loops then in the flow walk
     /// ([`Checker::keep_checked`]).
     pub(super) keeping: Option<usize>,
+    /// The files whose statements the program's check is past.
+    files: FxHashSet<Node>,
     /// By an instance of a function's signature, what it is seen through
     /// further and how, [`Seen::below`] aside: the function's built result
     /// ([`Checker::fresh_result`]), and whether a cast was met there.
@@ -885,10 +887,38 @@ impl Checker<'_> {
     pub(super) fn check_again(&mut self, value: Node, keeping: Option<usize>) -> TypeId {
         let around = std::mem::replace(&mut self.strict_check.fresh.keeping, keeping);
         let saved = std::mem::replace(&mut self.strict_check.elaborating, true);
-        let ty = self.elaborating_quietly(|c| c.check_expression(value));
+        // (The first check of it is the program's: a call that it resolves is not again, so that
+        // its arguments are recorded here alone.)
+        let ty = if self.is_in_a_file_to_come(value) {
+            self.check_expression(value)
+        } else {
+            self.elaborating_quietly(|c| c.check_expression(value))
+        };
         self.strict_check.elaborating = saved;
         self.strict_check.fresh.keeping = around;
         ty
+    }
+
+    /// Notes that the program's check is past the statements of `source_file`, whose sites are
+    /// decided now.
+    pub(super) fn note_checked_file(&mut self, source_file: Node) {
+        self.strict_check.fresh.files.insert(source_file);
+    }
+
+    /// Whether a site that is decided now, as its own file's check ends, asks of `value` in a file
+    /// that the program's check has not come to.
+    pub(super) fn is_in_a_file_to_come(&self, value: Node) -> bool {
+        self.strict_check.deciding
+            && !(self.strict_check.fresh.files).contains(&get_source_file_of_node(self.ast, value))
+    }
+
+    /// The signature that `call` is resolved to: by a check of it, where the program's has not come
+    /// to its file.
+    pub(super) fn signature_called(&mut self, call: Node) -> Option<SignatureId> {
+        if self.resolved_call(call).is_none() && self.is_in_a_file_to_come(call) {
+            self.type_of_value(call);
+        }
+        self.resolved_call(call)
     }
 
     /// A check of the expression `node` gave `ty`. Where it is a part of a

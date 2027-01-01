@@ -37,6 +37,7 @@
 use super::held_empties::HeldPart;
 use super::joint_types::Part;
 use super::pattern_values::{Wanted, is_a_rest};
+use super::put_values::put_of;
 use super::shared_parts::is_a_default;
 use super::written_values::{past_transparent, returns_as_written};
 use crate::prelude::*;
@@ -107,12 +108,23 @@ pub(super) struct Given {
     elsewhere: Vec<Node>,
     /// Those in the tests of a `switch`'s cases, which the flow past it does not go through.
     in_tests: Vec<Node>,
+    /// Those of a member that an earlier call of the function may have run: a read meets them
+    /// where its function starts.
+    before_the_start: Vec<Node>,
+    /// Those that a call puts in a container ([`super::put_values`]), by the place of the call, in
+    /// the order of that.
+    put: Vec<(i32, i32, Node)>,
 }
 
 impl Given {
     /// What gives a member a value in the function that reads it, where `known` says what each
     /// leaves, and nothing else does; its first place, `whole`, is what the member is a part of.
-    pub(super) fn of_a_member(ast: &Ast, whole: Node, known: FxHashMap<Node, Leaves>) -> Self {
+    /// Those of `before_the_start` may have run in an earlier call of the function.
+    pub(super) fn of_a_member(
+        ast: &Ast,
+        (whole, mut before_the_start): (Node, Vec<Node>),
+        known: FxHashMap<Node, Leaves>,
+    ) -> Self {
         let mut places: Vec<Node> = known
             .iter()
             .filter(|&(_, &leaves)| leaves != Leaves::TheWhole)
@@ -121,12 +133,42 @@ impl Given {
         places.sort_unstable_by_key(|place| place.pos(ast));
         let in_a_test = |place: &Node| is_in_the_test_of_a_case(ast, *place);
         let in_tests = places.iter().copied().filter(in_a_test).collect();
+        before_the_start.retain(|place| places.contains(place));
+        let mut put: Vec<(i32, i32, Node)> = (places.iter())
+            .filter_map(|&place| {
+                let call = put_of(ast, place)?.call;
+                Some((call.pos(ast), call.end(ast), place))
+            })
+            .collect();
+        put.sort_unstable_by_key(|&(from, _, _)| from);
         Given {
             places: std::iter::once(whole).chain(places).collect(),
             known,
             elsewhere: Vec::new(),
             in_tests,
+            before_the_start,
+            put,
         }
+    }
+
+    /// Whether `place` is one that the flow tells of.
+    pub(super) fn has(&self, place: Node) -> bool {
+        self.known.contains_key(&place)
+    }
+
+    /// Those that the calls put in a container which the node `ran` of the flow stands for: one, or
+    /// each of an expression.
+    fn put_by(&self, ast: &Ast, ran: Node) -> impl Iterator<Item = Node> + '_ {
+        let (from, to) = if self.put.is_empty() || ran.is_nil() {
+            (0, 0)
+        } else {
+            (ran.pos(ast), ran.end(ast))
+        };
+        let first = self.put.partition_point(|&(at, _, _)| at < from);
+        (self.put.iter().skip(first))
+            .take_while(move |&&(at, _, _)| at < to)
+            .filter(move |&&(_, end, _)| end <= to)
+            .map(|&(_, _, place)| place)
     }
 }
 
@@ -222,6 +264,8 @@ impl Checker<'_> {
                     .collect(),
                 elsewhere: those(&|place| function_around(ast, place) != home),
                 in_tests: those(&|place| is_in_the_test_of_a_case(ast, place)),
+                before_the_start: Vec::new(),
+                put: Vec::new(),
                 places,
             })
         });
@@ -373,6 +417,7 @@ impl Checker<'_> {
                 if inside == home {
                     // (A parameter has its value where its function starts.)
                     met.insert(whole);
+                    met.extend(given.before_the_start.iter().copied());
                     continue;
                 }
                 // (A function that is past each assignment reads what was there where it is
@@ -427,6 +472,9 @@ impl Checker<'_> {
                         continue;
                     }
                 }
+            }
+            if flags.intersects(FlowFlags::BRANCH_LABEL) {
+                met.extend(given.put_by(ast, data.node));
             }
             pending.push((data.antecedent, within));
             // (Of any other node these are no nodes, as the numbers of a `switch`'s clauses.)
@@ -601,8 +649,8 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether the program writes an empty array that a class's field, a loop or the callback of
-    /// a method takes, which is no value of a variable's or of an assignment's (I-3718).
+    /// Whether the program writes an empty array that a class's field, a loop, a collection or the
+    /// callback of a method takes, which is no value of a variable's or of an assignment's (I-3718).
     pub(super) fn is_any_unnamed(&self) -> bool {
         let known = &self.strict_check.met_values.is_any_unnamed;
         *known.get_or_init(|| {
@@ -734,7 +782,8 @@ pub(super) fn keeps_the_value_before(ast: &Ast, place: Node) -> bool {
 }
 
 /// Whether the empty array literal `literal` is, or is a part of, the value of a class's
-/// field of no written type, what a loop goes over, or what a method is called on.
+/// field of no written type, what a loop goes over, what a collection is made with, or what a method
+/// is called on.
 fn is_unnamed(ast: &Ast, literal: Node) -> bool {
     let mut value = literal;
     loop {
@@ -754,6 +803,8 @@ fn is_unnamed(ast: &Ast, literal: Node) -> bool {
             SyntaxKind::PropertyDeclaration | SyntaxKind::Parameter => {
                 return is_a_field_of_no_type(ast, around);
             }
+            // (A collection has what it is made with.)
+            SyntaxKind::NewExpression => return true,
             SyntaxKind::ForOfStatement | SyntaxKind::PropertyAccessExpression => {
                 return past_transparent(ast, around.expression(ast))
                     == past_transparent(ast, value);

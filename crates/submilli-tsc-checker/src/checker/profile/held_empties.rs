@@ -42,14 +42,15 @@
     clippy::cast_precision_loss
 )]
 
-use super::assigned_members::{MetMembers, value_of_a_typed};
+use super::assigned_members::{GivenThere, MetMembers, value_of_a_typed};
 use super::empty_calls::CallHeld;
-use super::empty_reads::Apart;
+use super::empty_reads::Within;
 use super::joint_types::Part;
 use super::member_variance::ValueHold;
 use super::met_values::is_a_field_of_no_type;
 use super::operator_uses::operands_of;
 use super::pattern_values::{Step, Wanted, index_named, is_a_rest, is_pattern, level_of};
+use super::put_values::put_of;
 use super::relations::{Outcome, RunOf};
 use super::shared_parts::{Way, is_a_default, is_checked_there, rests, target_of};
 use super::written_values::{
@@ -85,6 +86,9 @@ const NAMES: usize = 32;
 
 /// Most parts of a type that are asked for an empty array.
 const PARTS: usize = 4096;
+
+/// Most declared functions that give one another which an array is followed through.
+const FUNCTIONS: u8 = 3;
 
 /// Whose type a part of a value is held at.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -124,6 +128,8 @@ pub(super) struct HeldPart {
     /// Whether an operator made it of an element that TypeScript types `never`: the type that
     /// TypeScript gives the result (a `number`, of `c[0]! + 1`) is then of no value that is there.
     pub(super) is_made: bool,
+    /// How many functions, each named by another that gives it, it is what they give of.
+    pub(super) functions: u8,
 }
 
 impl HeldPart {
@@ -141,6 +147,7 @@ impl HeldPart {
             is_told_there: false,
             is_unsure: false,
             is_made: false,
+            functions: 0,
         }
     }
 
@@ -202,11 +209,15 @@ pub(super) struct HeldEmpties {
     pub(super) apart: FxHashSet<Node>,
     /// The walk of the flow that asks what the tests of an element leave, while it runs.
     pub(super) element_walk: Option<super::empty_reads::ElementWalk>,
+    /// The types of objects with a part at the type of its holder ([`Checker::type_around`]).
+    pub(super) made_around: FxHashSet<TypeId>,
     /// By operator: what it gives of the empty arrays that its operands read.
     pub(super) operations: FxHashMap<Node, super::operator_uses::Made>,
     /// Whether the checker is asked what an operation is at a holder's type: what the sites within
     /// take is asked by none of them again ([`Checker::asked_apart`]).
     pub(super) is_asking_apart: bool,
+    /// Whether an operand is asked what else it is beside what an operator made.
+    pub(super) is_asking_beside: bool,
     /// Whether any was made of an element whose array has readers: what it is of is what these
     /// put there, and it may be in all that is known.
     pub(super) is_any_made_of_readers: bool,
@@ -304,10 +315,13 @@ impl Checker<'_> {
         is_value(self.ast, value) && self.is_any_given() && self.may_be_held_before(value)
     }
 
-    /// Whether the program gives an empty array to anything whose reads are asked for it.
+    /// Whether the program gives an empty array to anything whose reads are asked for it. (None is
+    /// asked for in `pin` mode.)
     pub(super) fn is_any_given(&self) -> bool {
         let held = &self.strict_check.held_empties;
-        !held.is_asking_apart && (held.is_any_given || self.is_any_unnamed())
+        self.compiler_options.submilli_scope().is_some()
+            && !held.is_asking_apart
+            && (held.is_any_given || self.is_any_unnamed())
     }
 
     /// The relation to `target`, by a run for what goes with it, of the type of each place that
@@ -409,84 +423,21 @@ impl Checker<'_> {
             if is_by_a_made && held.is_made && (is_a_receiver || held.way.is_empty()) {
                 continue;
             }
-            let output = output.as_deref_mut();
-            let is_of_none = self.is_never(slot)
-                && self.is_an_element(&held)
-                && self.is_given_to_a_written_never(value, argument);
-            let outcome = if is_of_none {
-                self.strict_check_element_of_none((slot, &held), value, place, output)
-            } else {
-                self.relate_held_empty((slot, of), (value, held), place, output)
+            let of_none = self.strict_check_written_nevers(
+                (slot, &held),
+                (value, argument),
+                place,
+                output.as_deref_mut(),
+            );
+            let outcome = match of_none {
+                Some(outcome) => outcome,
+                None => {
+                    let output = output.as_deref_mut();
+                    self.relate_held_empty((slot, of), (value, held), place, output)
+                }
             };
             if outcome != Outcome::Held {
                 return outcome;
-            }
-        }
-        Outcome::Held
-    }
-
-    /// Whether the program writes `never` as the type of what takes `value`, a declaration, the
-    /// function that returns it, or the parameter of `argument`: where TypeScript infers that, it
-    /// says no more of the value than that of an empty array.
-    fn is_given_to_a_written_never(&mut self, value: Node, argument: Option<(Node, i32)>) -> bool {
-        let ast = self.ast;
-        // (A cast to `never` is the program's own word.)
-        if cast_value(ast, past_transparent(ast, value)).is_some() {
-            return false;
-        }
-        let written = if let Some((call, position)) = argument {
-            let Some(signature) = self.resolved_call(call) else {
-                return false;
-            };
-            let declaration = self.declared_as(signature);
-            let Ok(position) = usize::try_from(position) else {
-                return false;
-            };
-            if declaration.is_nil() || !is_function_like(ast, declaration) {
-                return false;
-            }
-            let parameter = declaration.parameters(ast).iter().nth(position);
-            parameter.map_or(Node::NIL, |parameter| parameter.type_(ast))
-        } else {
-            let mut at = value;
-            while matches!(
-                at.parent(ast).kind(ast),
-                SyntaxKind::ParenthesizedExpression | SyntaxKind::ConditionalExpression
-            ) {
-                at = at.parent(ast);
-            }
-            let around = at.parent(ast);
-            match around.kind(ast) {
-                SyntaxKind::VariableDeclaration
-                | SyntaxKind::PropertyDeclaration
-                | SyntaxKind::Parameter
-                | SyntaxKind::ArrowFunction => around.type_(ast),
-                SyntaxKind::ReturnStatement => {
-                    let function = find_ancestor(ast, around, |each| is_function_like(ast, each));
-                    if function.is_nil() {
-                        return false;
-                    }
-                    function.type_(ast)
-                }
-                _ => Node::NIL,
-            }
-        };
-        written.is_some() && written.kind(ast) == SyntaxKind::NeverKeyword
-    }
-
-    /// The error that a place of the type `slot`, a written `never`, is given the element `held`,
-    /// of a type that has values.
-    fn strict_check_element_of_none(
-        &mut self,
-        (slot, held): (TypeId, &HeldPart),
-        value: Node,
-        place: (Node, Option<&'static Message>),
-        mut output: Option<&mut Vec<Diagnostic>>,
-    ) -> Outcome {
-        for given in self.types_of_an_element(held, slot) {
-            if !self.is_never(given) {
-                let apart = Apart::Unassignable(given, slot);
-                return self.report_apart(apart, value, place, output.as_deref_mut());
             }
         }
         Outcome::Held
@@ -634,11 +585,16 @@ impl Checker<'_> {
     /// See [`Checker::function_of_no_result_type`]; of a name, the function that it surely names.
     /// (A site alone asks: functions that give one another would be followed within each other.)
     pub(super) fn function_it_is(&mut self, value: Node) -> Option<Node> {
-        let ast = self.ast;
-        let name = past_transparent(ast, value);
-        if name.is_nil() || name.kind(ast) != SyntaxKind::Identifier {
+        let name = past_transparent(self.ast, value);
+        if name.is_nil() || name.kind(self.ast) != SyntaxKind::Identifier {
             return self.function_of_no_result_type(value);
         }
+        self.function_named(name)
+    }
+
+    /// The function of no written result that `name` surely names, where it is declared alone.
+    fn function_named(&mut self, name: Node) -> Option<Node> {
+        let ast = self.ast;
         let mut names = self.written_names();
         names.follow_aliases();
         let symbol = self.sure_value(name, &mut names)?;
@@ -1053,7 +1009,10 @@ impl Checker<'_> {
     /// before the site asks again, or one was asked for while it was.
     pub(super) fn is_following(&self) -> bool {
         let held = &self.strict_check.held_empties;
-        !held.following.is_empty() || held.awaited.is_some() || held.cycles.is_met
+        !held.following.is_empty()
+            || held.awaited.is_some()
+            || held.cycles.is_met
+            || held.is_asking_beside
     }
 
     /// Whether what `declaration` declares is being followed.
@@ -1187,6 +1146,8 @@ impl Checker<'_> {
                     for held in known.iter() {
                         found.extend(self.part_after_tests(value, read_elsewhere(held)));
                     }
+                } else if let Some(function) = self.function_named(value) {
+                    self.empties_of_a_function_named(function, found);
                 }
                 let own = self.type_of_value(value);
                 if !is_of_a_part && own.is_some() && self.has_an_empty_array(own) {
@@ -1203,6 +1164,7 @@ impl Checker<'_> {
                 }
                 self.empties_past_a_question(value, (&mut *steps, depth), found);
                 self.empties_of_a_call(value, (steps, depth), found);
+                self.name_by_the_key(value, found);
             }
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
                 let whole = past_transparent(ast, value.expression(ast));
@@ -1233,6 +1195,17 @@ impl Checker<'_> {
             }
         }
         found.truncate(PLACES);
+    }
+
+    /// Adds to `found` the declared function `function`, as [`Checker::empties_of_a_function`] does:
+    /// of those that give one another, what the last gives through a few alone.
+    fn empties_of_a_function_named(&mut self, function: Node, found: &mut Vec<HeldPart>) {
+        let mut given = Vec::new();
+        self.empties_of_a_function(function, &mut given);
+        found.extend(given.into_iter().filter_map(|held| {
+            let functions = held.functions.checked_add(1)?;
+            (functions <= FUNCTIONS).then_some(HeldPart { functions, ..held })
+        }));
     }
 
     /// Adds to `found` the `undefined` that the chain `chain` gives of an element of an empty array
@@ -1428,7 +1401,9 @@ impl Checker<'_> {
             }
         };
         if is_of_a_part {
-            met.given.retain(|(_, way)| way.is_empty());
+            // (What a call puts in the whole of it, its part asks for too.)
+            met.given
+                .retain(|given| given.part.is_empty() && put_of(ast, given.place).is_none());
         }
         let mut held = self.empties_of_the_members(&met.given);
         if met.is_as_made {
@@ -1463,16 +1438,38 @@ impl Checker<'_> {
         }
     }
 
-    /// The places that hold an empty array of what the assignments `given` give a member, each
-    /// with the part of it that it gives.
-    pub(super) fn empties_of_the_members(&mut self, given: &[(Node, Way)]) -> Vec<HeldPart> {
+    /// The places that hold an empty array of what the assignments `given` give a member.
+    pub(super) fn empties_of_the_members(&mut self, given: &[GivenThere]) -> Vec<HeldPart> {
         let mut found = Vec::new();
-        for (place, part) in given {
-            for held in self.empties_declared(*place).iter() {
-                found.push(HeldPart {
+        let mut known: FxHashSet<HeldPart> = FxHashSet::default();
+        for given in given {
+            let GivenThere {
+                place,
+                part,
+                within,
+                is_by_another,
+            } = given;
+            let is_a_function = is_function_like(self.ast, *place);
+            let held = if is_a_function {
+                // (By its own name there is what it returns.)
+                Rc::from(self.empties_put(*place))
+            } else {
+                self.empties_declared(*place)
+            };
+            for held in held.iter() {
+                if *is_by_another && self.is_held_by_no_place(*place, held) {
+                    continue;
+                }
+                let Some(held) = self.part_held(held, within) else {
+                    continue;
+                };
+                let held = HeldPart {
                     way: part.iter().chain(&held.way).cloned().collect(),
-                    ..read_elsewhere(held)
-                });
+                    ..read_elsewhere(&held)
+                };
+                if known.insert(held.clone()) {
+                    found.push(held);
+                }
             }
         }
         found
@@ -1585,6 +1582,9 @@ impl Checker<'_> {
     pub(super) fn element_held(&mut self, held: &HeldPart) -> Option<HeldPart> {
         if !held.way.is_empty() {
             return self.part_held(held, &[Some(Part::Element)]);
+        }
+        if let Some(held) = self.part_of_a_reader(held, Within::Part(Part::Element)) {
+            return Some(held);
         }
         let place = self.type_of_a_step(held.place);
         let own = self.type_within(held.own, |c, own| Some(c.type_of_a_step(own)))?;
@@ -1840,6 +1840,9 @@ impl Checker<'_> {
         let ast = self.ast;
         let bounds = (&mut { STEPS }, DEPTH);
         let mut found = Vec::new();
+        if put_of(ast, place).is_some() {
+            return self.empties_put(place);
+        }
         let declaration = match place.kind(ast) {
             SyntaxKind::PropertyDeclaration => {
                 self.empties_of(place.initializer(ast), bounds, &mut found);
@@ -2037,6 +2040,18 @@ impl Checker<'_> {
         }
     }
 
+    /// The part `beyond` of `held`, an element of an array whose elements its readers tell.
+    fn part_read_of_a_reader(&mut self, held: &HeldPart, beyond: &[Part]) -> Option<HeldPart> {
+        let mut held = HeldPart {
+            way: Vec::new(),
+            ..held.clone()
+        };
+        for part in beyond {
+            held = self.part_of_a_reader(&held, Within::Part(part.clone()))?;
+        }
+        Some(held)
+    }
+
     /// The type of the part `path` of what a holder has at the type `place`: of an element, which
     /// TypeScript has as `own` there, that may be of any of several objects, of each.
     pub(super) fn type_at_the_holder(
@@ -2068,6 +2083,9 @@ impl Checker<'_> {
             });
         }
         let beyond = beyond.iter().cloned().collect::<Option<Vec<Part>>>()?;
+        if let Some(held) = self.part_read_of_a_reader(held, &beyond) {
+            return Some(held);
+        }
         if beyond == [Part::Element] {
             return self.element_held(&HeldPart {
                 way: Vec::new(),

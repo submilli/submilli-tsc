@@ -23634,7 +23634,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: of a member of an object that another variable holds, take the assignments by each of them as ones that may run at any time (D-2082), within that module's bounds.
 - Found by PRF-426's probes.
 - Owner: PRF-455.
-- Status: open.
+- Status: closed. PRF-455 (D-2105). Tests: `crates/submilli-tsc/tests/empty_containers.rs`.
 
 ## I-3988 — A `never` within a written type takes an element of an empty array
 
@@ -23644,7 +23644,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: ask the written type's node at the way to the element.
 - Found by PRF-426's probes.
 - Owner: PRF-455.
-- Status: open.
+- Status: closed. PRF-455 (D-2102). Tests: `crates/submilli-tsc/tests/empty_containers.rs`.
 
 ## I-3989 — A long chain of `+=` of elements, and members that all take each other's arrays, take longer than the source grows
 
@@ -23667,7 +23667,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: keep a reader of a part of the element with its way, and relate that part of what the cast puts there.
 - Found by PRF-426's generated programs.
 - Owner: PRF-455.
-- Status: open.
+- Status: closed. PRF-455 (D-2106). Tests: `crates/submilli-tsc/tests/empty_containers.rs`.
 
 ## I-3991 — Containers and calls that an element of an empty array, or the array, goes through and is not followed
 
@@ -23682,7 +23682,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepted; JavaScript: a `TypeError`. Ours: accepted, before PRF-426 too: unsound acceptances of row `array-invariance` (O-20), and the last of row `checked-as` (O-40).
 - Found by PRF-426's behavior review.
 - Owner: PRF-455.
-- Status: open.
+- Status: closed. PRF-455 (D-2104, D-2105, D-2107), but for what a callback puts in an array of arrays by its parameter (I-4046). Tests: `crates/submilli-tsc/tests/empty_containers.rs`.
 
 ## I-3992 — An assignment to a member by an earlier call of the function that reads it is not met
 
@@ -23692,7 +23692,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: at the function's start, of an object of an outer function, meet each assignment of the function too, as a variable's are met (`Given::elsewhere`).
 - Found by PRF-426's Rust review.
 - Owner: PRF-455.
-- Status: open.
+- Status: closed. PRF-455 (D-2103). Tests: `crates/submilli-tsc/tests/empty_containers.rs`.
 
 ## I-3993 — A value beside what an operator made of an element of an empty array is not related
 
@@ -23702,6 +23702,51 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: keep, of a conditional and of a join of the flow, TypeScript's type of the branches that no operator made.
 - Found by PRF-426's Rust review.
 - Owner: PRF-455.
+- Status: closed. PRF-455 (D-2108). Tests: `crates/submilli-tsc/tests/empty_containers.rs`.
+
+## I-4046 — Some ways to put an array in a container, and some other names of one, are not met
+
+- Programs, of an `o: (string | number)[]`, a `b: string[]`, a `const c = [(b = [])]` or `const c = { x: (b = []) }`, each with `o.push(1); const t: string = c[1]![0]!; t.toUpperCase();` or `c.x[0]!` after it:
+  - a callback's parameter: `each([c], (d) => { d.push((o = [])); });` of a `function each<X>(xs: X[], f: (x: X) => void): void`. The same of an object (`d.x = (o = [])`) is refused.
+  - the parameter of a function that is called by its name: `const f = (e: typeof c): void => { e.push((o = [])); }; f(c);`, `e[0] = (o = [])`, a `Map`'s `n.set("b", (o = []))`, and `f({ x: c.x })` of a part. The same of an object is refused. So is a move by a parameter of an object that holds the array (`(z: typeof c) => { z.r.reverse(); }`) not met: `c.r[0]` past it is taken for the listed element.
+  - a call written otherwise: `c["push"]((o = []))`, `const { assign } = Object; assign(c, { x: (o = []) })`, and `c.length = 0; c.push((o = [])); c[0]![0]!`, where the literal's element is taken for what is at 0.
+  - other names: `const d = Object.assign(c, { y: 1 }); d.x = (o = []);`, `[{ x: (b = []) }].concat(c)[1]!.x = (o = []);`, `const g = Object.assign({ b }, { m }); g.m.set("b", (o = []));`, and `m.get("a")!.push((o = []))` of a `Map` of arrays of arrays.
+  - a reader of a part by a spread: `const m = { x: [] }; (m.x as { a: number }[]).push({ a: 1 }); const h = { ...(w ? m.x[0]! : { a: "q" }) }; const t: string = h.a;`.
+  - a bare `[]` by a put, by another name or of an earlier call: `const c = [[]]; c.push([]); (c[1] as number[]).push(1); const t: string = c[1]![0]!;`, and `if (k) { c.x = []; (c.x as number[]).push(1); return ""; } const t: string = c.x[0]!;` (D-2105).
+  - a bare `[]` of a collection, cast at one read and read by another way than `get` at a literal key of a constant: of `const m = new Map([["k", []]]); (m.get("k") as number[]).push(1);`, `const k = "k"; m.get(k)![0]!`, `for (const [, v] of m)`, `const n = m; n.get("k")![0]!`; a `Map` of `{ x: [] }`; `this.m.get("k")` of two methods; a push by `m.forEach`; a `Set` looped over twice.
+  - two names within what a function returns: `function mk() { const r = { xs: (b = []) }; const s = r; return { r, s }; } const c = mk(); c.s.xs = (o = []); … c.r.xs[0]!`.
+- TypeScript: accepted, as of the `never[]`s that it infers; JavaScript: `TypeError: t.toUpperCase is not a function`. Ours: accepted, before PRF-455 too: unsound acceptances of row `array-invariance` (O-20).
+- Cause: where no name leads to `c`, an object literal's own type tells which literal it is (D-2105); an array's type does not. What a parameter is given is asked of the call whose result is followed alone. The other calls and names are not among those that D-2104 and D-2105 follow.
+- Fix: what a parameter is given, by every call of its function and by the type parameter that a call infers; a part of its own for a `Map`'s `get`; the calls named above; and for a bare `[]` a holder for each object that is made, not for each place in the source.
+- Found by PRF-455's probes and its behavior review.
+- Owner: PRF-463.
+- Status: open.
+
+## I-4047 — Two arrays of a `Map` under two keys, and two objects of one literal's type, are taken for one
+
+- Programs, of an `o: (string | number)[]` and a `b: string[]`:
+  - `const m = new Map([["a", (b = [])]]); m.set("b", (o = [])); o.push(1); const t: string = m.get("a")![0] ?? "q";`
+  - `const c = { x: (b = []) }; const f = (e: typeof c): void => { e.x = (o = []); o.push(1); }; f({ x: [] }); const t: string = c.x[0] ?? "q";`
+  - `const c = { x: (b = []) }; function f(): string { const t: string = c.x[0] ?? "q"; c.x = (o = []); o.push(1); c.x = (b = []); return t.toUpperCase(); } return f() + f();`, as the base refuses of a plain `let` (D-2010).
+  - what a `push` put, where the elements before it are not listed by the literal of a variable: `class A { m = [[]]; } const a = new A(); a.m.push((b = [])); (a.m[0] as number[]).push(1);`, the same of `id([[]])`, `[...[[]]]`, `c.at(0)`, and of `c[1]` past `c.unshift((b = []))`; of a parameter's own `z.push(…); z[0]`, of `const [p] = c`, and where the variable is given another array later.
+  - an assignment by one other name that one by a second ends: `const d = c; const e = c; e.x = (o = []); d.x = (b = []); o.push(1); b.push("s"); const t: string = c.x[0]!;` (by the same name, and by the member's own, it is ended).
+  - and, as before PRF-455 too, an object that a function makes at each call, read there by a closure: `const m = { k: [] }; const g = () => m.k; if (k) { (g() as number[]).push(1); return ""; } const t: string = g()[0] ?? "q";` of an `f(k)` that is called with each.
+- TypeScript: accepted; JavaScript: each runs. Ours: TS2322 at `t`, or TS2352 at the cast, since PRF-455 but for the last. The typed twin of the others is refused as well (`m.set("b", o)` of a `Map<string, string[]>`, `e.x = o` of an `x: string[]`), so that each is an array which TypeScript itself would not take there.
+- Cause: a `Map` has no part for a key (D-2104), a literal's type names no one object and an assignment is ended by its own name's alone (D-2105), an assignment of an earlier call is met whatever ends it (D-2103), and a holder is one for each declaration (D-1990).
+- And the error of an array read by what its functions return (`c.f()`) names the part, `number` to `string`, and not the function.
+- Fix: a part of its own for a key that is a literal, met by a `get` of the same one, or of one that is not known; and the elements that are listed told of a field, a call and past `unshift`.
+- Found by PRF-455's probes, its generated programs and its reviews.
+- Owner: PRF-463.
+- Status: open.
+
+## I-4048 — Many other names, and many puts in one container, take longer than the source grows
+
+- Programs, each of N statements and its reads: N times `const dI = c; dI.x = (b = []); { const t: string = c.x[0] ?? "a"; }` of one `c`; N `c.push((b = []))`, each with a read of `c[I]`; N `m.set(k, (b = []))`; N `Object.assign`; N objects put in one box; N object literals of different keys in one array, each read by a name that assigns a member (`const a = [{ x: (b = []), k0: 1 }, …]; { const d = a[I]!; d.x = (b = []); … }`).
+- Time and memory (`quick` profile; the base, then PRF-455): other names, at N of 1,000: 2.8 s and 270 MB; `push`, each read at an index of its own, at 600: 1.7 s, and at 1,000: 4.8 s and 570 MB. At N of 700 and 1,400, before the review's fixes made none slower: `push` read at one index 0.5 s and 1.6 s, then 1.5 s and 5.6 s; `set` 0.3 s and 1.2 s, then 0.6 s and 2.4 s; `Object.assign` 0.5 s and 1.7 s, then 1.1 s and 4.0 s; N objects put in one box 2.0 s and 8.2 s, then 3.7 s and 18.2 s. The literals of different keys at N of 300, 600 and 1,000: 0.5 s, 1.2 s and 3.2 s, then 1.5 s, 10.9 s and 40 s: each name's type is asked for each literal's member. N moves of arrays that are pushed to (`reverse`), at 1,000: 1.4 s, then 6.5 s; one array in N objects: 2.3 s, then 7.9 s. The square is the base's: each read asks the flow for each assignment (I-3989). The `push` that is read at an index of its own is steeper, as each read asks of each put whether it is past the elements that the literal lists.
+- TypeScript: accepted. Ours: accepted.
+- Fix: as I-3989's.
+- Found by PRF-455's timings and its Rust review.
+- Owner: HRD-002.
 - Status: open.
 
 ## I-3896 — Object literals nested some 450 deep take more than 2 GiB

@@ -3650,6 +3650,10 @@ impl Checker<'_> {
             if outcome != Outcome::Held {
                 return outcome;
             }
+            let outcome = self.strict_check_empties_assigned((value.0, place.0));
+            if outcome != Outcome::Held {
+                return outcome;
+            }
         }
         Outcome::Held
     }

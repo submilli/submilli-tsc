@@ -27,7 +27,7 @@
     clippy::cast_precision_loss
 )]
 
-use super::empty_reads::{Apart, DEPTH, Test};
+use super::empty_reads::{Apart, DEPTH, Test, Within};
 use super::fresh_values::Filled;
 use super::held_empties::{HeldPart, Holder};
 use super::joint_types::Part;
@@ -38,6 +38,10 @@ use crate::prelude::*;
 
 /// The methods of an array that give those of its elements that a test passes.
 const TESTED: [&str; 3] = ["filter", "find", "findLast"];
+
+/// Most members of an object that are asked for a function, and how deep.
+const MEMBERS: usize = 64;
+const LEVELS: usize = 4;
 
 /// A call as the holder of an empty array sees it: with that array of the holder's type.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -119,6 +123,9 @@ impl Checker<'_> {
         if !is_told && method.is_none() {
             return;
         }
+        if method.is_some() {
+            self.empties_put_by(call, (&mut *steps, depth), found);
+        }
         let filled = method.and_then(|method| self.fills_an_array(method));
         if filled.is_some_and(Filled::is_receiver) {
             if let Some(receiver) = self.receiver_of(call) {
@@ -132,16 +139,21 @@ impl Checker<'_> {
         }
         if let Some(Filled::ByCallback(position) | Filled::ByCallbacksArrays(position)) = filled {
             let is_of_arrays = matches!(filled, Some(Filled::ByCallbacksArrays(_)));
-            for held in self.given_by_a_callback(call, position) {
-                found.extend(if is_of_arrays {
-                    self.part_flattened(held)
-                } else {
-                    Some(held.within(Part::Element))
-                });
+            // (Of any other than a function that is surely known, its type says what it returns.)
+            if let Some(given) = self.given_by_a_callback(call, position) {
+                for held in given {
+                    found.extend(if is_of_arrays {
+                        self.part_flattened(held)
+                    } else {
+                        Some(held.within(Part::Element))
+                    });
+                }
+                return;
             }
-            return;
         }
-        if makes_an_array && let Some(method) = method {
+        if let Some(method) = method
+            && (makes_an_array || filled.is_some() && self.has_an_empty_array(own))
+        {
             self.empties_added_by((call, method), (&mut *steps, depth), found);
         }
         for held in self.calls_held((call, around), (steps, depth), None) {
@@ -262,6 +274,13 @@ impl Checker<'_> {
             }
             // (Of an element, TypeScript calls what the value may be besides.)
             if self.is_never(held.own) {
+                if let Some(given) = self.part_of_a_reader(&held, Within::Result) {
+                    found.push(HeldPart {
+                        is_given: true,
+                        ..given
+                    });
+                    continue;
+                }
                 let place = self.get_non_nullable_type(held.place);
                 if let Some(place) = self.result_of(place) {
                     found.push(HeldPart {
@@ -299,17 +318,24 @@ impl Checker<'_> {
     /// is `place` of the holder's. Of a union that has more than the elements of the array
     /// (`T | D`), that is of the part that TypeScript leaves out; none where both are the same.
     fn own_beside(&mut self, place: TypeId, own: TypeId) -> Option<TypeId> {
+        self.own_beside_within((place, own), DEPTH)
+    }
+
+    /// See [`Checker::own_beside`], of a function that gives functions to `left` levels: one that
+    /// gives itself (`type F = () => F`) has no last.
+    fn own_beside_within(&mut self, (place, own): (TypeId, TypeId), left: usize) -> Option<TypeId> {
         if place.is_nil() || own.is_nil() || place == own {
             return None;
         }
         if self.ty(own).flags.intersects(TypeFlags::UNDEFINED) {
             return Some(self.never_type);
         }
-        if self.has_an_empty_array(own) {
+        if self.has_an_empty_array(own) || self.has_a_function_that_gives_one(own) {
             return Some(own);
         }
         if let (Some(place), Some(result)) = (self.result_of(place), self.result_of(own)) {
-            let result = self.own_beside(place, result)?;
+            let left = left.checked_sub(1)?;
+            let result = self.own_beside_within((place, result), left)?;
             return Some(self.function_giving(result));
         }
         let own = self.members_of_a_value(own, own);
@@ -317,6 +343,35 @@ impl Checker<'_> {
             return Some(self.create_array_type(self.never_type));
         }
         self.is_all_primitive(own).then_some(self.never_type)
+    }
+
+    /// Whether a member of an object of the type `ty` (`{ v: g }`) is a function that gives an empty
+    /// array, or an element of one.
+    fn has_a_function_that_gives_one(&mut self, ty: TypeId) -> bool {
+        let mut pending = vec![(ty, 0_usize)];
+        let mut left = MEMBERS;
+        while let Some((ty, level)) = pending.pop() {
+            for object in self.objects_of(ty) {
+                if !(self.ty(object).object_flags).intersects(ObjectFlags::ANONYMOUS) {
+                    continue;
+                }
+                for property in self.get_properties_of_type(object).to_vec() {
+                    let Some(rest) = left.checked_sub(1) else {
+                        return false;
+                    };
+                    left = rest;
+                    let member = self.get_type_of_symbol(property);
+                    let given = self.result_of(member);
+                    if given.is_some_and(|given| self.has_an_empty_array(given)) {
+                        return true;
+                    }
+                    if level < LEVELS {
+                        pending.push((member, level.saturating_add(1)));
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// `held`, of what `call` gives, where it is of the elements that a test passes (`filter`,
@@ -352,25 +407,24 @@ impl Checker<'_> {
         held
     }
 
-    /// Who holds what the callback at `position` of the arguments of `call` returns.
-    fn given_by_a_callback(&mut self, call: Node, position: usize) -> Vec<HeldPart> {
+    /// Who holds what the callback at `position` of the arguments of `call` returns; none where it is
+    /// not surely known which function that is.
+    fn given_by_a_callback(&mut self, call: Node, position: usize) -> Option<Vec<HeldPart>> {
         let ast = self.ast;
-        let Some(callback) = call.arguments(ast).iter().nth(position) else {
-            return Vec::new();
-        };
+        let callback = call.arguments(ast).iter().nth(position)?;
         let ty = self.type_of_value(callback);
         let signature = self.get_single_call_signature(ty);
         if signature.is_nil() {
-            return Vec::new();
+            return None;
         }
         let function = self.sig(signature).declaration;
         if function.is_nil()
             || !returns_as_written(ast, function)
             || !self.is_surely(callback, function)
         {
-            return Vec::new();
+            return None;
         }
-        self.empties_declared(function).to_vec()
+        Some(self.empties_declared(function).to_vec())
     }
 
     /// The places that hold an empty array of what `call` is of a method of; none where it is of
@@ -442,6 +496,9 @@ impl Checker<'_> {
         let given = self.get_return_type_of_signature(resolved);
         let is_made = self.is_prelude_declaration(self.sig(generic).declaration)
             && self.is_array_or_tuple_type(given);
+        let is_in_a_collection = call.kind(ast) == SyntaxKind::NewExpression
+            && self.is_prelude_type(given)
+            && self.has_an_empty_array(given);
         for (index, argument) in call.arguments(ast).iter().enumerate() {
             let Ok(position) = i32::try_from(index) else {
                 break;
@@ -460,6 +517,11 @@ impl Checker<'_> {
                 Some(_) if until.is_some_and(|until| index >= until) => continue,
                 Some(function) => found.extend(self.empties_declared(function).iter().cloned()),
                 None => self.empties_of(argument, (&mut *steps, depth), &mut found),
+            }
+            // (What is made there, no variable has as it is: each read at a key names it.)
+            if is_in_a_collection && !is_spread {
+                let whole = self.type_of_value(argument);
+                self.name_empties((argument, call), whole, &mut found);
             }
             for held in found {
                 let Some(instance) = self.call_at((call, position), argument, &held) else {
@@ -685,17 +747,17 @@ impl Checker<'_> {
         }
         let place = self.members_of_a_value(held.place, held.own);
         Some(Around {
-            at_the_holders: self.type_around((&levels, held.is_made), place)?,
-            own: self.type_around((&levels, held.is_made), held.own)?,
+            at_the_holders: self.type_around(&levels, place)?,
+            own: self.type_around(&levels, held.own)?,
         })
     }
 
     /// A type of `part`, by the types that `levels` leads through, and the part of each.
-    /// Of a part that an operator made (`is_made`), an object literal's stays one, whose members an
-    /// index signature takes: TypeScript's own type of the part says nothing of it.
-    fn type_around(
+    /// That of an object literal stays one, whose members an index signature takes
+    /// (`Object.values({ a: c[0]! })`).
+    pub(super) fn type_around(
         &mut self,
-        (levels, is_made): (&[(TypeId, Part)], bool),
+        levels: &[(TypeId, Part)],
         part: TypeId,
     ) -> Option<TypeId> {
         let mut around = part;
@@ -717,17 +779,23 @@ impl Checker<'_> {
                     let member = self.create_symbol_with_type(property, around);
                     let members = self.symbols.new_table();
                     self.symbols.set(members, name, member);
-                    let symbol = if is_made {
-                        self.ty(object).symbol
-                    } else {
-                        SymbolId::NIL
-                    };
-                    self.new_anonymous_type(symbol, members, &[], &[], &[])
+                    let symbol = self.symbol_of_a_literals(object);
+                    let made = self.new_anonymous_type(symbol, members, &[], &[], &[]);
+                    self.strict_check.held_empties.made_around.insert(made);
+                    made
                 }
                 _ => self.create_array_type(around),
             };
         }
         Some(around)
+    }
+
+    /// The symbol of the object literal that `ty` is of; nil where it is of none.
+    fn symbol_of_a_literals(&self, ty: TypeId) -> SymbolId {
+        let symbol = self.ty(ty).symbol;
+        let is_one =
+            symbol.is_some() && (self.sym(symbol).flags).intersects(SymbolFlags::OBJECT_LITERAL);
+        if is_one { symbol } else { SymbolId::NIL }
     }
 
     /// The signature of the method `name` of the type `receiver` that the call resolved to
@@ -1102,10 +1170,7 @@ impl Checker<'_> {
         let Some(depth) = depth.checked_sub(1) else {
             return ty;
         };
-        let is_made = self.ty(ty).object_flags.intersects(ObjectFlags::ANONYMOUS)
-            && self.ty(ty).symbol.is_nil()
-            && !self.is_function_object_type(ty);
-        if is_made {
+        if self.strict_check.held_empties.made_around.contains(&ty) {
             let members = self.symbols.new_table();
             for property in self.get_properties_of_type(ty).to_vec() {
                 let member = self.get_type_of_symbol(property);
@@ -1114,7 +1179,10 @@ impl Checker<'_> {
                 let name = self.sym(property).name.clone();
                 self.symbols.set(members, &name, member);
             }
-            return self.new_anonymous_type(SymbolId::NIL, members, &[], &[], &[]);
+            let symbol = self.symbol_of_a_literals(ty);
+            let made = self.new_anonymous_type(symbol, members, &[], &[], &[]);
+            self.strict_check.held_empties.made_around.insert(made);
+            return made;
         }
         if self.is_array_type(ty) || self.is_tuple_type(ty) {
             let mut elements = self.get_type_arguments(ty).to_vec();

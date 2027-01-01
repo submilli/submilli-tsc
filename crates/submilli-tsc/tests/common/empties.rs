@@ -1,5 +1,11 @@
 //! Programs of empty arrays, among a wide array and a narrow one.
 
+use std::collections::BTreeMap;
+
+use submilli_front_end::{ModulePath, PackageDeclaration, Sources};
+use submilli_tsc::SyntaxTree;
+use submilli_tsc::typechecker::infer::infer_package_checked;
+
 use super::rows::{accepted, refused};
 
 pub const ARRAY_INVARIANCE: &str = "array-invariance";
@@ -45,4 +51,35 @@ pub fn all_accepted(programs: &[&str]) {
     for body in programs {
         accepted(&among(body));
     }
+}
+
+/// The errors of the package of `modules`, each a name and a text, that is entered by the first.
+pub fn errors_of_a_package(modules: &[(&str, &str)]) -> Vec<String> {
+    let mut sources = Sources::new();
+    let parsed: Vec<_> = modules
+        .iter()
+        .map(|(path, text)| {
+            let file = sources.add(*path, *text).unwrap();
+            let (tree, _) = SyntaxTree::parse(text, file).unwrap();
+            (ModulePath::from(*path), file, tree)
+        })
+        .collect();
+    let packages: BTreeMap<String, PackageDeclaration> = super::runtime()
+        .into_iter()
+        .map(|declaration| (declaration.package_name.clone(), declaration))
+        .collect();
+    let trees = parsed
+        .iter()
+        .map(|(path, file, tree)| (path.clone(), *file, tree))
+        .collect();
+    let (_, _, found) = infer_package_checked(
+        "@acme/app",
+        ModulePath::from(modules[0].0),
+        trees,
+        &sources,
+        packages,
+        BTreeMap::new(),
+    )
+    .unwrap();
+    found.into_iter().map(|error| error.message).collect()
 }

@@ -10,14 +10,10 @@
 
 mod common;
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use submilli_front_end::{FileId, ModulePath, PackageDeclaration, Sources};
-use submilli_tsc::SyntaxTree;
-use submilli_tsc::typechecker::infer::infer_package_checked;
-
+use common::empties::errors_of_a_package;
 use common::rows::{accepted, checked, refused};
 
 const ARRAY_INVARIANCE: &str = "array-invariance";
@@ -566,39 +562,6 @@ const id = <X>(x: X): X => x;
     }
 }
 
-/// The errors of a package of the module `given` and of `main`, which reads it.
-fn errors_of_a_package(given: &str, main: &str) -> Vec<String> {
-    let modules = [("main", main), ("given", given)];
-    let mut sources = Sources::new();
-    let parsed: Vec<(ModulePath, FileId, SyntaxTree)> = modules
-        .iter()
-        .map(|(path, text)| {
-            let file = sources.add(*path, *text).unwrap();
-            let (tree, _) = SyntaxTree::parse(text, file).unwrap();
-            (ModulePath::from(*path), file, tree)
-        })
-        .collect();
-    let packages: BTreeMap<String, PackageDeclaration> = common::runtime()
-        .into_iter()
-        .map(|declaration| (declaration.package_name.clone(), declaration))
-        .collect();
-    let trees = parsed
-        .iter()
-        .map(|(path, file, tree)| (path.clone(), *file, tree))
-        .collect();
-    let main = ModulePath::from("main");
-    let (_, _, found) = infer_package_checked(
-        "@acme/app",
-        main,
-        trees,
-        &sources,
-        packages,
-        BTreeMap::new(),
-    )
-    .unwrap();
-    found.into_iter().map(|error| error.message).collect()
-}
-
 /// The place of what a module exports is asked for where another module reads it.
 #[test]
 fn an_empty_array_of_another_module_is_of_the_type_of_its_place() {
@@ -608,7 +571,7 @@ export const d = { x: (o = []) };
 ";
     let errors = |body: &str| {
         let main = format!("import {{ c, d }} from \"./given\";\n{body}\n");
-        errors_of_a_package(given, &main)
+        errors_of_a_package(&[("main", main.as_str()), ("given", given)])
     };
     let agrees =
         "export const p: (string | number)[] = c; export const q: (string | number)[] = d.x;";

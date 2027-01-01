@@ -97,6 +97,16 @@ pub(super) struct Readers {
     tested: FxHashMap<TypeId, (TypeId, Test)>,
     /// The other way round.
     passed: FxHashMap<(TypeId, Test), TypeId>,
+    /// The parts of elements that readers are of ([`Test::Part`]).
+    parts: Vec<Within>,
+}
+
+/// What of an element a read is of.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) enum Within {
+    Part(Part),
+    /// What it returns, where it is a function.
+    Result,
 }
 
 /// A walk of the flow before an element, of a type that one of the assignments of the reference
@@ -131,6 +141,8 @@ pub(super) enum Test {
     Facts(TypeFacts),
     /// The function of this signature, given to a `filter` or a `find`.
     Function(SignatureId),
+    /// None: what is read is this part of the element, of [`Readers::parts`].
+    Part(usize),
 }
 
 /// What a site does with the elements of an array that no place holds.
@@ -146,10 +158,21 @@ pub(super) enum Use {
     Puts,
 }
 
+/// Most parts of parts of the elements of one array whose readers are told apart, and how deep:
+/// of more, nothing is told (`h = w ? h.next : h.f()`, each of which doubles the ways).
+const PARTS: usize = 64;
+const PARTS_DEPTH: usize = 4;
+
 /// An empty array that a variable of no written type holds, and no place of an assignment.
 struct NamedArray {
+    /// What gives it to that, or what a collection is made with.
+    place: Node,
+    /// The variable; the `new` of a collection that is made with it, which each read at a key names
+    /// anew ([`Checker::name_by_the_key`]).
     declaration: Node,
     views: Vec<View>,
+    /// How many parts of its elements have readers of their own.
+    parts: usize,
 }
 
 /// How a site reads such an array.
@@ -332,7 +355,7 @@ impl Checker<'_> {
         while let Some(inner) = cast_value(self.ast, past_transparent(self.ast, operand)) {
             operand = inner;
         }
-        let mut found = self.empties_at(operand);
+        let mut found = self.empties_cast_to(operand, target);
         found.retain(|held| held.holder != Holder::NoOne);
         for held in found {
             if let Holder::Readers(reader) = held.holder {
@@ -362,6 +385,17 @@ impl Checker<'_> {
         }
     }
 
+    /// The places that hold an empty array of `operand`, which the program casts to the type
+    /// `target`: of those of its members too that a class declares with no written type.
+    fn empties_cast_to(&mut self, operand: Node, target: TypeId) -> Vec<HeldPart> {
+        let mut found = self.empties_at(operand);
+        let of = self.type_of_value(operand);
+        if of.is_some() && target.is_some() {
+            found.extend(self.once_followed(|c| c.empties_of_members_given((of, target))));
+        }
+        found
+    }
+
     /// Asks of each cast of the program that may be of an empty array, or of what was read or
     /// made of one, whether it is proven ([`Checker::is_cast_of_empties_proven`]): once all
     /// files are checked, and every reader is known.
@@ -386,7 +420,7 @@ impl Checker<'_> {
         let operand = cast.expression(self.ast);
         let target = self.get_type_from_type_node(cast.type_(self.ast));
         self.deciding(|c| {
-            let mut found = c.empties_at(operand);
+            let mut found = c.empties_cast_to(operand, target);
             if let Some(function) = c.function_it_is(operand) {
                 let named = c.once_followed(|c| {
                     let mut named = Vec::new();
@@ -584,7 +618,7 @@ impl Checker<'_> {
 
     /// The parts of `held`, of an object or an array around what was the holder's, that say
     /// nothing of what they hold.
-    fn parts_of_never(&mut self, held: &HeldPart) -> Vec<(Part, HeldPart)> {
+    pub(super) fn parts_of_never(&mut self, held: &HeldPart) -> Vec<(Part, HeldPart)> {
         let mut parts = Vec::new();
         for object in self.objects_of(held.own) {
             let around: Vec<Part> = if self.is_tuple_type(object) {
@@ -665,7 +699,11 @@ impl Checker<'_> {
 
     /// Of a function `held` at a place of the type `slot`, what it returns, and the type of that
     /// at the place; none where either is no function.
-    fn given_by_functions(&mut self, slot: TypeId, held: &HeldPart) -> Option<(TypeId, HeldPart)> {
+    pub(super) fn given_by_functions(
+        &mut self,
+        slot: TypeId,
+        held: &HeldPart,
+    ) -> Option<(TypeId, HeldPart)> {
         let (own, place) = (self.result_of(held.own)?, self.result_of(held.place)?);
         let slot = self.get_non_nullable_type(slot);
         let slot = self.result_of(slot)?;
@@ -733,7 +771,13 @@ impl Checker<'_> {
                     && self.written_apart((element, of), earlier).is_some()
             };
             if is_apart {
-                let apart = Apart::Unassignable(element, earlier.element);
+                // (A reader of a part is apart from that of the value.)
+                let (given, read) = if self.is_of_a_part(earlier.reader) {
+                    self.apart_by_a_part(element, earlier)
+                } else {
+                    (element, earlier.element)
+                };
+                let apart = Apart::Unassignable(given, read);
                 return self.report_apart(apart, value, place, None);
             }
         }
@@ -826,7 +870,135 @@ impl Checker<'_> {
             Test::Flow(reference) => self.left_by_the_flow(reference, ty),
             Test::Facts(facts) => self.get_type_with_facts(ty, facts),
             Test::Function(signature) => self.left_by_a_function(signature, ty),
+            Test::Part(part) => self.type_of_a_step_within(ty, part),
         }
+    }
+
+    /// The type of the part `part` of an element of the type `ty`: a `never` where it has none.
+    fn type_of_a_step_within(&mut self, ty: TypeId, part: usize) -> TypeId {
+        let never = self.never_type;
+        let step = self.readers().parts.get(part).cloned();
+        let found = match step {
+            Some(Within::Part(part)) => self.type_at_the_holder((ty, never), &[part]),
+            Some(Within::Result) => {
+                let mut results = Vec::new();
+                for member in self.union_members(ty) {
+                    results.extend(self.result_of(member));
+                }
+                Some(self.get_union_type(&results))
+            }
+            None => None,
+        };
+        found.unwrap_or(never)
+    }
+
+    /// `held`, an element of an array that a variable alone holds, where its part `step` is read:
+    /// none of any other.
+    pub(super) fn part_of_a_reader(&mut self, held: &HeldPart, step: Within) -> Option<HeldPart> {
+        let Holder::Readers(reader) = held.holder else {
+            return None;
+        };
+        let members = self.union_members(held.place);
+        if !self.is_never(held.own) || !members.contains(&reader) {
+            return None;
+        }
+        let parts = &mut self.strict_check.held_empties.readers.parts;
+        let part = match parts.iter().position(|known| *known == step) {
+            Some(known) => known,
+            None => {
+                parts.push(step);
+                parts.len().saturating_sub(1)
+            }
+        };
+        let test = Test::Part(part);
+        let passed = match self.readers().passed.get(&(reader, test)) {
+            Some(&known) => known,
+            None => {
+                let array = self.array_read(reader);
+                if self.parts_on_the_way(reader) >= PARTS_DEPTH {
+                    return None;
+                }
+                let arrays = &mut self.strict_check.held_empties.readers.arrays;
+                let array = arrays.get_mut(&array).filter(|array| array.parts < PARTS)?;
+                array.parts = array.parts.saturating_add(1);
+                self.reader_of_those_that_pass(reader, test)
+            }
+        };
+        let places: Vec<TypeId> = members
+            .into_iter()
+            .map(|member| {
+                if member == reader {
+                    passed
+                } else {
+                    self.left_by(test, member)
+                }
+            })
+            .collect();
+        Some(HeldPart {
+            way: Vec::new(),
+            place: self.get_union_type(&places),
+            holder: Holder::Readers(passed),
+            ..held.clone()
+        })
+    }
+
+    /// Whether `reader` stands for a part of the elements, and not for these.
+    fn is_of_a_part(&self, reader: TypeId) -> bool {
+        self.parts_on_the_way(reader) > 0
+    }
+
+    /// How many parts lead from an element to what `reader` stands for.
+    fn parts_on_the_way(&self, mut reader: TypeId) -> usize {
+        let mut count = 0_usize;
+        while let Some(&(before, test)) = self.readers().tested.get(&reader) {
+            count = count.saturating_add(usize::from(matches!(test, Test::Part(_))));
+            reader = before;
+        }
+        count
+    }
+
+    /// What an error says of `written`, put in an array of which `earlier` reads a part of the
+    /// elements, and what that asks for: each whole, where members alone lead to the part, else
+    /// the part of each.
+    fn apart_by_a_part(&mut self, written: TypeId, earlier: View) -> (TypeId, TypeId) {
+        match self.with_the_part(written, earlier.reader, earlier.element) {
+            // (Of a literal it is not asked for members that only this reader leaves out.)
+            Some(whole) => (self.get_regular_type_of_object_literal(written), whole),
+            None => (self.elements_read(earlier.reader, written), earlier.element),
+        }
+    }
+
+    /// The type of an element with that of the part that `reader` stands for at `part`, where it is
+    /// one of members alone: what an error says of the whole of an element that is put there.
+    fn with_the_part(
+        &mut self,
+        element: TypeId,
+        mut reader: TypeId,
+        part: TypeId,
+    ) -> Option<TypeId> {
+        let mut steps = Vec::new();
+        while let Some(&(before, test)) = self.readers().tested.get(&reader) {
+            reader = before;
+            // (A `!` leaves the members as they are.)
+            if matches!(test, Test::Facts(_)) {
+                continue;
+            }
+            let Test::Part(step) = test else {
+                return None;
+            };
+            let Within::Part(step) = self.readers().parts.get(step)? else {
+                return None;
+            };
+            steps.push(step.clone());
+        }
+        let mut levels = Vec::new();
+        let mut at = element;
+        for step in steps.into_iter().rev() {
+            let inner = self.part_type_of_each(at, &step)?;
+            levels.push((at, step));
+            at = inner;
+        }
+        self.type_around(&levels, part)
     }
 
     /// See [`Checker::left_by`], of the tests on the way to `reference`: by a walk of the flow
@@ -1230,7 +1402,7 @@ impl Checker<'_> {
         let mut compared: Vec<TypeId> = Vec::new();
         let (tested, flow) = match test {
             Test::Flow(reference) => (reference, self.flow_before(reference)),
-            Test::Facts(_) => return false,
+            Test::Facts(_) | Test::Part(_) => return false,
             Test::Function(signature) => {
                 let Some((_, name, value)) = self.body_of_a_test(signature) else {
                     return false;
@@ -1283,7 +1455,7 @@ impl Checker<'_> {
         let ty = self.get_union_type(&compared);
         let left = match test {
             Test::Flow(reference) => self.left_by_the_flow(reference, ty),
-            Test::Facts(_) => ty,
+            Test::Facts(_) | Test::Part(_) => ty,
             Test::Function(signature) => self.type_left_by_the_body(signature, ty),
         };
         left != ty
@@ -1400,17 +1572,21 @@ impl Checker<'_> {
         }
         let asks = asked.into_iter().any(|ty| self.left_by(test, ty) != ty)
             || self.leaves_out_a_value(test);
-        let passed = if asks {
-            let passed = self.new_type_parameter(SymbolId::NIL);
-            self.ty_mut(passed).as_type_parameter_mut().constraint = self.no_constraint_type;
-            let tested = &mut self.strict_check.held_empties.readers.tested;
-            tested.insert(passed, (reader, test));
-            passed
-        } else {
-            reader
-        };
+        if asks {
+            return self.reader_of_those_that_pass(reader, test);
+        }
         let known = &mut self.strict_check.held_empties.readers.passed;
-        known.insert((reader, test), passed);
+        known.insert((reader, test), reader);
+        reader
+    }
+
+    /// See [`Checker::reader_past`], of a test that asks something of them.
+    fn reader_of_those_that_pass(&mut self, reader: TypeId, test: Test) -> TypeId {
+        let passed = self.new_type_parameter(SymbolId::NIL);
+        self.ty_mut(passed).as_type_parameter_mut().constraint = self.no_constraint_type;
+        let readers = &mut self.strict_check.held_empties.readers;
+        readers.tested.insert(passed, (reader, test));
+        readers.passed.insert((reader, test), passed);
         passed
     }
 
@@ -1503,8 +1679,10 @@ impl Checker<'_> {
         readers.arrays.insert(
             reader,
             NamedArray {
+                place,
                 declaration,
                 views: Vec::new(),
+                parts: 0,
             },
         );
         reader
@@ -1514,15 +1692,81 @@ impl Checker<'_> {
     /// the function's is another at each call, so what it alone held no one holds.
     pub(super) fn leave_function(&self, function: Node, found: &mut [HeldPart]) {
         for held in found {
+            // (One that a collection has is named where that is read.)
             if let Holder::Readers(reader) = held.holder
                 && let Some(array) = self.readers().arrays.get(&self.array_read(reader))
                 && is_node_descendant_of(self.ast, array.declaration, function)
+                && array.declaration.kind(self.ast) != SyntaxKind::NewExpression
                 && !self.is_what_a_callback_takes(array.declaration, function)
             {
                 held.holder = Holder::NoOne;
                 held.place = held.own;
             }
         }
+    }
+
+    /// Whether `held` is of an array that `place` makes, and that no other place holds.
+    pub(super) fn is_held_by_no_place(&self, place: Node, held: &HeldPart) -> bool {
+        match held.holder {
+            Holder::NoOne => true,
+            Holder::Readers(reader) => (self.readers().arrays)
+                .get(&self.array_read(reader))
+                .is_some_and(|array| array.place == place),
+            Holder::Place => false,
+        }
+    }
+
+    /// Gives each empty array of `found` that a collection was made with, and no place holds, to
+    /// the key at which `call` gets it (`m.get("k")`) of a collection that a constant names: what
+    /// another read at the same key has is the same array. At any other read it is no one's, as the
+    /// arrays of two keys, or of two collections that one function makes, are two.
+    pub(super) fn name_by_the_key(&mut self, call: Node, found: &mut Vec<HeldPart>) {
+        let is_of_a_collection = |c: &Self, held: &HeldPart| match held.holder {
+            Holder::Readers(reader) => (c.readers().arrays)
+                .get(&c.array_read(reader))
+                .filter(|array| array.declaration.kind(c.ast) == SyntaxKind::NewExpression)
+                .map(|_| reader),
+            _ => None,
+        };
+        if call.kind(self.ast) != SyntaxKind::CallExpression
+            || found
+                .iter()
+                .all(|held| is_of_a_collection(self, held).is_none())
+        {
+            return;
+        }
+        let Some((declaration, way)) = self.collection_and_key(call) else {
+            return;
+        };
+        for held in found {
+            let Some(reader) = is_of_a_collection(self, held) else {
+                continue;
+            };
+            let way = way.iter().chain(&held.way).cloned().collect();
+            let named = self.reader_of((declaration, &way), declaration);
+            // (`get` gives `undefined` beside it.)
+            let mapper = self.new_simple_type_mapper(reader, named);
+            held.place = self.instantiate_type(held.place, mapper);
+            held.holder = Holder::Readers(named);
+        }
+    }
+
+    /// The constant that names the collection that `call` gets an element of, and the way from it
+    /// to what that has at the literal key of `call`.
+    fn collection_and_key(&mut self, call: Node) -> Option<(Node, Way)> {
+        let ast = self.ast;
+        let method = self.method_of_the_library(call)?;
+        let (_, name) = self.names_of_a_librarys(method)?;
+        let key = past_transparent(ast, call.arguments(ast).iter().next()?);
+        let is_a_literal =
+            is_string_literal_like(ast, key) || key.kind(ast) == SyntaxKind::NumericLiteral;
+        if name != "get" || !is_a_literal {
+            return None;
+        }
+        let receiver = self.receiver_of(call)?;
+        let (declaration, mut way) = self.collection_named(receiver)?;
+        way.push(Some(Part::Member(key.text_name(ast))));
+        Some((declaration, way))
     }
 
     /// Whether `declaration` is the parameter of the callback `function`, or a name of its pattern,
@@ -1588,6 +1832,10 @@ impl Checker<'_> {
                 continue;
             };
             for &earlier in &before {
+                // (Of two parts, neither says what the other is.)
+                if self.is_of_a_part(earlier.reader) && self.is_of_a_part(reader) {
+                    continue;
+                }
                 let apart = match earlier.of {
                     _ if earlier.is_cast => self.apart_as_casts(earlier, (view.0, reader)),
                     Use::Reads => self.written_apart(view, earlier),
@@ -1626,6 +1874,9 @@ impl Checker<'_> {
         let Some(array) = arrays.get_mut(&array) else {
             return;
         };
+        if array.declaration.kind(self.ast) == SyntaxKind::NewExpression {
+            return;
+        }
         let mut is_added = false;
         for (element, of) in views {
             let view = View {
@@ -1647,6 +1898,13 @@ impl Checker<'_> {
         if is_added {
             self.forget_what_was_made();
         }
+    }
+
+    /// Notes that `site` reads the array of `reader`, or an element of it, where the program writes
+    /// that there is none: what is put there later is related to that.
+    pub(super) fn note_a_reader_of_none(&mut self, reader: TypeId, site: Node) {
+        let never = self.never_type;
+        self.note_views(reader, vec![(never, Use::Reads)], (site, false));
     }
 
     /// The relation of a cast to the type `target` of a value with `held`, of the empty array of
@@ -1671,7 +1929,8 @@ impl Checker<'_> {
             .get(&array)
             .map_or_else(Vec::new, |array| array.views.clone());
         for earlier in before {
-            if earlier.of == Use::Puts {
+            let are_of_parts = self.is_of_a_part(earlier.reader) && self.is_of_a_part(reader);
+            if earlier.of == Use::Puts || are_of_parts {
                 continue;
             }
             for &(element, _) in &views {
@@ -1717,6 +1976,10 @@ impl Checker<'_> {
         let read = self.elements_read(earlier.reader, written);
         if self.is_type_assignable_to(read, element) {
             return None;
+        }
+        if self.is_of_a_part(earlier.reader) {
+            let (written, read) = self.apart_by_a_part(written, earlier);
+            return Some(Apart::Unassignable(written, read));
         }
         let (read, written) = (
             self.create_array_type(element),
