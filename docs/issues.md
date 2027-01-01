@@ -22761,7 +22761,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepted. JavaScript: `"z"`.
 - Ours: `MissingValueError`. With no `null` in the type the `?.` takes the missing value (INT-140, D-775): `chains.rs` asks
   `tests_missing_read` only where the type is never nullish, and a type that names `null` alone is left out.
-- Owner: INT-484.
+- Found on 2027-01-01 to be wider: a plain `xs[0]?.name` of an empty `(N | null)[]`, a local that holds the read, and a type parameter bound by a union.
+- Owner: INT-604 (before the switch, D-2155).
 
 ## I-3570 — A call of a read that finds no value throws before its arguments run
 
@@ -23923,4 +23924,13 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepted, and does not check. Ours: should throw a `TypeError`, as a cast is checked here, and gives the value, without its `id`.
 - Cause: no test is recorded of an interface that is met only in the type arguments of another instance of the same generic interface.
 - Owner: INT-595.
+- Status: open.
+
+## I-4197 — A generic function held at a type that returns `void` checks its result as `void`
+
+- Program (upstream's `generic_instantiation_dropped_result.ts`, Linear SUB-2949): `const id = <T,>(v: unknown): T => v as T; const g: (v: unknown) => void = id;
+  g("x");`, and the same of `session.get<T>(key)`.
+- TypeScript: accepted. JavaScript: runs.
+- Ours: `TypeError: type mismatch: expected T, got string`: the type parameter is given `void`, so the run-time test of it refuses every value but `undefined`.
+- Owner: INT-604.
 - Status: open.
