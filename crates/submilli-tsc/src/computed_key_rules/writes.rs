@@ -1,6 +1,7 @@
 //! What an object literal writes, in the order that the run does: its own
-//! members, those its spreads copy and its computed names, with those of
-//! the literals that its spreads copy, each in a way of its own.
+//! members, those its spreads copy, its computed names and the index
+//! signatures of what its spreads copy, with those of the literals that its
+//! spreads copy, each in a way of its own.
 
 #![deny(
     clippy::unwrap_used,
@@ -39,15 +40,36 @@ pub(super) struct Member {
     pub(super) written: Option<TypeId>,
 }
 
-/// A member of a computed name of no literal type.
+/// What writes a member of a name that is not known: a computed name of more
+/// names than one, or the index signature of a value that a spread copies.
 pub(super) struct Key {
-    /// The computed name.
-    pub(super) name: Node,
+    pub(super) by: By,
     pub(super) names: KeyNames,
     /// The type of its value.
     pub(super) ty: TypeId,
-    /// The expression of its value, of no method or accessor.
-    pub(super) value: Option<Node>,
+}
+
+/// What a [`Key`] is.
+#[derive(Clone, Copy)]
+pub(super) enum By {
+    Name {
+        /// The computed name.
+        name: Node,
+        /// The expression of its value, of no method or accessor.
+        value: Option<Node>,
+    },
+    /// The expression of the value that the spread copies.
+    Record(Node),
+}
+
+impl By {
+    /// Where it is written.
+    pub(super) fn node(self) -> Node {
+        match self {
+            By::Name { name, .. } => name,
+            By::Record(value) => value,
+        }
+    }
 }
 
 /// A step of the run through a literal.
@@ -82,11 +104,13 @@ enum Task {
     Copied(Vec<Member>),
     Enter(Node),
     Leave,
+    /// A value that is no literal, and that a spread may copy.
+    Value(Node),
 }
 
-/// What the object literal `literal` writes; `None` where no computed name of
-/// it is of no literal type. Adds to `copied` the literals that its spreads
-/// copy.
+/// What the object literal `literal` writes; `None` where it writes no member
+/// of a name that is not known. Adds to `copied` the literals that its
+/// spreads copy.
 pub(super) fn of_literal(
     checker: &mut Checker<'_>,
     ast: &Ast,
@@ -94,7 +118,7 @@ pub(super) fn of_literal(
     copied: &mut FxHashSet<Node>,
     types: &mut KindsOfTypes,
 ) -> Option<Writes> {
-    if !has_computed_name(ast, literal, copied) {
+    if !may_have_key(checker, ast, literal, copied) {
         return None;
     }
     let mut writes = Writes {
@@ -113,8 +137,11 @@ pub(super) fn of_literal(
                 let members = copied_members(checker, ast, property);
                 reach(&mut writes, &around, &members);
                 pending.push(Task::Copied(members));
-                let literals = literals_of(ast, property.expression(ast));
-                pending.extend(literals.into_iter().rev().map(Task::Enter));
+                let ways = ways_of(ast, property.expression(ast));
+                pending.extend(ways.into_iter().rev().map(|way| match way {
+                    Way::Literal(literal) => Task::Enter(literal),
+                    Way::Value(value) => Task::Value(value),
+                }));
                 continue;
             }
             Task::Property(property) => match own(checker, ast, property, types) {
@@ -131,6 +158,12 @@ pub(super) fn of_literal(
                 None => continue,
             },
             Task::Copied(members) => members,
+            Task::Value(value) => {
+                let keys = signatures(checker, ast, value, types);
+                has_key |= !keys.is_empty();
+                writes.steps.extend(keys.into_iter().map(Step::Key));
+                continue;
+            }
             Task::Enter(literal) => {
                 around.push(writes.sure.len());
                 writes.steps.push(Step::Enter(writes.sure.len()));
@@ -172,33 +205,99 @@ fn properties(ast: &Ast, literal: Node) -> Vec<Task> {
     tasks
 }
 
-/// Whether `literal`, or one that its spreads copy, has a computed name. Adds
-/// those to `copied`.
-fn has_computed_name(ast: &Ast, literal: Node, copied: &mut FxHashSet<Node>) -> bool {
+/// Whether `literal`, or one that its spreads copy, has a computed name or a
+/// spread of a value of an index signature. Adds those to `copied`.
+fn may_have_key(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    literal: Node,
+    copied: &mut FxHashSet<Node>,
+) -> bool {
     let mut pending = vec![literal];
     let mut found = false;
     while let Some(literal) = pending.pop() {
         for property in literal.properties(ast).iter() {
-            if property.kind(ast) == SyntaxKind::SpreadAssignment {
-                let literals = literals_of(ast, property.expression(ast));
-                copied.extend(literals.iter().copied());
-                pending.extend(literals);
-            } else {
+            if property.kind(ast) != SyntaxKind::SpreadAssignment {
                 let name = property.name(ast);
                 found |= !name.is_nil() && name.kind(ast) == SyntaxKind::ComputedPropertyName;
+                continue;
+            }
+            for way in ways_of(ast, property.expression(ast)) {
+                match way {
+                    Way::Literal(literal) => {
+                        copied.insert(literal);
+                        pending.push(literal);
+                    }
+                    Way::Value(value) => {
+                        found = found || has_signature(checker, value);
+                    }
+                }
             }
         }
     }
     found
 }
 
-/// The object literals that `expression` may give, as they are written.
-fn literals_of(ast: &Ast, expression: Node) -> Vec<Node> {
+/// Whether the type of `value`, or a member of its union, has an index
+/// signature.
+fn has_signature(checker: &mut Checker<'_>, value: Node) -> bool {
+    recorded_type(checker, value).is_some_and(|ty| {
+        let mut parts = union_members(checker, ty).into_iter();
+        parts.any(|part| !checker.get_index_infos_of_type(part).is_empty())
+    })
+}
+
+/// What the index signatures of `value`, which a spread copies, write: of each
+/// member of a union by itself.
+fn signatures(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    value: Node,
+    types: &mut KindsOfTypes,
+) -> Vec<Key> {
+    let Some(ty) = recorded_type(checker, value) else {
+        return Vec::new();
+    };
+    let mut keys = Vec::new();
+    for part in union_members(checker, ty) {
+        let infos = checker.get_index_infos_of_type(part).to_vec();
+        // (The spread of an array is an error of its own: row `spread-built-in`.)
+        if infos.is_empty() || checker.is_array_or_tuple_type(part) {
+            continue;
+        }
+        let beside = types.beside(checker, part);
+        for info in infos {
+            let (key, ty) = {
+                let info = checker.index_info(info);
+                (info.key_type, info.value_type)
+            };
+            let names = KeyNames::of_signature(checker, ast, key, beside.clone(), types);
+            keys.extend(names.map(|names| Key {
+                by: By::Record(value),
+                names,
+                ty,
+            }));
+        }
+    }
+    keys
+}
+
+/// An expression whose value a spread may copy.
+enum Way {
+    /// An object literal: what it writes is read of it.
+    Literal(Node),
+    /// Another, whose type says what it has.
+    Value(Node),
+}
+
+/// The expressions that the spread's `expression` may give the value of, as they
+/// are written.
+fn ways_of(ast: &Ast, expression: Node) -> Vec<Way> {
     let mut found = Vec::new();
     let mut pending = vec![expression];
     while let Some(node) = pending.pop() {
         match node.kind(ast) {
-            SyntaxKind::ObjectLiteralExpression => found.push(node),
+            SyntaxKind::ObjectLiteralExpression => found.push(Way::Literal(node)),
             SyntaxKind::ParenthesizedExpression | SyntaxKind::SatisfiesExpression => {
                 pending.push(node.expression(ast));
             }
@@ -217,12 +316,13 @@ fn literals_of(ast: &Ast, expression: Node) -> Vec<Node> {
                     pending.push(node.right(ast));
                     pending.push(node.left(ast));
                 }
+                // (The left of an `&&` that is its value has no member.)
                 SyntaxKind::AmpersandAmpersandToken | SyntaxKind::CommaToken => {
                     pending.push(node.right(ast));
                 }
-                _ => {}
+                _ => found.push(Way::Value(node)),
             },
-            _ => {}
+            _ => found.push(Way::Value(node)),
         }
     }
     found
@@ -234,8 +334,7 @@ enum Own {
     Key(Key),
 }
 
-/// What the member `property` writes; `None` of a key that is one of several
-/// names, whose type lists them.
+/// What the member `property` writes; `None` of a key whose type tells no name.
 fn own(
     checker: &mut Checker<'_>,
     ast: &Ast,
@@ -263,10 +362,9 @@ fn own(
                 }
             };
             return Some(Own::Key(Key {
-                name,
+                by: By::Name { name, value },
                 names,
                 ty,
-                value,
             }));
         }
         checker.get_property_name_from_type_as_name(key)

@@ -123,7 +123,10 @@ spread argument whose length decides which parameter takes a value
 (`spread_rules`, PRF-007, D-1030: STC0091 for row `spread-position-shift`,
 O-145) and a computed name that may be a member of the object literal which its
 value is not of (`computed_key_rules`, PRF-397, D-2040: STC0677 for row
-`computed-key-over-member`, O-993) and the reads of a member a value may lack
+`computed-key-over-member`, O-993; since PRF-472 a key whose type lists its
+names too, for row `computed-key-of-a-union`, O-1137, D-2134, and the spread of
+a value of an index signature, STC0731 for row `record-spread-over-member`,
+O-1138, D-2135) and the reads of a member a value may lack
 by its type and JavaScript may find (`absent_member_rules`, PRF-007, D-1031: STC0093 and STC0094 for rows
 `literal-computed-key`, `literal-inherited-member`, `literal-spread-member`,
 `literal-normalized-member` and `optional-inherited-member-type`, with the

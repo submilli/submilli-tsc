@@ -443,6 +443,7 @@ fixtures/rejected_field_write_rhs_hint.ts	differs ours TS2540@62 TS18047@65 TS25
 fixtures/rest_callback_for_fixed_arity.ts	rejected STC0086[cast-targets]@78	row cast-targets
 fixtures/spread/array_iterable_parenthesized.ts	rejected TS7006@2 TS7006@3	typescript TS7006
 fixtures/spread_call_tuple.ts	rejected STC0091[spread-position-shift]@55 STC0091[spread-position-shift]@56 STC0091[spread-position-shift]@57 STC0091[spread-position-shift]@67	row spread-position-shift
+fixtures/spread_index_signature_union.ts	rejected STC0731[record-spread-over-member]@56	row record-spread-over-member
 fixtures/spread_of_conditional_or_union.ts	rejected TS2339@27 TS2339@44	typescript TS2339
 fixtures/spread_regexp_match_array.ts	rejected STC0173[spread-built-in-instance]@5 STC0173[spread-built-in-instance]@15	row spread-built-in-instance
 fixtures/static_binding_as_value.ts	rejected STC0086[cast-targets]@43	row cast-targets
@@ -644,6 +645,7 @@ typescript/types/specifyingTypes/typeQueries/recursiveTypesWithTypeof.ts	diverge
 typescript/types/specifyingTypes/typeQueries/typeofANonExportedType.ts	diverges type@41(null as unknown as (typeof E): { readonly A: E; readonly [key: number]: string }) type@41(r10: { readonly A: E; readonly [key: number]: string }) STC0086[cast-targets]@53	row cast-targets; class type-rendering
 typescript/types/specifyingTypes/typeQueries/typeofAnExportedType.ts	diverges type@41(null as unknown as (typeof E): { readonly A: E; readonly [key: number]: string }) type@41(r10: { readonly A: E; readonly [key: number]: string }) STC0086[cast-targets]@53	row cast-targets; class type-rendering
 typescript/types/spread/objectSpread.ts	diverges type@53(o = { ...o, ...nt && { x: nt } }: <error>) type@53({ ...o, ...nt && { x: nt } }: <error>)	row and-falsy-operand	TS2698 of the spread of `nt && { x: nt }`, a `number` or an object: `<error>`
+typescript/types/spread/objectSpreadIndexSignature.ts	diverges STC0731[record-spread-over-member]@9	row record-spread-over-member
 typescript/types/spread/spreadNonObject1.ts	diverges type@9((["4"] as S[]).map(function (s) { const a = { ...s, y: 6 }; }): <error>)	class error-line
 typescript/types/spread/spreadUnion4.ts	diverges STC0086[cast-targets]@2 STC0086[cast-targets]@3	row cast-targets
 typescript/types/stringLiteral/stringLiteralTypesAsTags01.ts	diverges TS2430[writable-member-invariance]@11 TS2430[writable-member-invariance]@16	row writable-member-invariance

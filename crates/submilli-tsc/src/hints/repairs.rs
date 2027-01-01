@@ -459,7 +459,8 @@ impl<'p> Repairs<'_, '_, 'p> {
             | Stc::UntestedCast
             | Stc::LiteralAbsentMember
             | Stc::OptionalInheritedMember
-            | Stc::ComputedKeyOverMember => None,
+            | Stc::ComputedKeyOverMember
+            | Stc::RecordOverMember => None,
         };
         one.into_iter().collect()
     }

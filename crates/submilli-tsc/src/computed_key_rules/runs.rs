@@ -1,4 +1,4 @@
-//! The run through an object literal: what it has written by a computed name,
+//! The run through an object literal: what it has written by a key,
 //! what it surely writes again after it, and which members are known to take
 //! the values of a type.
 
@@ -22,7 +22,7 @@
 
 use rustc_hash::FxHashMap;
 
-use super::names::Written;
+use super::names::NamesKey;
 use super::writes::{Key, Member};
 use crate::prelude::{Name, TypeId};
 
@@ -41,15 +41,15 @@ pub(super) struct Run {
     ways: Vec<usize>,
     /// The number of the first member not known to take each value of a type
     /// by each key of some names.
-    told: FxHashMap<Told, usize>,
+    told: FxHashMap<Asked, usize>,
 }
 
 /// What a key's value and its names have alike with another's.
-type Told = (TypeId, (TypeId, Written));
+type Asked = (TypeId, NamesKey);
 
 /// The members that are not yet known to take the values of a key's type.
 pub(super) struct Untold {
-    told: Told,
+    told: Asked,
     /// Where they begin among those written by now.
     pub(super) from: usize,
     /// The number of the first.

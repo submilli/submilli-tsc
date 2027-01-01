@@ -163,6 +163,7 @@ row	optional-member-width	34
 row	overload-type-parameter-erasure	3
 row	prototype-mutation	35
 row	readonly-member-view	38
+row	record-spread-over-member	2
 row	relation-depth	1
 row	relational-same-type	10
 row	require	18

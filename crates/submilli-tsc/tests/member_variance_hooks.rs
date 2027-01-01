@@ -1549,7 +1549,7 @@ fn a_generic_function_s_literal_beside_a_function_is_accepted() {
     // What is spread after a member may give it another value.
     rejected(
         &made(&format!(
-            "{TWO_FUNCTIONS}function f<T extends Record<string, unknown>>(t: T): {{ a: () => V }} {{ const x: {{ a: () => V }} = {{ a: mk, ...t }}; return x; }}\nf({{ a: other }});"
+            "{TWO_FUNCTIONS}function f<T extends {{ b: number }}>(t: T): {{ a: () => V }} {{ const x: {{ a: () => V }} = {{ a: mk, ...t }}; return x; }}\nf({{ a: other, b: 1 }});"
         )),
         "TS2322",
         "a",

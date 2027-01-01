@@ -23499,6 +23499,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Program: `const f = (s: { b: string }, k: string, v: number) => ({ ...s, ...(k ? { b: "z" } : { [k]: v }) });`; the same where a member or a spread after the conditional gives `b`, of some forms (`const f = (w: boolean, k: string, p: { a: number }) => ({ ...(w ? { a: 1 } : { [k]: 2 }), ...p });`).
 - TypeScript: accepted. Ours: STC0001, "lowering: the typed AST is invalid: an object literal's fields are not its type's fields", before PRF-397 too. With `{ c: "z" }` in the place of `{ b: "z" }` it lowers.
 - The same of a key in a spread after the conditional: `{ ...(c ? { b: "z" } : { b: 1 }), ...{ b: "q", [k]: "x" } }`.
+- The same of a spread of a union of two records after a member, without a computed name (PRF-472): `const f = (s: { a: number }, r: Record<string, number> | Record<string, 1>) => ({ ...s, ...r });`, and `{ ...s, ...(r ?? q) }` of an `s: { a: number; b?: number }`, an `r: Record<string, number> | undefined` and a `q: Partial<typeof s>`, accepted by TypeScript.
 - Found by PRF-397's generated programs (4 of 8,000), its tests and its behavior review.
 - Fix: write the fields of such a literal by what each way of the spread has (`lowering/literals`), as the forms beside it are written.
 - Owner: INT-558.
@@ -23509,6 +23510,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Program: `const f = (ks: string[]): Record<string, unknown>[] => ks.map((k) => ({ id: 1, [k]: "x" }));`.
 - TypeScript: accepted, and no value is at a type it is not of: the elements are read as a `Record`'s. Ours: STC0677 (row `computed-key-over-member`, O-993), as TypeScript infers the call's type argument from the literal, `{ [x: string]: string | number; id: number }[]`, in which `id` stays a `number`.
 - The same of a pattern's default, which is read at the pattern's type: `function f(k: string, p: { o?: Record<string, unknown> }) { const { o = { id: 1, [k]: "x" } } = p; return o; }`.
+- And of a record (row `record-spread-over-member`, O-1138, STC0731, from PRF-472): `const f = (xs: Record<string, unknown>[]): Record<string, unknown>[] => xs.map((r) => ({ id: 1, ...r }));`, and a pattern's default `{ n: 1, ...r }`.
 - Repair, which the error's help leads to: write the callback's type, `(k): Record<string, unknown> => …`. None of INT-159's 10,531 programs has the form.
 - Fix: where the place of the literal is a type argument that its own type gave, follow the call to its place, and ask the member there.
 - Found by PRF-397's probes.
@@ -23527,6 +23529,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 ## I-3869 — A computed name that cannot be a member's, as the rule of row `computed-key-over-member` does not tell
 
 - Programs, each STC0677 (O-993), accepted by TypeScript and sound: `const f = (i: number) => ({ id: 1, [String(i)]: "x" });` and the same of `i.toString()` (a template, `` `${i}` ``, is told); `const f = (c: boolean, k: string) => { const key = c ? `x_${k}` : "other"; return { id: 1, [key]: "x" }; };`; and a test of a part of the key, `const f = (i: string, v: string) => { if (i === "1") { return {}; } return { item_1: 1, [`item_${i}`]: v }; };`.
+- The same of a key that leaves a member out and is of strings besides, each STC0677 before PRF-472 too: `<T extends { id: string }>(s: T, k: Exclude<keyof T, "id"> & string, v: number) => ({ ...s, [k]: v })`, and of `Extract<Exclude<keyof T, "id">, string>`.
 - The same of a text longer than 256 bytes: a template's that differs from a member's name only past its first 128, and one with a lone surrogate.
 - Repair: a template (`` [`${i}`] ``), or a `const` of the key and a test of it.
 - Found by PRF-397's reviews and generated programs; none of INT-159's 10,531 programs has one.
@@ -23924,6 +23927,57 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepted, and does not check. Ours: should throw a `TypeError`, as a cast is checked here, and gives the value, without its `id`.
 - Cause: no test is recorded of an interface that is met only in the type arguments of another instance of the same generic interface.
 - Owner: INT-595.
+- Status: open.
+
+## I-4137 — A key and a value that are two members of one union are refused
+
+- Program: `type Change = { field: "name"; value: string } | { field: "age"; value: number }; const f = (s: { name: string; age: number }, c: Change) => ({ ...s, [c.field]: c.value });`, and the same of the two names of a pattern (`{ field, value }: Change`).
+- TypeScript: accepted, and no value comes at a type it is not of: the union ties the value to the key. Ours: STC0677 (row `computed-key-of-a-union`, O-1137), by the two types alone, as the row's text has it; before PRF-472 accepted. TypeScript itself refuses `s[c.field] = c.value`.
+- Repair: the error's help, a type parameter (`<K extends keyof S>(s: S, c: { field: K; value: S[K] })`) or a test of the key. None of INT-159's 10,531 programs has the form.
+- Fix: in `computed_key_rules/ties.rs`, a key and a value that are read of one variable that nothing assigns any more: of its type's members, those whose key has the name, and their values.
+- Found by PRF-472's probes.
+- Owner: PRF-438.
+- Status: open.
+
+## I-4138 — A generic record's or a generic value's conflict with a member is not told at a spread
+
+- Programs, each accepted by TypeScript and here, before PRF-472 too:
+  `const f = <K extends string>(s: { name: string }, r: Record<K, number>) => ({ ...s, ...r }); typeof f<string>({ name: "a" }, { name: 7 }).name` is `"number"` at `string`, and the same by `Object.assign` (row `object-assign-index-source`); and
+  `const f = <T extends Record<string, number>>(s: { name: string; a: number }, r: T, p: { a: boolean }) => { const o: { name: string } = { ...s, ...r, ...p }; return o; };`, whose literal TypeScript types `never`, as `a` is a `number` and a `boolean`: nothing is asked of a member of it.
+- And a `T` that has an index signature, by a key that leaves a member out: `const f = <T extends { id: string }>(s: T, k: Exclude<keyof T, "id">, v: number) => ({ ...s, [k]: v });` called with a `w: { id: string; [k: string]: unknown }` and the key `"id"`, which `Exclude<string, "id">` has: a number at `id: string`. No type of `f`'s own tells it (D-2134).
+- A `T extends Record<string, number>` alone is asked by its bound (D-2135). `Pick<S, K>`, a mapped type of a `K` too, is sound over an `S`, so the mapped type's own value is to be asked at each name.
+- Fix: beside row `generic-member-overwrite`'s, which is of what a generic value's own member is: the names of a mapped type's key, with its value's type at each; and the types of a literal before TypeScript intersects them.
+- Found by PRF-472's probes and generated programs.
+- Owner: PRF-475.
+- Status: open.
+
+## I-4139 — A value that is right for each name of its key is refused where neither its type nor a read says so
+
+- Programs, each STC0677 (row `computed-key-of-a-union`, O-1137), accepted by TypeScript and before PRF-472, and sound, over `type S = { name: string; age: number }`, `type L = { a: string[]; b: number[] }` and `type E = { a: { x: string; on: boolean }; b: { y: number; on: boolean } }`:
+  `(s: S, k: keyof S, v: string) => ({ ...s, [k]: k === "age" ? Number(v) : v })`; `(s: S, o: S, k: keyof S) => { const { [k]: v } = o; return { ...s, [k]: v }; }`; `(s: S, o: { k: keyof S }) => ({ ...s, [o.k]: s[o.k] })`; `(s: L, k: keyof L) => ({ ...s, [k]: [...s[k]] })` and the same of `s[k].slice(1)`; `(s: E, k: keyof E) => ({ ...s, [k]: { ...s[k], on: true } })`; a `const v = o[k] ?? s[k];` that a test narrows after; `const v = (o[k] ?? s[k])!;`; and `[k]: v ?? s[k]` of a `const v = c ? s[k] : undefined;`.
+- The row's text has it: a value of a type that one of the names does not take is rejected. The reads that D-2134 follows are those of a variable, alone, through `!`, `??`, a conditional and a `const`.
+- Repair, which the error's help has: a test of the key and a write by the member's name, or a function of `<K extends keyof S>(k: K, value: S[K])`. None of INT-159's 10,531 programs that is accepted today has one.
+- Fix: in `computed_key_rules/ties.rs`: a way of a conditional whose test is of the key, asked of the names that the test leaves; a pattern's computed name; a key of a `readonly` path or a `const` object; and a copy of what the key reads, typed again with the member's own type.
+- Found by PRF-472's behavior review.
+- Owner: PRF-438.
+- Status: open.
+
+## I-4140 — A rest that its pattern took the member out of is refused over that member
+
+- Program: `const f = (raw: Record<string, unknown>) => { const { id, ...rest } = raw; return { id: Number(id), ...rest }; };`.
+- TypeScript: accepted, and sound: `rest` has no `id`. Its type does not say so (`{ [x: string]: unknown }`). Ours: STC0731 (row `record-spread-over-member`, O-1138), by the type, as the row has it; before PRF-472 accepted. The message's "may have a property `id`" is what the type says.
+- Repair, which the error's help has: the member after the spread (`{ ...rest, id: Number(id) }`). None of INT-159's 10,531 programs that is accepted today has the form.
+- Fix: in `computed_key_rules/writes.rs`, the names that a rest's pattern lists are beside the signature, where nothing writes to the variable's value (`rest[k] = v` may put one back).
+- Found by PRF-472's behavior review.
+- Owner: PRF-438.
+- Status: open.
+
+## I-4141 — A deep conditional as a computed name's value, and many spreads of a wide type, are slow to check
+
+- Programs: `({ ...s, [k]: c ? o[k] : c ? o[k] : … })` of 2,000 nested conditionals: no end within 60 s in `submilli` mode; and a literal of 1,000 spreads of a type of 1,000 members: about 83 s. Both before PRF-472 too, and the rules of `computed_key_rules` are not what takes the time.
+- Found by PRF-472's Rust review. What TypeScript takes is not known (the pin's Go compiler is read-only data here).
+- Fix: a budget of the check's work (HRD-002).
+- Owner: HRD-002.
 - Status: open.
 
 ## I-4197 — A generic function held at a type that returns `void` checks its result as `void`

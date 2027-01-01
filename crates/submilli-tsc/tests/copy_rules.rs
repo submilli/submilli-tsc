@@ -238,7 +238,8 @@ fn a_spread_or_a_rest_of_a_generic_value_that_may_be_no_plain_object_is_rejected
         ("<T extends Fields, U extends T>", "U"),
         ("", "{ x: number }"),
     ] {
-        accepted(&spreading(generics, ty));
+        // (A record before the member: row `record-spread-over-member`.)
+        accepted(&spreading(generics, ty).replace("a: 1, ...v", "...v, a: 1"));
         accepted(&format!(
             "{DECLARED}function f{generics}(v: {ty}): unknown {{ const {{ ...r }} = v; return r; }}\n"
         ));

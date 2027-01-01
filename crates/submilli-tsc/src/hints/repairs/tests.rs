@@ -138,10 +138,14 @@ fn golden_of(&(code, features, source): &(&str, Features, &str)) -> String {
 
 /// The codes whose repair is no edit of the program at hand: their notes
 /// say what to do instead, and why none is written.
-const NOTE_ONLY: [(Stc, &str); 23] = [
+const NOTE_ONLY: [(Stc, &str); 24] = [
     (
         Stc::ComputedKeyOverMember,
         "the function that gives the key takes its type, and its callers give it",
+    ),
+    (
+        Stc::RecordOverMember,
+        "what gives the record gives it the members' types",
     ),
     (Stc::InternalFailure, "a defect of the compiler"),
     (

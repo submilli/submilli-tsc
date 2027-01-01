@@ -760,10 +760,10 @@ pub(crate) fn submilli_checks(
 /// a spread argument and a tuple's method whose types the run does not
 /// keep, PRF-007; an `Array.from` whose elements are missing, PRF-009; a
 /// declaration named as its catch clause's variable, PRF-158, PRF-225; a
-/// computed name over a member, PRF-397), so
+/// computed name or a record over a member, PRF-397, PRF-472), so
 /// that the lowering runs as without them, as it runs without the gate's
 /// errors (D-859).
-const UNCOVERING: [crate::diagnostic::Stc; 16] = [
+const UNCOVERING: [crate::diagnostic::Stc; 17] = [
     crate::diagnostic::Stc::UnionMemberWrite,
     crate::diagnostic::Stc::BrandedMemberWrite,
     crate::diagnostic::Stc::GenericLimits,
@@ -780,6 +780,7 @@ const UNCOVERING: [crate::diagnostic::Stc; 16] = [
     crate::diagnostic::Stc::ArrayFromArrayLike,
     crate::diagnostic::Stc::CatchBlockDeclaration,
     crate::diagnostic::Stc::ComputedKeyOverMember,
+    crate::diagnostic::Stc::RecordOverMember,
 ];
 
 /// The row whose errors cover nothing either, where its code reports another

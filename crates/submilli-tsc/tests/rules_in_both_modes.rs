@@ -1,5 +1,5 @@
 //! Each rejected program of the layer rows of PRF-052, PRF-061, PRF-157,
-//! PRF-158 and PRF-397 in both modes: `pin`
+//! PRF-158, PRF-397 and PRF-472 in both modes: `pin`
 //! mode, TypeScript's check, reports nothing of it, and `submilli` mode the
 //! row's one error. The rows' own tests hold the messages and repairs
 //! (`array_method_rules`, `spread_rules`, `absent_member_rules`, `copy_rules`,
@@ -49,6 +49,16 @@ const REJECTED: &[(&str, &str)] = &[
     (
         "STC0677",
         "type S = { name?: string; age?: number };\nfunction upd(s: S, field: string, value: string | number): S { return { ...s, [field]: value }; }\nconsole.log(typeof upd({}, \"name\", 7).name);\n",
+    ),
+    // `computed-key-of-a-union` (O-1137).
+    (
+        "STC0677",
+        "type S = { name?: string; age?: number };\nfunction upd(s: S, field: \"name\" | \"age\", value: string | number): S { return { ...s, [field]: value }; }\nconsole.log(typeof upd({}, \"name\", 7).name);\n",
+    ),
+    // `record-spread-over-member` (O-1138).
+    (
+        "STC0731",
+        "function apply(s: { name: string }, r: Record<string, number>): { name: string } { return { ...s, ...r }; }\nconsole.log(typeof apply({ name: \"a\" }, { name: 7 }).name);\n",
     ),
     // `concat-array-element` (O-251).
     (

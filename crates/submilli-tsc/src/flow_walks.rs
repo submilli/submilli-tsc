@@ -103,7 +103,7 @@ pub(crate) fn left_at(
 
 /// The function whose start the walk from the node `node` of `symbol` goes back
 /// to: the declaration's, where nothing assigns it any more.
-fn walk_container(checker: &mut Checker<'_>, node: Node, symbol: SymbolId) -> Node {
+pub(crate) fn walk_container(checker: &mut Checker<'_>, node: Node, symbol: SymbolId) -> Node {
     let own = checker.get_control_flow_container(node);
     if is_settled(checker, node, symbol) {
         let declaration = checker.sym(symbol).value_declaration;

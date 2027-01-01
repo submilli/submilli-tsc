@@ -1,31 +1,41 @@
-//! Row `computed-key-over-member` (the operator's O-993; PRF-397, D-2040), a
-//! rule of the layer after the check (D-231), which only adds its errors
-//! (STC0677) in `submilli` mode: a member of a computed name of no literal
-//! type, written over one that the object literal has by then.
+//! What an object literal may write over a member that it declares, where
+//! TypeScript does not know the name that it writes (rules of the layer after
+//! the check, D-231, which only add their errors in `submilli` mode). Three
+//! rows:
+//!
+//! - **O-993**, row `computed-key-over-member` (PRF-397, D-2040): a computed
+//!   name of no literal type (STC0677);
+//! - **O-1137**, row `computed-key-of-a-union` (PRF-472, D-2134): one whose
+//!   type lists its names (`"name" | "age"`, `keyof S`; STC0677);
+//! - **O-1138**, row `record-spread-over-member` (PRF-472, D-2135): a spread
+//!   of a value of an index signature (STC0731).
 //!
 //! TypeScript types `{ ...s, [field]: value }` with the members of `s` as
-//! they were and an index signature of `value`'s type beside them, though
-//! the write may be of any of them: of an `s: { name?: string }` and a
-//! `field: string`, a `value: number` leaves a number at `name: string`.
-//! Each such write is an error where a member written before it, by a spread
-//! or by the literal itself, has a type that the value is not of. Not one:
+//! they were and an index signature of `value`'s type beside them, and
+//! `{ ...s, ...record }` with the members of `s` alone, though the write may
+//! be of any of them: of an `s: { name?: string }` and a `field: string`, a
+//! `value: number` leaves a number at `name: string`. Each such write is an
+//! error where a member written before it, by a spread or by the literal
+//! itself, has a type that the value is not of. Not one:
 //!
-//! - a member that the key cannot name ([`names`]): of a literal type, a
-//!   template's, a number's, or of a text whose start or end is written; nor
-//!   one that a test of the key leaves out there (`if (k === "id") return;`,
-//!   [`Rules::is_ruled_out`]);
+//! - a member that the key cannot name ([`names`]): none of the names that its
+//!   type lists; or, where that is open, of a template's, a number's, or of a
+//!   text whose start or end is written; nor one that a test of the key leaves
+//!   out there (`if (k === "id") return;`, [`Rules::is_ruled_out`]), nor one
+//!   that the record's type lists beside its index signature;
 //! - a member that the literal surely writes again after it
 //!   ([`writes`]), a spread that it copies being a part of it where it is a
 //!   literal too (`...(c ? { [k]: v } : {})`);
 //! - one whose type, in the place that the literal goes to, takes the value
-//!   ([`places`]): `const r: Record<string, unknown> = { id: 1, [k]: v }`.
+//!   ([`places`]): `const r: Record<string, unknown> = { id: 1, [k]: v }`;
+//! - one that takes the value which the key's name brings ([`ties`]): `S[K]`
+//!   by a `k: K`, and `o[k]` by `k`.
 //!
-//! What it does not own: a key of a union of literal types (`"a" | "b"`, row
-//! `computed-key-of-a-union`), a member of a generic value that its bound
-//! types wider, or does not list (row `generic-member-overwrite`), a spread of a value with an index signature
-//! over a member (row `record-spread-over-member`), a member that follows
-//! the computed name and may not be there (row
-//! `computed-key-under-optional`), and `Object.assign` (`copy_rules`).
+//! What it does not own: a member of a generic value that its bound types
+//! wider, or does not list (row `generic-member-overwrite`), a member that
+//! follows the computed name or the record and may not be there (rows
+//! `computed-key-under-optional` and `record-under-optional`), and
+//! `Object.assign` (`copy_rules`).
 
 #![deny(
     clippy::unwrap_used,
@@ -49,6 +59,7 @@ mod names;
 mod places;
 mod reports;
 mod runs;
+mod ties;
 mod writes;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -64,10 +75,10 @@ use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
 use crate::span_sets::Inners;
 use crate::type_parts::{recorded_type, union_members};
-use names::KindsOfTypes;
+use names::{KeyNames, KindsOfTypes, Naming};
 use places::Place;
 use runs::Run;
-use writes::{Key, Member, Step, Writes};
+use writes::{By, Key, Member, Step, Writes};
 
 /// The work that the rule does for a program before it keeps TypeScript's
 /// answer: a literal of many members and many computed names asks one of each
@@ -78,10 +89,12 @@ const MOST_WORK: usize = 40_000_000;
 const MOST_WORK_OF_A_LITERAL: usize = 4_000_000;
 /// The work of relating a value's type to a member's.
 const RELATION: usize = 100;
+/// The work of each type that TypeScript makes of another for one name.
+const INSTANTIATION: usize = 50;
 /// The work of typing a value again, for each character it is written with.
 const TYPING: usize = 20;
 
-/// The STC0677 errors of the caller's sources, in the caller's order and by
+/// The errors of the three rows in the caller's sources, in the caller's order and by
 /// position in each; none at a member the pin reports an error within
 /// (`pin_errors`).
 ///
@@ -101,6 +114,8 @@ pub(crate) fn check(
         ast,
         taken: FxHashMap::default(),
         given: FxHashMap::default(),
+        given_by_ways: FxHashMap::default(),
+        tied: FxHashMap::default(),
         types: KindsOfTypes::default(),
         left: MOST_WORK,
         left_of_the_literal: 0,
@@ -123,11 +138,14 @@ pub(crate) fn check(
         }
         let mut placed = Vec::new();
         for finding in found {
-            let property = finding.name.parent(ast);
-            let start = get_token_pos_of_node(ast, property, root, false);
-            if !pin_errors.any_within(files.span(root, start, property.end(ast))?) {
-                let start = get_token_pos_of_node(ast, finding.name, root, false);
-                let span = files.span(root, start, finding.name.end(ast))?;
+            let (at, around) = match finding.by {
+                By::Name { name, .. } => (name, name.parent(ast)),
+                By::Record(value) => (value, value),
+            };
+            let start = get_token_pos_of_node(ast, around, root, false);
+            if !pin_errors.any_within(files.span(root, start, around.end(ast))?) {
+                let start = get_token_pos_of_node(ast, at, root, false);
+                let span = files.span(root, start, at.end(ast))?;
                 placed.push((span, finding));
             }
         }
@@ -139,19 +157,30 @@ pub(crate) fn check(
     Ok(diagnostics)
 }
 
-/// A computed name that may write a member its value is not of.
+/// A key that may write a member its value is not of.
 struct Finding {
-    /// The computed name.
-    name: Node,
+    by: By,
     /// The value's type.
     value: TypeId,
-    /// Whether the key is a number.
-    is_a_number: bool,
+    told: Told,
     member: Member,
     /// The member as the literal's type has it.
     declared: SymbolId,
     /// The type that it is read at, which the value is not of.
     expected: TypeId,
+}
+
+/// What an error's text tells of the key, by its row.
+#[derive(Clone, Copy)]
+enum Told {
+    /// Of a key whose type lists the member's name: the literal type that it
+    /// does by, none in a generic type's `keyof`.
+    Listed(Option<TypeId>),
+    /// Of a key of other names: whether they are numbers.
+    Open { is_a_number: bool },
+    /// Of a record: whether each member that the spread of this one gives is
+    /// surely there, so that the record may come first.
+    Record { may_be_first: bool },
 }
 
 /// A member that a value is not of.
@@ -171,7 +200,7 @@ enum Answer {
     Not(Untaken),
 }
 
-/// A computed name as the members written before it are asked of it.
+/// A key as the members written before it are asked of it.
 struct Asking<'w> {
     key: &'w Key,
     before: &'w [(usize, Member)],
@@ -195,6 +224,11 @@ struct Rules<'r, 'c, 'a> {
     taken: FxHashMap<(TypeId, TypeId), bool>,
     /// Whether the value of the expression is, where not each of its type is.
     given: FxHashMap<(Node, TypeId), bool>,
+    /// The same of an expression that is one way of a value.
+    given_by_ways: FxHashMap<(Node, TypeId), bool>,
+    /// The type of the value of the expression where the key, of the variable,
+    /// has the name of the literal type, by what ties the one to the other.
+    tied: FxHashMap<(Node, SymbolId, TypeId), TypeId>,
     /// The names of the keys' types.
     types: KindsOfTypes,
     /// The work left of [`MOST_WORK`].
@@ -215,8 +249,8 @@ struct Literal {
 }
 
 impl Rules<'_, '_, '_> {
-    /// Adds to `found` the computed names of the object literal `node`, and of
-    /// those that its spreads copy, which it adds to `copied`.
+    /// Adds to `found` the keys of the object literal `node`, and of those that
+    /// its spreads copy, which it adds to `copied`: each once.
     fn literal(&mut self, node: Node, copied: &mut FxHashSet<Node>, found: &mut Vec<Finding>) {
         let ast = self.ast;
         self.checker.begin_query();
@@ -245,6 +279,11 @@ impl Rules<'_, '_, '_> {
                 Step::Members(members) => run.write(members),
                 Step::Enter(way) => run.enter(way),
                 Step::Leave => run.leave(),
+                // (A record has a key for each signature of each of its types.)
+                Step::Key(key)
+                    if found
+                        .last()
+                        .is_some_and(|last| last.by.node() == key.by.node()) => {}
                 Step::Key(key) => found.extend(self.key(&mut literal, &mut run, &key)),
             }
         }
@@ -274,9 +313,9 @@ impl Rules<'_, '_, '_> {
                 Answer::TakesThis => untold.stop(),
                 Answer::Not(Untaken { declared, expected }) => {
                     finding = Some(Finding {
-                        name: key.name,
+                        by: key.by,
                         value: key.ty,
-                        is_a_number: key.names.is_a_number(),
+                        told: self.told(key, &run.before, member, declared),
                         member,
                         declared,
                         expected,
@@ -289,6 +328,29 @@ impl Rules<'_, '_, '_> {
         finding
     }
 
+    /// What the error of `key` at the member `member`, whose property is
+    /// `declared`, one of those written `before` it, tells of it.
+    fn told(
+        &mut self,
+        key: &Key,
+        before: &[(usize, Member)],
+        member: Member,
+        declared: SymbolId,
+    ) -> Told {
+        if let By::Record(_) = key.by {
+            let mut of_the_spread = before.iter().filter(|(_, other)| other.at == member.at);
+            return Told::Record {
+                may_be_first: of_the_spread.all(|(_, other)| other.sure),
+            };
+        }
+        match key.names.may_name(self.checker, self.ast, declared) {
+            Some(Naming::Listed) => Told::Listed(key.names.listed(member.name)),
+            _ => Told::Open {
+                is_a_number: key.names.is_a_number(),
+            },
+        }
+    }
+
     /// Takes `work` of what is left; whether there was as much.
     fn charge(&mut self, work: usize) -> bool {
         let left = (
@@ -298,6 +360,19 @@ impl Rules<'_, '_, '_> {
         self.left = left.0.unwrap_or_default();
         self.left_of_the_literal = left.1.unwrap_or_default();
         left.0.is_some() && left.1.is_some()
+    }
+
+    /// Whether no work is left, for the program or for the literal at hand: what
+    /// is not answered by then keeps TypeScript's answer.
+    fn is_spent(&self) -> bool {
+        self.left == 0 || self.left_of_the_literal == 0
+    }
+
+    /// Takes the work of the types that TypeScript made since the last
+    /// `begin_query`; whether there was as much left.
+    fn charge_instantiations(&mut self) -> bool {
+        let made = usize::try_from(self.checker.instantiation_count).unwrap_or(usize::MAX);
+        self.charge(made.saturating_mul(INSTANTIATION))
     }
 
     /// Whether the member `member` of `literal`, one of those written before the
@@ -321,7 +396,10 @@ impl Rules<'_, '_, '_> {
                     return None;
                 }
                 let expected = self.checker.get_type_of_symbol(declared);
-                let takes = self.is_of(key.ty, expected) || self.takes_this(expected, key);
+                let takes = self.is_of(key.ty, expected)
+                    || self.is_tied_by_type(key, member.name, expected)
+                    || self.takes_this(expected, key)
+                    || self.is_tied_by_read(key, member.name, expected);
                 (!takes).then_some(Untaken { declared, expected })
             }),
         };
@@ -352,13 +430,18 @@ impl Rules<'_, '_, '_> {
             if declared.is_nil() {
                 continue;
             }
-            if !key.names.may_name(self.checker, self.ast, declared) {
+            let naming = key.names.may_name(self.checker, self.ast, declared);
+            if naming.is_none() {
                 return Answer::Takes;
             }
             asked.push(declared);
             let expected = self.checker.get_type_of_symbol(declared);
-            if self.is_of(key.ty, expected) {
+            if self.is_of(key.ty, expected) || self.is_tied_by_type(key, member.name, expected) {
                 continue;
+            }
+            // (Asked last: of a wide union it is the longer question.)
+            if self.is_filtered_out(key, member.name, declared) {
+                return Answer::Takes;
             }
             // (Beside a generic spread the member is of both types, whatever
             // the literal writes last: `T & { a: number }`.)
@@ -368,6 +451,7 @@ impl Rules<'_, '_, '_> {
                 .flags
                 .intersects(TypeFlags::INTERSECTION);
             if self.takes_this(expected, key)
+                || self.is_tied_by_read(key, member.name, expected)
                 || is_generic && self.is_of_the_last_written(asking, member)
             {
                 answer = Answer::TakesThis;
@@ -392,6 +476,70 @@ impl Rules<'_, '_, '_> {
         } else {
             Answer::Not(first)
         }
+    }
+
+    /// Whether the key's type leaves out the name `name`, of the property
+    /// `declared` (`Exclude<keyof T, "id">`): each part of it does, or has no
+    /// such name.
+    fn is_filtered_out(&mut self, key: &Key, name: Name, declared: SymbolId) -> bool {
+        if !key.names.has_filters() || self.checker.is_known_symbol(declared) {
+            return false;
+        }
+        let ast = self.ast;
+        if self.is_left_out_by_filters(&key.names, name) {
+            return true;
+        }
+        let mut pending = key.names.parts(self.checker, ast, &mut self.types);
+        if pending.is_empty() {
+            return false;
+        }
+        // (Type parameters that are bounded by one another share their parts.)
+        let mut seen = FxHashSet::default();
+        while let Some(part) = pending.pop() {
+            let Some(part) = part else {
+                return false;
+            };
+            if !seen.insert(part.ty()) {
+                continue;
+            }
+            if !self.charge(part.weight()) {
+                return true;
+            }
+            if self.is_left_out_by_filters(&part, name) {
+                continue;
+            }
+            let parts = part.parts(self.checker, ast, &mut self.types);
+            if !parts.is_empty() {
+                pending.extend(parts);
+            } else if part.may_name(self.checker, ast, declared).is_some() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether the conditional types that the key type of `names` is of leave
+    /// out `name`: each of its literal types, by one that leaves out each type
+    /// of more names that has it too.
+    fn is_left_out_by_filters(&mut self, names: &KeyNames, name: Name) -> bool {
+        let filters = names.filters();
+        if filters.is_empty() {
+            return false;
+        }
+        let open = names.open_types_of(self.checker, self.ast, name);
+        let literals = names.types_of(self.checker, self.ast, name);
+        literals.into_iter().all(|literal| {
+            filters.iter().any(|&filter| {
+                std::iter::once(&literal).chain(&open).all(|&ty| {
+                    if !self.charge(RELATION) {
+                        return true;
+                    }
+                    self.checker.begin_query();
+                    let is_left_out = names::leaves_out(self.checker, filter, ty);
+                    !self.charge_instantiations() || is_left_out
+                })
+            })
+        })
     }
 
     /// Whether the property `declared` of a type of `literal` is one that the
@@ -422,14 +570,12 @@ impl Rules<'_, '_, '_> {
         declared: SymbolId,
     ) -> bool {
         let ast = self.ast;
-        let key = skip_parentheses(ast, asking.key.name.expression(ast));
-        if key.kind(ast) != SyntaxKind::Identifier || self.checker.is_known_symbol(declared) {
+        if self.checker.is_known_symbol(declared) {
             return false;
         }
-        let symbol = self.checker.get_resolved_symbol(key);
-        if symbol.is_nil() || !is_settled(self.checker, key, symbol) {
+        let Some((key, symbol)) = self.variable_of(asking.key) else {
             return false;
-        }
+        };
         if asking.left.is_none() {
             let work = asking.before.len().saturating_add(RELATION);
             if !self.charge(work) {
@@ -459,6 +605,21 @@ impl Rules<'_, '_, '_> {
             .is_some_and(|left| !left.any && !names.iter().any(|name| left.names.contains(name)))
     }
 
+    /// The variable that `key` reads, and the read, where nothing assigns it
+    /// any more.
+    fn variable_of(&mut self, key: &Key) -> Option<(Node, SymbolId)> {
+        let By::Name { name, .. } = key.by else {
+            return None;
+        };
+        let read = skip_parentheses(self.ast, name.expression(self.ast));
+        if read.kind(self.ast) != SyntaxKind::Identifier {
+            return None;
+        }
+        let symbol = self.checker.get_resolved_symbol(read);
+        let is_settled = !symbol.is_nil() && is_settled(self.checker, read, symbol);
+        is_settled.then_some((read, symbol))
+    }
+
     /// Whether the value of the key of `asking` is of the type of what the last
     /// of the writes before it leaves at the name of `member`.
     fn is_of_the_last_written(&mut self, asking: &Asking<'_>, member: Member) -> bool {
@@ -478,15 +639,16 @@ impl Rules<'_, '_, '_> {
     /// `(string | number)[]`), or that its place gives a type (`new Map()`, a
     /// map of any).
     fn takes_this(&mut self, expected: TypeId, key: &Key) -> bool {
-        let Some(value) = key.value else {
+        let By::Name {
+            value: Some(value), ..
+        } = key.by
+        else {
             return false;
         };
         if let Some(&taken) = self.given.get(&(value, expected)) {
             return taken;
         }
-        let length = value.end(self.ast).saturating_sub(value.pos(self.ast));
-        let length = usize::try_from(length).unwrap_or_default();
-        if !self.charge(length.saturating_mul(TYPING).saturating_add(RELATION)) {
+        if !self.charge_typing(value) {
             return true;
         }
         // (Each way of a conditional by itself: TypeScript's type of both may
@@ -495,6 +657,23 @@ impl Rules<'_, '_, '_> {
             .into_iter()
             .all(|way| self.takes_way(expected, way));
         self.given.insert((value, expected), taken);
+        taken
+    }
+
+    /// Takes the work of typing `value` again; whether there was as much left.
+    fn charge_typing(&mut self, value: Node) -> bool {
+        let length = value.end(self.ast).saturating_sub(value.pos(self.ast));
+        let length = usize::try_from(length).unwrap_or_default();
+        self.charge(length.saturating_mul(TYPING).saturating_add(RELATION))
+    }
+
+    /// [`Rules::takes_way`], asked once of each type.
+    fn takes_way_once(&mut self, expected: TypeId, way: Node) -> bool {
+        if let Some(&taken) = self.given_by_ways.get(&(way, expected)) {
+            return taken;
+        }
+        let taken = !self.charge_typing(way) || self.takes_way(expected, way);
+        self.given_by_ways.insert((way, expected), taken);
         taken
     }
 

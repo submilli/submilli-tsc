@@ -1,6 +1,8 @@
 //! The rule after the check of a computed name that may write a member of an
-//! object literal which its value is not of (row `computed-key-over-member`,
-//! O-993, STC0677; PRF-397, D-2040, `computed_key_rules`), through the API.
+//! object literal which its value is not of (rows `computed-key-over-member`,
+//! O-993, PRF-397, D-2040, and `computed-key-of-a-union`, O-1137, PRF-472,
+//! D-2134; STC0677, `computed_key_rules`), through the API. The rule of a
+//! record's spread has `record_spread_rules`.
 //! TypeScript accepts each rejected program.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
@@ -212,10 +214,8 @@ fn a_member_that_does_not_take_the_value_is_rejected() {
 #[test]
 fn a_key_is_asked_of_the_members_that_it_may_name() {
     accepted(&[
-        // Of literal types (row `computed-key-of-a-union` is `Proposed`).
+        // Of literal types, whose value is the named member's.
         "const f = <K extends keyof S>(s: S, k: K, v: S[K]): S => ({ ...s, [k]: v });",
-        "const f = (s: S, k: \"name\" | \"age\", v: string): S => ({ ...s, [k]: v });",
-        "const f = <T extends { a: string }>(s: T, k: keyof T, v: T[keyof T]) => ({ ...s, [k]: v });",
         "const f = <T extends { a: string }, K extends Extract<keyof T, string>>(s: T, k: K, v: T[K]): T => ({ ...s, [k]: v });",
         // A number, where no member's name is one.
         "const f = (s: { a: string }, k: number, v: number) => ({ ...s, [k]: v });",
@@ -331,7 +331,6 @@ fn a_member_that_a_test_of_the_key_leaves_out_is_accepted() {
 #[test]
 fn a_key_of_a_generic_value_may_name_a_member_that_its_bound_does_not_list() {
     accepted(&[
-        "function f<T extends { id: string }>(s: T, k: keyof T, v: T[keyof T]) { return { ...s, [k]: v }; }",
         "function f<T extends { id: string }, K extends keyof T>(s: T, k: K, v: T[K]): T { return { ...s, [k]: v }; }",
         "function f<T>(s: { a: number }, t: T, k: keyof T, v: number) { return { ...s, [k]: v }; }",
     ]);
@@ -727,5 +726,504 @@ fn literals_within_literals_are_checked_in_bounded_time() {
             "{open}: {:?}",
             started.elapsed()
         );
+    }
+}
+
+/// The rows of the errors of `source`.
+fn rows(source: &str) -> Vec<Option<&'static str>> {
+    checked(source).iter().map(|found| found.rule).collect()
+}
+
+#[test]
+fn a_key_of_a_union_over_a_member_of_another_type_is_rejected_with_its_repair() {
+    let source = "type S = { name?: string; age?: number };\nfunction upd(s: S, field: \"name\" | \"age\", value: string | number): S { return { ...s, [field]: value }; }\n";
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("one error: {diagnostics:?}");
+    };
+    assert_eq!(
+        diagnostic.message,
+        over("[field]", "name", "string | undefined", "string | number")
+    );
+    assert_eq!(
+        common::rule_help(diagnostic),
+        [
+            "give the value the type of the member that the key names (`<K extends keyof S>(field: K, value: S[K])`), or test the key (`if (field === \"name\")`) and write that member by its name"
+        ]
+    );
+    assert_eq!(rows(source), [Some("computed-key-of-a-union")]);
+    assert_eq!(
+        rows("const f = (k: string) => ({ id: 1, [k]: \"x\" });\n"),
+        [Some("computed-key-over-member")]
+    );
+    // Each repair.
+    accepted(&[
+        "function upd<K extends keyof S>(s: S, field: K, value: S[K]): S { return { ...s, [field]: value }; }",
+        "function upd(s: S, field: \"name\" | \"age\", value: string): S { if (field === \"name\") { return { ...s, name: value }; } return s; }",
+    ]);
+}
+
+#[test]
+fn a_key_of_a_union_is_asked_of_the_members_that_it_names() {
+    accepted(&[
+        "const f = (s: { a: number; b: number; c: string }, k: \"a\" | \"b\", v: number) => ({ ...s, [k]: v });",
+        "const f = (s: { a: string }, k: \"b\" | \"c\", v: number) => ({ ...s, [k]: v });",
+        "const f = (k: \"a\" | \"b\") => ({ a: 1, b: 2, [k]: 3 });",
+        "const f = (k: \"a\" | \"b\") => { const o = { a: 0, b: 0 }; return { ...o, [k]: o[k] + 1 }; };",
+        "const f = (s: { a: string[]; b: string[]; n: string }, k: \"a\" | \"b\", v: string) => ({ ...s, [k]: [...s[k], v] });",
+        "const f = (s: S, k: \"name\" | \"age\"): Record<string, unknown> => ({ ...s, [k]: true });",
+        "const f = (s: S, k: \"name\" | \"age\", v: boolean) => ({ ...s, [k]: v, name: \"a\", age: 1 });",
+        // A test of the key leaves one name, and a test of a type parameter too.
+        "const f = (s: S, k: \"name\" | \"age\", v: number) => { if (k === \"name\") { return s; } return { ...s, [k]: v }; };",
+        "const f = <K extends keyof S>(s: S, k: K, v: number) => { if (k === \"name\") { return s; } return { ...s, [k]: v }; };",
+        "const f = <K extends keyof S>(s: S, k: K, v: number) => { if (k === \"age\") { return { ...s, [k]: v }; } return s; };",
+        "enum E { A = \"name\", B = \"age\" }\nconst f = <K extends E>(s: S, k: K, v: number) => { if (k === E.A) { return s; } return { ...s, [k]: v }; };",
+    ]);
+    let age = ["[k]", "age", "number | undefined", "string"];
+    rejected(&[
+        (
+            "const f = (s: S, k: \"name\" | \"age\", v: string): S => ({ ...s, [k]: v });",
+            age,
+        ),
+        (
+            "const f = (s: S, k: keyof S, v: string): S => ({ ...s, [k]: v });",
+            age,
+        ),
+        (
+            "enum E { A = \"name\", B = \"age\" }\nconst f = (s: S, k: E, v: string) => ({ ...s, [k]: v });",
+            age,
+        ),
+        (
+            "const f = (s: S, k: string, v: string) => ({ ...s, [k as keyof S]: v });",
+            ["[k as keyof S]", "age", "number | undefined", "string"],
+        ),
+        (
+            "const f = (s: { 1: string; 2: number }, k: 1 | 2, v: number) => ({ ...s, [k]: v });",
+            ["[k]", "1", "string", "number"],
+        ),
+        (
+            "const f = (k: \"a\" | \"b\") => { const o = { a: 1, b: \"x\", [k]: 2 }; return o; };",
+            ["[k]", "b", "string", "2"],
+        ),
+        // A member that the union names beside a template type's.
+        (
+            "const f = (s: { a: string }, k: \"a\" | `x_${string}`, v: number) => ({ ...s, [k]: v });",
+            ["[k]", "a", "string", "number"],
+        ),
+        // One name, of a type parameter.
+        (
+            "const f = <K extends \"name\">(s: S, k: K, v: number): S => ({ ...s, [k]: v });",
+            ["[k]", "name", "string | undefined", "number"],
+        ),
+        (
+            "const f = <K extends keyof S>(s: S, k: K, v: number): S => ({ ...s, [k]: v });",
+            ["[k]", "name", "string | undefined", "number"],
+        ),
+        // A `keyof T`, of the members of its bound.
+        (
+            "function f<T extends { id: string }>(s: T, k: keyof T, v: T[keyof T]) { return { ...s, [k]: v }; }",
+            ["[k]", "id", "string", "T[keyof T]"],
+        ),
+        (
+            "const f = <T extends { a: string }>(s: T, k: keyof T & string, v: number) => ({ ...s, [k]: v });",
+            ["[k]", "a", "string", "number"],
+        ),
+    ]);
+}
+
+/// A name that the key's own type leaves out, which its bound lists.
+#[test]
+fn a_member_that_the_type_of_the_key_leaves_out_is_accepted() {
+    accepted(&[
+        "const f = <T extends { id: string }>(s: T, k: Exclude<keyof T, \"id\">, v: number) => ({ ...s, [k]: v });",
+        "const f = <T extends { id: string }>(s: T, k: Exclude<keyof T, \"id\">, v: T[Exclude<keyof T, \"id\">]) => ({ ...s, [k]: v });",
+        "const f = <T extends { id: string }>(s: T, k: keyof Omit<T, \"id\">, v: number) => ({ ...s, [k]: v });",
+        "const f = <T extends { id: string }, K extends Exclude<keyof T, \"id\">>(s: T, k: K, v: number) => ({ ...s, [k]: v });",
+        "const f = <K extends keyof S>(s: S, k: Exclude<K, \"name\">, v: number) => ({ ...s, [k]: v });",
+        "const f = <T extends { a: string; b: string }>(s: T, k: Exclude<Exclude<keyof T, \"a\">, \"b\">, v: number) => ({ ...s, [k]: v });",
+        "const f = <T extends { a: string; b: number }>(s: T, k: Extract<keyof T, \"b\">, v: number) => ({ ...s, [k]: v });",
+        "const f = <K extends string>(s: { id: string }, k: Extract<K, \"a\" | \"b\">, v: number) => ({ ...s, [k]: v });",
+        // A part of a union.
+        "const f = <T extends { id: string }>(s: T, k: Exclude<keyof T, \"id\"> | \"zz\", v: number) => ({ ...s, [k]: v });",
+        "const f = <T extends { id: string }, K extends \"zz\" | Exclude<keyof T, \"id\">>(s: T, k: K, v: number) => ({ ...s, [k]: v });",
+    ]);
+    let at = |name| ["[k]", name, "string", "number"];
+    rejected(&[
+        (
+            "const f = <T extends { id: string; a: string }>(s: T, k: Exclude<keyof T, \"id\">, v: number) => ({ ...s, [k]: v });",
+            at("a"),
+        ),
+        (
+            "const f = <K extends keyof S>(s: Required<S>, k: Exclude<K, \"age\">, v: number) => ({ ...s, [k]: v });",
+            at("name"),
+        ),
+        (
+            "const f = <T extends { a: string; b: number }>(s: T, k: Extract<keyof T, \"a\">, v: number) => ({ ...s, [k]: v });",
+            at("a"),
+        ),
+        (
+            "const f = <T extends { id: string }>(s: T, k: Exclude<keyof T, \"id\"> | keyof T, v: number) => ({ ...s, [k]: v });",
+            at("id"),
+        ),
+        // A type parameter may be of a type of more names, which has the one
+        // that is left out: `Exclude<string, \"id\">` is a `string`.
+        (
+            "const f = <K extends string>(s: { id: string }, k: Exclude<K, \"id\">, v: number) => ({ ...s, [k]: v });",
+            at("id"),
+        ),
+        (
+            "const f = <K extends string, J extends Exclude<K, \"id\">>(s: { id: string }, k: J, v: number) => ({ ...s, [k]: v });",
+            at("id"),
+        ),
+        (
+            "const f = <K extends `i${string}`>(s: { id: string }, k: Exclude<K, \"id\">, v: number) => ({ ...s, [k]: v });",
+            at("id"),
+        ),
+        (
+            "const f = <K extends number>(s: { 1: string }, k: Exclude<K, 1>, v: number) => ({ ...s, [k]: v });",
+            at("1"),
+        ),
+        // One that gives other names than it asks of.
+        (
+            "type Of<K> = K extends \"a\" ? \"id\" : never;\nconst f = <K extends \"a\" | \"b\">(s: { id: string }, k: Of<K>, v: number) => ({ ...s, [k]: v });",
+            at("id"),
+        ),
+    ]);
+}
+
+#[test]
+fn a_repair_tests_a_key_of_a_union_by_its_own_type() {
+    let help = |source: &str| {
+        let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("one error: {diagnostics:?}");
+        };
+        common::rule_help(diagnostic).join("\n")
+    };
+    let of_an_enum = help(
+        "enum E { A = \"name\", B = \"age\" }\nexport const f = (s: { name: string; age: number }, k: E, v: string) => ({ ...s, [k]: v });\n",
+    );
+    assert!(of_an_enum.contains("(`if (k === E.B)`)"), "{of_an_enum}");
+    let of_one_member = help(
+        "enum E { A = \"name\" }\nexport const f = <K extends E>(s: { name: string }, k: K, v: number) => ({ ...s, [k]: v });\n",
+    );
+    assert!(
+        of_one_member.contains("(`if (k === E.A)`)"),
+        "{of_one_member}"
+    );
+    let of_no_name = help(
+        "enum E { \"a-b\" = \"name\", C = \"age\" }\nexport const f = (s: { name: string; age: number }, k: E, v: number) => ({ ...s, [k]: v });\n",
+    );
+    assert!(
+        of_no_name.contains("(`if (k === E[\"a-b\"])`)"),
+        "{of_no_name}"
+    );
+    let long = "n".repeat(3_000);
+    let of_a_long_name = help(&format!(
+        "export const f = (s: {{ {long}: string }}, k: \"{long}\", v: number) => ({{ ...s, [k as \"{long}\" | \"b\"]: v }});\n"
+    ));
+    assert!(of_a_long_name.len() < 600, "{of_a_long_name}");
+    // No one type of a union's members is that of each.
+    let of_a_union = help(
+        "type D = { t: \"a\"; v: string } | { t: \"b\"; v: number };\nexport const f = <K extends keyof D>(d: D, k: K, v: D[K]) => ({ ...d, [k]: v });\n",
+    );
+    assert!(
+        of_a_union.contains("(`<K extends keyof S>(k: K, value: S[K])`, `S` the one type of its union that a test leaves of the value it spreads)"),
+        "{of_a_union}"
+    );
+    let of_numbers = help(
+        "export const f = (s: { 1: string; 2: number }, k: 1 | 2, v: number) => ({ ...s, [k]: v });\n",
+    );
+    assert!(of_numbers.contains("(`if (k === 1)`)"), "{of_numbers}");
+    let of_a_generic = help(
+        "export const f = <T extends { a: string }>(s: T, k: keyof T, v: number) => ({ ...s, [k]: v });\n",
+    );
+    assert!(
+        of_a_generic.contains("(`<K extends keyof T>(k: K, value: T[K])`)")
+            && of_a_generic.contains("(`if (k === \"a\")`)"),
+        "{of_a_generic}"
+    );
+}
+
+#[test]
+fn a_value_that_the_type_of_its_key_ties_to_it_is_accepted() {
+    accepted(&[
+        "const f = <K extends keyof S>(s: S, k: K, v: S[K] | undefined): S => ({ ...s, [k]: v });",
+        "const f = <K extends keyof S>(s: S, k: K, v: Required<S>[K]): S => ({ ...s, [k]: v });",
+        "const f = <K extends keyof S>(s: S, k: K, g: (x: S[K]) => S[K]): S => ({ ...s, [k]: g(s[k]) });",
+        "const f = <K extends keyof S>(s: S, k: K, v: S[K]): S => ({ ...s, ...{ [k]: v } });",
+        "type O = { [P in keyof S]: { now: S[P] } };\nconst f = <K extends keyof S>(o: Required<O>, k: K, v: S[K]) => ({ ...o, [k]: { now: v } });",
+        "const f = <T extends { a: string }, K extends keyof T>(s: T, k: K, v: T[K]) => ({ ...s, [k]: v });",
+        // By its bound.
+        "const f = <K extends keyof S, V extends S[K]>(s: S, k: K, v: V): S => ({ ...s, [k]: v });",
+        "const f = <K extends keyof S, V extends S[K], W extends V>(s: S, k: K, v: W): S => ({ ...s, [k]: v });",
+    ]);
+    rejected(&[
+        // Of another object's member, and of the key of another.
+        (
+            "type O = { name: string; age: string };\nconst f = <K extends keyof S>(s: S, k: K, v: O[K]): S => ({ ...s, [k]: v });",
+            ["[k]", "age", "number | undefined", "O[K]"],
+        ),
+        (
+            "const f = <K extends keyof S, J extends keyof S>(s: S, k: K, v: S[J]): S => ({ ...s, [k]: v });",
+            ["[k]", "name", "string | undefined", "S[J]"],
+        ),
+        (
+            "const f = <K extends keyof S, J extends keyof S>(s: S, k: K | J, v: S[J]): S => ({ ...s, [k]: v });",
+            ["[k]", "name", "string | undefined", "S[J]"],
+        ),
+        (
+            "const f = <K extends keyof S, V extends S[keyof S]>(s: S, k: K, v: V): S => ({ ...s, [k]: v });",
+            ["[k]", "name", "string | undefined", "V"],
+        ),
+    ]);
+}
+
+/// A test of what the key read tells of the value, and not of the member: it
+/// may be of both types.
+#[test]
+fn a_read_by_the_same_key_that_a_test_narrows_is_asked_by_each_type_it_may_be_of() {
+    accepted(&[
+        "const f = (s: { a: string; b: number }, o: { a: string; b: number }, k: \"a\" | \"b\") => { const v = o[k]; return typeof v === \"string\" ? { ...s, [k]: v } : s; };",
+        "type P = { t: \"p\"; x: number };\ntype Q = { t: \"q\"; y: string };\nconst f = (s: { a: P; b: Q }, o: { a: P | Q; b: P | Q }, k: \"b\") => { const v = o[k]; return v.t === \"q\" ? { ...s, [k]: v } : s; };",
+        "type P = { t: \"p\"; x: number };\ntype Q = { t: \"q\"; y: string };\nconst f = (s: { a: P; b: Q }, o: { a: P; b: Q }, k: \"a\" | \"b\") => { const v = o[k]; return v.t === \"q\" ? { ...s, [k]: v } : s; };",
+        "const f = (s: { a: { t: string }; b: string }, o: { a: { t: string } | number[]; b: string }, k: \"a\" | \"b\") => { const v = o[k]; return Array.isArray(v) ? s : { ...s, [k]: v }; };",
+        // (TypeScript's test leaves out `null` too: row
+        // `generic-null-after-undefined-test`, `Proposed`.)
+        "const f = <K extends \"a\" | \"b\">(s: { a?: string; b: number }, o: { a?: string; b: number | null }, k: K) => { const v = o[k]; return v !== undefined ? { ...s, [k]: v } : s; };",
+        "const f = (s: Required<S>, o: S, k: keyof S) => { if (o[k] === undefined) { return s; } return { ...s, [k]: o[k] }; };",
+        "const f = <K extends \"a\" | \"b\">(s: { a: { t: string }; b: string }, o: { a: { t: string } | number[]; b: string }, k: K) => { const v = o[k]; return Array.isArray(v) ? s : { ...s, [k]: v }; };",
+        "const f = (s: Required<S>, o: S, k: keyof S) => { const v = o[k]; const w = v; if (w === undefined) { return s; } const x = w; return [1].map(() => ({ ...s, [k]: x })); };",
+    ]);
+    let classes = "class An { n = \"a\"; }\nclass Dog extends An { d = 1; }\nclass Cat extends An { c = 2; }\n";
+    rejected(&[
+        (
+            &format!(
+                "{classes}const f = (s: {{ p: Cat; q: Dog }}, o: {{ p: An; q: An }}, k: \"p\" | \"q\") => {{ const v = o[k]; return v instanceof Dog ? {{ ...s, [k]: v }} : s; }};"
+            ),
+            ["[k]", "p", "Cat", "Dog"],
+        ),
+        (
+            "const f = (s: { name: string; age: number }, o: Record<string, {} | null>, k: \"name\" | \"age\") => { const v = o[k]; return typeof v === \"string\" ? { ...s, [k]: v } : s; };",
+            ["[k]", "age", "number", "string"],
+        ),
+        (
+            "const f = (s: { p: { a: string }; q: { b: string } }, o: { p: { a: number }; q: { b: string } }, k: \"p\" | \"q\") => { const v = o[k]; return \"b\" in v ? { ...s, [k]: v } : s; };",
+            ["[k]", "p", "{ a: string; }", "{ b: string; }"],
+        ),
+        (
+            "const f = (s: { p: number[]; q: string[] }, o: { p: readonly (string | number)[] | string; q: string[] }, k: \"p\" | \"q\") => { const v = o[k]; return Array.isArray(v) ? { ...s, [k]: v } : s; };",
+            ["[k]", "p", "number[]", "string[]"],
+        ),
+    ]);
+}
+
+/// A `const` of a conditional or of a `??` is each of its ways, and one that
+/// it holds may be held elsewhere at a wider type.
+#[test]
+fn a_const_of_the_ways_of_reads_by_the_key_is_accepted() {
+    accepted(&[
+        "const f = (s: Required<S>, o: S, k: keyof S) => { const v = o[k] ?? s[k]; return { ...s, [k]: v }; };",
+        "const f = (s: S, p: S, c: boolean, k: keyof S) => { const v = c ? s[k] : p[k]; const w = v; return { ...s, [k]: w }; };",
+        "const f = (s: { a: string[]; b: number[] }, c: boolean, k: \"a\" | \"b\") => ({ ...s, [k]: c ? s[k] : [] });",
+    ]);
+    rejected(&[
+        (
+            "const f = (s: Required<S>, c: boolean, k: keyof S) => { const v = c ? s[k] : 7; return { ...s, [k]: v }; };",
+            ["[k]", "name", "string", "string | number"],
+        ),
+        (
+            "const f = (s: { a: string[]; b: number[] }, c: boolean, k: \"a\" | \"b\") => { const v = c ? s[k] : []; return { ...s, [k]: v }; };",
+            ["[k]", "a", "string[]", "string[] | number[]"],
+        ),
+        // Two keys of one `const`: of the one it is read by alone.
+        (
+            "const f = (s: Required<S>, o: S, k: keyof S, j: keyof S) => { const v = o[k] ?? s[k]; return { ...s, [k]: v, [j]: v }; };",
+            ["[j]", "name", "string", "string | number"],
+        ),
+    ]);
+}
+
+/// Past the limits of what a value is followed through it is asked by its type.
+#[test]
+fn a_value_of_many_ways_or_of_many_consts_is_asked_by_its_type() {
+    let of_reads = |reads: usize| {
+        let value = vec!["o[k]"; reads].join(" ?? ");
+        format!(
+            "const f = (s: Required<S>, o: S, k: keyof S) => ({{ ...s, [k]: {value} ?? s[k] }});"
+        )
+    };
+    let of_consts = |consts: usize| {
+        let mut body = "const v0 = s[k]; ".to_string();
+        for at in 1..consts {
+            write!(body, "const v{at} = v{}; ", at - 1).unwrap();
+        }
+        let last = consts - 1;
+        format!(
+            "const f = (s: Required<S>, k: keyof S) => {{ {body}return {{ ...s, [k]: v{last} }}; }};"
+        )
+    };
+    let present = format!(
+        "const f = (s: Required<S>, o: S, k: keyof S) => {{ const v = o[k]; return {{ ...s, [k]: v{} }}; }};",
+        "!".repeat(20)
+    );
+    accepted(&[&of_reads(50), &of_consts(10), &present]);
+    let name = ["[k]", "name", "string", "string | number"];
+    rejected(&[(&of_reads(51), name), (&of_consts(11), name)]);
+}
+
+#[test]
+fn a_value_that_the_same_key_reads_is_accepted() {
+    accepted(&[
+        "const f = (s: S, o: S, k: keyof S): S => ({ ...s, [k]: o[k] });",
+        "const f = (s: S, o: S): S => { let a = s; for (const k of [\"name\", \"age\"] as const) { a = { ...a, [k]: o[k] }; } return a; };",
+        "const f = (s: S, o: S, k: keyof S): S => { const v = o[k]; if (v === undefined) { return s; } return { ...s, [k]: v }; };",
+        // What the tests leave of it, with and without a `!`.
+        "const f = (s: Required<S>, o: S, k: keyof S) => { const v = o[k]; if (v === undefined) { return s; } return { ...s, [k]: v }; };",
+        "const f = (s: Required<S>, o: S, k: keyof S) => ({ ...s, [k]: o[k]! });",
+        "const f = (s: Required<S>, o: S, k: keyof S) => { const v = o[k]!; return { ...s, [k]: v }; };",
+        "const f = (s: Required<S>, o: S, k: keyof S) => ({ ...s, [k]: o[k] ?? s[k] });",
+        "const f = (s: S, o: S, p: S, c: boolean, k: keyof S) => ({ ...s, [k]: c ? o[k] : p[k] });",
+        "const f = (s: S, k: keyof S, o?: S) => ({ ...s, [k]: o?.[k] });",
+        "const f = <T extends { a: string }>(s: T, o: T): T => { let a: T = s; for (const k in o) { a = { ...a, [k]: o[k] }; } return a; };",
+    ]);
+    let both = |ty| ["[k]", "name", "string", ty];
+    rejected(&[
+        (
+            "const f = (s: Required<S>, o: S, k: keyof S) => ({ ...s, [k]: o[k] });",
+            both("string | number | undefined"),
+        ),
+        (
+            "const f = (s: Required<S>, o: Required<S>, k: keyof S, j: keyof S) => ({ ...s, [k]: o[j] });",
+            both("string | number"),
+        ),
+        (
+            "const f = (s: Required<S>, o: S, k: keyof S) => ({ ...s, [k]: o[k] ?? 0 });",
+            both("string | number"),
+        ),
+        (
+            "const f = (s: Required<S>, k: keyof S, o?: Required<S>) => ({ ...s, [k]: o?.[k] });",
+            both("string | number | undefined"),
+        ),
+        // The key is another by then.
+        (
+            "const f = (s: Required<S>, o: Required<S>) => { let k: keyof S = \"name\" as keyof S; const v = o[k]; k = \"age\" as keyof S; return { ...s, [k]: v }; };",
+            both("string | number"),
+        ),
+        // A member that another object types wider, by a key of a type parameter too.
+        (
+            "const f = <K extends \"a\" | \"b\">(s: { a: string }, k: K, o: { a: number | string; b: string }) => ({ ...s, [k]: o[k] });",
+            [
+                "[k]",
+                "a",
+                "string",
+                "{ a: string | number; b: string; }[K]",
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn many_keys_of_unions_are_checked_in_bounded_time() {
+    let mut names = String::new();
+    let mut members = String::new();
+    for at in 0..300 {
+        write!(names, "| \"m{at}\" ").unwrap();
+        write!(members, "m{at}: {{ a{at}: number }}; ").unwrap();
+    }
+    for (parameter, key, value) in [
+        ("", "N", "s[k]"),
+        ("", "N", "s[k] ?? s[k]"),
+        ("<K extends N>", "K", "v"),
+    ] {
+        let keys = vec![format!("[k]: {value}"); 500].join(", ");
+        let source = format!(
+            "type N = {names};\ntype Many = {{ {members} }};\nexport const f = {parameter}(s: Many, k: {key}, v: Many[{key}]) => ({{ ...s, {keys} }});\n"
+        );
+        let started = Instant::now();
+        assert_eq!(found(&source).len(), 0, "{value}");
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "{value}: {:?}",
+            started.elapsed()
+        );
+    }
+}
+
+/// A type that is long to make for one name is made for as many as the rule's
+/// work allows, and a value that is long to type is typed once of each type.
+#[test]
+fn a_value_that_costs_much_for_each_name_is_checked_in_bounded_time() {
+    let mut members = String::new();
+    for at in 0..300 {
+        write!(members, "m{at}: {{ t: \"m{at}\"; q: number }}; ").unwrap();
+    }
+    let zeros = vec!["0"; 14].join(", ");
+    let of_types = format!(
+        "type Many = {{ {members} }};\ntype N = [{zeros}];\ntype E<K, L extends unknown[], P extends unknown[]> = K extends string ? L extends [unknown, ...infer More] ? E<K, More, [...P, 0]> | E<K, More, [...P, 1]> : number : never;\nexport function f<K extends keyof Many>(s: Many, k: K, v: {{ t: K; q: E<K, N, []> }}): Many {{ return {{ ...s, [k]: v }}; }}\n"
+    );
+    let mut items = String::new();
+    for at in 0..1_000 {
+        write!(items, "m{at}: I; ").unwrap();
+    }
+    let spans = "${a}".repeat(3_000);
+    let of_text = format!(
+        "type I = {{ readonly n: `x_${{string}}` }};\ntype Many = {{ {items} }};\nexport const f = (s: Many, o: Many, k: keyof Many, c: boolean, a: string) => ({{ ...s, [k]: c ? o[k] : {{ n: `x_y{spans}` }} }});\n"
+    );
+    // A test narrows a read within a function, which is asked from the start of
+    // the one around it.
+    let mut wide = String::new();
+    for at in 0..3_000 {
+        write!(wide, "m{at}: {{ a{at}: number }}; ").unwrap();
+    }
+    let long = "q = 1; ".repeat(10_000);
+    let within = ["() => ({ ...s, [k]: v })"; 10].join(", ");
+    let of_walks = format!(
+        "type Many = {{ {wide} }};\nexport const f = (s: Many, o: Partial<Many>, k: keyof Many) => {{ let q = 0; const v = o[k]; if (v === undefined) {{ return []; }} {long}return [{within}]; }};\n"
+    );
+    for source in [of_types, of_text, of_walks] {
+        let started = Instant::now();
+        assert_eq!(found(&source), [], "{}", source.len());
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+}
+
+/// What the rule asks of a key of many parts, one of which leaves names out,
+/// takes no work that another key, or another literal, needs.
+#[test]
+fn a_key_of_many_parts_leaves_the_work_of_the_others() {
+    let mut members = String::new();
+    let mut names = String::new();
+    for at in 0..600 {
+        write!(members, "m{at}: number; ").unwrap();
+        write!(names, "| \"m{at}\" ").unwrap();
+    }
+    let wide = format!(
+        "type Many = {{ {members}x_a: string }};\nexport const f = <K extends \"q\" | \"r\">(s: Many, k: Exclude<K, \"q\"> {names}| `x_${{string}}`, v: number) => ({{ ...s, [k]: v }});\n"
+    );
+    let literals = ["{ ...s, [k]: v }"; 12].join(", ");
+    let beside = format!(
+        "type Many = {{ {members} }};\nexport const f = <K extends \"q\" | \"r\">(s: Many, k: Exclude<K, \"q\"> {names}, v: number) => [{literals}];\nexport const g = (s: {{ id: number }}, j: string) => ({{ ...s, [j]: \"x\" }});\n"
+    );
+    // Each bounded by the one before, by two ways.
+    let mut bounds = "K0 extends \"a\" | \"b\" | Exclude<keyof T, \"id\">".to_string();
+    for at in 1..15 {
+        let before = at - 1;
+        write!(
+            bounds,
+            ", K{at} extends K{before} | Exclude<K{before}, \"z{at}\">"
+        )
+        .unwrap();
+    }
+    let shared = format!(
+        "export const f = <T extends {{ id: string }}, {bounds}>(s: T, k: K14, j: string, v: number) => ({{ ...s, [k]: v, [j]: v }});\n"
+    );
+    for (source, key) in [(wide, "[k]"), (beside, "[j]"), (shared, "[j]")] {
+        let keys: Vec<String> = found(&source).into_iter().map(|(_, at, _)| at).collect();
+        assert_eq!(keys, [key], "{}", source.len());
     }
 }

@@ -113,11 +113,12 @@ pub enum Stc {
     CatchBlockDeclaration,
     DeleteOff,
     ComputedKeyOverMember,
+    RecordOverMember,
 }
 
 impl Stc {
     /// Every code, in number order.
-    pub const ALL: [Stc; 102] = [
+    pub const ALL: [Stc; 103] = [
         Stc::InternalFailure,
         Stc::CompilerLimit,
         Stc::SplitSurrogatePair,
@@ -220,6 +221,7 @@ impl Stc {
         Stc::CatchBlockDeclaration,
         Stc::DeleteOff,
         Stc::ComputedKeyOverMember,
+        Stc::RecordOverMember,
     ];
 
     /// The code's number (`25` of `STC0025`).
@@ -328,6 +330,7 @@ impl Stc {
             Stc::CatchBlockDeclaration => 371,
             Stc::DeleteOff => 599,
             Stc::ComputedKeyOverMember => 677,
+            Stc::RecordOverMember => 731,
         }
     }
 
@@ -443,6 +446,7 @@ impl Stc {
             Stc::CatchBlockDeclaration => "a declaration named as its catch clause's variable",
             Stc::DeleteOff => "`delete`, off in this build",
             Stc::ComputedKeyOverMember => "a computed name that may be a member of another type",
+            Stc::RecordOverMember => "a record's spread over a member of another type",
         }
     }
 
@@ -609,7 +613,8 @@ impl Stc {
             ],
             Stc::CatchBlockDeclaration => &["catch-block-function", "catch-block-declaration"],
             Stc::DeleteOff => &["feature:delete"],
-            Stc::ComputedKeyOverMember => &["computed-key-over-member"],
+            Stc::ComputedKeyOverMember => &["computed-key-over-member", "computed-key-of-a-union"],
+            Stc::RecordOverMember => &["record-spread-over-member"],
         }
     }
 
