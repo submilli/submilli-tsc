@@ -146,6 +146,8 @@ mod syntax_tree;
 #[cfg(test)]
 mod texts_of_keys_stack_tests;
 mod this_construct;
+#[cfg(test)]
+mod time_limits;
 mod type_parts;
 #[cfg(test)]
 mod type_row_hook_tests;

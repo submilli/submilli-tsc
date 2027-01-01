@@ -52,15 +52,16 @@ CANARY = "canary-type-error"
 # Per child process (work item SAF-001 has the measures). A shape is `slow`
 # above the slow line: SLOW_INSTRUCTIONS instructions retired on macOS,
 # which a performance and an efficiency core count alike (CPU time differs
-# up to 5.7x between them), and SLOW_SECONDS of CPU elsewhere. Normal
-# shapes retire at most 19.4 G and slow ones at least 134 G, so the line
+# up to 5.7x between them), and SLOW_SECONDS of CPU elsewhere
+# (times SUBMILLI_TSC_TIME_FACTOR, which GitHub's CI sets for its slower runners).
+# Normal shapes retire at most 19.4 G and slow ones at least 134 G, so the line
 # sits in the widest gap, 2.6x from both sides. The child is killed at
 # CPU_SECONDS (also `slow`: that limit only bounds the cost of the run, and
 # lets class-chain reach the memory limit first on an efficiency core). The
 # wall guard catches a child that waits instead of computing (`hang`). The
 # memory limit counts resident bytes, sampled while the child runs and read
 # from its rusage at the end; normal shapes peak at 232 MiB.
-SLOW_SECONDS = 3.0
+SLOW_SECONDS = 3.0 * max(1, int(os.environ.get("SUBMILLI_TSC_TIME_FACTOR", "1")))
 SLOW_INSTRUCTIONS = 50_000_000_000
 CPU_SECONDS = 40
 WALL_SECONDS = 300

@@ -19,6 +19,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # GitHub's runners are slower than the machine the limits of the timing tests were set on.
+  SUBMILLI_TSC_TIME_FACTOR: 3
 
 jobs:
   check:

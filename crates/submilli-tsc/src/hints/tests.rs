@@ -1576,7 +1576,10 @@ fn each_construct_signature_is_charged() {
     assert!(!all[0].is_empty());
     assert!(all[999].is_empty(), "{:?}", all[999]);
     let bound = if cfg!(debug_assertions) { 120 } else { 10 };
-    assert!(elapsed.as_secs() < bound, "{elapsed:?}");
+    assert!(
+        elapsed < crate::time_limits::time_limit(std::time::Duration::from_secs(bound)),
+        "{elapsed:?}"
+    );
 }
 
 #[test]

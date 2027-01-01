@@ -19,6 +19,7 @@ mod common;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
+use common::time_limits::time_limit;
 use common::typecheck_to_typed_ast;
 use submilli_front_end::FileId;
 
@@ -150,7 +151,7 @@ fn bounded(source: &str, limit: Duration) {
     let found = located(source);
     let elapsed = started.elapsed();
     sound(source, &found);
-    assert!(elapsed < limit, "{elapsed:?}");
+    assert!(elapsed < time_limit(limit), "{elapsed:?}");
 }
 
 // ---------------------------------------------------------------------

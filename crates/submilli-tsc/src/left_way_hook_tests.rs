@@ -555,7 +555,7 @@ fn a_left_side_of_a_large_union_is_asked_of_once() {
         assert_eq!(checked.probes, vec!["string | number".to_string()]);
         assert_eq!(checked.diagnostics, Vec::<String>::new());
         assert!(
-            elapsed < Duration::from_secs(12),
+            elapsed < crate::time_limits::time_limit(Duration::from_secs(12)),
             "{elapsed:?}: {condition}"
         );
     }

@@ -15,6 +15,8 @@ pub const WITH_DELETE: Features = Features::BUILT.with(Feature::Delete);
 
 pub mod empties;
 pub mod rows;
+#[path = "../../src/time_limits.rs"]
+pub mod time_limits;
 
 /// The runtime's prelude, host and standard-library declarations at the
 /// contract pin (`declarations/`, kept equal to upstream's by the parity

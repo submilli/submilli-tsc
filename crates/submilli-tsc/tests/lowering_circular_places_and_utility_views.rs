@@ -13,6 +13,7 @@ mod common;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
+use common::time_limits::time_limit;
 use common::typecheck_to_typed_ast;
 use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{ExprId, FileId, Type};
@@ -1673,7 +1674,7 @@ fn a_wide_union_of_utilities_is_viewed_member_by_member() {
     let started = Instant::now();
     let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
     assert!(
-        started.elapsed() < Duration::from_secs(1),
+        started.elapsed() < time_limit(Duration::from_secs(1)),
         "{:?}",
         started.elapsed()
     );

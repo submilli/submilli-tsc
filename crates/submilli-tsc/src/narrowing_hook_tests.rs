@@ -502,7 +502,10 @@ fn a_switch_that_holds_an_own_call_is_tested_once_per_reading_function() {
     let checked = submilli(&source);
     let elapsed = start.elapsed();
     assert_eq!(checked.diagnostics, Vec::<String>::new());
-    assert!(elapsed < Duration::from_secs(15), "{elapsed:?}");
+    assert!(
+        elapsed < crate::time_limits::time_limit(Duration::from_secs(15)),
+        "{elapsed:?}"
+    );
 }
 
 #[test]

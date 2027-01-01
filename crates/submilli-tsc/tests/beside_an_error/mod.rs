@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use submilli_front_end::{Diagnostic, FileId};
 
+use crate::common::time_limits::time_limit;
 use crate::common::typecheck_to_typed_ast;
 
 const FILE: FileId = FileId(4);
@@ -102,5 +103,5 @@ pub fn decided_within(limit: Duration, body: &str) {
     let _ = refused(&source);
     let taken = started.elapsed();
     let head: String = source.chars().take(120).collect();
-    assert!(taken < limit, "{taken:?}: {head}");
+    assert!(taken < time_limit(limit), "{taken:?}: {head}");
 }

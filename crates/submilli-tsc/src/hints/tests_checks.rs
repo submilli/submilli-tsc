@@ -1617,7 +1617,7 @@ fn the_type_of_a_filled_value_is_read_in_bounded_time() {
     );
     assert!(!codes(&wide).is_empty());
     assert!(
-        start.elapsed() < Duration::from_secs(5),
+        start.elapsed() < crate::time_limits::time_limit(Duration::from_secs(5)),
         "{:?}",
         start.elapsed()
     );

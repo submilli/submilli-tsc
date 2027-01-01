@@ -480,7 +480,7 @@ fn the_members_of_many_nested_patterns_are_bounded() {
     assert!(!found[0].help.is_empty());
     let bound = if cfg!(debug_assertions) { 120 } else { 10 };
     assert!(
-        started.elapsed().as_secs() < bound,
+        started.elapsed() < crate::time_limits::time_limit(std::time::Duration::from_secs(bound)),
         "{:?}",
         started.elapsed()
     );

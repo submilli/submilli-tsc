@@ -16,6 +16,7 @@ mod common;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
+use common::time_limits::time_limit;
 use common::{typecheck_checked, typecheck_to_typed_ast};
 use submilli_front_end::compiler_error::CompilerFailure;
 use submilli_front_end::typed_ast::{TypedExprKind, TypedStmtKind};
@@ -796,6 +797,7 @@ fn many(functions: usize, per: usize, body: impl Fn(usize) -> String) -> String 
 /// Lowers the program `build` writes at a size and at four times it,
 /// each checked by `check`: the larger in well under sixteen times the
 /// smaller's time, so work that grows with the square of the input fails.
+/// What a slower machine is given is a fixed time, not a higher growth.
 fn grows_linearly(build: impl Fn(usize) -> String, check: impl Fn(&TypedAst, usize), small: usize) {
     let time = |size: usize| {
         let source = build(size);
@@ -807,8 +809,14 @@ fn grows_linearly(build: impl Fn(usize) -> String, check: impl Fn(&TypedAst, usi
     };
     let small_time = time(small);
     let large_time = time(small.saturating_mul(4));
+    let least = Duration::from_millis(500);
+    let slower = time_limit(least).saturating_sub(least);
     assert!(
-        large_time < small_time.saturating_mul(8).max(Duration::from_millis(500)),
+        large_time
+            < small_time
+                .saturating_mul(8)
+                .max(least)
+                .saturating_add(slower),
         "{small_time:?} -> {large_time:?}"
     );
 }
