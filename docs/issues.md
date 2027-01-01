@@ -22766,6 +22766,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `tests_missing_read` only where the type is never nullish, and a type that names `null` alone is left out.
 - Found on 2027-01-01 to be wider: a plain `xs[0]?.name` of an empty `(N | null)[]`, a local that holds the read, and a type parameter bound by a union.
 - Owner: INT-604 (before the switch, D-2155).
+- Status: closed by INT-604 (D-2167). A read at a place whose type has no room for `undefined` still throws (row `missing-value`). Tests: parity
+  `1503_an_optional_chain_on_a_missing_read_that_may_be_null.ts`, `crates/submilli-tsc/tests/lowering_missing_reads.rs`.
 
 ## I-3570 — A call of a read that finds no value throws before its arguments run
 
@@ -24052,7 +24054,60 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   g("x");`, and the same of `session.get<T>(key)`.
 - TypeScript: accepted. JavaScript: runs.
 - Ours: `TypeError: type mismatch: expected T, got string`: the type parameter is given `void`, so the run-time test of it refuses every value but `undefined`.
+- Found on 2027-01-01 to be wider: an inferred call whose place drops its value (`xs.forEach((x) => id(x))`, `return id(x)` in a `: void` function).
 - Owner: INT-604.
+- Status: closed by INT-604 (D-2168). Left: I-4228 to I-4231. Tests: parity `1504_a_generic_function_whose_result_is_dropped.ts`,
+  `crates/submilli-tsc/tests/lowering_generic_values.rs`.
+
+## I-4228 — Upstream: a call through a cast that drops its result tests a union as `void`
+
+- Program: `class C { m(v: unknown): string | undefined { return "x"; } } const o = new C(); (o.m as (v: unknown) => void)("x");`. Found by INT-604's random
+  programs; the review base gives the same.
+- TypeScript: accepted (the cast is proven). JavaScript: runs.
+- Ours: `TypeError: type mismatch: expected void, got string`. The lowering calls the method and views its result as the cast's (`Cast` with no `check`,
+  `lower_cast_viewed_call`, I-340), which asks for no test; the back end tests the value where it takes a union (`string | undefined`, `string | null`) to
+  `void`. A result of one type (`string`), and a function that is no member (`f as F`), run.
+- Proposed fix: a `Cast` with no `check` to `void` drops the value and tests nothing.
+- Upstream issue: to file (this session has no Linear access). Records: row `void-view-of-a-union` (§12). The parity script and its ledger entry wait for the
+  issue's id (D-219).
+- Owner: INT-484, which takes the entry once the issue has its id.
+- Status: open.
+
+## I-4229 — A `void` that an argument takes from a dropped call of its own is tested as the program's
+
+- Programs, of `function id<T>(v: unknown): T { return v as T; }`: `xs.forEach((v) => p(id(v)))` of a `function p<T>(v: T): T { const x: unknown = v; return x
+  as T; }`, and `xs.forEach((v) => r(() => id(v)))` of an `r<T>(f: () => T): T` that casts what `f` gives to `T`. Found by INT-604; the review base gives the same.
+- TypeScript: accepted, with `T` of `p` and of `r` `void`, as the type of `id(v)` there is `void`. JavaScript: runs.
+- Ours: `TypeError: type mismatch: expected T, got string`, at the cast of the outer function. `id` itself takes any value (D-2168); the outer call's argument says
+  `void`, which `dropped_results::arguments_say` cannot tell from a `void` the program gives. An outer function that does not test `T` runs.
+- To do: take the type of such an argument as `unknown`, each call asked once (a memo, or the nest is quadratic).
+- Owner: INT-484.
+- Status: open.
+
+## I-4230 — A value of an interface of a generic call signature runs with no type arguments at a plain function type
+
+- Program: `interface G { <T>(v: unknown): T } const k: G = <T,>(v: unknown): T => v as T; const g: (v: unknown) => string = k; g("x");`, and the same at
+  `(v: unknown) => void`, as an argument, a member or an element, and as a write's value. Found by INT-604; the review base gives the same.
+- TypeScript: accepted. JavaScript: `"x"`.
+- Ours: `TypeError: type mismatch: expected T, got string`. A function that does not test `T` runs. The value of a type alias (`type G = <T>(v: unknown) => T`) is
+  instantiated where it flows; the interface's is passed as it is.
+- Built and taken back (D-2169): the instance is a new function at each flow (row `instantiated-function-identity`, I-230), so `on(k); off(k)` with a
+  `k: G` and `List.indexOf` gave `1` for JavaScript's `0`, where it is right today. To do once SUB-2406 keeps the identity: in `lower_expression`, and for the
+  value of a held write (`converted_for_write`), convert a value whose own type is a generic function type by `interface_signature_value` and
+  `push_instantiation`; an interface with members beside the signature stays refused.
+- Owner: INT-047.
+- Status: open.
+
+## I-4231 — A dropped call keeps its `void` where a parameter names the type parameter too
+
+- Programs, each of `xs.forEach((v) => f(v, …))`: `function f<T>(v: unknown, cb: (x: T) => void): T { const x = v as T; cb(x); return x; }` called with `() => {}`
+  or `(x) => {}`, and a `cb?` of it left out; `f<T>(v: unknown, d?: T[]): T` with `[]`; `f<T>(v: unknown, o: { ok?: (x: T) => boolean }): T` with `{}`. And `id` held at a type that returns
+  `void | undefined` or `void | number`, where TypeScript infers that union. Found by INT-604's review; the review base gives the same.
+- TypeScript: accepted. JavaScript: runs.
+- Ours: `TypeError: type mismatch: expected T, got string`. `dropped_results` keeps TypeScript's `void` where the instance at `unknown` is not assignable to the
+  one at `void`, as a literal's parameter `x` is typed `void` in the tree and would be given the value.
+- To do: relate each argument given, not each parameter; a literal with a parameter of type `T` needs its own parameter typed `unknown` too.
+- Owner: INT-484.
 - Status: open.
 
 ## I-4198 — Two programs of INT-159 that TypeScript refuses with TS7022 and the back end's own front end accepts, of other forms than the paging conditional

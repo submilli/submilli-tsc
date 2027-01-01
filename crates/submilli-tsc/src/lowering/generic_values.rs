@@ -1706,6 +1706,7 @@ impl Lowerer<'_, '_> {
         {
             return Ok(Conversion::Refused(member));
         }
+        let arguments = self.run_time_instance_arguments((source, target), &arguments);
         self.refuse_rest_element_arguments(node, source, &arguments, TypeArgumentSite::Instance)?;
         let mut type_args = Vec::with_capacity(count);
         for argument in arguments.iter() {

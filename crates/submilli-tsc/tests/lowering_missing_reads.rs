@@ -2986,3 +2986,101 @@ fn many_packed_arguments_and_many_json_texts_are_decided_in_linear_time() {
         2_000,
     );
 }
+
+#[test]
+fn a_chain_on_a_read_that_may_miss_and_may_be_null_takes_the_missing_value() {
+    // (I-3569, INT-604.) The read a `?.` tests is typed with `undefined`
+    // where its own type names `null` alone, whatever holds the read.
+    let declared = "interface N { name: string }\ntype S = { k: \"a\" } | { k: \"b\" };\n";
+    for (body, expected) in [
+        (
+            "function f(xs: (N | null)[]): string { return xs[0]?.name ?? \"n\"; }",
+            "xs[0]",
+        ),
+        (
+            "function f(r: Record<string, N | null>): string { return r[\"k\"]?.name ?? \"n\"; }",
+            "r[\"k\"]",
+        ),
+        (
+            "function f(o: { xs: (N | null)[] }): string { return o.xs[0]?.name ?? \"n\"; }",
+            "o.xs[0]",
+        ),
+        (
+            "function f(xs: (N | null)[]): boolean { return xs[0]?.name === \"a\"; }",
+            "xs[0]",
+        ),
+        (
+            "function f(xs: (N | null)[]): string | undefined { return xs[0]?.name; }",
+            "xs[0]",
+        ),
+        (
+            "function f<T extends N | null>(xs: T[]): string { return xs[0]?.name ?? \"n\"; }",
+            "xs[0]",
+        ),
+        (
+            "function f<T extends S>(xs: T[]): boolean { return xs[0]?.k === \"b\"; }",
+            "xs[0]",
+        ),
+    ] {
+        let source = format!("{declared}{body}\n");
+        assert!(
+            widened_texts(&source).iter().any(|text| text == expected),
+            "{source}\n{:?}",
+            widened_texts(&source)
+        );
+    }
+    let held = format!(
+        "{declared}function f(xs: (N | null)[]): string {{ const x = xs[0]; return x?.name ?? \"n\"; }}\n"
+    );
+    assert_eq!(held_names(&held), ["x"]);
+}
+
+#[test]
+fn a_read_that_may_be_null_at_a_place_with_no_room_for_undefined_is_left_to_throw() {
+    let declared = "interface N { name: string }\n";
+    for body in [
+        "function f(xs: (N | null)[]): N | null { return xs[0]; }",
+        "function f(xs: (N | null)[]): string { const x: N | null = xs[0]; return x?.name ?? \"n\"; }",
+        "function f(xs: (N | null)[]): string { return xs[0]!.name; }",
+        "function f<T extends N | null>(xs: T[]): T { return xs[0]; }",
+    ] {
+        let source = format!("{declared}{body}\n");
+        assert_eq!(widened_texts(&source), Vec::<String>::new(), "{source}");
+        assert_eq!(held_names(&source), Vec::<String>::new(), "{source}");
+    }
+}
+
+/// Whether each read by an index or a key in `source`, in the order they are
+/// written, is typed with `undefined` in the tree.
+fn reads_with_undefined(source: &str) -> Vec<bool> {
+    let typed_ast = lowered(source);
+    let mut reads: Vec<(u32, bool)> = (0..typed_ast.exprs_len())
+        .map(|index| {
+            typed_ast
+                .try_expr(ExprId(u32::try_from(index).unwrap()))
+                .unwrap()
+        })
+        .filter(|expr| matches!(expr.kind, TypedExprKind::IndexAccess { .. }))
+        .map(|expr| (expr.span.start, expr.ty.names_undefined()))
+        .collect();
+    reads.sort_unstable();
+    reads.into_iter().map(|(_, with)| with).collect()
+}
+
+#[test]
+fn a_view_of_a_read_that_may_miss_is_such_a_read_at_each_check_and_place() {
+    // (INT-604.) Past an earlier test of the same read that says nothing of
+    // a missing value, and at a type parameter's bound with no `?.`.
+    for source in [
+        "function f(r: Record<string, \"a\" | \"b\">): string { if (r[\"k\"] === \"a\") { return \"a\"; } return r[\"k\"] === \"b\" ? \"b\" : \"n\"; }\n",
+        "function f(r: Record<string, string | number>): string { if (typeof r[\"k\"] === \"string\") { return \"s\"; } return typeof r[\"k\"]; }\n",
+        "function f(r: Record<string, string | number>): number | undefined { if (typeof r[\"k\"] === \"string\") { return 1; } return r[\"k\"]; }\n",
+    ] {
+        assert_eq!(reads_with_undefined(source), [true, true], "{source}");
+    }
+    let source = "interface N { name: string }\nfunction f<T extends N | null>(xs: T[]): void { const y: N | null | undefined = xs[0]; }\n";
+    assert_eq!(reads_with_undefined(source), [true]);
+    // At a place with no room for `undefined` the view is left to throw.
+    let source = "function f(r: Record<string, string | number>): number { if (typeof r[\"k\"] === \"string\") { return 1; } return r[\"k\"]; }\n";
+    assert_eq!(reads_with_undefined(source), [true, false]);
+}

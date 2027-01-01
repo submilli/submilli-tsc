@@ -34,7 +34,9 @@
 //! is a local that holds the read (`#missing_<n>`, read at the chain's
 //! type), which `missing_reads` decides as it decides any read: `undefined`
 //! at a check or a place whose type names it, `MissingValueError`
-//! elsewhere.
+//! elsewhere. A `?.` whose value TypeScript types as one that may be `null`
+//! and not `undefined` is tested as TypeScript has it, and a read there that
+//! may find no value is held with `undefined` too (I-3569).
 //!
 //! A `?.` that tests a variable that is a constant reference, which the
 //! checker did not narrow there, holds nothing: the test reads the
@@ -141,10 +143,11 @@ pub(super) struct ChainState {
     /// (O-42), the asserted end's value ([`ChainEnd::Asserted`]); the
     /// later `?.`s give the chain's own.
     asserted: FxHashSet<Node>,
-    /// The values the `?.`s of a chain being lowered test that TypeScript
-    /// types as never nullish but that may find no value (row
-    /// `missing-value`, INT-140), each with the step whose `?.` tests it
-    /// ([`Lowerer::tests_missing_read`]).
+    /// The values the `?.`s of a chain being lowered test that may find no
+    /// value though TypeScript's type of them has no `undefined` (row
+    /// `missing-value`, INT-140), each with the step whose `?.` tests it: the
+    /// ones it types as never nullish ([`Lowerer::tests_missing_read`]), and
+    /// the ones it types as maybe `null` (I-3569).
     missing: FxHashMap<Node, Node>,
 }
 
@@ -430,6 +433,9 @@ impl Lowerer<'_, '_> {
         let mut takes_missing = None;
         // (Those values, each with the step whose `?.` tests it.)
         let mut missing = Vec::new();
+        // (Those TypeScript types as ones that may be `null` and not
+        // `undefined`, with the same: I-3569.)
+        let mut missing_or_null = Vec::new();
         for &step in steps {
             let asserted = asserted_steps.contains(&step);
             if step.question_dot_token(ast).is_nil() {
@@ -513,7 +519,8 @@ impl Lowerer<'_, '_> {
                 }
             }
             let read = self.tested_type(read_at)?;
-            if self.checker.get_non_nullable_type(read) == read {
+            let may_be_nullish = self.checker.get_non_nullable_type(read) != read;
+            if !may_be_nullish {
                 // A value TypeScript types as never nullish that is a read
                 // that may find no value (row `missing-value`): its `?.`
                 // tests it (INT-140, D-775).
@@ -563,8 +570,13 @@ impl Lowerer<'_, '_> {
             if asserted {
                 marked.push(value);
             }
+            if may_be_nullish && !self.may_hold_undefined(read) && self.tested_value_may_miss(value)
+            {
+                missing_or_null.push((value, step));
+            }
         }
-        // (Each value of `missing` is one of `tested`.)
+        // (Each value of `missing` is one of `tested`, and TypeScript tests
+        // each of `missing_or_null`.)
         let typescript_tests = tested.len() > missing.len();
         if !typescript_tests {
             // No `?.` tests a value TypeScript's type of it says may be
@@ -583,6 +595,7 @@ impl Lowerer<'_, '_> {
             return self.lower_untested_chain(top, end);
         }
         self.chains.asserted.extend(marked.iter().copied());
+        missing.append(&mut missing_or_null);
         self.chains.missing.extend(missing.iter().copied());
         let lowered = self.segments(top, end, &tested);
         for node in &marked {
@@ -739,8 +752,10 @@ impl Lowerer<'_, '_> {
         value: TestedValue,
     ) -> Step<(TypedExprKind, Type)> {
         let value = self.only_nullish_value(top, tested, value)?;
+        let recorded = self.tested_type(tested)?;
+        let is_never = self.checker.ty(recorded).flags.intersects(TypeFlags::NEVER);
         match self.chains.missing.get(&tested).copied() {
-            Some(step) if end == ChainEnd::Value => {
+            Some(step) if end == ChainEnd::Value && is_never => {
                 self.missing_chain(top, (tested, step), value.0)
             }
             Some(_) => {
@@ -2323,16 +2338,7 @@ impl Lowerer<'_, '_> {
         value: Node,
         takes: &mut Option<bool>,
     ) -> Step<bool> {
-        // A step of this chain (the value of a `?.` after its first) is
-        // asked of its own read alone: a `?.` before it that tests a read
-        // gives `undefined` to the rest, which this one need not test, and
-        // asking the step as a chain would walk the chain again at each.
-        let may_miss = if self.chains.routed.contains(&value) {
-            self.read_may_miss(value)
-        } else {
-            self.may_hold_missing_read(value)
-        };
-        if !may_miss {
+        if !self.tested_value_may_miss(value) {
             return Ok(false);
         }
         if let Some(takes) = *takes {
@@ -2351,6 +2357,19 @@ impl Lowerer<'_, '_> {
         };
         *takes = Some(answer);
         Ok(answer)
+    }
+
+    /// Whether the value `value` a `?.` of the chain being lowered tests may
+    /// be a read that may find no value. A step of the chain (the value of a
+    /// `?.` after its first) is asked of its own read alone: a `?.` before it
+    /// that tests a read gives `undefined` to the rest, which this one need not
+    /// test, and asking the step as a chain would walk the chain again at each.
+    fn tested_value_may_miss(&mut self, value: Node) -> bool {
+        if self.chains.routed.contains(&value) {
+            self.read_may_miss(value)
+        } else {
+            self.may_hold_missing_read(value)
+        }
     }
 
     /// The step of `steps` the call's callee `value` wraps in `satisfies`

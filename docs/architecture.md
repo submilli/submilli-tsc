@@ -278,7 +278,12 @@ as `this`, `CallClosure.receiver`, the rest of the chain from such a
 call held inside an earlier `?.`'s rest, where the receiver is read;
 INT-054, D-433; a variable that is a constant reference, not narrowed at
 the `?.`, is tested and read again instead of held, `NamedValue`, so the
-back end names it in the errors of the rest; INT-146, D-816),
+back end names it in the errors of the rest; INT-146, D-816; a value typed
+with `null` that a read may leave missing is listed as one never nullish is,
+INT-604, D-2167),
+`dropped_results` (the type arguments the run time is given where nothing
+but a dropped result names a type parameter: `unknown` for TypeScript's
+`void`, by its own inference asked without the result; INT-604, D-2168),
 `classes` (a class of the top level with no `extends` and no type
 parameters: its entry built with the script's types, its
 `TypedClassDecl` with its members' bodies lowered after the top level,

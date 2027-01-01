@@ -3726,9 +3726,9 @@ impl<'l> Lowerer<'l, '_> {
     fn union_call_type_arguments(&mut self, node: Node) -> Step<Vec<TypeId>> {
         let resolved = self
             .resolved_signature(node)
-            .and_then(|signature| self.checker.resolved_type_arguments(signature));
+            .and_then(|signature| self.run_time_type_arguments(node, signature));
         match resolved {
-            Some(type_arguments) => Ok(type_arguments.iter().copied().collect()),
+            Some(type_arguments) => Ok(type_arguments),
             // A defence: a call of a generic signature resolves to an
             // instantiation of it.
             None => Err(self.refuse_kind(node)),

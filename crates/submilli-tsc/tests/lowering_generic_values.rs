@@ -1165,3 +1165,178 @@ fn a_closure_typed_by_its_enclosing_generic_declaration_names_its_type_parameter
         lowered(source);
     }
 }
+
+/// The type arguments of each call of a generic function by its name or its value,
+/// in order.
+fn call_type_args(typed_ast: &TypedAst) -> Vec<Vec<Type>> {
+    expressions(typed_ast)
+        .into_iter()
+        .filter_map(|(_, e)| match &e.kind {
+            TypedExprKind::GenericCall { type_args, .. }
+            | TypedExprKind::CallClosure { type_args, .. }
+                if !type_args.is_empty() =>
+            {
+                Some(type_args.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+const CAST: &str = "function id<T>(v: unknown): T {\n  return v as T;\n}\n";
+
+#[test]
+fn a_type_parameter_that_only_a_dropped_result_decides_takes_any_value() {
+    // (I-4197, INT-604.) Held at a type that returns `void`.
+    for body in [
+        "const g: (v: unknown) => void = id;",
+        "const g: { f: (v: unknown) => void } = { f: id };",
+        "const g = id as (v: unknown) => void;",
+        "[1].forEach(id);",
+    ] {
+        let typed_ast = lowered(&format!("{CAST}function f(): void {{\n  {body}\n}}\n"));
+        let found = instantiations(&typed_ast);
+        assert_eq!(found.len(), 1, "{body}");
+        assert_eq!(found[0].0, [Type::Unknown], "{body}");
+        let Type::Function { ret, .. } = &found[0].2 else {
+            panic!("{body}: {:?}", found[0].2);
+        };
+        assert_eq!(**ret, Type::Void, "{body}");
+    }
+    // Called where the value is dropped.
+    for body in [
+        "return id(1);",
+        "[1].forEach((v) => id(v));",
+        "const g: void = id(1);",
+    ] {
+        let typed_ast = lowered(&format!("{CAST}function f(): void {{\n  {body}\n}}\n"));
+        assert_eq!(call_type_args(&typed_ast), [[Type::Unknown]], "{body}");
+    }
+}
+
+#[test]
+fn a_void_the_program_gives_a_type_parameter_is_its_type_argument() {
+    for (declared, body) in [
+        (CAST, "id<void>(1);"),
+        (CAST, "return id<void>(1);"),
+        (
+            "function of<T>(v: unknown, g: () => T): T {\n  return v as T;\n}\ndeclare const n: () => void;\n",
+            "return of(1, n);",
+        ),
+        (
+            "function of<T>(v: unknown, t: T): T {\n  return v as T;\n}\n",
+            "const n: void = undefined; return of(1, n);",
+        ),
+    ] {
+        let declared =
+            declared.replace("declare const n: () => void;", "const n = (): void => {};");
+        let typed_ast = lowered(&format!("{declared}function f(): void {{\n  {body}\n}}\n"));
+        assert_eq!(call_type_args(&typed_ast), [[Type::Void]], "{body}");
+    }
+    for body in [
+        "const g: (v: unknown) => void = id<void>;",
+        // (A parameter's `void` is the program's.)
+        "const g: (v: void) => void = (<T,>(v: T): T => v);",
+    ] {
+        let typed_ast = lowered(&format!("{CAST}function f(): void {{\n  {body}\n}}\n"));
+        let found = instantiations(&typed_ast);
+        assert_eq!(found.len(), 1, "{body}");
+        assert_eq!(found[0].0, [Type::Void], "{body}");
+    }
+}
+
+#[test]
+fn what_else_names_the_void_decides_whether_the_run_time_tests_it() {
+    // (D-2168.) A union callee, and a tagged template's tag.
+    let typed_ast = lowered(
+        "class A {\n  m<T>(v: unknown): T {\n    return v as T;\n  }\n}\nclass B {\n  m<T>(v: unknown): T {\n    return v as T;\n  }\n}\nfunction f(o: A | B): void {\n  return o.m(1);\n}\n",
+    );
+    let methods: Vec<_> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|(_, e)| match &e.kind {
+            TypedExprKind::GenericMethodCall { type_args, .. } => Some(type_args.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(!methods.is_empty());
+    assert!(
+        methods
+            .iter()
+            .all(|type_args| type_args == &[Type::Unknown])
+    );
+    let typed_ast = lowered(
+        "function tag<T>(s: readonly string[], ...v: unknown[]): T {\n  return v[0] as T;\n}\nfunction f(): void {\n  return tag`a${1}b`;\n}\n",
+    );
+    assert_eq!(call_type_args(&typed_ast), [[Type::Unknown]]);
+    // A function literal whose parameters the signature types says nothing of
+    // the type parameter; one that writes them gives its `void`.
+    let of = "function of<T>(v: unknown, g: (n: number) => T): T {\n  return v as T;\n}\n";
+    for (argument, expected) in [
+        ("(n) => {}", Type::Unknown),
+        ("(n: number) => {}", Type::Void),
+    ] {
+        let typed_ast = lowered(&format!(
+            "{of}function f(): void {{\n  return of(1, {argument});\n}}\n"
+        ));
+        assert_eq!(call_type_args(&typed_ast), [[expected]], "{argument}");
+    }
+    // A default is the call's own; a function held at a type takes none.
+    let of = "function of<T = void>(v: unknown): T {\n  return v as T;\n}\n";
+    let typed_ast = lowered(&format!("{of}function f(): void {{\n  return of(1);\n}}\n"));
+    assert_eq!(call_type_args(&typed_ast), [[Type::Void]]);
+    let typed_ast = lowered(&format!(
+        "{of}function f(): void {{\n  const g: (v: unknown) => void = of;\n}}\n"
+    ));
+    assert_eq!(instantiations(&typed_ast)[0].0, [Type::Unknown]);
+    // An instance that would not be of the type TypeScript chose stays at it:
+    // a `void` inside the result, a parameter of the type parameter's.
+    let of = "function of<T>(v: unknown): { v: T } {\n  return { v: v as T };\n}\n";
+    let typed_ast = lowered(&format!(
+        "{of}function f(): void {{\n  const g: (v: unknown) => {{ v: void }} = of;\n}}\n"
+    ));
+    assert_eq!(instantiations(&typed_ast)[0].0, [Type::Void]);
+    for (parameter, argument, expected) in [
+        ("d?: T[]", "1", Type::Unknown),
+        ("cb: (x: T) => void", "1, () => {}", Type::Void),
+    ] {
+        let typed_ast = lowered(&format!(
+            "function of<T>(v: unknown, {parameter}): T {{\n  return v as T;\n}}\nfunction f(): void {{\n  return of({argument});\n}}\n"
+        ));
+        assert_eq!(call_type_args(&typed_ast), [[expected]], "{parameter}");
+    }
+}
+
+#[test]
+fn many_dropped_results_lower_in_linear_work() {
+    // Each call and each held function whose `void` its place gives asks
+    // TypeScript's inference once more, of its own arguments.
+    let time = |count: usize| {
+        let mut body = String::new();
+        for i in 0..count {
+            write!(
+                body,
+                "  [1].forEach((v) => id(v));\n  const g{i}: (v: unknown) => void = id;\n"
+            )
+            .unwrap();
+        }
+        let arguments = "1, ".repeat(count);
+        let source = format!(
+            "{CAST}function first<T>(...v: unknown[]): T {{\n  return v[0] as T;\n}}\nfunction f(): void {{\n{body}  return first({arguments}1);\n}}\n"
+        );
+        let started = std::time::Instant::now();
+        let typed_ast = lowered(&source);
+        let elapsed = started.elapsed();
+        assert_eq!(instantiations(&typed_ast).len(), count);
+        let calls = call_type_args(&typed_ast);
+        assert_eq!(calls.len(), count + 1);
+        assert!(calls.iter().all(|type_args| type_args == &[Type::Unknown]));
+        elapsed
+    };
+    let small = time(250);
+    let large = time(1_000);
+    // Four times the input in well under sixteen times the time.
+    assert!(
+        large < small * 10 + std::time::Duration::from_millis(200),
+        "{small:?} -> {large:?}"
+    );
+}

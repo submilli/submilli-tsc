@@ -1113,10 +1113,13 @@ impl Pass<'_, '_> {
                 // same reference (`xs[0] ?? (xs[0] ?? 1)`), whose read
                 // may find no value: a missing read at its own check,
                 // read there as the plain read (I-669).
-                if matches!(self.ast.try_expr(id).map_err(arena)?.ty.peel(), Type::Never)
-                    && self.missable.contains(&source)
-                {
-                    self.missable.insert(id);
+                // So is every other view of such a read: of a type
+                // parameter's value that TypeScript reads at its bound
+                // (`xs[0]` of a `T[]` whose `T extends A | B`, I-3569), and
+                // of one that an earlier test narrowed without a word of a
+                // missing value (`r["k"]` past `r["k"] === "a"`).
+                if self.missable.contains(&source) {
+                    self.narrowed_read(id, source)?;
                 }
             }
             TypedExprKind::IndexAccess { receiver, index } => {
@@ -1334,6 +1337,39 @@ impl Pass<'_, '_> {
         self.uses.insert(id, index);
         if use_names_undefined(&self.ast.try_expr(id).map_err(arena)?.ty) {
             self.widen(id)?;
+        }
+        Ok(())
+    }
+
+    /// A `Narrowed` read `id` whose source, an element's or a key's read, may
+    /// find no value: such a read itself, which takes a missing value as
+    /// `undefined` at once where its own type names it (the bound `N |
+    /// undefined` of a `T`, whose plain read at `T` has no room for it).
+    fn narrowed_read(&mut self, id: ExprId, source: ExprId) -> Result<(), CompilerFailure> {
+        let ty = &self.ast.try_expr(id).map_err(arena)?.ty;
+        if Self::decided_type(ty) || matches!(ty.peel(), Type::Never) {
+            self.missable.insert(id);
+        } else if ty.names_undefined() {
+            let narrowed = ty.clone();
+            self.widen_source(id, source, narrowed)?;
+        }
+        Ok(())
+    }
+
+    /// Types the source `source` of the `Narrowed` read `id`, a read that may
+    /// find no value, with `undefined`, and the view of it as `narrowed`.
+    fn widen_source(
+        &mut self,
+        id: ExprId,
+        source: ExprId,
+        narrowed: Type,
+    ) -> Result<(), CompilerFailure> {
+        self.widen(source)?;
+        let declared = self.ast.try_expr(source).map_err(arena)?.ty.clone();
+        if let TypedExprKind::Narrowed { cast_info, .. } =
+            &mut self.ast.try_expr_mut(id).map_err(arena)?.kind
+        {
+            *cast_info = cast_info_for(declared, narrowed);
         }
         Ok(())
     }
@@ -1675,7 +1711,9 @@ impl Pass<'_, '_> {
     /// where its type is that (the source and the binding's read left out
     /// of the tree), narrowed to it otherwise. A read narrowed to `never`
     /// whose plain read may find no value (I-669) is that plain read, at
-    /// its own type, which `widen` then types with `undefined`.
+    /// its own type, which `widen` then types with `undefined`; one narrowed
+    /// to another type (a type parameter's bound, I-3569) is narrowed from
+    /// that plain read typed with it.
     fn unnarrow(&mut self, id: ExprId) -> Result<(), CompilerFailure> {
         let expr = self.ast.try_expr(id).map_err(arena)?;
         let TypedExprKind::Narrowed { source, inner, .. } = &expr.kind else {
@@ -1699,13 +1737,18 @@ impl Pass<'_, '_> {
             }
             return Ok(());
         }
-        if !self.facts.stored_reads.contains(&id) {
+        let is_missable = self.missable.contains(&source);
+        if !self.facts.stored_reads.contains(&id) && !is_missable {
             return Ok(());
         }
         if expr.ty.holds_undefined() {
             return Ok(());
         }
         let widened = Type::union(vec![expr.ty.clone(), Type::Undefined]);
+        // (I-3569: the read of a type parameter's value at its bound.)
+        if is_missable {
+            self.widen(source)?;
+        }
         let source_expr = self.ast.try_expr(source).map_err(arena)?;
         if source_expr.ty == widened {
             let kind = source_expr.kind.clone();

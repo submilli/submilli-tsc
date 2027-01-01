@@ -1313,7 +1313,8 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The type arguments of the call `node`, which resolved to
     /// `signature`, one per type parameter of its callee (`count` of
-    /// them), as the check resolved them, inferred or written: read where
+    /// them), as the check resolved them, inferred or written, but for one
+    /// of a dropped result (`dropped_results`): read where
     /// they are kept, each lowered in its turn, so a call refused at one
     /// has read no other; each with its runtime test, which the callee
     /// asks for.
@@ -1336,7 +1337,7 @@ impl<'l> Lowerer<'l, '_> {
             ));
         }
         let type_arguments = signature
-            .and_then(|resolved| self.checker.resolved_type_arguments(resolved))
+            .and_then(|resolved| self.run_time_type_arguments(node, resolved))
             .filter(|resolved| resolved.len() == count);
         // A defence: a generic call resolves to an instantiated signature
         // of its callee, which has the callee's type parameters.
@@ -1775,7 +1776,7 @@ impl<'l> Lowerer<'l, '_> {
         // by them: as a cast to each does, whose `check` they are.)
         if mangle::is_builtin(&method.owner.mangled_name) {
             let resolved =
-                signature.and_then(|resolved| self.checker.resolved_type_arguments(resolved));
+                signature.and_then(|resolved| self.run_time_type_arguments(node, resolved));
             for (index, type_arg) in type_args.iter_mut().enumerate() {
                 let written = resolved
                     .as_ref()

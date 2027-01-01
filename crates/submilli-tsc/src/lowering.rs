@@ -121,6 +121,7 @@ mod deletes;
 mod dependency_statics;
 mod dispatch;
 mod docs;
+mod dropped_results;
 mod elements;
 mod evaluations;
 mod evolving_reads;
