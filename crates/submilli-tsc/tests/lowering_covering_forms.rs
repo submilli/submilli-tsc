@@ -1170,3 +1170,35 @@ fn as_cheap_as_fixed(program: &str) {
         "{elapsed:?} against {fixed_elapsed:?}"
     );
 }
+
+#[test]
+fn a_narrowed_read_by_a_key_of_an_error_is_no_internal_failure() {
+    // A key that the checker rejects is a placeholder in the tree, so the
+    // read it narrows has no path: the program's own errors are the only
+    // ones reported (I-4018).
+    let object = "const s: Record<string, number | string> = {};";
+    let keys = ["const k = nope;", "const k = nope.a ?? \"\";"];
+    for key in keys {
+        for read in [
+            "if (typeof s[k] === \"number\") s[k];",
+            "if (typeof s[(k)] === \"number\") s[(k)];",
+            "if (typeof s?.[k] === \"number\") s[k];",
+            "class C { m(): void { if (typeof s[k] === \"number\") s[k]; } }",
+        ] {
+            let source = format!("{key} {object} {read} function main(): void {{}}\n");
+            let found = located(&source);
+            assert_eq!(
+                found,
+                [("nope".into(), "Cannot find name 'nope'.".into())],
+                "{source}"
+            );
+        }
+    }
+    // A key of `unknown` is an error at each read (TS2538).
+    let source = format!(
+        "const k: unknown = 1; {object} if (typeof s[k] === \"number\") s[k]; function main(): void {{}}\n"
+    );
+    let found = located(&source);
+    let message = "Type 'unknown' cannot be used as an index type.";
+    assert_eq!(found, [(); 2].map(|()| ("k".into(), message.into())));
+}

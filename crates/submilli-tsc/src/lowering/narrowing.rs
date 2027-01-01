@@ -900,10 +900,16 @@ impl Lowerer<'_, '_> {
     /// a literal, or an entity name of one literal type, by the property's
     /// name (a number's name as its number, which names the same
     /// element); an entity name of no literal type by the name TypeScript
-    /// gives it; another binding as a `Key`.
+    /// gives it; another binding as a `Key`. A key the checker typed by its
+    /// error recovery, or reports an error at, is a placeholder in the
+    /// tree, which names no step. (A failure to find its span is that of
+    /// the key's own lowering too.)
     pub(super) fn key_element(&mut self, key: Node) -> Option<PathElem> {
         let ast = self.ast;
         let key = super::expressions::skip_parentheses(ast, key);
+        if self.is_erroneous(key).unwrap_or(true) {
+            return None;
+        }
         match key.kind(ast) {
             SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral => {
                 let text = crate::sources::literal_text(key.text(ast));

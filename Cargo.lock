@@ -389,6 +389,7 @@ version = "0.1.0"
 dependencies = [
  "indexmap",
  "rustc-hash 2.1.2",
+ "rustix",
  "serde_json",
  "submilli-front-end",
  "submilli-tsc",

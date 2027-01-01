@@ -11,7 +11,10 @@ edition = "2024"
 license = "MIT AND Apache-2.0"
 publish = false
 
+# The benchmark (HRD-005) is a package of its own: this one's tests build the
+# compiler with its `test-support`, whose audit costs time.
 [workspace]
+members = ["benchmark"]
 
 # As the main workspace's (D-639): debug builds keep file and line tables
 # only.

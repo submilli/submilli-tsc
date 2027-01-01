@@ -3173,6 +3173,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "submilli-tsc-benchmark"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "submilli-tsc",
+ "submilli-tsc-contract-parity",
+]
+
+[[package]]
 name = "submilli-tsc-binder"
 version = "0.1.0"
 dependencies = [

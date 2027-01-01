@@ -13,3 +13,7 @@
 
 pub use submilli_engine as up;
 pub use submilli_front_end as contract;
+
+pub mod curated;
+pub mod performance;
+pub mod programs;

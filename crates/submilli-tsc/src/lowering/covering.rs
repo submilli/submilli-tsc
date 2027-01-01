@@ -112,6 +112,11 @@
 //! What it does not own: deciding what a construct is (the walk's), and
 //! the errors themselves (the checks', reported as they are).
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+use std::ops::Range;
+use std::rc::Rc;
+
 use submilli_front_end::compiler_error::CompilerFailure;
 use submilli_front_end::{Severity, Span};
 
@@ -3272,6 +3277,28 @@ fn reference_key(ast: &Ast, node: Node) -> (String, usize) {
     (key, depth)
 }
 
+/// The name that the chain of the reference `node` begins with
+/// ([`reference_key`]), if it begins with one: through a comma its right
+/// operand's, as the checker matches references.
+fn root_name(ast: &Ast, node: Node) -> Option<String> {
+    let mut node = node;
+    loop {
+        node = match node.kind(ast) {
+            SyntaxKind::ParenthesizedExpression
+            | SyntaxKind::NonNullExpression
+            | SyntaxKind::PropertyAccessExpression
+            | SyntaxKind::ElementAccessExpression => node.expression(ast),
+            SyntaxKind::BinaryExpression
+                if node.operator_token(ast).kind(ast) == SyntaxKind::CommaToken =>
+            {
+                node.right(ast)
+            }
+            SyntaxKind::Identifier => return Some(node.text(ast).to_string()),
+            _ => return None,
+        };
+    }
+}
+
 /// The most flow nodes, condition nodes and reference comparisons all of
 /// [`Declarations::guard_reads`]' analyses visit: past it a read is guarded
 /// by nothing (the base's: its refusal beside the error).
@@ -3294,6 +3321,96 @@ struct GuardNode {
     positive: Vec<usize>,
     /// The nodes whose antecedent it is (the walk goes on from them to it).
     successors: Vec<usize>,
+}
+
+/// The bits of a word of [`ClassSets`].
+const WORD_BITS: usize = 64;
+
+/// A set of classes, by their positions, at each node of a reference's graph
+/// ([`GuardWalk::unguarded_classes`]): `words` words a node, one after the other.
+struct ClassSets {
+    words: usize,
+    bits: Vec<u64>,
+}
+
+impl ClassSets {
+    /// The empty set at each of `nodes` nodes.
+    fn new(nodes: usize, words: usize) -> Self {
+        Self {
+            words,
+            bits: vec![0; nodes.saturating_mul(words)],
+        }
+    }
+
+    /// The words of the node `at`.
+    fn span(&self, at: usize) -> Range<usize> {
+        let start = at.saturating_mul(self.words);
+        start..start.saturating_add(self.words)
+    }
+
+    /// The set at the node `at`.
+    fn of(&self, at: usize) -> &[u64] {
+        self.bits.get(self.span(at)).unwrap_or_default()
+    }
+
+    /// Puts the class at `position` into the set at `at`.
+    fn insert(&mut self, at: usize, position: usize) {
+        let span = self.span(at);
+        if let Some(word) = self
+            .bits
+            .get_mut(span)
+            .and_then(|set| set.get_mut(position / WORD_BITS))
+        {
+            *word |= class_bit(position);
+        }
+    }
+
+    /// Puts `classes` but those of `without` into the set at `at`: whether it
+    /// had not all of them.
+    fn add(&mut self, at: usize, classes: &[u64], without: &[u64]) -> bool {
+        let span = self.span(at);
+        let set = self.bits.get_mut(span).unwrap_or_default();
+        let mut grew = false;
+        for ((word, classes), without) in set.iter_mut().zip(classes).zip(without) {
+            let more = classes & !without & !*word;
+            *word |= more;
+            grew |= more != 0;
+        }
+        grew
+    }
+}
+
+/// The words of a set of `count` classes.
+fn words_of(count: usize) -> usize {
+    count
+        .saturating_add(WORD_BITS.saturating_sub(1))
+        .checked_div(WORD_BITS)
+        .unwrap_or_default()
+}
+
+/// The bit of the class at `position` in its word.
+fn class_bit(position: usize) -> u64 {
+    u32::try_from(position % WORD_BITS)
+        .ok()
+        .and_then(|bit| 1u64.checked_shl(bit))
+        .unwrap_or_default()
+}
+
+/// Whether the class at `position` is in `set`.
+fn is_in_set(set: &[u64], position: usize) -> bool {
+    set.get(position / WORD_BITS)
+        .is_some_and(|word| word & class_bit(position) != 0)
+}
+
+/// The set of the first `count` classes.
+fn every_class(count: usize) -> Vec<u64> {
+    (0..words_of(count))
+        .map(|word| {
+            let before = word.saturating_mul(WORD_BITS);
+            (before..count.min(before.saturating_add(WORD_BITS)))
+                .fold(0, |bits, position| bits | class_bit(position))
+        })
+        .collect()
 }
 
 /// What [`GuardWalk::group_guards`] finds of the reads of one reference.
@@ -3363,16 +3480,23 @@ struct GuardWalk<'g> {
     /// The guards by their calls' nodes.
     calls: &'g FxHashMap<Node, usize>,
     guards: &'g [Guard],
-    /// The predicate calls each condition holds, whatever they test
-    /// ([`condition_calls`]), kept per condition: one none of whose calls
-    /// tests the reference's declaration narrows it by none.
-    conditions: FxHashMap<Node, Vec<Node>>,
+    /// The guards of the predicate calls each condition holds, whatever they
+    /// test ([`GuardWalk::tested_guards`]), kept per condition: one none of whose
+    /// calls tests the reference's declaration narrows it by none.
+    conditions: FxHashMap<Node, Rc<[usize]>>,
     /// The flow nodes, condition nodes and comparisons visited, of
     /// [`MAX_FLOW_STEPS`].
     steps: usize,
     /// Those of the current reference's analysis, of
     /// [`MAX_GROUP_FLOW_STEPS`].
     group_steps: usize,
+    /// The names that the references of the analyses begin with: a write of
+    /// another name is of none of them.
+    names: FxHashSet<String>,
+    /// Of each flow node passed that no analysis reads anything at
+    /// ([`GuardWalk::idle_antecedent`]), the first one before it that is not
+    /// such a node: each run of them is passed once for all the references.
+    idle: FxHashMap<FlowNodeId, FlowNodeId>,
 }
 
 impl GuardWalk<'_> {
@@ -3384,9 +3508,192 @@ impl GuardWalk<'_> {
         (self.steps <= MAX_FLOW_STEPS && self.group_steps <= MAX_GROUP_FLOW_STEPS).then_some(())
     }
 
+    /// Counts one more step of what the analyses share, of
+    /// [`MAX_FLOW_STEPS`] alone.
+    fn charge_shared(&mut self) -> Option<()> {
+        self.steps = self.steps.saturating_add(1);
+        (!self.spent()).then_some(())
+    }
+
     /// Whether the budget of every analysis is spent.
     fn spent(&self) -> bool {
         self.steps > MAX_FLOW_STEPS
+    }
+
+    /// The flow node `flow`, or where it is one no analysis reads anything at,
+    /// the first one before it that is not: a read at one is guarded as at the
+    /// other, and a long body beside the tests is no part of each reference's
+    /// graph (I-544). `None` past the budget.
+    fn past_idle_nodes(
+        &mut self,
+        ast: &Ast,
+        checker: &mut Checker<'_>,
+        flow: FlowNodeId,
+    ) -> Option<FlowNodeId> {
+        let mut at = flow;
+        let mut passed = Vec::new();
+        loop {
+            if let Some(known) = self.idle.get(&at) {
+                at = *known;
+                break;
+            }
+            self.charge_shared()?;
+            let Some(before) = self.idle_antecedent(ast, checker, at)? else {
+                break;
+            };
+            passed.push(at);
+            at = before;
+        }
+        for idle in passed {
+            self.idle.insert(idle, at);
+        }
+        Some(at)
+    }
+
+    /// The one antecedent of the flow node `flow` where no analysis
+    /// ([`Self::group_guards`]) reads anything at it, of whatever reference: a
+    /// write of a name that none begins with, a call that asserts nothing of
+    /// a guard, a condition of no guard's call, a `switch`'s clause that tests
+    /// its value, a label of one way. `Some(None)` of any other, and `None`
+    /// past the budget.
+    fn idle_antecedent(
+        &mut self,
+        ast: &Ast,
+        checker: &mut Checker<'_>,
+        flow: FlowNodeId,
+    ) -> Option<Option<FlowNodeId>> {
+        let data = flow.get_flow(ast);
+        let flags = data.flags;
+        let (is_idle, antecedent) = if flags.intersects(FlowFlags::ASSIGNMENT) {
+            let other = written_name(ast, data.node)
+                .is_some_and(|name| !self.names.contains(&*name.text(ast)));
+            (other, data.antecedent)
+        } else if flags.intersects(FlowFlags::CALL) {
+            let asserts = self
+                .calls
+                .get(&data.node)
+                .and_then(|index| self.guards.get(*index))
+                .is_some_and(|guard| guard.asserts);
+            let is_idle = !asserts && condition_asserted(checker, ast, data).is_none();
+            (is_idle, data.antecedent)
+        } else if flags.intersects(FlowFlags::SUBMILLI_LEFT_WAY) {
+            (true, data.antecedent)
+        } else if flags.intersects(FlowFlags::CONDITION) {
+            let guards = self.tested_guards(ast, checker, data.node)?;
+            (guards.is_empty(), data.antecedent)
+        } else if flags.intersects(FlowFlags::SWITCH_CLAUSE) {
+            (!is_switch_on_true(ast, flow), data.antecedent)
+        } else if flags.intersects(FlowFlags::LOOP_LABEL) {
+            (false, data.antecedent)
+        } else if flags.intersects(FlowFlags::LABEL) {
+            match data.antecedents.as_slice() {
+                [antecedent] => (true, *antecedent),
+                _ => (false, data.antecedent),
+            }
+        } else {
+            let passes = FlowFlags::ARRAY_MUTATION | FlowFlags::REDUCE_LABEL;
+            (flags.intersects(passes), data.antecedent)
+        };
+        Some((is_idle && !antecedent.is_nil()).then_some(antecedent))
+    }
+
+    /// The flow node `flow`, or where what is between says nothing of a
+    /// reference of `declaration`, an earlier one: past the idle nodes
+    /// ([`Self::past_idle_nodes`]), the conditions of guards of other
+    /// declarations, and the labels whose ways all come from one node (an `if`
+    /// of another declaration, with what is in it). `passed` holds the answers
+    /// of the declaration's walks, so each node is passed once. `None` past
+    /// the budget.
+    fn past_others(
+        &mut self,
+        (ast, checker): (&Ast, &mut Checker<'_>),
+        declaration: Node,
+        passed: &mut FxHashMap<FlowNodeId, FlowNodeId>,
+        flow: FlowNodeId,
+    ) -> Option<FlowNodeId> {
+        let flow = self.past_idle_nodes(ast, checker, flow)?;
+        // (Each with how many of its ways are known, and the one node they all
+        // come from so far. No way leads back to one that waits: a cycle has a
+        // loop's label, which is passed by none.)
+        let mut waiting: Vec<(FlowNodeId, usize, Option<FlowNodeId>)> = vec![(flow, 0, None)];
+        while let Some((at, known, from)) = waiting.pop() {
+            if passed.contains_key(&at) {
+                continue;
+            }
+            let data = at.get_flow(ast);
+            let flags = data.flags;
+            let ways = if flags.intersects(FlowFlags::CONDITION) {
+                let guards = self.tested_guards(ast, checker, data.node)?;
+                // (One is its node's own step.)
+                self.charge(guards.len().saturating_sub(1))?;
+                let is_of_others = guards.iter().all(|index| {
+                    self.guards
+                        .get(*index)
+                        .is_none_or(|guard| guard.declaration != declaration)
+                });
+                if is_of_others {
+                    std::slice::from_ref(&data.antecedent)
+                } else {
+                    &[]
+                }
+            } else if flags.intersects(FlowFlags::LABEL) && !flags.intersects(FlowFlags::LOOP_LABEL)
+            {
+                data.antecedents.as_slice()
+            } else {
+                &[]
+            };
+            let answer = match ways.get(known).copied() {
+                None => from.unwrap_or(at),
+                Some(way) if way.is_nil() => at,
+                Some(way) => {
+                    let way = self.past_idle_nodes(ast, checker, way)?;
+                    match passed.get(&way).copied() {
+                        None => {
+                            // (Each node waits once.)
+                            self.charge(1)?;
+                            waiting.extend([(at, known, from), (way, 0, None)]);
+                            continue;
+                        }
+                        Some(one) if from.is_none_or(|from| from == one) => {
+                            waiting.push((at, known.saturating_add(1), Some(one)));
+                            continue;
+                        }
+                        Some(_) => at,
+                    }
+                }
+            };
+            // (Its ways past the one that is its own step.)
+            self.charge(ways.len().saturating_sub(1))?;
+            passed.insert(at, answer);
+        }
+        passed.get(&flow).copied()
+    }
+
+    /// The guards, by their indices, of the predicate calls that the condition
+    /// `node` holds ([`condition_calls`]), read once per condition; `None` past
+    /// the budget.
+    fn tested_guards(
+        &mut self,
+        ast: &Ast,
+        checker: &mut Checker<'_>,
+        node: Node,
+    ) -> Option<Rc<[usize]>> {
+        if let Some(known) = self.conditions.get(&node) {
+            return Some(Rc::clone(known));
+        }
+        let mut visited = 0usize;
+        let calls = condition_calls(ast, checker, node, &mut || {
+            visited = visited.saturating_add(1);
+            visited <= MAX_GROUP_FLOW_STEPS
+        });
+        self.charge(visited)?;
+        let tested: Rc<[usize]> = calls
+            .iter()
+            .filter_map(|call| self.calls.get(call).copied())
+            .filter(|index| self.guards.get(*index).is_some_and(|guard| !guard.asserts))
+            .collect();
+        self.conditions.insert(node, Rc::clone(&tested));
+        Some(tested)
     }
 
     /// The function at whose start the checker's walk of the read `read`
@@ -3489,9 +3796,10 @@ impl GuardWalk<'_> {
     /// (`if (isK(u)) {}` then `u` is `unknown`), so a read of such a join is
     /// its declared type's (I-530). The graph is built once, back from all
     /// the reads, and not past a node that narrows by every class of `all`
-    /// (the classes that test the declaration, sorted); each class's
-    /// analysis is one pass forward from the terminals: linear in the graph
-    /// and the classes. The classes are kept per flow node a read is at
+    /// (the classes that test the declaration, sorted), nor made of
+    /// the flow nodes that say nothing of the reference
+    /// ([`Self::past_others`]); all the classes are then one pass forward
+    /// from the terminals ([`Self::unguarded_classes`]). The classes are kept per flow node a read is at
     /// (reads at one node share them): each read's index into the sets,
     /// and the sets; and the nodes that narrow the reference by a class.
     /// `None` past the budget.
@@ -3528,10 +3836,12 @@ impl GuardWalk<'_> {
                     nodes.len().saturating_sub(1)
                 })
             };
-        let reads: Vec<usize> = starts
-            .iter()
-            .map(|start| of(*start, &mut nodes, &mut pending))
-            .collect();
+        let mut reads: Vec<usize> = Vec::with_capacity(starts.len());
+        let mut passed = FxHashMap::default();
+        for start in starts {
+            let start = self.past_others((ast, checker), declaration, &mut passed, *start)?;
+            reads.push(of(start, &mut nodes, &mut pending));
+        }
         let mut next: Vec<FlowNodeId> = Vec::new();
         let mut narrowing = Vec::new();
         while let Some(flow) = pending.pop() {
@@ -3621,13 +3931,15 @@ impl GuardWalk<'_> {
                     terminal = true;
                     continue;
                 }
+                let antecedent =
+                    self.past_others((ast, checker), declaration, &mut passed, antecedent)?;
                 let before = of(antecedent, &mut nodes, &mut pending);
                 if let Some(node) = nodes.get_mut(before) {
                     node.successors.push(at);
                 }
             }
             if tests || !positive.is_empty() {
-                narrowing.push((flow, positive.clone()));
+                narrowing.push((at, flow, positive.clone()));
             }
             if let Some(node) = nodes.get_mut(at) {
                 node.terminal = terminal;
@@ -3648,49 +3960,130 @@ impl GuardWalk<'_> {
             .iter()
             .map(|at| at_reads.binary_search(at).unwrap_or_default())
             .collect();
+        let (narrowing, order) = self.in_flow_order(&nodes, narrowing)?;
+        let reached = self.unguarded_classes(&nodes, &order, &classes)?;
         let mut guards = vec![Vec::new(); at_reads.len()];
-        let mut reached = vec![false; nodes.len()];
-        let mut work = Vec::new();
-        for class in classes {
-            self.charge(nodes.len())?;
-            reached.fill(false);
-            work.clear();
-            for (at, node) in nodes.iter().enumerate() {
-                if node.terminal && node.positive.binary_search(&class).is_err() {
-                    if let Some(slot) = reached.get_mut(at) {
-                        *slot = true;
-                    }
-                    work.push(at);
-                }
-            }
-            while let Some(at) = work.pop() {
-                let Some(node) = nodes.get(at) else {
-                    continue;
-                };
-                self.charge(node.successors.len())?;
-                for successor in node.successors.iter().copied() {
-                    let narrows = nodes
-                        .get(successor)
-                        .is_some_and(|node| node.positive.binary_search(&class).is_ok());
-                    if let Some(slot) = reached.get_mut(successor) {
-                        if !*slot && !narrows {
-                            *slot = true;
-                            work.push(successor);
-                        }
-                    }
-                }
-            }
-            for (set, at) in guards.iter_mut().zip(&at_reads) {
-                if !reached.get(*at).copied().unwrap_or(true) {
-                    set.push(class);
-                }
-            }
+        for (set, at) in guards.iter_mut().zip(&at_reads) {
+            let unguarded = reached.of(*at);
+            self.charge(unguarded.len())?;
+            set.extend(
+                classes
+                    .iter()
+                    .enumerate()
+                    .filter(|(position, _)| !is_in_set(unguarded, *position))
+                    .map(|(_, class)| *class),
+            );
+            self.charge(set.len())?;
         }
         Some(GroupGuards {
             slots,
             sets: guards,
             narrowing,
         })
+    }
+
+    /// The nodes `narrowing` of the graph `nodes` (each by its position there),
+    /// those furthest from the reads first, and the place of each of `nodes` in
+    /// that order: each after every one on a way to it, but round a loop. The
+    /// reverse of the order in which a walk forward leaves the nodes, each walked
+    /// once; of one narrowing node at most, whose classes every order finds in
+    /// two passes, no order. `None` past the budget.
+    fn in_flow_order(
+        &mut self,
+        nodes: &[GuardNode],
+        mut narrowing: Vec<(usize, FlowNodeId, Vec<usize>)>,
+    ) -> Option<(Vec<(FlowNodeId, Vec<usize>)>, Vec<usize>)> {
+        let mut order = vec![0usize; nodes.len()];
+        if narrowing.len() > 1 {
+            let mut entered = vec![false; nodes.len()];
+            let mut place = nodes.len();
+            // (A terminal first: a walk from inside a loop would leave its
+            // header before the nodes ahead of it.)
+            let terminals =
+                (0..nodes.len()).filter(|at| nodes.get(*at).is_some_and(|n| n.terminal));
+            for root in terminals.chain(0..nodes.len()) {
+                let mut walk = vec![(root, 0usize)];
+                while let Some((at, edge)) = walk.pop() {
+                    self.charge(1)?;
+                    if edge == 0
+                        && entered
+                            .get_mut(at)
+                            .is_none_or(|entered| std::mem::replace(entered, true))
+                    {
+                        continue;
+                    }
+                    let successors = nodes.get(at).map_or(&[][..], |node| &node.successors);
+                    if let Some(successor) = successors.get(edge) {
+                        walk.push((at, edge.saturating_add(1)));
+                        walk.push((*successor, 0));
+                    } else if let Some(order) = order.get_mut(at) {
+                        place = place.saturating_sub(1);
+                        *order = place;
+                    }
+                }
+            }
+            narrowing.sort_by_key(|(at, ..)| order.get(*at).copied());
+        }
+        let narrowing = narrowing
+            .into_iter()
+            .map(|(_, flow, classes)| (flow, classes))
+            .collect();
+        Some((narrowing, order))
+    }
+
+    /// At each of `nodes`, the classes of `classes`, by their positions, that
+    /// some path from a terminal reaches it past no node that narrows by: those
+    /// a read there is not guarded by. One pass forward from the terminals for all
+    /// the classes, in the nodes' `order` ([`Self::in_flow_order`]), so that a
+    /// node is gone on from once every way to it is walked, and again only round a
+    /// loop: the classes' sets are words of bits, so a graph of many classes costs
+    /// their count by its nodes over the word's bits. `None` past the budget.
+    fn unguarded_classes(
+        &mut self,
+        nodes: &[GuardNode],
+        order: &[usize],
+        classes: &[usize],
+    ) -> Option<ClassSets> {
+        let words = words_of(classes.len());
+        self.charge(nodes.len().saturating_mul(words.saturating_add(1)))?;
+        let mut narrows = ClassSets::new(nodes.len(), words);
+        let mut reached = ClassSets::new(nodes.len(), words);
+        let mut work = BinaryHeap::new();
+        let place = |at: usize| Reverse((order.get(at).copied(), at));
+        let mut waits = vec![false; nodes.len()];
+        let all = every_class(classes.len());
+        for (at, node) in nodes.iter().enumerate() {
+            for class in &node.positive {
+                if let Ok(position) = classes.binary_search(class) {
+                    narrows.insert(at, position);
+                }
+            }
+            if node.terminal && reached.add(at, &all, narrows.of(at)) {
+                work.push(place(at));
+                if let Some(waits) = waits.get_mut(at) {
+                    *waits = true;
+                }
+            }
+        }
+        while let Some(Reverse((_, at))) = work.pop() {
+            if let Some(waits) = waits.get_mut(at) {
+                *waits = false;
+            }
+            let Some(node) = nodes.get(at) else {
+                continue;
+            };
+            let here = reached.of(at).to_vec();
+            self.charge(node.successors.len().saturating_mul(words))?;
+            for successor in node.successors.iter().copied() {
+                if reached.add(successor, &here, narrows.of(successor))
+                    && let Some(waits) = waits.get_mut(successor)
+                    && !std::mem::replace(waits, true)
+                {
+                    work.push(place(successor));
+                }
+            }
+        }
+        Some(reached)
     }
 
     /// The classes of the guards of the call `call` whose reference is
@@ -3730,24 +4123,12 @@ impl GuardWalk<'_> {
         node: Node,
         assume: bool,
     ) -> Option<Option<Vec<usize>>> {
-        if !self.conditions.contains_key(&node) {
-            let mut visited = 0usize;
-            let calls = condition_calls(ast, checker, node, &mut || {
-                visited = visited.saturating_add(1);
-                visited <= MAX_GROUP_FLOW_STEPS
-            });
-            self.charge(visited)?;
-            self.conditions.insert(node, calls);
-        }
-        let held = self.conditions.get(&node).map_or(0, Vec::len);
-        self.charge(held)?;
-        let tests = self.conditions.get(&node).is_some_and(|calls| {
-            calls.iter().any(|call| {
-                self.calls
-                    .get(call)
-                    .and_then(|index| self.guards.get(*index))
-                    .is_some_and(|guard| guard.declaration == declaration && !guard.asserts)
-            })
+        let guards = self.tested_guards(ast, checker, node)?;
+        self.charge(guards.len())?;
+        let tests = guards.iter().any(|index| {
+            self.guards
+                .get(*index)
+                .is_some_and(|guard| guard.declaration == declaration)
         });
         if !tests {
             return Some(None);
@@ -3858,15 +4239,37 @@ struct ClauseTests {
     met: Vec<Node>,
 }
 
+/// Whether the clause flow node `flow` is of a `switch (true)`.
+fn is_switch_on_true(ast: &Ast, flow: FlowNodeId) -> bool {
+    let switch = flow
+        .get_flow(ast)
+        .as_flow_switch_clause_data(ast)
+        .switch_statement;
+    !switch.is_nil()
+        && skip_parentheses(ast, switch.expression(ast)).kind(ast) == SyntaxKind::TrueKeyword
+}
+
+/// The name that the assignment flow node of `target` writes, where it writes
+/// one and nothing else: a name assigned to, or declared with no pattern.
+fn written_name(ast: &Ast, target: Node) -> Option<Node> {
+    if target.is_nil() {
+        return None;
+    }
+    let name = match target.kind(ast) {
+        SyntaxKind::Identifier => target,
+        SyntaxKind::VariableDeclaration | SyntaxKind::BindingElement => target.name(ast),
+        _ => return None,
+    };
+    (!name.is_nil() && name.kind(ast) == SyntaxKind::Identifier).then_some(name)
+}
+
 /// The [`ClauseTests`] of the clause flow node `flow`: none of another
 /// `switch`'s.
 fn clause_tests(ast: &Ast, flow: FlowNodeId) -> ClauseTests {
     let clause = flow.get_flow(ast).as_flow_switch_clause_data(ast);
     let switch = clause.switch_statement;
     let mut tests = ClauseTests::default();
-    if switch.is_nil()
-        || skip_parentheses(ast, switch.expression(ast)).kind(ast) != SyntaxKind::TrueKeyword
-    {
+    if !is_switch_on_true(ast, flow) {
         return tests;
     }
     let from = usize::try_from(clause.clause_start).unwrap_or(0);
@@ -7992,6 +8395,14 @@ impl Declarations {
             conditions: FxHashMap::default(),
             steps: 0,
             group_steps: 0,
+            names: declarations
+                .iter()
+                .filter_map(|(declaration, _)| self.reads.get(declaration))
+                .flatten()
+                .filter(|read| read.narrowed)
+                .filter_map(|read| root_name(ast, read.node))
+                .collect(),
+            idle: FxHashMap::default(),
         };
         let mut guarded = Vec::new();
         let mut guard_sets = Vec::new();
@@ -8111,6 +8522,8 @@ impl Declarations {
             conditions: FxHashMap::default(),
             steps: 0,
             group_steps: 0,
+            names: FxHashSet::default(),
+            idle: FxHashMap::default(),
         };
         let mut walks = 0usize;
         let mut found = Vec::new();
@@ -8550,9 +8963,9 @@ impl Declarations {
                 walks: &mut walks,
             };
             let mut ended = false;
-            // (Those furthest from the reads first: a later one is asked
-            // past them.)
-            for (flow, classes) in group.narrowing.iter().rev() {
+            // (Those furthest from the reads first, their order: a later one is
+            // asked past them.)
+            for (flow, classes) in &group.narrowing {
                 if classes.iter().any(is_taken) {
                     ways.ends.end_at(*flow, checker.never_type);
                     ended = true;

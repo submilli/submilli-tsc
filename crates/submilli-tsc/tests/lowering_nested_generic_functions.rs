@@ -2707,3 +2707,59 @@ fn a_callers_interface_that_holds_a_generic_member_is_read_past_the_rules_walk()
         }
     }
 }
+
+/// The slot of a property's value is the property its literal's type has
+/// (I-547), and where that is another's (a later spread's, a later property's
+/// of a computed name), the one its value declares: a generic value is
+/// converted in each of them, at the type of its own.
+#[test]
+fn a_generic_value_in_a_property_is_converted_wherever_its_literal_ends() {
+    let whole = "const whole: { f: (x: number) => number } = { f: (x) => x };\nconst name = \"f\" as const;\n";
+    for literal in [
+        "{ f: id }",
+        "{ ...whole, f: id }",
+        "{ [name]: id }",
+        "{ \"f\": id }",
+        "({ f: (id) })",
+    ] {
+        let typed_ast = lowered(&format!(
+            "{ID}{whole}function main(): number {{\n  const o: {{ f: (x: number) => number }} = {literal};\n  return o.f(2);\n}}\n"
+        ));
+        let converted = expressions(&typed_ast)
+            .into_iter()
+            .filter(|(_, e)| matches!(e.kind, TypedExprKind::InstantiateFunction { .. }))
+            .count();
+        assert_eq!(converted, 1, "{literal}");
+    }
+}
+
+/// Object literals nested in each other, each with a method, are checked once:
+/// not once for each literal around them (I-547).
+#[test]
+fn nested_literals_with_methods_lower_in_bounded_time() {
+    let nested = |levels: usize| {
+        format!(
+            "function main(): void {{ const o = {}1{}; }}\n",
+            "{ g() { return 1; }, h: ".repeat(levels),
+            " }".repeat(levels)
+        )
+    };
+    let time = |levels: usize| {
+        let source = nested(levels);
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                messages(&source);
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    // (Three doublings of a type written out at each level, D-204, are 64
+    // times as much; the literal again at each level was 500.)
+    let (few, many) = (time(20), time(160));
+    assert!(
+        many < few * 100,
+        "20 levels take {few:?}, 160 take {many:?}"
+    );
+}

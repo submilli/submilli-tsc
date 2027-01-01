@@ -22,7 +22,9 @@
 //! - `UPSTREAM_FILTER=<text>` runs the cases whose name contains the text,
 //!   and checks their lines alone;
 //! - `UPSTREAM_REPORT=<file>` writes every case that differs, with the
-//!   messages of ours that make the difference.
+//!   messages of ours that make the difference;
+//! - `UPSTREAM_PROGRAMS=<file>` writes the programs the cases compile, which
+//!   `scripts/benchmark.sh` times, and checks nothing.
 
 mod documents;
 mod engine;
@@ -39,9 +41,9 @@ use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 use documents::Documents;
+use engine::Through;
 use ledger::Ledger;
-use outcome::{Compared, Verdict};
-use suites::Case;
+use suites::{Case, Runners};
 
 /// The most threads that run cases: a fixture may hold hundreds of
 /// megabytes.
@@ -70,7 +72,20 @@ fn upstream() {
     let mut cases = suites::cases();
     cases.retain(|case| case.name.contains(&filter));
     assert!(!cases.is_empty(), "no case of upstream's is named {filter}");
-    let (verdicts, compared) = run(&cases);
+    if let Some(path) = std::env::var_os("UPSTREAM_PROGRAMS") {
+        let programs = run(&cases, |case, runners| {
+            let calls = case.run(Through::Upstream, None, runners).calls;
+            let programs = calls.compiles.into_iter().map(|one| one.program);
+            (case.suite.name(), programs.collect::<Vec<_>>())
+        });
+        let text = serde_json::to_vec(&programs).expect("the programs as JSON");
+        std::fs::write(path, text).expect("the programs are written");
+        return;
+    }
+    let (verdicts, compared): (BTreeMap<_, _>, BTreeMap<_, _>) = run(&cases, outcome::judge)
+        .into_iter()
+        .map(|(name, (verdict, compared))| ((name.clone(), verdict), (name, compared)))
+        .unzip();
     let compared = ledger::compared(&compared);
     if let Some(path) = std::env::var_os("UPSTREAM_REPORT") {
         std::fs::write(path, ledger::report(&verdicts)).expect("the report is written");
@@ -119,25 +134,27 @@ fn upstream() {
     );
 }
 
-/// Runs `cases` on several threads: each one's verdict and what it compares
-/// with `tsc`, by name.
-fn run(cases: &[Case]) -> (BTreeMap<String, Verdict>, BTreeMap<String, Compared>) {
+/// Runs `cases` on several threads: what `judge` gives of each, by name.
+fn run<T: Send>(
+    cases: &[Case],
+    judge: impl Fn(&Case, &Runners) -> T + Sync,
+) -> BTreeMap<String, T> {
     let workers = std::thread::available_parallelism().map_or(1, usize::from);
     let workers = workers.min(WORKERS);
     let next = AtomicUsize::new(0);
-    let results = Mutex::new((BTreeMap::new(), BTreeMap::new()));
+    let results = Mutex::new(BTreeMap::new());
     let running: Mutex<BTreeMap<usize, Instant>> = Mutex::new(BTreeMap::new());
     let (finished, watch) = channel::<()>();
     std::thread::scope(|scope| {
         for _ in 0..workers {
             let finished = finished.clone();
-            let (next, results, running) = (&next, &results, &running);
+            let (next, results, running, judge) = (&next, &results, &running, &judge);
             std::thread::Builder::new()
                 .stack_size(STACK_BYTES)
                 .spawn_scoped(scope, move || {
                     // Dropped when the thread ends, by a panic too.
                     let _finished = finished;
-                    let runners = suites::Runners::new();
+                    let runners = Runners::new();
                     loop {
                         let index = next.fetch_add(1, Ordering::Relaxed);
                         let Some(case) = cases.get(index) else {
@@ -147,11 +164,12 @@ fn run(cases: &[Case]) -> (BTreeMap<String, Verdict>, BTreeMap<String, Compared>
                             .lock()
                             .expect("no case panics here")
                             .insert(index, Instant::now());
-                        let (verdict, compared) = outcome::judge(case, &runners);
+                        let result = judge(case, &runners);
                         running.lock().expect("no case panics here").remove(&index);
-                        let mut results = results.lock().expect("no case panics here");
-                        results.0.insert(case.name.clone(), verdict);
-                        results.1.insert(case.name.clone(), compared);
+                        results
+                            .lock()
+                            .expect("no case panics here")
+                            .insert(case.name.clone(), result);
                     }
                 })
                 .expect("a thread for the cases");

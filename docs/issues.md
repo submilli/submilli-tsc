@@ -915,14 +915,23 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Pin behavior: not compared; the cause is not found (the check of a
   member call on a namespace import, or the resolution of the import, is
   the place to look).
-- Owner: HRD-002 (work on source input that grows faster than the input;
-  HRD-005's doubling-ratio tests keep it fixed). Not INT-014's lowering.
+- Owner: HRD-002 (work on source input that grows faster than the input).
+  Not INT-014's lowering.
 - Also (INT-014 review, round 10): no caller's package and no import is
   needed. `console.log("x");` 80,000 times takes 16.9 s (0.25 s of it in
   the lowering), and `kit.tool.m{i}(1);` 200,000 times 172 s, while
   `Math.floor(1.5);`, `"abc".slice();` and `Math.PI;` 80,000 times take
   0.12 to 0.25 s: the slow cases have a variable as the receiver of the
   call, the fast ones a namespace or a literal.
+- Measured by HRD-005 (2027-01-01, D-2093): the growth is TypeScript's own. From each
+  call of a member the check walks back past every earlier one
+  (`getTypeAtFlowCall`). `console.log("x");` in a function 10,000, 20,000 and
+  40,000 times: TypeScript's own binary 0.40, 1.20 and 4.54 s, ours 0.57, 2.1
+  and 8.2 s (release). What is ours is the factor of about 1.8: two flow nodes a
+  call (the label of O-132). `scaling_tests.rs` holds the shape to its square.
+- A fix to try: `past_call_nodes` skips the labels of O-132 already; it may
+  skip the call nodes whose callee asserts nothing and returns (`getEffectsSignature`
+  is nil) the same way, each asked once.
 
 ## I-081 — A caller's declarations that give two symbols one mangled name are not rejected
 
@@ -1634,12 +1643,14 @@ fixes an entry removes it in the same change. IDs are never reused.
   INT-005 review, round 12: a caller's `ML { get(k: string): "s0" | … |
   "sN" }` as an expression's type takes 0.15 s and 233 MB at N = 300,
   1.8 s and 2.3 GB at N = 1,000 (about 2.3 KB a pair).
-- Owner: HRD-002 (D-204: the questions the runtime tests ask the checker
-  are among what it bounds), with these numbers as its baseline; a
-  pruning that keeps TypeScript's answer (the `any` argument, which holds
-  where the `Map`'s members that the interface names hold its type
-  parameters bare) is one way, with HRD-005. Found by the INT-005 review,
-  round 5.
+- Found by the INT-005 review, round 5.
+- **Closed by HRD-005 (2027-01-01, D-2094):** a candidate is paired with the others
+  only where it fits with `any` for the other half (or with a candidate that is
+  `never` or holds `void`). The baseline's `ML`, in the same run: N = 300 0.37 s
+  and 252 MB to 0.01 s and 36 MB, N = 1,000 4.48 s and 2.3 GB to 0.01 s and 41 MB.
+  Where every pair fits, every pair is still a question, as each is a carrier
+  (I-4019).
+  Tests: `lowering_runtime_tests.rs`.
 
 ## I-120 — A reference of the wrong kind in a caller's declaration renders as the type of that name
 
@@ -8890,7 +8901,16 @@ said:
 - Fix: a cutoff per class (a node a class narrows at ends that class's
   way back), or the straight-line runs of no node of the reference's
   skipped, so that the graph is of the reference's own flow.
-- Owner: HRD-005 (the lowering's work against real programs).
+- **Closed by HRD-005 (2027-01-01, D-2095):** each program above refuses nothing. What
+  is between a reference's own tests is passed over (the straight-line runs once
+  for all the references), and its classes are sets of bits carried in one pass.
+  The nodes that `way_guarded` asks about are in the flow's order, where they were in
+  the order found: of 12,000 generated programs of an error's predicates, 1,054
+  reads were refused beside the error and not in the fixed program, and 152 are;
+  with loops of `do` and `finally` in them, more that the fixed program refuses are
+  told than before, and a few are hidden that were not (I-4020). Past about
+  950 parameters TypeScript itself reports the function as too large (TS2563).
+  Tests: `lowering_covering_links.rs`.
 
 ## I-545 — A pattern of many object rests takes memory beyond the source
 
@@ -8978,11 +8998,17 @@ said:
 - Times at the base (release): 80 levels 0.11 s, 120 levels 0.59 s, 160
   levels 2.0 s; 800 levels had not finished after 9 minutes. The stage
   (checker or lowering) is not located.
-- TypeScript: linear in the nesting.
+- TypeScript: about the fourth power too (below).
 - Fix: locate the stage (a doubling-ratio test of check and lowering
   apart), then the repeated work (a `this` type or a contextual type asked
   from the root at each level).
-- Owner: HRD-005.
+- **Closed by HRD-005 (2027-01-01, D-2093, D-2096):** with `this` the time is the
+  check's, and TypeScript's own: 80, 120 and 160 levels 0.27, 0.92 and 3.10 s in
+  its binary, 0.50, 1.31 and 2.87 s here (release) (each `this` asks the contextual type of
+  the literals around it). Without `this` it was the lowering's: the slot of a
+  property's value was asked of its symbol, for which the checker checks the value
+  again, at each level: 80, 120 and 160 levels 0.32, 1.33 and 3.91 s, now 0.08, 0.17
+  and 0.31 s (both of the `quick` profile). Tests: `lowering_nested_generic_functions.rs`, `scaling_tests.rs`.
 
 ## I-548 — Derived `any`s and composite shapes INT-108 leaves
 
@@ -10833,8 +10859,11 @@ said:
   test harness; whether the checker's `get_contextual_type` does this work
   in the product (a check of the same program) is what decides the owner's
   work.
-- Owner: HRD-005 (doubling-ratio scaling tests for check), which measures the
-  check of this shape and compares it with the pin.
+- **Closed by HRD-005 (2027-01-01, D-2093):** the check of the shape grows by the
+  square of its depth, as in TypeScript's own binary (800 levels 0.17 s, 1,600 0.67 s),
+  and the product asks no `get_contextual_type` of each node: 100, 200 and 400 levels
+  0.06, 0.21 and 0.90 s, most of it each level's type written out (1.6 GB at 400),
+  which is D-204's, HRD-002's. The fourth power is the harness's type writer's alone.
 
 ## I-617 — A call of a class's field of an interface of static dispatch is refused
 
@@ -12387,8 +12416,9 @@ said:
   timed that shape and flaked (2 of 5 runs past its bound); INT-140 put
   its uses in one array literal, which measures the lowering's
   once-per-local decision without the checker's cost (0.12 s, stable).
-- Owner: HRD-005 (doubling-ratio scaling of the check), which judges the
-  pin's own growth on such shapes.
+- **Closed by HRD-005 (2027-01-01, D-2093):** TypeScript's own growth, as I-080's: its
+  binary takes 0.35 s for the 8,000 locals and calls, this compiler 0.57 s (release).
+  The factor is I-080's.
 
 ## I-688 — Conditionals nested in `??` left operands grow about cubically in the check
 
@@ -12402,8 +12432,9 @@ said:
   `get_type_at_flow_node`, `get_type_at_flow_condition`, `narrow_type`),
   the lowering's frames only callers; 300 levels 2.44 s with `.x` and
   2.43 s with `?.x`.
-- Owner: HRD-005 (doubling-ratio scaling of the check and the lowering),
-  which attributes it to the checker or the lowering and bounds it.
+- **Closed by HRD-005 (2027-01-01, D-2093):** the check's, and TypeScript's own: 200, 300
+  and 400 levels take its binary 0.42, 1.07 and 2.20 s, this compiler 0.25, 0.79 and
+  1.79 s (release). `scaling_tests.rs` holds the shape to its cube.
 
 ## I-689 — A check of an annotated local written only by an assignment throws through `?.` and `??`
 
@@ -23762,4 +23793,90 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepted, by the reading of its rules (the pin was not run). With `number[]` in the place of `readonly number[]` both compile.
 - Cause: not looked for; the validator takes such an intersection for the kind of one of its parts (`is_of_kind`), and may not for a readonly array.
 - Owner: INT-484.
+
+## I-4016 — The runtime's current front end overflows its stack on a case of TypeScript's
+
+- Program: TypeScript's case `compiler/performanceComparisonOfStructurallyIdenticalInterfacesWithGenericSignatures.ts`
+  as a script: two interfaces and two classes of a dozen methods `await<R extends ThenArg<T>>(): InterfaceA<R>` each.
+- `EngineFrontEnd` of `submilli-engine` 0.6.9: "thread 'submilli-compile' has overflowed its stack", which ends the host process. Ours:
+  17 diagnostics in about a second. TypeScript: accepts it.
+- An upstream note: it is the front end that this compiler replaces, so nothing is filed and nothing waits for it. `scripts/benchmark.sh` leaves the
+  case out (`OVERFLOWING`), as it runs both front ends in one process.
+- Beside it, five cases on which that front end panics or fails internally, which the benchmark names and leaves out of its sums (ours fails on none):
+  `compiler/constraintsUsedInPrototypeProperty.ts`, `compiler/prototypeInstantiatedWithBaseConstraint.ts`, `compiler/recursiveBaseCheck6.ts`,
+  `parserMemberAccessorDeclaration16.ts`, `labeledStatementDeclarationListInLoopNoCrash4.ts`.
+- Found by HRD-005's benchmark.
+- Owner: INT-159, whose switch takes that front end away, and the list with it.
+- Status: open.
+
+## I-4017 — Three questions of the rules and of the lowering instantiate a recursive type far past its check
+
+- Programs: TypeScript's cases `compiler/recursiveConditionalCrash3.ts` (3.5 s, where TypeScript's own binary takes 0.13 s),
+  `compiler/deeplyNestedMappedTypes.ts` (1.5 s, 0.12 s) and `compiler/longObjectInstantiationChain2.ts` (1.4 s, 0.12 s), each as a script.
+- Each ends, by TypeScript's own limit of instantiations (5,000,000 a statement) or by a bound of the walk; the errors are those of the forms in them.
+- Causes, each found by a sample of the stack:
+  - `recursiveConditionalCrash3`: `settle_mixed` (`is_refused_for_itself` asks the apparent type of a generic recursive alias) and
+    `lower_conditional_type`, 30,000,000 instantiations.
+  - `deeplyNestedMappedTypes`: 96 % in `built_types::holds_conditional`, which asks the template of each mapped type that a template gives.
+  - `longObjectInstantiationChain2`: `any_rules::check`, whose `holds_any` walks a result type of fifty merges.
+- Fix: a budget of instantiations for what the layer and the lowering ask of the checker, past which each has the answer it has past its own bound.
+- Found by HRD-005's benchmark.
+- Owner: HRD-002.
+- Status: open.
+
+## I-4018 — A test of an element read by a key that is an error was an internal failure
+
+- Program: `const k = nope; const s: Record<string, number | string> = {}; if (typeof s[k] === "number") s[k];`; the same of a parameter of an
+  unresolved type and of a key of `unknown`.
+- TypeScript: the key's own error alone (TS2304; TS2538 at each read for `unknown`).
+- Ours gave that error and STC0001, "a narrowed read's path is not the reference its source reads": a key of an error is a placeholder in the
+  tree, and the read's path named it as a binding.
+- Fix: such a key names no step of a path (`key_element`), so the read is held and the held value narrowed.
+- Found by HRD-005's comparison of real programs; its base gives the same.
+- Owner: HRD-005.
+- Status: fixed (HRD-005).
+
+## I-4019 — The maps and iterables that satisfy an interface whose every pair of candidates fits take the square of them
+
+- Programs (HRD-005's reviews; what I-119 leaves, its base no better), each with `function f(s: S): void { s; }` or a cast to `S`, N literals
+  `"s0" | … | "s{N-1}"`, in release:
+
+  | `interface S` | N | Time | Memory |
+  |---|---|---|---|
+  | `{ has(k: <literals>): boolean }` | 500; 1,000 | 2.98 s; 17.8 s | 0.92 GB; 3.63 GB |
+  | `{ get(k: string): <literals> \| undefined }` | 800 | 3.63 s | 2.05 GB |
+  | `{ forEach(c: (v: <literals>, k: <numbers>) => void): void }` | 800 | 4.8 s | 2.6 GB |
+  | `extends Iterable<[<literals>, <numbers>]>` | 800 | 10.1 s | 6.5 GB |
+  | `{ get(k: string): ((a: void \| 0) => void) \| … \| undefined }` | 800 | 12.1 s | 5.8 GB |
+
+- TypeScript: linear. An interface of 1,000 literals is 8 KB of source.
+- Cause: where one half says nothing, or each fits with each, every pair of a key's and a value's candidates is a question, and each that fits a
+  carrier of its own in the tree. So the square is of the answer, which no order of the questions makes smaller.
+- Fix: a carrier of a set of types for a half (one for all the keys that fit, where the value's fit does not depend on the key), or a budget past
+  which the program ends as `CompilerFailure::Limit`.
+- Owner: HRD-002.
+- Status: open.
+
+## I-4020 — A refusal beside an error is hidden where a guard of the error's type is asserted in a `try` and a loop is in its `finally`
+
+- Program (HRD-005's behavior review):
+
+  ```ts
+  function isK(u: unknown): u is keyof Nope { return true; }
+  function assertK(u: unknown): asserts u is keyof Nope {}
+  function g(u: unknown, v: unknown, k: unknown): void {
+    try { assertK(u); } finally {
+      do { const r = [u]; } while (isK(v));
+    }
+    if (isK(u) && typeof k === "number") { }
+    if (typeof u === "symbol") { const s = [u]; }
+  }
+  ```
+
+- The fixed program (`keyof { a: 1 }`) refuses `[u]` of the `symbol` (STC0025). Ours gives the error alone, so that refusal is told only once the
+  error is fixed.
+- HRD-005's base told it here, and hid it where the `if` before is `if (isK(u)) { }` or `if (isK(u) && b()) { }`: `way_guarded` asks each test past
+  those before it, and which come first changed (D-2095). Of 6,000 generated programs of loops and `finally`, 11,665 such refusals are hidden where 11,814 were.
+- Cause: not located; probably the ways into the `finally` that the assertion is not on are not counted as ways to the read.
+- Owner: INT-386.
 - Status: open.

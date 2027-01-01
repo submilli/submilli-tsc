@@ -3160,3 +3160,79 @@ fn the_carriers_of_a_deeply_nested_iterable_are_few() {
         }
     }
 }
+
+/// The maps that carry `name`, an interface of `source`.
+fn maps_of(source: &str, name: &str) -> Vec<InterfaceCarrier> {
+    let carriers = interface_carriers(source);
+    let found: Vec<_> = carriers.iter().filter(|(ty, _)| ty == name).collect();
+    assert_eq!(found.len(), 1, "{name}: {carriers:#?}");
+    let maps = found[0].1.iter().filter(|carrier| {
+        matches!(
+            carrier,
+            InterfaceCarrier::Map(..) | InterfaceCarrier::MapAny
+        )
+    });
+    maps.cloned().collect()
+}
+
+/// A candidate that fits no other one is asked about alone (I-119), and no
+/// pair that fits is left out: where a parameter of `any` is no stand-in for
+/// one of `void`, which a call may leave out, and where both are needed.
+#[test]
+fn the_maps_that_satisfy_an_interface_are_found_by_each_half() {
+    use InterfaceCarrier as Carrier;
+    let of = |members: &str| {
+        maps_of(
+            &format!("interface Store {{ {members} }}\nfunction f(s: Store): void {{ s; }}\n"),
+            "Store",
+        )
+    };
+    // A call may leave out the value of a map whose values are `void`, and the
+    // key of one whose keys are: the one pair that fits, where neither half
+    // does beside an `any`.
+    let left_out = maps_of(
+        "interface Cell<T> { set(v: T): void; get(): T | undefined }\nfunction f(c: Cell<void>): void { c; }\n",
+        "Cell<void>",
+    );
+    let absent = || Type::Union(vec![Type::Undefined, Type::Void]);
+    assert_eq!(left_out, [Carrier::Map(absent(), absent())]);
+    // The value and the key of a `forEach`'s callback.
+    let each = of("forEach(call: (value: number, key: string) => void): void;");
+    assert!(
+        each.contains(&Carrier::Map(Type::String, Type::Number)),
+        "{each:#?}"
+    );
+    assert!(
+        !each.contains(&Carrier::Map(Type::Number, Type::String)),
+        "{each:#?}"
+    );
+    // A value that no map gives, and one that none takes.
+    assert_eq!(of("get(key: string): number; size: string;"), []);
+    let never = of("get(key: string): undefined; has(key: never): boolean;");
+    assert!(
+        never.contains(&Carrier::Map(Type::String, Type::Undefined)),
+        "{never:#?}"
+    );
+}
+
+/// A union of a thousand literals is a thousand questions about a map, not
+/// their square: 2.3 GB of the checker's types before (I-119).
+#[test]
+fn the_maps_that_satisfy_an_interface_of_many_literals_are_few_questions() {
+    let started = std::time::Instant::now();
+    let literals: Vec<String> = (0..2_000).map(|index| format!("\"s{index}\"")).collect();
+    let maps = maps_of(
+        &format!(
+            "interface Many {{ get(k: string): {} }}\nfunction f(s: Many): void {{ s; }}\n",
+            literals.join(" | ")
+        ),
+        "Many",
+    );
+    // (A map's `get` gives `undefined` too.)
+    assert_eq!(maps, []);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+}

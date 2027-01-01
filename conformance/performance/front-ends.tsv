@@ -1,0 +1,16 @@
+# The time of this compiler's front end beside the runtime's current one
+# (scripts/benchmark.sh, HRD-005): the sum over a group's programs of the
+# fastest ask of each, in milliseconds, and the ratio of the two sums. A
+# ratio past its ceiling fails `scripts/benchmark.sh check`; `update` writes
+# the numbers and lowers or raises no ceiling.
+# group	programs	count	ours_ms	upstream_ms	ratio	ceiling
+corpus	accepted	338	1536	390	3.94	5.07
+corpus	all	9752	76962	14887	5.17	6.61
+fixtures	accepted	2097	13020	7884	1.66	2.08
+fixtures	all	3344	22978	14239	1.62	1.85
+packages	accepted	27	1747	3731	0.47	0.60
+packages	all	27	1747	3731	0.47	0.60
+test262	accepted	692	4786	7238	0.67	0.86
+test262	all	716	4954	7498	0.67	0.86
+typescript	accepted	344	1638	432	3.80	4.87
+typescript	all	995	4992	1429	3.50	4.46

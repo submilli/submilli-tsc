@@ -142,6 +142,8 @@ pub mod prelude;
 mod profile_hook_tests;
 mod prototype_rules;
 mod quoting;
+#[cfg(all(test, unix))]
+mod scaling_tests;
 mod sources;
 mod span_sets;
 mod spread_rules;

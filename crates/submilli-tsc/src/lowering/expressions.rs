@@ -1201,7 +1201,7 @@ impl Lowerer<'_, '_> {
     /// call of an unresolved callee, what it typed from them), one an
     /// error is reported at (an argument or a value the checker rejected,
     /// an operand of the wrong type), or a call that matched no signature.
-    fn is_erroneous(&self, node: Node) -> Step<bool> {
+    pub(super) fn is_erroneous(&self, node: Node) -> Step<bool> {
         if !self.covering().has_errors() {
             return Ok(false);
         }

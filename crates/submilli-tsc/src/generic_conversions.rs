@@ -3942,9 +3942,11 @@ pub(crate) fn slot_type(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> Opt
             }
             None
         }
+        SyntaxKind::PropertyAssignment if parent.initializer(ast) == child => {
+            property_value_type(checker, ast, parent)
+        }
         // (A binding pattern declares no symbol of its own.)
-        SyntaxKind::PropertyAssignment
-        | SyntaxKind::VariableDeclaration
+        SyntaxKind::VariableDeclaration
         | SyntaxKind::Parameter
         | SyntaxKind::PropertyDeclaration
         | SyntaxKind::BindingElement
@@ -3973,6 +3975,32 @@ pub(crate) fn slot_type(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> Opt
         }),
         _ => None,
     }
+}
+
+/// The type of the property that the assignment `property` declares in its
+/// object literal: the literal's own, of its recorded type, which the check
+/// made from the value. Where the literal's type holds another there (a later
+/// spread's, a later property's of the name) or keeps none by that name (a
+/// computed one), its symbol's, for which the checker checks the value again:
+/// asked at each level of nested literals, that is the literal as many times
+/// as it is deep (I-616).
+fn property_value_type(checker: &mut Checker<'_>, ast: &Ast, property: Node) -> Option<TypeId> {
+    let symbol = checker.get_symbol_of_declaration(property);
+    if symbol.is_nil() {
+        return None;
+    }
+    let literal = checker
+        .typed_facts()
+        .expression(property.parent(ast))
+        .map(|facts| facts.ty);
+    if let Some(literal) = literal {
+        let name = checker.sym(symbol).name.clone();
+        let held = checker.get_property_of_type(literal, &name);
+        if !held.is_nil() && checker.sym(held).declarations.iter().eq([&property]) {
+            return Some(checker.get_type_of_symbol(held));
+        }
+    }
+    Some(checker.get_type_of_symbol(symbol))
 }
 
 /// The checker's type of the value of `node`: an expression's recorded

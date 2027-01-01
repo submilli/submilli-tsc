@@ -1,0 +1,14 @@
+# The time of this compiler's front end beside the runtime's current one
+# (HRD-005): `scripts/benchmark.sh` runs it.
+[package]
+name = "submilli-tsc-benchmark"
+version = "0.0.0"
+edition = "2024"
+license = "MIT AND Apache-2.0"
+publish = false
+
+[dependencies]
+# As it ships: no `test-support`.
+submilli-tsc = { path = "../../submilli-tsc" }
+submilli-tsc-contract-parity = { path = ".." }
+serde_json = "=1.0.150"

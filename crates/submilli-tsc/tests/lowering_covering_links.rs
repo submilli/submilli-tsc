@@ -1075,56 +1075,186 @@ function main(): void {}
     let mut unguarded = vec!["[u]".to_string(); 150];
     unguarded.push("u".to_string());
     assert_eq!(refused_at(&found), unguarded);
-    // Past the whole budget (many references, each walked back over a long
-    // prefix to the function's start, two predicates testing each): the
-    // first references' reads are guarded, as in the fixed program, the
-    // last ones' are guarded by nothing.
-    let mut source = String::from(
-        "function isK(u: unknown): u is keyof Nope { return true; }
-function isJ(u: unknown): u is keyof Nope { return true; }
-",
-    );
-    let names: Vec<String> = (0..400).map(|index| format!("w{index}")).collect();
-    let _ = writeln!(
-        source,
-        "function g({}) {{
-let z = 0;",
-        names
-            .iter()
-            .map(|name| format!("{name}: unknown"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    for _ in 0..30_000 {
-        source.push_str(
-            "z = 1;
-",
-        );
-    }
-    for name in &names {
-        let _ = writeln!(
-            source,
-            "if (isK({name})) {{ const o{name} = [{name}]; }} else if (isJ({name})) {{ const p{name} = [{name}]; }}"
-        );
-    }
-    source.push_str(
-        "return z; }
-function main(): void {}
-",
-    );
+    // Past the whole budget (many functions of many parameters, each tested
+    // past the others' tests): the first function's reads are guarded, as in
+    // the fixed program, the last one's are guarded by nothing.
+    let functions: String = (0..20)
+        .map(|index| tested_function(&format!("g{index}"), (400, 0), ""))
+        .collect();
+    let source = format!("{TWO_PREDICATES}{functions}function main(): void {{}}\n");
     let found = bounded(&source);
     let fixed = bounded(&source.replace("Nope", "{ a: 1 }"));
     assert_eq!(refused_at(&fixed), Vec::<String>::new());
     let refused = refused_at(&found);
-    assert!(!refused.is_empty());
-    assert!(!refused.contains(&"[w0]".to_string()), "{refused:?}");
-    assert!(refused.contains(&"[w399]".to_string()), "{refused:?}");
-    assert!(
-        refused
-            .iter()
-            .all(|place| names.iter().any(|name| *place == format!("[{name}]"))),
-        "{refused:?}"
+    assert!(!refused.contains(&"[g0w399]".to_string()), "{refused:?}");
+    assert!(refused.contains(&"[g19w399]".to_string()), "{refused:?}");
+}
+
+/// Two predicates of a type an error made.
+const TWO_PREDICATES: &str = "function isK(u: unknown): u is keyof Nope { return true; }
+function isJ(u: unknown): u is keyof Nope { return true; }
+";
+
+/// The function `name`: past a body of `statements` statements, its
+/// `parameters` parameters (`<name>w0`, …), each tested by [`TWO_PREDICATES`]
+/// after `stray` (of its `$`), and read under each test.
+fn tested_function(name: &str, (parameters, statements): (usize, usize), stray: &str) -> String {
+    let names: Vec<String> = (0..parameters)
+        .map(|index| format!("{name}w{index}"))
+        .collect();
+    let written: Vec<String> = names.iter().map(|one| format!("{one}: unknown")).collect();
+    let mut source = format!(
+        "function {name}({}): number {{\nlet z = 0;\n{}",
+        written.join(", "),
+        "z = 1;\n".repeat(statements)
     );
+    for one in &names {
+        let _ = writeln!(
+            source,
+            "{}if (isK({one})) {{ const o = [{one}]; }} else if (isJ({one})) {{ const p = [{one}]; }}",
+            stray.replace('$', one)
+        );
+    }
+    source.push_str("return z; }\n");
+    source
+}
+
+/// The reads that two predicates guard past a long body, and past each
+/// other's tests, are guarded however many they are (I-544).
+#[test]
+fn guards_past_a_long_body_and_many_tests_are_read() {
+    for (parameters, statements, stray) in [
+        (900, 8_000, ""),
+        (200, 40_000, ""),
+        (300, 30_000, "isJ($);\n"),
+    ] {
+        let function = tested_function("g", (parameters, statements), stray);
+        let source = format!("{TWO_PREDICATES}{function}function main(): void {{}}\n");
+        let found = bounded(&source);
+        assert_eq!(
+            refused_at(&found),
+            Vec::<String>::new(),
+            "{parameters} {statements}"
+        );
+    }
+}
+
+/// A join after each of many tests makes no later test be walked once for each
+/// of them: the reads past them all are decided.
+#[test]
+fn guards_past_the_joins_of_many_tests_are_read() {
+    for other in ["", " else { }"] {
+        let mut source = String::new();
+        let mut body = String::new();
+        for index in 0..310 {
+            let _ = writeln!(
+                source,
+                "function isP{index}(u: unknown): u is keyof Nope {{ return true; }}"
+            );
+            let _ = writeln!(body, "if (isP{index}(u)) {{ }}{other}");
+        }
+        for index in 0..50 {
+            let _ = writeln!(body, "if (isP0(u)) {{ const o{index} = [u]; }}");
+        }
+        let _ = writeln!(
+            source,
+            "function g(u: unknown): number {{\n{body}return 1; }}\nfunction main(): void {{}}"
+        );
+        assert_eq!(refused_at(&bounded(&source)), Vec::<String>::new());
+    }
+}
+
+/// A write of the name that a reference begins with after a comma ends its guard.
+#[test]
+fn a_write_ends_the_guard_of_a_reference_after_a_comma() {
+    for (write, refused) in [("o = p;", true), ("p = o;", false)] {
+        let source = format!(
+            "type O = {{ k: unknown }};
+function isK(u: unknown): u is keyof Nope {{ return true; }}
+function h(o: O, p: O): void {{
+  if (isK((0, o).k)) {{
+    {write}
+    if (typeof (0, o).k === \"symbol\") {{ const x = [(0, o).k]; }}
+  }}
+}}
+function main(): void {{}}\n"
+        );
+        let places = refused_at(&bounded(&source));
+        assert_eq!(!places.is_empty(), refused, "{write} {places:?}");
+    }
+}
+
+/// One condition of many predicates guards what is read under it (I-544).
+#[test]
+fn a_condition_of_many_predicates_guards() {
+    let mut source = String::new();
+    let calls: Vec<String> = (0..1_000)
+        .map(|index| {
+            let _ = writeln!(
+                source,
+                "function isP{index}(u: unknown): u is keyof Nope {{ return true; }}"
+            );
+            format!("isP{index}(u)")
+        })
+        .collect();
+    let _ = writeln!(
+        source,
+        "const u: unknown = 1;\nconst ok = {};\nif (ok) {{ const o = [u]; }}\nfunction main(): void {{}}",
+        calls.join(" && ")
+    );
+    assert_eq!(refused_at(&bounded(&source)), Vec::<String>::new());
+}
+
+/// What the analysis passes over of other declarations hides nothing of the
+/// read's own: a read is guarded as in the program of its declaration alone.
+#[test]
+fn the_flow_of_other_declarations_changes_no_guard() {
+    // (Each between a test of `u` and a read of it; whether the read is still
+    // guarded.)
+    for (between, guarded) in [
+        ("z = 1; side();", true),
+        ("if (isK(v)) { z = 1; } else { z = 2; }", true),
+        ("if (isK(v)) { z = 1; } else if (isJ(v)) { v = 2; }", true),
+        ("while (isK(v)) { z = z + 1; }", true),
+        (
+            "switch (true) { case isK(v): z = 1; break; default: z = 2; }",
+            true,
+        ),
+        ("v = z;", true),
+        ("assertK(v);", true),
+        ("u = z;", false),
+        ("if (isK(v)) { u = z; } else { z = 2; }", false),
+        ("while (isK(v)) { u = z; }", false),
+        (
+            "switch (true) { case isK(v): u = z; break; default: z = 2; }",
+            false,
+        ),
+        ("for (u of [z]) { z = 1; }", false),
+        ("[u] = [z];", false),
+    ] {
+        let source = format!(
+            "function isK(u: unknown): u is keyof Nope {{ return true; }}
+function isJ(u: unknown): u is keyof Nope {{ return true; }}
+function assertK(u: unknown): asserts u is keyof Nope {{}}
+function side(): void {{}}
+function g(u: unknown, v: unknown): void {{
+let z = 0;
+if (isK(u)) {{ {between} const o = [u]; }}
+}}
+function main(): void {{}}
+"
+        );
+        let found = bounded(&source);
+        assert_eq!(refused_at(&found), Vec::<String>::new(), "{between}");
+        // (Of a real `symbol`, the read is refused where it is guarded alone.)
+        let real = source.replace("keyof Nope", "symbol");
+        let refused = refused_at(&bounded(&real));
+        assert_eq!(
+            refused.contains(&"[u]".to_string()),
+            guarded,
+            "{between}: {refused:?}"
+        );
+    }
 }
 
 /// A program of `heavy` members of a `T`, each tested once by `isK` on a

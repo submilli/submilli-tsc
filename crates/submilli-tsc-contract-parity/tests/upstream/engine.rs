@@ -30,6 +30,7 @@ use submilli_engine::typechecker::rules::{check_package_submilli, check_script_s
 use submilli_tsc::TscFrontEnd;
 use submilli_tsc::diagnostic::Diagnostic as Structured;
 use submilli_tsc::oracle;
+use submilli_tsc_contract_parity::programs::Program;
 
 /// The front end a case compiles through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,53 +74,7 @@ pub struct Reported {
 #[derive(Clone, Debug)]
 pub struct Compile {
     pub reported: Vec<Reported>,
-    files: Vec<(String, String)>,
-    program: Program,
-}
-
-/// What a compile call compiles its sources as, with what a caller gives it
-/// beside the runtime's declarations and the standard library's.
-#[derive(Clone, Debug)]
-enum Program {
-    /// The one file, a script, with the packages it may import.
-    Script {
-        dependencies: Vec<PackageDeclaration>,
-        mcps: Vec<PackageDeclaration>,
-    },
-    Package {
-        name: String,
-        root: ModulePath,
-        modules: Vec<(ModulePath, FileId)>,
-        dependencies: Vec<PackageDeclaration>,
-        transitive: Vec<PackageDeclaration>,
-    },
-}
-
-impl Program {
-    fn script(request: &ScriptRequest<'_>) -> Self {
-        Self::Script {
-            dependencies: owned(request.dependencies),
-            mcps: owned(request.mcp),
-        }
-    }
-
-    fn package(request: &PackageRequest<'_>) -> Self {
-        Self::Package {
-            name: request.name.to_string(),
-            root: request.root_module.clone(),
-            modules: request
-                .modules
-                .iter()
-                .map(|module| (module.path.clone(), module.file))
-                .collect(),
-            dependencies: owned(request.dependencies),
-            transitive: owned(request.transitive),
-        }
-    }
-}
-
-fn owned(declarations: &[&PackageDeclaration]) -> Vec<PackageDeclaration> {
-    declarations.iter().copied().cloned().collect()
+    pub program: Program,
 }
 
 /// What a case that states diagnostics holds ours to: upstream's
@@ -290,10 +245,6 @@ fn report(
         });
         case.compiles.push(Compile {
             reported,
-            files: sources
-                .iter()
-                .map(|(_, file)| (file.path.as_str().to_string(), file.text().to_string()))
-                .collect(),
             program: program(),
         });
         let given = upstream.unwrap_or(diagnostics);
@@ -346,8 +297,7 @@ impl Compile {
     pub fn of_script(source: &str) -> Self {
         Self {
             reported: Vec::new(),
-            files: vec![("case".to_string(), source.to_string())],
-            program: Program::script(&script_request(&[])),
+            program: Program::script("case", source, &script_request(&[])),
         }
     }
 
@@ -356,13 +306,7 @@ impl Compile {
     /// program: its files' syntax errors, or where they have none the errors
     /// of its check.
     pub fn pin_reports(&self) -> Vec<(String, Place)> {
-        // (In the call's order, which gives each file its id.)
-        let mut sources = Sources::new();
-        for (path, text) in &self.files {
-            sources
-                .add(path.as_str(), text)
-                .expect("a source the call read");
-        }
+        let sources = self.program.sources();
         let mut structured: Vec<Structured> = sources
             .iter()
             .flat_map(|(file, source)| {
@@ -370,7 +314,7 @@ impl Compile {
             })
             .collect();
         if structured.is_empty() {
-            structured = self.pin_check(&sources);
+            structured = self.pin_check();
         }
         structured
             .iter()
@@ -383,49 +327,17 @@ impl Compile {
 
     /// The errors of the pin's check of the call's program; none where it
     /// has no program to check.
-    fn pin_check(&self, sources: &Sources) -> Vec<Structured> {
-        let stdlib = runtime::stdlib_package_declarations();
-        let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
-        match &self.program {
-            Program::Script { dependencies, mcps } => {
-                let (_, source) = sources.iter().next().expect("a script's source");
-                let request = ScriptRequest {
-                    dependencies: &dependencies.iter().collect::<Vec<_>>(),
-                    mcp: &mcps.iter().collect::<Vec<_>>(),
-                    ..script_request(&stdlib)
-                };
-                oracle::check_pin_structured(source.text(), &request).expect("a check at the pin")
-            }
-            Program::Package {
-                name,
-                root,
-                modules,
-                dependencies,
-                transitive,
-            } => {
-                let runtime = runtime_declarations();
-                let modules: Vec<PackageModule<'_>> = modules
-                    .iter()
-                    .map(|(path, file)| PackageModule { path, file: *file })
-                    .collect();
-                let request = PackageRequest {
-                    name,
-                    root_module: root,
-                    modules: &modules,
-                    sources,
-                    prelude: runtime.prelude,
-                    host: runtime.host,
-                    stdlib: &stdlib,
-                    dependencies: &dependencies.iter().collect::<Vec<_>>(),
-                    transitive: &transitive.iter().collect::<Vec<_>>(),
-                    config: None,
-                    surface: PackageSurface::Public,
-                };
-                oracle::check_pin_package_structured(&request)
+    fn pin_check(&self) -> Vec<Structured> {
+        self.program.ask(
+            |source, request| {
+                oracle::check_pin_structured(source, request).expect("a check at the pin")
+            },
+            |request| {
+                oracle::check_pin_package_structured(request)
                     .expect("a check at the pin")
                     .expect("a package of a root module and no syntax error")
-            }
-        }
+            },
+        )
     }
 }
 
@@ -456,7 +368,7 @@ pub fn compile_script(
             diagnostics,
             &sources,
             || structured_script(source, file, &request),
-            || Program::script(&request),
+            || Program::script(filename, source, &request),
         )
     };
     match compiled {
@@ -602,7 +514,7 @@ pub fn typecheck_to_typed_ast(source: &str, file: FileId) -> (TypedAst, Vec<Diag
         diagnostics,
         &sources,
         || structured_script(source, file, &request),
-        || Program::script(&request),
+        || Program::script("case", source, &request),
     );
     (typed_ast, diagnostics)
 }
@@ -742,7 +654,7 @@ pub fn infer(
         diagnostics,
         &sources,
         || structured_script(source, file, &request),
-        || Program::script(&request),
+        || Program::script("script", source, &request),
     );
     (typed_ast, diagnostics)
 }

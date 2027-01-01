@@ -229,13 +229,16 @@ stage_fuzz() {
 
 # The parity harness (D-094, D-224) is its own workspace: no crate of this
 # one depends on the engine. Release, as upstream's entry points need the
-# stack of an optimized build.
+# stack of an optimized build. The benchmark (HRD-005) is built for its lints
+# alone: `scripts/benchmark.sh` runs it.
 stage_parity() {
   (
     cd crates/submilli-tsc-contract-parity &&
       cargo fmt --check &&
       cargo clippy --release --locked --all-targets -- -D warnings &&
-      cargo test --release --locked --no-fail-fast
+      cargo test --release --locked --no-fail-fast &&
+      cargo fmt -p submilli-tsc-benchmark --check &&
+      cargo clippy --release --locked -p submilli-tsc-benchmark -- -D warnings
   )
 }
 

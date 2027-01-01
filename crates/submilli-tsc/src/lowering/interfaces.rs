@@ -247,6 +247,16 @@ struct Asked<'l, 't> {
     seeds: Vec<TypeId>,
 }
 
+/// What the map of a pair of candidates is asked about
+/// ([`Lowerer::map_fits`]).
+#[derive(Clone, Copy)]
+enum AskedMap {
+    /// The interface's instance, which the map is to satisfy.
+    Instance(TypeId),
+    /// What an entry of the map is, by its key and its value.
+    Entry(TypeId),
+}
+
 /// A type as a candidate argument of a carrier: the checker's, and its
 /// lowering.
 #[derive(Clone)]
@@ -1401,21 +1411,15 @@ impl<'l> Lowerer<'l, '_> {
         } else if rest.is_none() {
             return Ok(());
         }
-        // Each pair of candidates is tried, as the key and the value.
+        // Each pair of candidates that fit alone is tried, as the key and the
+        // value.
         let candidates = self.candidates_once(&asked.seeds, candidates)?;
+        let asked_map = rest.map_or(AskedMap::Instance(instance), AskedMap::Entry);
+        let (keys, values) = self.map_candidates(asked_map, &candidates);
         let mut matches = Vec::new();
-        for key in candidates.iter() {
-            for value in candidates.iter() {
-                let fits = if let Some(rest) = rest {
-                    let entry = self
-                        .checker
-                        .create_tuple_type(&[key.checker, value.checker]);
-                    self.is_related(entry, rest)
-                } else {
-                    self.family_type(Family::Map, &[key.checker, value.checker])
-                        .is_some_and(|map| self.is_related(map, instance))
-                };
-                if fits {
+        for key in &keys {
+            for value in &values {
+                if self.map_fits(asked_map, key.checker, value.checker) {
                     matches.push((key.lowered.clone(), value.lowered.clone()));
                 }
             }
@@ -1430,6 +1434,68 @@ impl<'l> Lowerer<'l, '_> {
             );
         }
         Ok(())
+    }
+
+    /// Whether a map of the key `key` and the value `value` is one `asked` is
+    /// about.
+    fn map_fits(&mut self, asked: AskedMap, key: TypeId, value: TypeId) -> bool {
+        match asked {
+            AskedMap::Instance(instance) => self
+                .family_type(Family::Map, &[key, value])
+                .is_some_and(|map| self.is_related(map, instance)),
+            AskedMap::Entry(rest) => {
+                let entry = self.checker.create_tuple_type(&[key, value]);
+                self.is_related(entry, rest)
+            }
+        }
+    }
+
+    /// The `candidates` that may be the key, and those that may be the value,
+    /// of a map that `asked` is about: each that fits with `any` in the
+    /// other's place. `any` is assignable to every type but `never`, and every
+    /// type to it, so a map of a pair that fits still fits with `any` for one of
+    /// the two, unless that one is `never`, or holds `void`: a call may leave out
+    /// an argument of such a parameter, and none of an `any`. Those are tried
+    /// there too. Every pair of the two lists is asked about: what is left out fits with none,
+    /// and a union's thousand literals ask a thousand questions, not their square
+    /// (I-119).
+    fn map_candidates<'c>(
+        &mut self,
+        asked: AskedMap,
+        candidates: &'c [Candidate],
+    ) -> (Vec<&'c Candidate>, Vec<&'c Candidate>) {
+        let any = self.checker.any_type;
+        let mut others = vec![any];
+        for candidate in candidates {
+            let ty = self.checker.ty(candidate.checker);
+            let apart = TypeFlags::NEVER | TypeFlags::VOID;
+            let holds = |ty: TypeId| self.checker.ty(ty).flags.intersects(apart);
+            if ty.flags.intersects(apart)
+                || ty.flags.intersects(TypeFlags::UNION) && ty.types().iter().copied().any(holds)
+            {
+                others.push(candidate.checker);
+            }
+        }
+        let values: Vec<&Candidate> = candidates
+            .iter()
+            .filter(|value| {
+                others
+                    .iter()
+                    .any(|key| self.map_fits(asked, *key, value.checker))
+            })
+            .collect();
+        if values.is_empty() {
+            return (Vec::new(), values);
+        }
+        let keys = candidates
+            .iter()
+            .filter(|key| {
+                others
+                    .iter()
+                    .any(|value| self.map_fits(asked, key.checker, *value))
+            })
+            .collect();
+        (keys, values)
     }
 
     /// The lowered type of what the interface instance `instance`, one over the
