@@ -22751,8 +22751,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Cause: the narrowing by `in` gives the member the type `unknown`, which takes any value where it is written, though the value's own type has it narrower.
   Row `narrowed-view-member-write` (O-195) is of a value of a class; this is of any object.
 - Fix: a write through a member that `in` found is an error (a `Proposed` row first, the operator's), or such a member is read-only there.
-- Proposal: row `in-found-member-write` of `docs/divergences.md` (`Proposed`, PRF-388).
-- Owner: the operator, who decides the row; TypeScript's behavior is kept until then.
+- Row `in-found-member-write` of `docs/divergences.md`, approved (O-1045, D-2009).
+- Owner: PRF-424; TypeScript's behavior is kept until then.
 - Status: open.
 
 ## I-3541 — A function that gives out a copy of what it reads is refused
@@ -22936,8 +22936,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `type Mut<T> = { -readonly [P in keyof T]: T[P] }; function mut<T>(x: T): Mut<T> { return x; }` writes the `n` of a `{ readonly n: number }`.
 - TypeScript: accepted. Ours: accepted, with no error of a row, at the review base of PRF-388 too, whose generated pairs of a generic function and its concrete form found it:
   of concrete types rows O-21 and O-22 refuse them.
-- Proposal: row `generic-writable-view` of `docs/divergences.md` (`Proposed`, PRF-388).
-- Owner: the operator, who decides the row; TypeScript's behavior is kept until then.
+- Row `generic-writable-view` of `docs/divergences.md`, approved (O-1046, D-2009).
+- Owner: PRF-425; TypeScript's behavior is kept until then.
 - Status: open.
 
 ## I-3658 — A copy of a `Readonly<T>` whose type is inferred on has the view's type
