@@ -24134,3 +24134,13 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Found by PRF-481's Rust review.
 - Owner: INT-386.
 - Status: open.
+
+## I-4288 — Upstream: a package's static method with a rest parameter, read as a value, is called with its arguments unpacked (SUB-2958)
+
+- Program: `export class B { static f(x: number, ...r: number[]): string { return `${x}${r.length}`; } }` in a package, and in a script `const p = B.f; p(2, 0, 0);`.
+- JavaScript: `"22"`. The back end at 0.6.9: `"22"`; at 0.6.10 (since #571), with both front ends: `TypeError: Member is not callable`. Held at a type of three fixed
+  parameters, it throws at both.
+- Likely cause: an imported class's static methods have no entry in `function_argument_metadata`, so nothing says that the last parameter is a rest.
+- Filed: SUB-2958. Found by `tests/packages/modules/statics_run_on_a_dependents_class`.
+- Owner: INT-617, for the ledger entry and the `runtime` row.
+- Status: open.
