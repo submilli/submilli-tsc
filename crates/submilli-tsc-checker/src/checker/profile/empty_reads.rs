@@ -11,7 +11,8 @@
 //!   of a value of the place's type ([`super::empty_calls`]).
 //!
 //! A type that TypeScript infers from the `never` itself, as that of a variable of no written
-//! type, is no place's: what is read goes on through it ([`Checker::empties_of_a_variable`]).
+//! type, is no place's: what is read goes on through it ([`Checker::empties_of_a_variable`]), and what the
+//! program does with it at no written type is asked by [`super::empty_uses`].
 //!
 //! Where no assignment gives the array to a place (`const c = { x: [] }`), the variable alone
 //! holds it, and its readers are its places: a type parameter stands for the element, and
@@ -49,11 +50,12 @@ use super::fresh_values::Filled;
 use super::held_empties::{HeldPart, Holder};
 use super::joint_types::Part;
 use super::member_variance::{ARRAY_INVARIANCE, ValueHold};
+use super::met_values::{function_around, past_marks};
 use super::pattern_values::index_named;
 use super::relations::{CastValue, Outcome, PairPlace, RunOf};
 use super::shared_parts::Way;
 use super::walk_ends::WalkKind;
-use super::written_values::{cast_value, past_transparent, returns_as_written};
+use super::written_values::{cast_value, past_non_null, past_transparent, returns_as_written};
 use crate::diagnostics::Message;
 use crate::prelude::*;
 
@@ -75,6 +77,10 @@ const READERS: usize = 16;
 /// with.
 const TESTS: usize = 1024;
 
+/// Most times that the flow before one element is walked again, as it meets more assignments
+/// that give no element of an empty array.
+const WALKS: usize = 8;
+
 /// Where the error of a relation is reported, and its head.
 type Place = (Node, Option<&'static Message>);
 
@@ -87,6 +93,29 @@ pub(super) struct Readers {
     tested: FxHashMap<TypeId, (TypeId, Test)>,
     /// The other way round.
     passed: FxHashMap<(TypeId, Test), TypeId>,
+}
+
+/// A walk of the flow before an element, of a type that one of the assignments of the reference
+/// gives it, and the others do not ([`Checker::hook_element_assigned`]).
+#[derive(Debug)]
+pub(super) struct ElementWalk {
+    reference: Node,
+    ty: TypeId,
+    /// The assignments of the reference that the walk met.
+    met: Vec<Node>,
+    /// Those that give it another value than an element of an empty array.
+    others: FxHashSet<Node>,
+}
+
+/// What an assignment gives a member or an element that an empty array's element is read at.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Gives {
+    /// An element of an empty array.
+    AnElement,
+    /// A value that TypeScript's type says all of.
+    Another,
+    /// One that may be made of an element, in a way that is not followed.
+    Unsure,
 }
 
 /// A test on the way to an element.
@@ -171,8 +200,7 @@ impl Checker<'_> {
         place: Place,
         output: Option<&mut Vec<Diagnostic>>,
     ) -> Outcome {
-        let way = held.way.iter().cloned().collect::<Option<Vec<Part>>>();
-        let Some(slot) = way.and_then(|way| self.type_of_the_part(target, &way)) else {
+        let Some(slot) = self.slot_at(target, &held.way) else {
             return Outcome::Held;
         };
         match held.holder {
@@ -185,6 +213,21 @@ impl Checker<'_> {
                 self.strict_check_reader((slot, of), (value, &held, reader), place, output)
             }
         }
+    }
+
+    /// The type at which a place of the type `target` has the part `way` of its value: by its
+    /// index signature, where that does not name a member (`{ [k]: c[0]! }`).
+    fn slot_at(&mut self, target: TypeId, way: &[Option<Part>]) -> Option<TypeId> {
+        way.iter().try_fold(target, |ty, part| match part {
+            Some(part) => self.type_of_the_part(ty, std::slice::from_ref(part)),
+            None => {
+                let &[object] = self.objects_of(ty).as_slice() else {
+                    return None;
+                };
+                let string = self.string_type;
+                Some(self.get_index_type_of_type(object, string)).filter(|slot| slot.is_some())
+            }
+        })
     }
 
     /// Reports `apart`, of the site's `value`, at `place`.
@@ -204,6 +247,9 @@ impl Checker<'_> {
                     Some(&mut reported),
                     (value, ValueHold::Aliased),
                 );
+                if outcome == Outcome::Reported {
+                    self.note_apart(place.0);
+                }
                 self.report_of_an_empty_array(reported, None, output);
                 return outcome;
             }
@@ -223,13 +269,36 @@ impl Checker<'_> {
         if run.related {
             return Outcome::Held;
         }
+        self.note_apart(error_node);
         self.report_of_an_empty_array(reported, Some(ARRAY_INVARIANCE), output);
         Outcome::Reported
     }
 
+    /// Notes that `place` has an error of a holder's type, and with it the variable whose value
+    /// that is in: what the program does with it would say the same again.
+    fn note_apart(&mut self, place: Node) {
+        let ast = self.ast;
+        let apart = &mut self.strict_check.held_empties.apart;
+        apart.insert(place);
+        let mut at = place;
+        while at.is_some() && !is_function_like(ast, at) && !is_statement(ast, at) {
+            let around = at.parent(ast);
+            if at.kind(ast) == SyntaxKind::VariableDeclaration {
+                apart.insert(at);
+            } else if around.is_some()
+                && around.kind(ast) == SyntaxKind::BinaryExpression
+                && around.right(ast) == at
+                && around.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
+            {
+                apart.insert(past_marks(ast, around.left(ast)));
+            }
+            at = around;
+        }
+    }
+
     /// Reports `reported`, the errors of a relation of an empty array or of what was read of one,
     /// of the row `row`, or each of its own.
-    fn report_of_an_empty_array(
+    pub(super) fn report_of_an_empty_array(
         &mut self,
         reported: Vec<Diagnostic>,
         row: Option<&'static str>,
@@ -286,6 +355,59 @@ impl Checker<'_> {
         }
     }
 
+    /// Asks of each cast of the program that may be of an empty array, or of what was read or
+    /// made of one, whether it is proven ([`Checker::is_cast_of_empties_proven`]): once all
+    /// files are checked, and every reader is known.
+    pub fn settle_casts_of_empties(&mut self) {
+        for cast in std::mem::take(&mut self.strict_check.held_empties.casts) {
+            self.begin_query();
+            if !self.find_whether_proven(cast) {
+                self.strict_check.held_empties.unproven.insert(cast);
+            }
+        }
+    }
+
+    /// Whether the cast `cast`, of a value of TypeScript's type of an empty array or of its
+    /// elements, is proven of the type that each holder of the array gives that too: a `never`
+    /// proves every cast, and a type that took it in the cast to itself (O-40, D-2013).
+    pub fn is_cast_of_empties_proven(&self, cast: Node) -> bool {
+        !self.strict_check.held_empties.unproven.contains(&cast)
+    }
+
+    /// See [`Checker::is_cast_of_empties_proven`].
+    fn find_whether_proven(&mut self, cast: Node) -> bool {
+        let operand = cast.expression(self.ast);
+        let target = self.get_type_from_type_node(cast.type_(self.ast));
+        self.deciding(|c| {
+            let found = c.empties_at(operand);
+            found.into_iter().all(|held| {
+                let way = held.way.iter().cloned().collect::<Option<Vec<Part>>>();
+                let Some(slot) = way.and_then(|way| c.type_of_the_part(target, &way)) else {
+                    return true;
+                };
+                // (`c as typeof c` names TypeScript's own type, which says nothing.)
+                if c.has_an_empty_array(slot) {
+                    return true;
+                }
+                let places = match held.holder {
+                    Holder::NoOne => Vec::new(),
+                    Holder::Place => vec![held.place],
+                    Holder::Readers(reader) => c
+                        .elements_put(reader, c.never_type)
+                        .into_iter()
+                        .map(|element| {
+                            let mapper = c.new_simple_type_mapper(reader, element);
+                            c.instantiate_type(held.place, mapper)
+                        })
+                        .collect(),
+                };
+                places
+                    .into_iter()
+                    .all(|place| c.is_cast_proven(place, slot))
+            })
+        })
+    }
+
     /// Reports the cast at `place` of a value of the type `source` to the type `target`, which
     /// TypeScript does not take.
     fn report_cast(&mut self, source: TypeId, target: TypeId, (cast, head): Place) -> Outcome {
@@ -329,6 +451,9 @@ impl Checker<'_> {
     ) -> Option<Apart> {
         let own = self.array_of_never(held.own);
         let depth = depth.checked_sub(1)?;
+        if let Some((slot, held)) = self.given_by_functions(slot, held) {
+            return self.apart((slot, of), &held, depth);
+        }
         if self.says_nothing(slot) || self.is_missing(slot) || !self.has_an_empty_array(own) {
             return None;
         }
@@ -491,8 +616,86 @@ impl Checker<'_> {
             .all(|member| self.ty(member).flags.intersects(TypeFlags::NULLABLE))
     }
 
-    fn is_never(&self, ty: TypeId) -> bool {
+    pub(super) fn is_never(&self, ty: TypeId) -> bool {
         self.ty(ty).flags.intersects(TypeFlags::NEVER)
+    }
+
+    /// Of a function `held` at a place of the type `slot`, what it returns, and the type of that
+    /// at the place; none where either is no function.
+    fn given_by_functions(&mut self, slot: TypeId, held: &HeldPart) -> Option<(TypeId, HeldPart)> {
+        let (own, place) = (self.result_of(held.own)?, self.result_of(held.place)?);
+        let slot = self.get_non_nullable_type(slot);
+        let slot = self.result_of(slot)?;
+        let held = HeldPart {
+            way: Vec::new(),
+            place,
+            own,
+            ..held.clone()
+        };
+        Some((slot, held))
+    }
+
+    /// What the function type `ty` says that it returns; none of any other.
+    pub(super) fn result_of(&mut self, ty: TypeId) -> Option<TypeId> {
+        if !self.ty(ty).flags.intersects(TypeFlags::OBJECT) {
+            return None;
+        }
+        let signature = self.get_single_call_signature(ty);
+        signature
+            .is_some()
+            .then(|| self.get_return_type_of_signature(signature))
+    }
+
+    /// The types at which the program may put elements in the array of `reader`, as the tests
+    /// on the way to what it stands for leave them: none of a cast that TypeScript takes of
+    /// `own`, its own type of what is read, which the program takes on itself.
+    pub(super) fn elements_put(&mut self, reader: TypeId, own: TypeId) -> Vec<TypeId> {
+        let array = self.array_read(reader);
+        let views = match self.readers().arrays.get(&array) {
+            Some(array) => array.views.clone(),
+            None => return Vec::new(),
+        };
+        let mut found = Vec::new();
+        for view in views {
+            let element = self.elements_read(reader, view.element);
+            let is_named = view.is_cast
+                && !self.is_never(own)
+                && (self.is_type_comparable_to(element, own)
+                    || self.is_type_comparable_to(own, element));
+            if view.of != Use::Reads && !is_named && !found.contains(&element) {
+                found.push(element);
+            }
+        }
+        found
+    }
+
+    /// The relation of `element`, the type of a value that the site at `place` adds to the empty
+    /// array of `reader`, to the sites that read that.
+    pub(super) fn strict_check_added(
+        &mut self,
+        (reader, element): (TypeId, TypeId),
+        value: Node,
+        place: Place,
+    ) -> Outcome {
+        let array = self.array_read(reader);
+        let views = match self.readers().arrays.get(&array) {
+            Some(array) => array.views.clone(),
+            None => return Outcome::Held,
+        };
+        for earlier in views {
+            let is_apart = if earlier.is_cast {
+                self.apart_as_casts(earlier, (element, reader)).is_some()
+            } else {
+                earlier.of != Use::Adds
+                    && self.written_apart((element, Use::Adds), earlier).is_some()
+            };
+            if is_apart {
+                let apart = Apart::Unassignable(element, earlier.element);
+                return self.report_apart(apart, value, place, None);
+            }
+        }
+        self.note_views(reader, vec![(element, Use::Adds)], (place.0, false));
+        Outcome::Held
     }
 
     /// Whether `ty` is an array of which TypeScript says that it has no element.
@@ -513,7 +716,7 @@ impl Checker<'_> {
 
     /// The member of the type `ty` that is an array of which it says that it has no element,
     /// where all others are primitives, as `undefined` is; else the type.
-    fn array_of_never(&mut self, ty: TypeId) -> TypeId {
+    pub(super) fn array_of_never(&mut self, ty: TypeId) -> TypeId {
         match self.objects_of(ty).as_slice() {
             &[only] if self.is_of_never(only) => only,
             _ => ty,
@@ -546,9 +749,12 @@ impl Checker<'_> {
             return Some(held);
         }
         if let Holder::Readers(_) = held.holder {
-            return Some(self.past_test(held, Test::Flow(reference)));
+            held = self.past_test(held, Test::Flow(reference));
+            held.is_unsure |= self.strict_check.held_empties.unsure.contains(&reference);
+            return Some(held);
         }
         held.place = self.left_by(Test::Flow(reference), held.place);
+        held.is_unsure |= self.strict_check.held_empties.unsure.contains(&reference);
         (!self.is_never(held.place)).then_some(held)
     }
 
@@ -571,44 +777,238 @@ impl Checker<'_> {
 
 // The tests on the way to an element.
 impl Checker<'_> {
-    /// What `test` leaves of a value of the type `ty`: of each of its members by itself.
+    /// What `test` leaves of a value of the type `ty`.
     fn left_by(&mut self, test: Test, ty: TypeId) -> TypeId {
-        if let Test::Function(signature) = test {
-            return self.left_by_a_function(signature, ty);
-        }
-        let members = self.union_members(ty);
-        if members.len() > MEMBERS {
-            return ty;
-        }
-        // (One walk tells of most reads that no test is on their way.)
-        if let Test::Flow(reference) = test
-            && members.len() > 1
-            && self.left_by_the_flow(reference, ty) == ty
-        {
-            return ty;
-        }
-        let left: Vec<TypeId> = members
-            .iter()
-            .map(|&member| match test {
-                Test::Flow(reference) => self.left_by_the_flow(reference, member),
-                Test::Facts(facts) => self.get_type_with_facts(member, facts),
-                Test::Function(_) => member,
-            })
-            .collect();
-        if left == members {
-            ty
-        } else {
-            self.get_union_type(&left)
+        match test {
+            Test::Flow(reference) => self.left_by_the_flow(reference, ty),
+            Test::Facts(facts) => self.get_type_with_facts(ty, facts),
+            Test::Function(signature) => self.left_by_a_function(signature, ty),
         }
     }
 
     /// See [`Checker::left_by`], of the tests on the way to `reference`: by a walk of the flow
     /// that reports nothing, notes nothing, and leaves the type where it is past the pin's
-    /// limit, as TypeScript's own walk, of a `never`, ends sooner.
+    /// limit, as TypeScript's own walk, of a `never`, ends sooner. An assignment that gives the
+    /// reference an element gives it all of `ty`, and another one none of it; one that is not
+    /// sure gives it all too, and is noted where that is more than the rest leaves.
     fn left_by_the_flow(&mut self, reference: Node, ty: TypeId) -> TypeId {
-        self.walk_apart(reference, ty, |c| {
-            c.get_flow_type_of_reference(reference, ty)
+        let around = function_around(self.ast, reference);
+        if self.is_never(ty) {
+            return ty;
+        }
+        if self.strict_check.held_empties.too_long.contains(&around) {
+            self.strict_check.held_empties.unsure.insert(reference);
+            return ty;
+        }
+        // (An object is told from those that TypeScript's type of it has, by a member.)
+        let own = self.type_beside(reference, ty);
+        let whole = own.map_or(ty, |own| self.get_union_type(&[ty, own]));
+        let mut others = FxHashSet::default();
+        let mut unsure = FxHashSet::default();
+        let (left, mut is_told) =
+            self.left_past_the_others((reference, whole), &mut others, &mut unsure);
+        if is_told && !unsure.is_empty() {
+            // (A walk ends where one way gives it all: others may be met past that.)
+            is_told = false;
+            for _ in 0..WALKS {
+                others.extend(unsure.drain());
+                let (least, is_all) =
+                    self.left_past_the_others((reference, whole), &mut others, &mut unsure);
+                if !is_all || unsure.is_empty() {
+                    is_told = is_all && least == left;
+                    break;
+                }
+            }
+        }
+        let held = &mut self.strict_check.held_empties;
+        if !is_told || held.too_long.contains(&around) {
+            held.unsure.insert(reference);
+        }
+        let Some(own) = own else { return left };
+        let (of_it, beside) = (self.union_members(ty), self.union_members(own));
+        let mut left_of_it = self.union_members(left);
+        left_of_it.retain(|member| of_it.contains(member) || !beside.contains(member));
+        self.get_union_type(&left_of_it)
+    }
+
+    /// What the flow before `reference` leaves of the type `ty`, where the assignments of `others`
+    /// give none of it, and whether each that it meets is told apart: they are added to those, or
+    /// to `unsure`.
+    fn left_past_the_others(
+        &mut self,
+        (reference, ty): (Node, TypeId),
+        others: &mut FxHashSet<Node>,
+        unsure: &mut FxHashSet<Node>,
+    ) -> (TypeId, bool) {
+        let mut left = ty;
+        for _ in 0..WALKS {
+            let (given, met) = self.walk_of_an_element((reference, ty), others);
+            left = given;
+            let count = others.len();
+            for node in met {
+                if others.contains(&node) || unsure.contains(&node) {
+                    continue;
+                }
+                match self.what_is_given(reference, node) {
+                    Gives::AnElement => {}
+                    Gives::Another => {
+                        others.insert(node);
+                    }
+                    Gives::Unsure => {
+                        unsure.insert(node);
+                    }
+                }
+            }
+            if others.len() == count {
+                return (left, true);
+            }
+        }
+        (left, false)
+    }
+
+    /// TypeScript's type of `reference`, where that and `ty` are of objects.
+    fn type_beside(&mut self, reference: Node, ty: TypeId) -> Option<TypeId> {
+        let is_of_objects = |c: &Self, ty| {
+            c.union_members(ty)
+                .into_iter()
+                .any(|member| c.ty(member).flags.intersects(TypeFlags::OBJECT))
+        };
+        if !is_of_objects(self, ty) {
+            return None;
+        }
+        let own = self.type_of_value(reference);
+        (own.is_some() && is_of_objects(self, own)).then_some(own)
+    }
+
+    /// One walk of [`Checker::left_by_the_flow`]: what it leaves of the type, and the
+    /// assignments of the reference that it met.
+    fn walk_of_an_element(
+        &mut self,
+        (reference, ty): (Node, TypeId),
+        others: &FxHashSet<Node>,
+    ) -> (TypeId, Vec<Node>) {
+        let walk = ElementWalk {
+            reference,
+            ty,
+            met: Vec::new(),
+            others: others.clone(),
+        };
+        // (A loop's type is of the assignments that this walk tells apart.)
+        let loops = std::mem::take(&mut self.flow_loop_cache);
+        let before = self.strict_check.held_empties.element_walk.replace(walk);
+        let mut is_too_long = false;
+        let left = self.walk_apart(reference, ty, |c| {
+            let left = c.get_flow_type_of_reference(reference, ty);
+            is_too_long = c.flow_analysis_disabled;
+            left
+        });
+        if is_too_long {
+            let around = function_around(self.ast, reference);
+            self.strict_check.held_empties.too_long.insert(around);
+        }
+        let walk = std::mem::replace(&mut self.strict_check.held_empties.element_walk, before);
+        self.flow_loop_cache = loops;
+        (left, walk.map_or_else(Vec::new, |walk| walk.met))
+    }
+
+    /// (D-2012, for the marked call in `flow/walk.rs`.) What the assignment at `node`, of the reference that the
+    /// walk `f` is of, gives that, where the walk asks what is left of an element of an empty
+    /// array (row `array-invariance`): all of the element's type, or nothing, where it gives
+    /// another value. TypeScript would reduce the type by that of the value, which is `never`.
+    /// None of any other walk, and in `pin` mode; Go: checker/flow.go:getTypeAtFlowAssignment
+    #[inline]
+    pub(crate) fn hook_element_assigned(
+        &mut self,
+        f: &FlowState<'_>,
+        node: Node,
+    ) -> Option<FlowType> {
+        let never = self.never_type;
+        let walk = self.strict_check.held_empties.element_walk.as_mut()?;
+        if walk.reference != f.reference || walk.ty != f.declared_type {
+            return None;
+        }
+        let is_another = walk.others.contains(&node);
+        if !is_another && !walk.met.contains(&node) {
+            walk.met.push(node);
+        }
+        Some(FlowType {
+            t: if is_another { never } else { walk.ty },
+            incomplete: false,
         })
+    }
+
+    /// What the assignment at `node` of the flow gives `reference`. What it gives a member is
+    /// followed but for one at a time: in a loop, `h.v = h.v || x` is given what it gives.
+    fn what_is_given(&mut self, reference: Node, node: Node) -> Gives {
+        let ast = self.ast;
+        let place = past_marks(ast, node);
+        // (What a variable that is being followed is given is not known yet.)
+        if self.is_being_followed(place) {
+            return Gives::AnElement;
+        }
+        let is_an_element = |held: &HeldPart, c: &Self| held.way.is_empty() && c.is_never(held.own);
+        if reference.kind(ast) == SyntaxKind::Identifier {
+            let given = self.empties_declared(place);
+            return if given.iter().any(|held| is_an_element(held, self)) {
+                Gives::AnElement
+            } else {
+                Gives::Another
+            };
+        }
+        let gives = if let Some(&known) = self.strict_check.held_empties.gives.get(&place) {
+            known
+        } else if self.is_given_a_plain_value(place) {
+            self.strict_check
+                .held_empties
+                .gives
+                .insert(place, Gives::Another);
+            Gives::Another
+        } else if self.strict_check.held_empties.is_asking_what_is_given {
+            return Gives::Unsure;
+        } else {
+            self.strict_check.held_empties.is_asking_what_is_given = true;
+            let given = self.empties_given_to(place);
+            self.strict_check.held_empties.is_asking_what_is_given = false;
+            // (Of what it gave itself, or another that is given in turn, that is not told.)
+            let gives = if given
+                .iter()
+                .any(|held| is_an_element(held, self) && !held.is_unsure)
+            {
+                Gives::AnElement
+            } else {
+                Gives::Unsure
+            };
+            if !self.is_following() {
+                self.strict_check.held_empties.gives.insert(place, gives);
+            }
+            gives
+        };
+        // (A method of an array moves its elements, which no walk of the flow sees.)
+        if gives == Gives::Another && self.is_within_an_array(reference) {
+            Gives::Unsure
+        } else {
+            gives
+        }
+    }
+
+    /// Whether `reference` reads an element of an array, or a part of one.
+    fn is_within_an_array(&mut self, reference: Node) -> bool {
+        let ast = self.ast;
+        let mut at = past_non_null(ast, reference);
+        while matches!(
+            at.kind(ast),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) {
+            let whole = past_non_null(ast, at.expression(ast));
+            if at.kind(ast) == SyntaxKind::ElementAccessExpression {
+                let array = self.type_of_value(whole);
+                if array.is_nil() || self.is_array_like_type(array) {
+                    return true;
+                }
+            }
+            at = whole;
+        }
+        false
     }
 
     /// What `walk`, one of the flow before `reference`, of the type `ty`, leaves of that: see
@@ -658,6 +1058,68 @@ impl Checker<'_> {
         } else {
             self.get_union_type(&left)
         }
+    }
+
+    /// What is left of an element of the array `array`, of the type `ty`, where `access` reads it
+    /// past a test of every one (`if (all.every((x) => typeof x === "string"))`): of TypeScript's
+    /// type of the elements that test says nothing, as it is of no other.
+    pub(super) fn left_by_a_test_of_each(
+        &mut self,
+        access: Node,
+        array: Node,
+        ty: TypeId,
+    ) -> TypeId {
+        let ast = self.ast;
+        let mut flow = get_flow_node_of_node(ast, access);
+        let mut left = ty;
+        // (Past a join, or an assignment of the array, no test is surely of it.)
+        for _ in 0..TESTS {
+            if flow.is_nil() {
+                break;
+            }
+            let data = flow.get_flow(ast);
+            let passes = FlowFlags::CONDITION | FlowFlags::ASSIGNMENT | FlowFlags::CALL;
+            if !data.flags.intersects(passes)
+                || data.flags.intersects(FlowFlags::SUBMILLI_CASE_WRITES)
+                || data.flags.intersects(FlowFlags::ASSIGNMENT)
+                    && self.contains_matching_reference(access, data.node)
+            {
+                break;
+            }
+            if data.flags.intersects(FlowFlags::CONDITION) {
+                let mut is_true = data.flags.intersects(FlowFlags::TRUE_CONDITION);
+                let mut condition = past_transparent(ast, data.node);
+                while condition.kind(ast) == SyntaxKind::PrefixUnaryExpression
+                    && condition.operator(ast) == SyntaxKind::ExclamationToken
+                {
+                    is_true = !is_true;
+                    condition = past_transparent(ast, condition.operand(ast));
+                }
+                if is_true && let Some(test) = self.test_of_each(condition, array) {
+                    left = self.left_by_a_function(test, left);
+                }
+            }
+            flow = data.antecedent;
+        }
+        left
+    }
+
+    /// The function that `call`, one of `every` of the array `array`, asks of each element.
+    fn test_of_each(&mut self, call: Node, array: Node) -> Option<SignatureId> {
+        let ast = self.ast;
+        if call.kind(ast) != SyntaxKind::CallExpression {
+            return None;
+        }
+        let receiver = self.receiver_of(call)?;
+        let method = self.method_of_the_library(call)?;
+        let (_, name) = self.names_of_a_librarys(method)?;
+        if name != "every" || !self.is_matching_reference(receiver, array) {
+            return None;
+        }
+        let test = call.arguments(ast).iter().next()?;
+        let ty = self.type_of_value(test);
+        let signature = self.get_single_call_signature(ty);
+        signature.is_some().then_some(signature)
     }
 
     /// The type that the function of `signature` says its first parameter is of where it gives
@@ -761,7 +1223,13 @@ impl Checker<'_> {
                 if data.flags.intersects(FlowFlags::CONDITION) {
                     self.values_compared((tested, data.node), &mut compared);
                 }
-                pending.extend(data.antecedents.iter().copied());
+                // (Of any other node these are no nodes.)
+                if data
+                    .flags
+                    .intersects(FlowFlags::BRANCH_LABEL | FlowFlags::LOOP_LABEL)
+                {
+                    pending.extend(data.antecedents.iter().copied());
+                }
             }
         }
         compared.truncate(MEMBERS);
@@ -1216,6 +1684,10 @@ impl Checker<'_> {
         let Some(depth) = depth.checked_sub(1) else {
             return;
         };
+        if let Some((slot, held)) = self.given_by_functions(slot, held) {
+            self.leaves_at(slot, &held, depth, leaves);
+            return;
+        }
         if self.is_never(own) || self.is_of_never(own) {
             let held = HeldPart {
                 own,

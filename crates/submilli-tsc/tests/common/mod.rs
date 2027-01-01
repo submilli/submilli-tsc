@@ -13,6 +13,7 @@ use submilli_tsc::{Feature, FeaturedFrontEnd, Features};
 /// (PRF-366): the rules that read a `delete` run where it is on.
 pub const WITH_DELETE: Features = Features::BUILT.with(Feature::Delete);
 
+pub mod empties;
 pub mod rows;
 
 /// The runtime's prelude, host and standard-library declarations at the

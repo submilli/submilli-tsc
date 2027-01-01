@@ -3254,7 +3254,11 @@ impl<'t> Validator<'t> {
                                 1,
                             )
                     });
-                    if *target_ty != expression.ty || !tests_its_type || viewed.ty == *target_ty {
+                    // (One to the operand's own type tests what an empty
+                    // array's holder gave it, D-2013.)
+                    let is_of_no_use =
+                        viewed.ty == *target_ty && (check.is_none() || *target_ty == Type::Never);
+                    if *target_ty != expression.ty || !tests_its_type || is_of_no_use {
                         return Err(invalid("a written cast that is not of its type"));
                     }
                 } else if let TypedExprKind::ObjectLiteral { members, fields } = &viewed.kind {

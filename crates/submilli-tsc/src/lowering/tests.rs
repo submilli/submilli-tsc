@@ -12585,6 +12585,14 @@ fn a_written_cast_is_of_its_type_and_checks_nothing_or_its_type() {
             "a written cast that is not of its type",
         ),
         (
+            "a test of its value's own type",
+            Type::Number,
+            Type::Number,
+            Some(Type::Number),
+            Type::Number,
+            "valid",
+        ),
+        (
             "a test of a value typed `never`",
             Type::Never,
             Type::Never,

@@ -811,6 +811,8 @@ pub struct StrictCheck {
     pub(super) shared_parts: super::shared_parts::SharedParts,
     /// Who holds the empty arrays that sites read (`held_empties`).
     pub(super) held_empties: super::held_empties::HeldEmpties,
+    /// Which values the reads of variables meet (`met_values`).
+    pub(super) met_values: super::met_values::MetValues,
     /// The names `profile::read_once` was asked of.
     pub(super) read_once: super::read_once::ReadOnce,
     /// The types that `profile::joint_types` found.
@@ -1262,6 +1264,7 @@ impl Default for StrictCheck {
             pattern_values: super::pattern_values::PatternValues::default(),
             shared_parts: super::shared_parts::SharedParts::default(),
             held_empties: super::held_empties::HeldEmpties::default(),
+            met_values: super::met_values::MetValues::default(),
             functions: super::sure_functions::SureFunctions::default(),
             apart: super::values_apart::ValuesApart::default(),
             objects: super::object_places::ObjectPlaces::default(),

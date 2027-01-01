@@ -858,6 +858,14 @@ impl<'a> Checker<'a> {
             // (`written_target`, row `asserted-write-narrowing`); Go:
             // checker/flow.go:getTypeAtFlowAssignment
             let node = written_target(self.ast, node);
+            // SUBMILLI INTERVENTION (D-2012): the walk of an element of an
+            // empty array, whose own type is `never`, asks what each
+            // assignment gives (`hook_element_assigned`, row
+            // `array-invariance`); none in `pin` mode; Go:
+            // checker/flow.go:getTypeAtFlowAssignment
+            if let Some(given) = self.hook_element_assigned(f, node) {
+                return given;
+            }
             if get_assignment_target_kind(self.ast, node) == AssignmentKind::COMPOUND {
                 let flow_type = self.get_type_at_flow_node(f, flow_data.antecedent);
                 let base = self.get_base_type_of_literal_type(flow_type.t);

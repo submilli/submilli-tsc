@@ -10,9 +10,10 @@
 //!
 //! So where a site relates a value whose type has such an array, this module
 //! follows the value back to where it is written ([`Checker::empties_of`]):
-//! names of variables with no written type that nothing assigns again, their
-//! patterns, members, literals, the ways out of an expression, spreads and the
-//! functions that a call surely runs. What it finds are the places of the
+//! names of variables with no written type, each at the values that the flow leads
+//! to the read ([`super::met_values`]), their patterns, members, literals, a class's
+//! fields, the ways out of an expression, spreads and the functions that a call
+//! surely runs. What it finds are the places of the
 //! assignments there, by the part of the value that each holds; and the empty
 //! arrays that a variable alone holds, whose readers have to agree on a type.
 //!
@@ -44,6 +45,7 @@
 use super::empty_calls::CallHeld;
 use super::joint_types::Part;
 use super::member_variance::ValueHold;
+use super::met_values::is_a_field_of_no_type;
 use super::pattern_values::{Step, Wanted, index_named, is_a_rest, is_pattern, level_of};
 use super::relations::{Outcome, RunOf};
 use super::shared_parts::{Way, is_a_default, is_checked_there, rests, target_of};
@@ -69,10 +71,6 @@ const LAST: usize = 8;
 
 /// Most places that are told of one value: those that names hold would multiply.
 const PLACES: usize = 1024;
-
-/// Most places of each value that a variable is given which are looked for in those of the
-/// others.
-const PLACES_OF_ALL: usize = 64;
 
 /// Most parts of a type that are asked for an empty array.
 const PARTS: usize = 4096;
@@ -109,6 +107,9 @@ pub(super) struct HeldPart {
     /// where that reads it by a name, a member or a call: where the value is an assignment too,
     /// the site of the one or the other relates the two places.
     pub(super) is_told_there: bool,
+    /// Whether an assignment before the read may have given it another value, of which it is
+    /// not told whether an empty array is in it: a use at no written type says nothing of it.
+    pub(super) is_unsure: bool,
 }
 
 impl HeldPart {
@@ -124,6 +125,7 @@ impl HeldPart {
             is_cast: false,
             is_given: false,
             is_told_there: false,
+            is_unsure: false,
         }
     }
 
@@ -133,6 +135,7 @@ impl HeldPart {
             holder: call.holder,
             is_copied: call.is_copied,
             is_given: true,
+            is_unsure: call.is_unsure,
             ..HeldPart::of_a_place(Way::new(), place, own)
         }
     }
@@ -166,16 +169,33 @@ pub(super) struct HeldEmpties {
     /// with the places of its empty arrays: a site asks for those of a value, and of what that
     /// reads, in turn and more than once.
     last: VecDeque<(Node, Rc<[HeldPart]>)>,
-    /// How many of them are being followed, one within another.
-    within: usize,
+    /// Those that are being followed, one within another.
+    following: Vec<Node>,
     /// The one that is to be followed before the others go on.
     awaited: Option<Node>,
     /// By type of a value and type of a place: the first with its empty arrays at what the
     /// second says ([`Checker::with_empties_as`]).
     pub(super) filled: FxHashMap<(TypeId, TypeId), Option<TypeId>>,
-    /// By call and instance of the function that it calls: whether that takes its arguments
-    /// ([`Checker::slot_of_an_argument`]).
-    pub(super) taken: FxHashMap<(Node, SignatureId), bool>,
+    /// By call, instance of the function that it calls, and whether only the arguments with no
+    /// empty array are asked for: whether that takes them ([`Checker::slot_of_an_argument`]).
+    pub(super) taken: FxHashMap<(Node, SignatureId, bool), bool>,
+    /// The places that an error of a holder's type was reported at, and the variables whose
+    /// values they are in.
+    pub(super) apart: FxHashSet<Node>,
+    /// The walk of the flow that asks what the tests of an element leave, while it runs.
+    pub(super) element_walk: Option<super::empty_reads::ElementWalk>,
+    /// By target of an assignment of a member or an element: what that gives.
+    pub(super) gives: FxHashMap<Node, super::empty_reads::Gives>,
+    /// Whether what one of them gives is being followed: that of no other is meanwhile.
+    pub(super) is_asking_what_is_given: bool,
+    /// The reads of what such an assignment gave, where it is not told which value they have.
+    pub(super) unsure: FxHashSet<Node>,
+    /// The casts that may be of an empty array, or of what was read or made of one.
+    pub(super) casts: Vec<Node>,
+    /// Those that the type of a holder does not prove.
+    pub(super) unproven: FxHashSet<Node>,
+    /// The functions whose flow is past the limit of a walk: no other walk of it is asked.
+    pub(super) too_long: FxHashSet<Node>,
     /// The readers of the empty arrays that variables hold.
     pub(super) readers: super::empty_reads::Readers,
 }
@@ -212,16 +232,21 @@ impl Checker<'_> {
         if !is_a_part && (around.is_nil() || !self.is_aliasing_assignment(around)) {
             return;
         }
+        let mut is_given_on = false;
         while around.is_some()
             && matches!(
                 around.kind(ast),
                 SyntaxKind::BinaryExpression | SyntaxKind::ParenthesizedExpression
             )
         {
+            // (To a variable, which may be of no written type: `c = (o = [])`.)
+            is_given_on |= around.kind(ast) == SyntaxKind::BinaryExpression
+                && around != place.parent(ast)
+                && around.left(ast).kind(ast) != SyntaxKind::PropertyAccessExpression;
             around = around.parent(ast);
         }
         let is_a_statement =
-            around.is_some() && around.kind(ast) == SyntaxKind::ExpressionStatement;
+            !is_given_on && around.is_some() && around.kind(ast) == SyntaxKind::ExpressionStatement;
         if !is_a_statement && self.may_have_an_empty_array(source) {
             self.strict_check.held_empties.is_any_given = true;
         }
@@ -230,9 +255,12 @@ impl Checker<'_> {
     /// Whether `value` may have an empty array that a place of an assignment holds, by the
     /// syntax.
     pub(super) fn may_hold_an_empty_array(&self, value: Node) -> bool {
-        is_value(self.ast, value)
-            && self.strict_check.held_empties.is_any_given
-            && self.may_be_held_before(value)
+        is_value(self.ast, value) && self.is_any_given() && self.may_be_held_before(value)
+    }
+
+    /// Whether the program gives an empty array to anything whose reads are asked for it.
+    pub(super) fn is_any_given(&self) -> bool {
+        self.strict_check.held_empties.is_any_given || self.is_any_unnamed()
     }
 
     /// The relation to `target`, by a run for what goes with it, of the type of each place that
@@ -269,6 +297,7 @@ impl Checker<'_> {
             return Outcome::Held;
         }
         let (target, of) = target;
+        let mut fields = Vec::new();
         let (found, target) = match self.function_of_no_result_type(value) {
             // (What the function gives to a call by the type of the site.)
             Some(function) => {
@@ -281,14 +310,19 @@ impl Checker<'_> {
                 let found = self.once_followed(|c| c.empties_declared(function).to_vec());
                 (found, result)
             }
-            None => (self.empties_at(value), target),
+            None => {
+                let of = self.type_of_value(value);
+                fields = self.empties_of_fields(of, &way);
+                (self.empties_at(value), target)
+            }
         };
         // (A generic function's argument is of the type that the call infers. An operand of a
         // `??` has its own error.)
         let is_told = self.is_aliasing_assignment(past_transparent(self.ast, value))
             && value.parent(self.ast).kind(self.ast) != SyntaxKind::CallExpression
             || self.is_reported_within(value);
-        let mut asked: Vec<(TypeId, HeldPart)> = Vec::new();
+        let mut asked: Vec<(TypeId, HeldPart)> =
+            fields.into_iter().map(|held| (target, held)).collect();
         for held in found {
             if is_told && held.is_told_there {
                 continue;
@@ -463,9 +497,7 @@ impl Checker<'_> {
         mut output: Option<&mut Vec<Diagnostic>>,
     ) -> Outcome {
         let (error_node, _) = place;
-        if !self.strict_check.held_empties.is_any_given
-            || self.has_no_written_type(error_node, target)
-        {
+        if !self.is_any_given() || self.has_no_written_type(error_node, target) {
             return Outcome::Held;
         }
         let is_a_rest = is_a_rest(self.ast, error_node);
@@ -503,7 +535,7 @@ impl Checker<'_> {
 
     /// The places that hold an empty array of what the rest `rest` takes of the part of `value`
     /// that `steps` lead to, whose first `from` elements an array's leaves.
-    fn empties_left(
+    pub(super) fn empties_left(
         &mut self,
         rest: Node,
         (value, steps): (Node, &[Step]),
@@ -656,6 +688,9 @@ impl Checker<'_> {
                                 pending.push(property.expression(ast));
                             }
                             SyntaxKind::ShorthandPropertyAssignment => return true,
+                            SyntaxKind::MethodDeclaration if returns_as_written(ast, property) => {
+                                pending.extend(values_of_returns(ast, property));
+                            }
                             _ => {}
                         }
                     }
@@ -702,7 +737,7 @@ impl Checker<'_> {
 
     /// The call `call` of a site as each holder of an empty array sees it.
     pub(super) fn calls_held_there(&mut self, call: Node) -> Vec<CallHeld> {
-        self.once_followed(|c| c.calls_held(call, (&mut { STEPS }, DEPTH), None))
+        self.once_followed(|c| c.calls_held((call, None), (&mut { STEPS }, DEPTH), None))
     }
 
     /// What `ask` finds, once the variables and the results that it awaits are followed.
@@ -736,7 +771,7 @@ impl Checker<'_> {
     /// Whether `call` may be of an empty array that a place holds, its receiver or an argument,
     /// by the syntax.
     pub(super) fn may_be_of_an_empty_array(&self, call: Node) -> bool {
-        self.strict_check.held_empties.is_any_given
+        self.is_any_given()
             && (self
                 .receiver_of(call)
                 .is_some_and(|receiver| self.may_be_held_before(receiver))
@@ -744,6 +779,21 @@ impl Checker<'_> {
                     .arguments(self.ast)
                     .iter()
                     .any(|argument| self.may_be_held_before(argument)))
+    }
+
+    /// Whether what is found now may not be all: another variable is being followed, or is to be
+    /// before the site asks again.
+    pub(super) fn is_following(&self) -> bool {
+        let held = &self.strict_check.held_empties;
+        !held.following.is_empty() || held.awaited.is_some()
+    }
+
+    /// Whether what `declaration` declares is being followed.
+    pub(super) fn is_being_followed(&self, declaration: Node) -> bool {
+        self.strict_check
+            .held_empties
+            .following
+            .contains(&declaration)
     }
 
     /// The places that hold an empty array of what `declaration` declares: a variable, or a
@@ -754,11 +804,11 @@ impl Checker<'_> {
         }
         let nothing: Rc<[HeldPart]> = Rc::from([]);
         let held = &mut self.strict_check.held_empties;
-        if held.within >= WITHIN {
+        if held.following.len() >= WITHIN {
             held.awaited = Some(declaration);
             return nothing;
         }
-        held.within = held.within.saturating_add(1);
+        held.following.push(declaration);
         held.known.insert(declaration, Rc::clone(&nothing));
         let mut found = if is_function_like(self.ast, declaration) {
             self.empties_of_a_result(declaration)
@@ -766,7 +816,7 @@ impl Checker<'_> {
             self.empties_of_a_variable(declaration)
         };
         let held = &mut self.strict_check.held_empties;
-        held.within = held.within.saturating_sub(1);
+        held.following.pop();
         let mut met: FxHashSet<HeldPart> = FxHashSet::default();
         found.retain(|part| met.insert(part.clone()));
         if held.awaited.is_some() {
@@ -854,21 +904,21 @@ impl Checker<'_> {
                 self.empties_of_a_call(value, (steps, depth), found);
             }
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
-                let part = [self.part_accessed(value)];
                 let whole = past_transparent(ast, value.expression(ast));
                 let mut around = Vec::new();
                 self.empties_of(whole, (steps, depth), &mut around);
-                for held in around {
-                    if let Some(held) = self.part_held(&held, &part) {
-                        found.extend(self.part_after_tests(value, read_elsewhere(&held)));
-                    }
-                }
+                self.empties_of_a_member(value, &around, found);
             }
             SyntaxKind::ArrayLiteralExpression => {
                 self.empties_of_elements(value, (steps, depth), found);
             }
             SyntaxKind::ObjectLiteralExpression => {
                 self.empties_of_members(value, (steps, depth), found);
+            }
+            SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression => {
+                if let Some(function) = self.function_of_no_result_type(value) {
+                    self.empties_of_a_function(function, found);
+                }
             }
             _ => {
                 if let Some(operand) = cast_value(ast, value) {
@@ -948,8 +998,19 @@ impl Checker<'_> {
         }));
     }
 
+    /// Whether the type `ty` of a value lists the member that `part` is, by its name.
+    fn is_a_listed_member(&mut self, ty: TypeId, part: &[Option<Part>]) -> bool {
+        let [Some(Part::Member(name))] = part else {
+            return false;
+        };
+        ty.is_some() && {
+            let object = self.get_apparent_type(ty);
+            self.get_property_of_type(object, name).is_some()
+        }
+    }
+
     /// The part of its operand that `access` reads: any element, by a number that is not known.
-    fn part_accessed(&mut self, access: Node) -> Option<Part> {
+    pub(super) fn part_accessed(&mut self, access: Node) -> Option<Part> {
         let part = self.member_accessed(access);
         if part.is_some() || access.kind(self.ast) != SyntaxKind::ElementAccessExpression {
             return part;
@@ -961,9 +1022,39 @@ impl Checker<'_> {
             .then_some(Part::Element)
     }
 
+    /// Adds to `found` the places that hold an empty array of what `access`, of a member or an
+    /// element, reads of a value whose own are `around`.
+    pub(super) fn empties_of_a_member(
+        &mut self,
+        access: Node,
+        around: &[HeldPart],
+        found: &mut Vec<HeldPart>,
+    ) {
+        let ast = self.ast;
+        let part = [self.part_accessed(access)];
+        let of = self.type_of_value(past_transparent(ast, access.expression(ast)));
+        let mut fields = self.empties_of_fields(of, &part);
+        if let Some(field) = private_field(ast, access) {
+            fields.extend(self.empties_declared(field).iter().cloned());
+        }
+        for held in fields {
+            found.extend(self.part_after_tests(access, read_elsewhere(&held)));
+        }
+        let is_listed = self.is_a_listed_member(of, &part);
+        for held in around {
+            // (`{ [k]: c[0]!, z: "a" }.z` is its own member, and no one that `k` names.)
+            if is_listed && held.way.first() == Some(&None) {
+                continue;
+            }
+            if let Some(held) = self.part_held(held, &part) {
+                found.extend(self.part_after_tests(access, read_elsewhere(&held)));
+            }
+        }
+    }
+
     /// The places that hold an empty array of what `value`, a name or a call, reads; none
     /// where it is neither, or what it reads is not surely known.
-    fn empties_read(&mut self, value: Node) -> Option<Rc<[HeldPart]>> {
+    pub(super) fn empties_read(&mut self, value: Node) -> Option<Rc<[HeldPart]>> {
         let ast = self.ast;
         if value.is_nil() {
             return None;
@@ -982,7 +1073,7 @@ impl Checker<'_> {
                             | SyntaxKind::BindingElement
                             | SyntaxKind::Parameter
                     );
-                is_a_variable.then(|| self.empties_declared(declaration))
+                is_a_variable.then(|| self.empties_named((value, declaration)))
             }
             SyntaxKind::CallExpression => {
                 let signature = self.resolved_call(value)?;
@@ -1042,7 +1133,7 @@ impl Checker<'_> {
         if held.holder == Holder::NoOne {
             return None;
         }
-        if self.is_array_like_type(held.own) {
+        if !self.is_never(held.own) && self.is_array_like_type(held.own) {
             held.is_copied = true;
             return Some(held);
         }
@@ -1052,7 +1143,7 @@ impl Checker<'_> {
 
     /// The type of what a loop over a value of the type `ty` has at each step; nil where it is
     /// not iterated.
-    fn type_of_a_step(&mut self, ty: TypeId) -> TypeId {
+    pub(super) fn type_of_a_step(&mut self, ty: TypeId) -> TypeId {
         if self.is_array_like_type(ty) {
             return self.element_type(ty, None);
         }
@@ -1066,7 +1157,7 @@ impl Checker<'_> {
             return self.part_held(held, &[Some(Part::Element)]);
         }
         let place = self.type_of_a_step(held.place);
-        let own = self.type_of_a_step(held.own);
+        let own = self.type_within(held.own, |c, own| Some(c.type_of_a_step(own)))?;
         (place.is_some() && own.is_some()).then(|| HeldPart {
             place,
             own,
@@ -1105,6 +1196,14 @@ impl Checker<'_> {
             let value = match property.kind(ast) {
                 SyntaxKind::PropertyAssignment => property.initializer(ast),
                 SyntaxKind::ShorthandPropertyAssignment => property.name(ast),
+                SyntaxKind::MethodDeclaration => {
+                    if returns_as_written(ast, property) {
+                        self.empties_of_a_function(property, &mut inner);
+                    }
+                    let part = name.map(Part::Member);
+                    found.extend(inner.into_iter().map(|held| held.within(part.clone())));
+                    continue;
+                }
                 _ => continue,
             };
             self.empties_of(value, (&mut *steps, depth), &mut inner);
@@ -1260,22 +1359,43 @@ impl Checker<'_> {
         }
     }
 
-    /// The places that hold an empty array of the variable of no written type that
-    /// `declaration`, one or a name of its pattern, declares, by the values that it is given;
-    /// and its readers, of one that no place holds.
-    fn empties_of_a_variable(&mut self, declaration: Node) -> Vec<HeldPart> {
+    /// The places that hold an empty array of what `read` reads, a name of the variable, or the
+    /// parameter, that `declaration` declares.
+    fn empties_named(&mut self, (read, declaration): (Node, Node)) -> Rc<[HeldPart]> {
+        let ast = self.ast;
+        let root = get_root_declaration(ast, declaration);
+        if is_var_const(ast, root) || !self.is_assigned_again(declaration) {
+            return self.empties_declared(declaration);
+        }
+        if root.type_(ast).is_some() {
+            return Rc::from([]);
+        }
+        self.empties_met(read, declaration)
+    }
+
+    /// The places that hold an empty array of what `place` gives a variable of no written type,
+    /// or a class's field: its declaration, a name of its pattern, or the target of an
+    /// assignment; and its readers, of one that no place holds.
+    fn empties_of_a_variable(&mut self, place: Node) -> Vec<HeldPart> {
         let ast = self.ast;
         let bounds = (&mut { STEPS }, DEPTH);
-        let root = get_root_declaration(ast, declaration);
         let mut found = Vec::new();
-        if is_var_const(ast, root) || !self.is_assigned_again(declaration) {
-            self.empties_first_given(declaration, bounds, &mut found);
-            self.name_empties(declaration, &mut found);
-        } else if declaration.kind(ast) == SyntaxKind::VariableDeclaration
-            && declaration.type_(ast).is_nil()
-        {
-            self.empties_of_each_given(declaration, bounds, &mut found);
-        }
+        let declaration = match place.kind(ast) {
+            SyntaxKind::PropertyDeclaration => {
+                self.empties_of(place.initializer(ast), bounds, &mut found);
+                place
+            }
+            SyntaxKind::Identifier => {
+                self.empties_of_a_target(place, bounds, &mut found);
+                let symbol = self.get_resolved_symbol(place);
+                self.sym(symbol).value_declaration
+            }
+            _ => {
+                self.empties_first_given(place, bounds, &mut found);
+                place
+            }
+        };
+        self.name_empties(declaration, &mut found);
         found
     }
 
@@ -1284,8 +1404,12 @@ impl Checker<'_> {
         let symbol = self.get_symbol_of_declaration(declaration);
         if get_root_declaration(self.ast, declaration).kind(self.ast) == SyntaxKind::Parameter {
             self.is_symbol_assigned(symbol)
-        } else {
+        } else if self.is_parameter_or_mutable_local_variable(symbol) {
             !self.is_never_assigned(symbol)
+        } else {
+            // (TypeScript marks no assignment of one that is exported, or a script's.)
+            self.places_given(declaration)
+                .is_none_or(|given| given.places.len() > 1)
         }
     }
 
@@ -1337,10 +1461,15 @@ impl Checker<'_> {
             at = pattern.parent(ast);
         }
         let way: Way = inner.iter().rev().cloned().collect();
-        for held in self.empties_of_the_whole(at, (steps, depth)) {
-            let Some(held) = self.part_held(&held, &way) else {
-                continue;
-            };
+        let mut held = Vec::new();
+        for whole in self.empties_of_the_whole(at, (steps, depth)) {
+            held.extend(self.part_held(&whole, &way));
+        }
+        if at != declaration {
+            let of = self.type_taken_apart(at);
+            held.extend(self.empties_of_fields(of, &way));
+        }
+        for held in held {
             match rest {
                 None => found.push(held),
                 // (A new object of the members it leaves.)
@@ -1395,73 +1524,6 @@ impl Checker<'_> {
         held
     }
 
-    /// Adds the places that hold every array that the variable `declaration`, assigned again,
-    /// is given: whichever it holds where it is read, these do. (Which one that is, only the
-    /// flow of the program tells.)
-    fn empties_of_each_given(
-        &mut self,
-        declaration: Node,
-        (steps, depth): (&mut usize, usize),
-        found: &mut Vec<HeldPart>,
-    ) {
-        let mut common: Option<Vec<HeldPart>> = None;
-        for value in self.values_assigned(declaration).unwrap_or_default() {
-            let mut held = Vec::new();
-            self.empties_of(value, (&mut *steps, depth), &mut held);
-            let held = held
-                .iter()
-                .filter(|held| held.holder == Holder::Place)
-                .take(PLACES_OF_ALL)
-                .map(read_elsewhere);
-            common = Some(match common {
-                None => held.collect(),
-                Some(mut common) => {
-                    let held: Vec<HeldPart> = held.collect();
-                    common.retain(|known| held.contains(known));
-                    common
-                }
-            });
-            if common.as_ref().is_some_and(Vec::is_empty) {
-                return;
-            }
-        }
-        found.extend(common.into_iter().flatten());
-    }
-
-    /// The values that the variable `declaration` is given, by its initializer and by each
-    /// assignment of it alone; none where another way of writing it is met.
-    fn values_assigned(&mut self, declaration: Node) -> Option<Vec<Node>> {
-        let ast = self.ast;
-        let name = declaration.name(ast);
-        if name.kind(ast) != SyntaxKind::Identifier
-            || get_combined_modifier_flags(ast, declaration).intersects(ModifierFlags::EXPORT)
-        {
-            return None;
-        }
-        let scope = get_enclosing_block_scope_container(ast, declaration);
-        if scope.kind(ast) == SyntaxKind::SourceFile && !is_external_module(ast, scope) {
-            return None;
-        }
-        let mut values: Vec<Node> = Vec::from_iter(
-            Some(declaration.initializer(ast)).filter(|initializer| initializer.is_some()),
-        );
-        for named in self.named_within(scope, &name.text_name(ast)) {
-            if named == name || get_assignment_target_kind(ast, named) == AssignmentKind::NONE {
-                continue;
-            }
-            let assignment = named.parent(ast);
-            let is_given_alone = assignment.kind(ast) == SyntaxKind::BinaryExpression
-                && assignment.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
-                && assignment.left(ast) == named
-                && !is_a_default(ast, assignment);
-            if !is_given_alone || values.len() >= STEPS {
-                return None;
-            }
-            values.push(assignment.right(ast));
-        }
-        Some(values)
-    }
-
     /// The places that hold an empty array of what the function `declaration` returns.
     fn empties_of_a_result(&mut self, declaration: Node) -> Vec<HeldPart> {
         let (steps, depth) = (&mut { STEPS }, DEPTH);
@@ -1478,6 +1540,20 @@ impl Checker<'_> {
         self.objects_of(ty)
             .into_iter()
             .any(|object| self.is_array_or_tuple_type(object))
+    }
+
+    /// What `within` finds in TypeScript's type `own`: of an element of an empty array, a
+    /// `never`, there is no more to tell (`const h = w ? c[0]! : { v: "a" }; h.v`).
+    fn type_within(
+        &mut self,
+        own: TypeId,
+        within: impl FnOnce(&mut Self, TypeId) -> Option<TypeId>,
+    ) -> Option<TypeId> {
+        if self.is_never(own) {
+            Some(own)
+        } else {
+            within(self, own)
+        }
     }
 
     /// What of `held`, a place that holds a part of a value, holds the part `way` of the same
@@ -1501,7 +1577,7 @@ impl Checker<'_> {
             });
         }
         let place = self.type_of_the_part(held.place, &beyond)?;
-        let own = self.type_of_the_part(held.own, &beyond)?;
+        let own = self.type_within(held.own, |c, own| c.type_of_the_part(own, &beyond))?;
         // (An element of a copy is what the array has; a member around a copy is that copy.)
         let is_an_element = self.is_of_an_array(held.own);
         Some(HeldPart {
@@ -1528,6 +1604,34 @@ fn left_by(ast: &Ast, value: Node, way: Node) -> Option<TypeFacts> {
         }
         _ => None,
     }
+}
+
+/// The field of no written type that `access` names by its private name, of the class around it
+/// that has one of that name.
+fn private_field(ast: &Ast, access: Node) -> Option<Node> {
+    if access.kind(ast) != SyntaxKind::PropertyAccessExpression
+        || access.name(ast).kind(ast) != SyntaxKind::PrivateIdentifier
+    {
+        return None;
+    }
+    let text = access.name(ast).text_name(ast);
+    let mut at = access.parent(ast);
+    while at.is_some() {
+        if is_class_like(ast, at) {
+            let members = at.members(ast);
+            let named = members.iter().find(|member| {
+                let name = member.name(ast);
+                name.is_some()
+                    && name.kind(ast) == SyntaxKind::PrivateIdentifier
+                    && name.text_name(ast) == text
+            });
+            if let Some(member) = named {
+                return is_a_field_of_no_type(ast, member).then_some(member);
+            }
+        }
+        at = at.parent(ast);
+    }
+    None
 }
 
 /// `held`, of a value that is read.

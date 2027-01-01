@@ -279,7 +279,10 @@ impl Lowerer<'_, '_> {
         {
             return Err(self.refuse_written_type(node, written, target));
         }
-        if target_ty == value_ty {
+        // (One to TypeScript's own type of an empty array, or of what took its element in, says
+        // what no holder of it may: O-40, D-2013.)
+        let is_of_a_holder = self.is_cast(node) && !self.checker.is_cast_of_empties_proven(node);
+        if target_ty == value_ty && (!is_of_a_holder || target_ty == Type::Never) {
             return Ok((value, value_ty));
         }
         // (A question after the check, with its own instantiation count.)
@@ -298,6 +301,8 @@ impl Lowerer<'_, '_> {
         let wide = self.ruled_out_type(operand);
         let is_ruled_out =
             is_proven && wide.is_some_and(|wide| !self.checker.is_cast_proven(wide, target));
+        // (Nor does the `never` of an empty array that another type fills prove one, O-40.)
+        let is_ruled_out = is_ruled_out || is_proven && is_of_a_holder;
         // A proven cast tests nothing, so any target lowers (upstream's
         // rule too); a checked one only to a target the back end tests.
         let mut check = None;
@@ -1505,13 +1510,15 @@ impl Lowerer<'_, '_> {
     /// `checkSatisfiesExpression`), and a cast whose checker type is its
     /// operand's ([`Self::is_identity_cast`]: `as const` in a constant
     /// context, `x as typeof x`, a generic function to its own type), unless
-    /// the operand may have a value TypeScript rules out (`ruled_out`), which
-    /// the cast tests.
+    /// the operand may have a value TypeScript rules out (`ruled_out`), or one
+    /// of an empty array that its holder's type does not prove, which the cast
+    /// tests.
     pub(super) fn transparent_operand(&self, node: Node) -> Option<Node> {
         match node.kind(self.ast) {
             SyntaxKind::SatisfiesExpression => Some(node.expression(self.ast)),
             SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
                 if self.is_identity_cast(node)
+                    && self.checker.is_cast_of_empties_proven(node)
                     && !self.is_identity_by_error(node)
                     && self.ruled_out_type(node.expression(self.ast))
                         == self.ruled_out_type(node) =>

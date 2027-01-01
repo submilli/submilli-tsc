@@ -33,6 +33,11 @@ impl<'a> Checker<'a> {
             // hook could not decide while a resolution was in progress are
             // checked again (`profile::relations`); Go: checker/checker.go:checkSourceFile.
             self.check_deferred_sites();
+            // SUBMILLI INTERVENTION (D-2012): the uses of what the program
+            // read of an empty array, where no site relates it to a written
+            // type, are checked past every site (`profile::empty_uses`);
+            // Go: checker/checker.go:checkSourceFile.
+            self.strict_check_uses_of_empties(source_file);
             self.reported_unreachable_nodes.clear();
             self.source_file_links.get(source_file).type_checked = true;
         }

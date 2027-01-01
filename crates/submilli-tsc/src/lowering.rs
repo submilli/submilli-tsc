@@ -338,6 +338,7 @@ pub(crate) fn lower(
             message: "lowering: a check of an expression never ended".to_string(),
         }));
     }
+    checker.settle_casts_of_empties();
     // (The lowering adds the errors of row `missing-read-storage`'s rule,
     // then finds what they all cover, `add_recovered`.)
     let mut covering = covering::Covering::of(reported);

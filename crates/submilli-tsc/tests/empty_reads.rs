@@ -14,46 +14,9 @@ mod common;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use common::rows::{accepted, checked, refused};
+use common::empties::{Refused, all_accepted, all_refused, among};
+use common::rows::checked;
 use submilli_tsc::diagnostic::Help;
-
-const ARRAY_INVARIANCE: &str = "array-invariance";
-
-/// `body` in a function, among a wide array `o` and a narrow one `b`.
-fn among(body: &str) -> String {
-    format!(
-        r#"type K = "a" | "b"; type SN = string | number;
-function upper(xs: readonly string[]): string {{ return xs.map((x) => x.toUpperCase()).join(); }}
-function id<X>(x: X): X {{ return x; }}
-function wrap<X>(x: X): {{ v: X }} {{ return {{ v: x }}; }}
-function each<X>(xs: X[], f: (x: X) => void): void {{ for (const x of xs) f(x); }}
-function main(w: boolean): string {{
-let o: SN[] = []; let b: string[] = [];
-{body}
-}}
-"#
-    )
-}
-
-/// A program, and its errors, each a code and a text.
-type Refused<'a> = (&'a str, &'a [(&'a str, &'a str)]);
-
-/// Asserts that each program has these errors of the row.
-fn all_refused(programs: &[Refused<'_>]) {
-    for &(body, at) in programs {
-        let errors: Vec<_> = at
-            .iter()
-            .map(|&(code, at)| (code, at, ARRAY_INVARIANCE))
-            .collect();
-        refused(&among(body), &errors);
-    }
-}
-
-fn all_accepted(programs: &[&str]) {
-    for body in programs {
-        accepted(&among(body));
-    }
-}
 
 /// [`all_refused`], of `submilli` mode alone.
 fn all_refused_here(programs: &[Refused<'_>]) {

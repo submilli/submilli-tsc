@@ -452,6 +452,9 @@ pub(crate) fn attach(
             };
             let mut related = Vec::new();
             let mut helps = match (Family::of(diagnostic.code), nodes.get(&index)) {
+                // A member that the holder of an empty array has not: those of
+                // TypeScript's type of the value are no repair (D-2012).
+                (Some(Family::Member), _) if diagnostic.is_of_an_empty_array => Vec::new(),
                 // A `this` outside a class, which row `this-outside-class`
                 // leaves to the pin's error at it (O-60): the row's repair,
                 // or a program would be given a `this` parameter.

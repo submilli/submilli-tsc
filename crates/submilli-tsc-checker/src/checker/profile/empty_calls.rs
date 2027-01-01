@@ -48,13 +48,15 @@ pub(super) struct CallHeld {
     pub(super) holder: Holder,
     /// Whether the call has a copy of the array, or gives one.
     pub(super) is_copied: bool,
+    /// See [`HeldPart::is_unsure`].
+    pub(super) is_unsure: bool,
 }
 
 /// A type with a part of an empty array: at the type of what holds that, and at TypeScript's.
 #[derive(Clone, Copy)]
-struct Around {
-    at_the_holders: TypeId,
-    own: TypeId,
+pub(super) struct Around {
+    pub(super) at_the_holders: TypeId,
+    pub(super) own: TypeId,
 }
 
 /// The type arguments of a generic function as a call that takes an empty array gives them.
@@ -103,10 +105,18 @@ impl Checker<'_> {
         let is_told = self.ty(own).flags.intersects(TypeFlags::UNDEFINED)
             || self.has_an_empty_array(own)
             || self.is_inferred(call);
-        if !is_told {
+        let before = found.len();
+        let method = self.method_of_the_library(call);
+        // (What it is called on is followed once: a chain of calls is as long as its budget.)
+        let mut around = None;
+        if method.is_none() && self.empties_read(call).is_none() {
+            around = self.empties_of_the_receiver(call, (&mut *steps, depth));
+            self.empties_of_the_result((call, around.as_deref()), (&mut *steps, depth), found);
+        }
+        // (A method may be one of an array that has more than what the empty one gives it.)
+        if !is_told && method.is_none() {
             return;
         }
-        let method = self.method_of_the_library(call);
         let filled = method.and_then(|method| self.fills_an_array(method));
         if filled.is_some_and(Filled::is_receiver) {
             if let Some(receiver) = self.receiver_of(call) {
@@ -129,15 +139,133 @@ impl Checker<'_> {
             }
             return;
         }
-        for held in self.calls_held(call, (steps, depth), None) {
+        if makes_an_array && let Some(method) = method {
+            self.empties_added_by((call, method), (&mut *steps, depth), found);
+        }
+        for held in self.calls_held((call, around), (steps, depth), None) {
             let place = self.get_return_type_of_signature(held.signature);
             let own = self.get_return_type_of_signature(held.own);
             let Some(own) = self.own_beside(place, own) else {
                 continue;
             };
             let mut held = HeldPart::of_a_call(&held, place, own);
-            held.is_copied |= makes_an_array;
-            found.push(self.left_by_a_test(call, held));
+            held.is_copied |= filled.is_some() && self.is_array_type(place);
+            let held = self.left_by_a_test(call, held);
+            // (What its method returns may be told already: twice at each call of a chain.)
+            if !found.iter().skip(before).any(|known| *known == held) {
+                found.push(held);
+            }
+        }
+    }
+
+    /// Adds to `found` who holds what the arguments of `call`, of the library's `method` that
+    /// makes an array of them too, put in it (`xs.concat(c)`).
+    fn empties_added_by(
+        &mut self,
+        (call, method): (Node, Node),
+        (steps, depth): (&mut usize, usize),
+        found: &mut Vec<HeldPart>,
+    ) {
+        let from = match self.names_of_a_librarys(method) {
+            Some((_, "concat")) => 0,
+            Some((_, "with")) => 1,
+            Some((_, "toSpliced")) => 2,
+            _ => return,
+        };
+        let is_of_arrays = from == 0;
+        for argument in call.arguments(self.ast).iter().skip(from) {
+            let is_spread = is_spread_element(self.ast, argument);
+            let value = if is_spread {
+                argument.expression(self.ast)
+            } else {
+                argument
+            };
+            let mut inner = Vec::new();
+            self.empties_of(value, (&mut *steps, depth), &mut inner);
+            for held in inner {
+                let held = if is_spread {
+                    self.element_held(&held)
+                } else {
+                    Some(held)
+                };
+                let Some(held) = held else { continue };
+                // (`concat` takes an array apart, and adds any other value.)
+                let is_apart = is_of_arrays
+                    && (!held.way.is_empty() || {
+                        let own = self.array_of_never(held.own);
+                        self.is_array_type(own)
+                    });
+                found.extend(if is_apart {
+                    self.part_spread(held)
+                } else {
+                    Some(held.within(Part::Element))
+                });
+            }
+        }
+    }
+
+    /// Adds to `found` the function `function` of no written result, by who holds what it
+    /// returns.
+    pub(super) fn empties_of_a_function(&mut self, function: Node, found: &mut Vec<HeldPart>) {
+        let ty = if function.kind(self.ast) == SyntaxKind::MethodDeclaration {
+            let symbol = self.get_symbol_of_declaration(function);
+            self.get_type_of_symbol(symbol)
+        } else {
+            self.type_of_value(function)
+        };
+        let Some(result) = self.result_of(ty) else {
+            return;
+        };
+        for held in self.empties_declared(function).iter() {
+            if let Some(around) = self.around_held(result, held) {
+                let place = self.function_giving(around.at_the_holders);
+                let own = self.function_giving(around.own);
+                found.push(HeldPart {
+                    way: Vec::new(),
+                    place,
+                    own,
+                    is_told_there: false,
+                    ..held.clone()
+                });
+            }
+        }
+    }
+
+    /// Adds to `found` who holds what the function that `call` calls returns, where that is what
+    /// another expression gives (`memo(() => c[0]!)()`): `around` has the places that hold an
+    /// empty array of what it is a method of.
+    fn empties_of_the_result(
+        &mut self,
+        (call, around): (Node, Option<&[HeldPart]>),
+        bounds: (&mut usize, usize),
+        found: &mut Vec<HeldPart>,
+    ) {
+        if call.kind(self.ast) != SyntaxKind::CallExpression {
+            return;
+        }
+        let callee = call.expression(self.ast);
+        let mut inner = Vec::new();
+        if let Some(around) = around {
+            let access = past_transparent(self.ast, callee);
+            self.empties_of_a_member(access, around, &mut inner);
+        } else {
+            self.empties_of(callee, bounds, &mut inner);
+        }
+        for held in inner {
+            if !held.way.is_empty() {
+                continue;
+            }
+            let results = (self.result_of(held.place), self.result_of(held.own));
+            if let (Some(place), Some(own)) = results
+                && let Some(own) = self.own_beside(place, own)
+            {
+                found.push(HeldPart {
+                    place,
+                    own,
+                    is_given: true,
+                    ..held
+                });
+            }
         }
     }
 
@@ -162,6 +290,10 @@ impl Checker<'_> {
         }
         if self.has_an_empty_array(own) {
             return Some(own);
+        }
+        if let (Some(place), Some(result)) = (self.result_of(place), self.result_of(own)) {
+            let result = self.own_beside(place, result)?;
+            return Some(self.function_giving(result));
         }
         let own = self.members_of_a_value(own, own);
         if self.is_array_type(own) {
@@ -224,12 +356,29 @@ impl Checker<'_> {
         self.empties_declared(function).to_vec()
     }
 
-    /// `call` as it is of a value of the type of each holder of an empty array that it is a
-    /// method of, or that a generic function takes: of the arguments that are functions, only of
-    /// those before the position `until`, whose results are asked for.
-    pub(super) fn calls_held(
+    /// The places that hold an empty array of what `call` is of a method of; none where it is of
+    /// no method.
+    fn empties_of_the_receiver(
         &mut self,
         call: Node,
+        bounds: (&mut usize, usize),
+    ) -> Option<Vec<HeldPart>> {
+        if call.kind(self.ast) != SyntaxKind::CallExpression {
+            return None;
+        }
+        let receiver = self.receiver_of(call)?;
+        let mut found = Vec::new();
+        self.empties_of(receiver, bounds, &mut found);
+        Some(found)
+    }
+
+    /// `call` as it is of a value of the type of each holder of an empty array that it is a
+    /// method of, those of `around` where they are known, or that a generic function takes: of
+    /// the arguments that are functions, only of those before the position `until`, whose
+    /// results are asked for.
+    pub(super) fn calls_held(
+        &mut self,
+        (call, around): (Node, Option<Vec<HeldPart>>),
         (steps, depth): (&mut usize, usize),
         until: Option<usize>,
     ) -> Vec<CallHeld> {
@@ -244,8 +393,12 @@ impl Checker<'_> {
             let name = past_transparent(ast, call.expression(ast))
                 .name(ast)
                 .text_name(ast);
-            let mut found = Vec::new();
-            self.empties_of(receiver, (&mut *steps, depth), &mut found);
+            let found = match around {
+                Some(around) => around,
+                None => self
+                    .empties_of_the_receiver(call, (&mut *steps, depth))
+                    .unwrap_or_default(),
+            };
             for held in found {
                 let whole = self.type_of_value(receiver);
                 if let Some(around) = self.around_held(whole, &held)
@@ -256,6 +409,7 @@ impl Checker<'_> {
                         own: resolved,
                         holder: held.holder,
                         is_copied: false,
+                        is_unsure: held.is_unsure,
                     });
                 }
             }
@@ -264,21 +418,26 @@ impl Checker<'_> {
         if generic.is_nil() || self.sig(generic).type_parameters.is_empty() {
             return calls;
         }
-        let mut instances: Vec<(Instance, Holder, bool)> = Vec::new();
+        let mut instances: Vec<(Instance, Holder, (bool, bool))> = Vec::new();
         // (A function of the library that gives an array makes it.)
         let given = self.get_return_type_of_signature(resolved);
         let is_made = self.is_prelude_declaration(self.sig(generic).declaration)
             && self.is_array_or_tuple_type(given);
         for (index, argument) in call.arguments(ast).iter().enumerate() {
-            if is_spread_element(ast, argument) {
-                break;
-            }
             let Ok(position) = i32::try_from(index) else {
                 break;
             };
             let mut found = Vec::new();
+            let is_spread = is_spread_element(ast, argument);
             let function = self.function_of_no_result_type(argument);
             match function {
+                _ if is_spread => {
+                    // (Each is an argument: one of the rest, where the first is.)
+                    let whole = argument.expression(ast);
+                    self.empties_of(whole, (&mut *steps, depth), &mut found);
+                    let elements = found.iter().filter_map(|held| self.element_held(held));
+                    found = elements.collect();
+                }
                 Some(_) if until.is_some_and(|until| index >= until) => continue,
                 Some(function) => found.extend(self.empties_declared(function).iter().cloned()),
                 None => self.empties_of(argument, (&mut *steps, depth), &mut found),
@@ -293,23 +452,29 @@ impl Checker<'_> {
                     || function.is_none()
                         && (is_made
                             || matches!(self.run_of_argument(call, place), Ok(RunOf::OnlyRead)));
+                let of = (is_copied, held.is_unsure);
                 // (With another argument's, where each is of a type argument of its own.)
-                let beside = instances.iter_mut().find(|(known, holder, copied)| {
-                    (*holder, *copied) == (held.holder, is_copied) && known.is_apart_from(&instance)
+                let beside = instances.iter_mut().find(|(known, holder, known_of)| {
+                    (*holder, *known_of) == (held.holder, of) && known.is_apart_from(&instance)
                 });
                 match beside {
                     Some((known, _, _)) => known.join(instance),
-                    None => instances.push((instance, held.holder, is_copied)),
+                    None => instances.push((instance, held.holder, of)),
                 }
             }
+            // (No position tells an argument past a spread.)
+            if is_spread {
+                break;
+            }
         }
-        for (instance, holder, is_copied) in instances {
+        for (instance, holder, (is_copied, is_unsure)) in instances {
             let (signature, own) = self.signatures_of(&instance);
             calls.push(CallHeld {
                 signature,
                 own,
                 holder,
                 is_copied,
+                is_unsure,
             });
         }
         let mut met: FxHashSet<CallHeld> = FxHashSet::default();
@@ -332,7 +497,15 @@ impl Checker<'_> {
             return None;
         }
         let parameter = self.try_get_type_at_position(generic, position);
-        let ty = self.type_of_value(argument);
+        let ty = if is_spread_element(self.ast, argument) {
+            let array = self.type_of_value(argument.expression(self.ast));
+            if array.is_nil() {
+                return None;
+            }
+            self.type_of_a_step(array)
+        } else {
+            self.type_of_value(argument)
+        };
         let given = if self.function_of_no_result_type(argument).is_some() {
             let signature = self.get_single_call_signature(ty);
             if signature.is_nil() {
@@ -383,10 +556,9 @@ impl Checker<'_> {
         };
         let (signature, _) = self.signatures_of(&instance);
         let slot = self.try_get_type_at_position(signature, position);
+        let others = !self.is_the_array(held);
         if slot.is_nil()
-            || instance.is_widened
-                && self.is_the_array(held)
-                && !self.takes_the_arguments(call, signature)
+            || instance.is_widened && !self.takes_the_arguments(call, signature, others)
         {
             return target;
         }
@@ -404,10 +576,13 @@ impl Checker<'_> {
 
     /// Whether the instance `signature` of the function that `call` calls takes each of its
     /// arguments, as TypeScript has it: of a function, what it returns, as what it is called
-    /// with is asked elsewhere ([`Checker::strict_check_callbacks`]).
-    fn takes_the_arguments(&mut self, call: Node, signature: SignatureId) -> bool {
+    /// with is asked elsewhere ([`Checker::strict_check_callbacks`]). Where `others` alone are
+    /// asked for, one with a part of an empty array is not, as TypeScript infers its type without
+    /// what that holds, nor is a spread, whose elements no position tells.
+    fn takes_the_arguments(&mut self, call: Node, signature: SignatureId, others: bool) -> bool {
         let known = &self.strict_check.held_empties.taken;
-        if let Some(&known) = known.get(&(call, signature)) {
+        let asked = (call, signature, others);
+        if let Some(&known) = known.get(&asked) {
             return known;
         }
         let ast = self.ast;
@@ -416,6 +591,9 @@ impl Checker<'_> {
             .iter()
             .enumerate()
             .all(|(index, value)| {
+                if others && (is_spread_element(ast, value) || !self.empties_at(value).is_empty()) {
+                    return true;
+                }
                 !is_spread_element(ast, value)
                     && i32::try_from(index).is_ok_and(|position| {
                         let slot = self.try_get_type_at_position(signature, position);
@@ -423,7 +601,7 @@ impl Checker<'_> {
                     })
             });
         let known = &mut self.strict_check.held_empties.taken;
-        known.insert((call, signature), is_taken);
+        known.insert(asked, is_taken);
         is_taken
     }
 
@@ -472,7 +650,7 @@ impl Checker<'_> {
     /// The type `whole` of a value with the part that `held` is of at the type of its holder,
     /// and of what is around it no more than leads there; and the same with TypeScript's type
     /// of the part. None where no one holds it, or where the way there is not known.
-    fn around_held(&mut self, whole: TypeId, held: &HeldPart) -> Option<Around> {
+    pub(super) fn around_held(&mut self, whole: TypeId, held: &HeldPart) -> Option<Around> {
         if held.holder == Holder::NoOne {
             return None;
         }
@@ -522,7 +700,7 @@ impl Checker<'_> {
 
     /// The signature of the method `name` of the type `receiver` that the call resolved to
     /// `resolved` of another instance of the same declaration.
-    fn method_at(
+    pub(super) fn method_at(
         &mut self,
         receiver: TypeId,
         name: &Name,
@@ -701,11 +879,18 @@ impl Checker<'_> {
         else {
             return found;
         };
+        if !self.is_any_given() {
+            return found;
+        }
+        let (steps, depth) = bounds;
+        let around = self.empties_of_the_receiver(call, (&mut *steps, depth));
+        let receiver = around.as_deref().unwrap_or_default();
+        found.extend(self.elements_called_with((call, receiver), (position, index)));
         if !self.may_be_of_an_empty_array(call) {
             return found;
         }
         // (What a function returns that is given before it, TypeScript infers first.)
-        for held in self.calls_held(call, bounds, at) {
+        for held in self.calls_held((call, around), (steps, depth), at) {
             let callbacks = (
                 self.callback_of(held.signature, position),
                 self.callback_of(held.own, position),
@@ -720,6 +905,44 @@ impl Checker<'_> {
             }
         }
         found
+    }
+
+    /// What of the elements of its receiver, in an array that no one holds yet, which `around` has
+    /// the empty arrays of, `call`, of a method of the library's array, calls its callback at the first of `positions` with, as the
+    /// second of its parameters (`[{ x: [] }].forEach((c) => ..)`).
+    fn elements_called_with(
+        &mut self,
+        (call, around): (Node, &[HeldPart]),
+        (position, index): (i32, i32),
+    ) -> Vec<HeldPart> {
+        if around.iter().all(|held| held.holder != Holder::NoOne)
+            || call.kind(self.ast) != SyntaxKind::CallExpression
+            || self.method_of_the_library(call).is_none()
+        {
+            return Vec::new();
+        }
+        let (Some(receiver), Some(resolved)) = (self.receiver_of(call), self.resolved_call(call))
+        else {
+            return Vec::new();
+        };
+        let array = self.type_of_value(receiver);
+        let Some(callback) = self.callback_of(resolved, position) else {
+            return Vec::new();
+        };
+        let taken = self.try_get_type_at_position(callback, index);
+        if array.is_nil() || !self.is_array_like_type(array) || {
+            let element = self.type_of_a_step(array);
+            element.is_nil()
+                || !self.is_type_assignable_to(element, taken)
+                || !self.is_type_assignable_to(taken, element)
+        } {
+            return Vec::new();
+        }
+        around
+            .iter()
+            .filter(|held| held.holder == Holder::NoOne)
+            .filter_map(|held| self.element_held(held))
+            .collect()
     }
 
     /// The signature of the callback that `signature` takes at `position`.
@@ -894,6 +1117,9 @@ impl Checker<'_> {
             if taken.is_nil() || given.is_nil() || place.is_nil() {
                 continue;
             }
+            let Some(given) = self.own_beside(place, given) else {
+                continue;
+            };
             is_written &= !self.has_an_empty_array(taken);
             parts.push((taken, HeldPart::of_a_call(held, place, given)));
         }

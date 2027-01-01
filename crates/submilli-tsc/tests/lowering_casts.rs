@@ -2226,3 +2226,109 @@ fn a_mixed_member_past_its_parameters_by_a_spread_an_assertion_a_question_dot_or
         "{source}"
     );
 }
+
+/// A `never` of TypeScript's proves every cast: of an empty array that a place holds, or of an
+/// element of one, the type of that place does (O-40, D-2013).
+#[test]
+fn a_cast_of_what_an_empty_array_gives_is_proven_by_the_type_of_its_holder() {
+    let among = |body: &str| {
+        format!(
+            "type SN = string | number;\nfunction f(w: boolean, u: () => never): void {{\n  let o: SN[] = []; let b: string[] = [];\n  {body}\n}}\n"
+        )
+    };
+    let checks = |body: &str| -> Vec<(String, String)> {
+        casts(&among(body))
+            .into_iter()
+            .map(|(text, _, check)| (text, check))
+            .collect()
+    };
+    // (The body, the cast, its check.)
+    for (body, cast, check) in [
+        (
+            "const c = (o = []); c[0]! as string;",
+            "c[0]! as string",
+            "string",
+        ),
+        ("const c = (o = []); c[0]! as SN;", "c[0]! as SN", "-"),
+        (
+            "const c = (b = []); c[0]! as string;",
+            "c[0]! as string",
+            "-",
+        ),
+        (
+            "const c = (o = []); c as string[];",
+            "c as string[]",
+            "string[]",
+        ),
+        ("const c = (o = []); c as SN[];", "c as SN[]", "-"),
+        (
+            "const c = (o = []); [...c] as string[];",
+            "[...c] as string[]",
+            "string[]",
+        ),
+        (
+            "const c = (o = []); const q = { v: c[0]! }; q as { v: string };",
+            "q as { v: string }",
+            "{ v: string }",
+        ),
+        (
+            "const c = (o = []); for (const x of c) { x as string; }",
+            "x as string",
+            "string",
+        ),
+        (
+            "let c = (b = []); if (w) c = (o = []); c[0]! as string;",
+            "c[0]! as string",
+            "string",
+        ),
+        (
+            "let c = (o = []); c = (b = []); c[0]! as string;",
+            "c[0]! as string",
+            "-",
+        ),
+        // To TypeScript's own type, which took the array or its element in.
+        (
+            "const c = (o = []); const h = w ? [\"q\"] : c; h as string[];",
+            "h as string[]",
+            "string[]",
+        ),
+        (
+            "const c = (o = []); [...c, \"q\"] as string[];",
+            "[...c, \"q\"] as string[]",
+            "string[]",
+        ),
+        // Of an array that a variable alone holds, by the types that its readers put in it.
+        (
+            "const c = { x: [] }; (c.x as string[]).push(\"a\"); c.x as string[];",
+            "c.x as string[]",
+            "-",
+        ),
+        (
+            "const c = { x: [] }; c.x as string[];",
+            "c.x as string[]",
+            "-",
+        ),
+        // A literal that no one fills yet, and a value that is none at all.
+        ("[] as string[];", "[] as string[]", "-"),
+        ("u() as string;", "u() as string", "-"),
+    ] {
+        let found = checks(body);
+        assert_eq!(
+            found
+                .last()
+                .map(|(text, check)| (text.as_str(), check.as_str())),
+            Some((cast, check)),
+            "{body}"
+        );
+    }
+    // To its own type where the holder's is that too, or where it is of no element, the operand.
+    for body in [
+        "const c = (b = []); const h = w ? [\"q\"] : c; h as string[];",
+        "const c = (o = []); c as typeof c;",
+    ] {
+        assert!(checks(body).is_empty(), "{body}");
+    }
+    let found = checks("const c = { x: [] }; (c.x as SN[]).push(1); c.x as string[];");
+    let tests: Vec<&str> = found.iter().map(|(_, check)| check.as_str()).collect();
+    assert_eq!(tests, ["-", "string[]"]);
+}
