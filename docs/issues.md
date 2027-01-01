@@ -22343,7 +22343,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `const a: Page<A> | null`, `const b: Page<B> | null`, `const p = a ?? b!; p.capped`; and `h as { issue: { title: string } }` of an `h: { issue: A } | { pull: B }`.
 - TypeScript: accepted; JavaScript: runs. Ours: STC0025, "cannot lower a value of the type `Page<B> | null` used as `Page<A> | null`" (the union's
   subtype reduction drops one of the two), and the same of the cast.
-- Owner: INT-159 (its audit of what is refused).
+- Found on 2027-01-01: neither the casts nor the generic type has a part in it; two interfaces with an array member of other elements are enough.
+- Owner: INT-594.
 - Status: open.
 
 ## I-3388 — A `const` that is read more than 1,024 times keeps the errors of a value held elsewhere
@@ -23924,4 +23925,13 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   those before it, and which come first changed (D-2095). Of 6,000 generated programs of loops and `finally`, 11,665 such refusals are hidden where 11,814 were.
 - Cause: not located; probably the ways into the `finally` that the assertion is not on are not counted as ways to the read.
 - Owner: INT-386.
+- Status: open.
+
+## I-4136 — A checked cast to a generic interface within itself accepts a value that lacks a member
+
+- Program (Linear SUB-2920): `interface Box<T> { v: T } class Base { id: number = 1; } interface I extends Base { extra: number }`, then
+  `JSON.parse('{"v":{"v":{"extra":1}}}') as Box<Box<I>>`, used whole (`JSON.stringify`); and the same with a generic interface whose member is `T & { z: number }`.
+- TypeScript: accepted, and does not check. Ours: should throw a `TypeError`, as a cast is checked here, and gives the value, without its `id`.
+- Cause: no test is recorded of an interface that is met only in the type arguments of another instance of the same generic interface.
+- Owner: INT-595.
 - Status: open.
