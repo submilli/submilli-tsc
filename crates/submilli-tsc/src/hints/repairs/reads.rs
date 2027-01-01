@@ -37,6 +37,10 @@ impl<'p> Repairs<'_, '_, 'p> {
     pub(super) fn unstable_narrowing(&mut self, site: Site<'p>) -> Option<Help> {
         let ast = self.ast;
         let read = self.spanned(site)?;
+        // (A variable is read once as it is: its error is of what it holds.)
+        if read.kind(ast) == SyntaxKind::Identifier {
+            return None;
+        }
         let written = self.source(site, read)?;
         let function = self.function_around(read)?;
         if self

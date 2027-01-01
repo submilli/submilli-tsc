@@ -78,6 +78,8 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 1092_stale_read_of_an_error_reads_another_classs_field.ts	SUB-2824	throws	out of bounds array access	(nothing)
 1102_a_local_assigned_by_a_switch_over_a_stale_value.ts	SUB-2829	throws	cast failure	(nothing)
 1104_a_library_method_of_a_stale_string.ts	SUB-2828	result	[OBJECT FUNCTION]	(nothing)
+1488_a_changed_value_read_on_in_a_wider_place.ts	SUB-2828	result	[OBJECT FUNCTION]	(nothing)
+1489_a_changed_instance_read_on_in_a_wider_place.ts	SUB-2824	result	dd	(nothing)
 1116_a_dictionary_of_undefined.ts	SUB-2830	codegen	error cannot occupy a value slot
 1131_to_string_of_another_signature.ts	SUB-2844	throws	cast failure	(nothing)
 packages/modules/reserved_export_names	SUB-2677	load	duplicate export name `@t/fin#finalizer:argument` already defined

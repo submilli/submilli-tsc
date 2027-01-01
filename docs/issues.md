@@ -16439,7 +16439,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `assert(!(!(v.o && v.o.n)?.includes("a")))` (STC0084); a `forEach` whose function asserts (STC0082, as one that throws);
   a call that writes a member before the same condition tests it (`assert(clear(v) && typeof v.a === "string")`, STC0082, and
   `assert(pop(xs) && xs.length > 3)`, STC0083). And past a function of
-  the program that `asserts c`: a path (STC0079, row `stable-predicate-reference`) and a `find` past a `some` (STC0083). *Why:* the condition is one
+  the program that `asserts c`: a path that may then hold a value the read's check does not tell (STC0079, row `stable-predicate-reference`; any path until PRF-411) and a `find` past a `some` (STC0083). *Why:* the condition is one
   test, past all that the call runs, where an `if` has a way for each part. Repair: the `if`.
 - **A `forEach` that assigns a flag in a `try` whose `catch` may run** (D-1555), though it throws on or returns,
   and one past a `break` that something else than the flag or the elements decides. *Why:* its call may have
@@ -16720,6 +16720,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   layout share, with no test of the class.
 - Proposed fix: test the instance's class where the narrowed type is one (the
   test `instanceof` makes), and throw the read's `TypeError` where it fails.
+- And of an instance read on at a wider type (PRF-411, D-1999; parity `1489`): `shown(b.v)` past `isText(b.v)`, of a `p: string | C`
+  that reads `p.a`, where `b.v` now holds a `D`: `"dd"`, JavaScript `undefined`. So is `(o.v ?? new C())` read on as a `string | C`, of an
+  `o.v: string | null | D` narrowed to `string | null`. To do in Linear (this session had no access): add
+  the program to SUB-2824.
 - Ours: the tree is the program's; row `stale-class-read`.
 - Owner: upstream (SUB-2824); the ledger entries go with the re-pin that has it.
 
@@ -16785,6 +16789,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   that TypeScript leaves out (`[1, 2].join(ks[3] ?? n)` of a missing `ks[3]` and a
   number `n`, INT-148's generated programs; at the base too). The first held by `tests/ruled_out.rs` of the
   parity crate.
+- And of a changed value that is read on at a wider type (PRF-411, D-1999; parity `1488`): `type Named = { kind: "named"; w: string }`,
+  `type Made = { kind: "made"; w: () => string }`, `function shown(p: string | Named): string { return typeof p === "string" ? p :
+  p.w.toUpperCase(); }` given a `b.v` narrowed to `string` that now holds a `Made`: `[OBJECT FUNCTION]`, where JavaScript throws a
+  `TypeError`. The same of an element (`p[0].toUpperCase()` of a `string | string[]`), a map's value and a function's result. To do in
+  Linear (this session had no access): add the program to SUB-2828.
 - Cause: the calls' arguments and receivers skip the test a live narrowed read
   makes at a use (`b.v.toUpperCase()` of a number and `Math.max(b.n, 1)` make
   it, and throw a `TypeError`).
@@ -23135,4 +23144,28 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   … is of another check than its operand's". The product lowers it: the call is checked twice, each check of `r` types the assigned literal anew, and the
   two types are of one shape.
 - Owner: HRD-002, with the program as a test, beside I-2789.
+- Status: open.
+
+## I-3746 — A key of a literal type names the member by its type, not its value
+
+- Program: `class I { a = 1; b = 2; }`, `const o: { v: "a" | "b" } = { v: "a" };`, `change` stores `"b"`, then `if (o.v === "a") { change(); return
+  new I()[o.v]; }`.
+- TypeScript: accepted; JavaScript: `2`. Ours: `1`, in silence. The same of `const { [o.v]: z } = { a: 1, b: 2 }`, an assignment's pattern, a
+  pattern's rest (`1` and `b` for `2` and `a`), `c[o.v]()`, `c[o.v] = 9`, a static member `C[o.v]`, and a `const k = o.v` in each place; of a
+  method by an interface's type that holds an instance (`m[o.v]()`); and of a built-in's member (`" a "[o.v]()` of `"trim" | "toUpperCase"`,
+  `[1, 2][o.v]()`, `Math[o.v](1.5)`, `new Map()[o.v]()`, `new Error("m")[o.v]`). By such a key an object's own member of no method, a record's,
+  and an array's or a string's element are JavaScript's.
+- Cause: TypeScript names the member by the key's type, and the lowering writes that member, though the read may be stale
+  (row `path-narrowing-across-calls`, D-1021).
+- At the base too past any call. Past a predicate's own call, which PRF-411 narrows, row `stable-predicate-reference` refuses the
+  key (`narrowing_rules/stale_keys.rs`): each of a literal's type whose value the syntax does not show, in a program where such a read may
+  hold another value than a literal its type has, or none there.
+- And of a value that has no such member: `o.u: { k: "a" } | { z: number }`, `"k" in o.u`, a call that stores `{ z: 1 }`, `new I()[o.u.k]`:
+  JavaScript `undefined`, ours `1`; the same where a string, a function or a `Map` is stored.
+- What the row refuses in such a program though the key is right: one that no changed value reaches (`for (const k of ["a", "b"] as const)
+  { i[k] }`, an entry of an `as const` table, `i[t.k]`), and a receiver it does not know to read by the value (an intersection of objects, a
+  `Uint8Array`, a `RegExpExecArray`). The base refuses each of these programs at the read.
+- Fix: read the key and take the member it names, or throw a `TypeError`.
+- Found by PRF-411's behavior review.
+- Owner: PRF-420.
 - Status: open.

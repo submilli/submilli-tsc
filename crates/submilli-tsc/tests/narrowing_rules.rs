@@ -27,6 +27,7 @@ const FILE: FileId = FileId(0);
 /// What the programs of the tables share.
 const HEAD: &str = "type Box = { v: string | number };
 type Maybe = { v: string | null };
+type Job = { v: number | (() => number) };
 function isNum(x: unknown): x is number { return typeof x === \"number\"; }
 function assert(c: boolean): asserts c { if (!c) { throw new Error(\"no\"); } }
 function assertNum(x: unknown): asserts x is number { if (typeof x !== \"number\") { throw new Error(\"no\"); } }
@@ -99,6 +100,7 @@ fn row(message: &str) -> &'static str {
             "reads a property that the call which tested it",
             "predicate",
         ),
+        ("takes the member that its type", "key"),
         ("is read in a function that an assignment of", "closure"),
         ("ends the code after it, but it may call", "never"),
         ("names the function it is in, which is called", "iife"),
@@ -186,6 +188,30 @@ fn in_bounded_time(what: &str, source: &str) -> Vec<Diagnostic> {
 // ---- the messages and their repairs ----
 
 #[test]
+fn a_key_says_what_it_rejects_and_how_to_repair_it() {
+    let (message, help) = one(
+        "class C { a = 1; b = 2; }\nfunction isA(x: unknown): x is \"a\" { return x === \"a\"; }\nfunction f(o: { v: \"a\" | \"b\" }, c: C): number {\n  if (isA(o.v)) { return c[o.v]; }\n  return 0;\n}\n",
+    );
+    assert_eq!(
+        message,
+        "'o.v' takes the member that its type '\"a\"' names, whatever its value, and this program reads a property of a literal's type that the call which tested it may have changed, so the value may name another member: this language profile takes none by it."
+    );
+    assert_eq!(
+        help,
+        [
+            "test the key and name the member (`if (o.v === \"name\") { … value.name … }`), or keep the members in a plain object or a `Record` and read `record[key]`",
+            "read it once: `const value = o.v;\n  if (isA(value)) { return c[value]; }`"
+        ]
+    );
+
+    // (A variable is read once as it is.)
+    let (_, help) = one(
+        "class C { a = 1; b = 2; }\nfunction isA(x: unknown): x is \"a\" { return x === \"a\"; }\nfunction f(o: { v: \"a\" | \"b\" }, c: C): number {\n  if (!isA(o.v)) { return 0; }\n  const k = o.v;\n  return k === \"a\" ? c[k] : 0;\n}\n",
+    );
+    assert_eq!(help.len(), 1, "{help:?}");
+}
+
+#[test]
 fn each_row_says_what_it_rejects_and_how_to_repair_it() {
     let (message, help) = one(
         "class C { get g(): string | null { return \"a\"; } }\nfunction f(c: C): number {\n  if (c.g !== null) { return c.g.length; }\n  return 0;\n}\n",
@@ -218,11 +244,11 @@ fn each_row_says_what_it_rejects_and_how_to_repair_it() {
     );
 
     let (message, help) = one(
-        "type Box = { v: string | number };\nfunction isNum(x: unknown): x is number { return typeof x === \"number\"; }\nfunction f(o: Box): number {\n  if (isNum(o.v)) { return o.v + 1; }\n  return 0;\n}\n",
+        "type Job = { v: number | (() => number) };\nfunction isNum(x: unknown): x is number { return typeof x === \"number\"; }\nfunction f(o: Job): number {\n  if (isNum(o.v)) { return o.v + 1; }\n  return 0;\n}\n",
     );
     assert_eq!(
         message,
-        "'o.v' reads a property that the call which tested it may have changed, so the test does not narrow it: TypeScript types it 'number' here, this language profile 'string | number'."
+        "'o.v' reads a property that the call which tested it may have changed to a function, which no check at the read tells, so the test does not narrow it: TypeScript types it 'number' here, this language profile 'number | (() => number)'."
     );
     assert_eq!(
         help,
@@ -303,7 +329,7 @@ function f(c: C): number { const value = c.g; if (value !== null) { return value
             &[],
         ),
         (
-            "function f(o: Box): number { const value = o.v; if (isNum(value)) { return value + 1; } return 0; }",
+            "function f(o: Job): number { const value = o.v; if (isNum(value)) { return value + 1; } return 0; }",
             &[],
         ),
         (
@@ -1102,72 +1128,107 @@ function f(xs: (S | T)[]): number { if (xs[0]!.k === \"s\") { return xs[0]!.n; }
 
 // ---- predicates ----
 
+/// What a predicate's or an assertion's call may have stored is checked at the
+/// read (D-1976): a path is narrowed as TypeScript narrows it, by each form
+/// of test, but where the call may have stored a value that the check does
+/// not tell from one of the narrowed type (D-1998).
 #[test]
-fn a_users_predicate_or_assertion_narrows_no_property_path() {
-    holds(&[
+fn a_users_predicate_or_assertion_narrows_a_property_path() {
+    let forms = [
         (
             "function f(o: Box): number { if (!isNum(o.v)) { return 0; } return o.v + 1; }",
-            &[("o.v", "predicate")],
+            "o.v",
         ),
         (
             "function f(o: Box): number { return isNum(o.v) ? o.v + 1 : 0; }",
-            &[("o.v", "predicate")],
+            "o.v",
         ),
         (
             "function f(o: Box): number { return isNum(o.v) && o.v > 1 ? 1 : 0; }",
-            &[("o.v", "predicate")],
+            "o.v",
         ),
         (
             "function f(o: Box): number { assertNum(o.v); return o.v + 1; }",
-            &[("o.v", "predicate")],
+            "o.v",
         ),
         (
             "function f(o: Box): number { assert(typeof o.v === \"number\"); return o.v + 1; }",
-            &[("o.v", "predicate")],
+            "o.v",
         ),
         (
             "function f(o: Box): number { assert(isNum(o.v)); return o.v + 1; }",
-            &[("o.v", "predicate")],
+            "o.v",
         ),
         (
             "function f(o: { b: Box }): number { if (isNum(o.b.v)) { return o.b.v + 1; } return 0; }",
-            &[("o.b.v", "predicate")],
+            "o.b.v",
         ),
         (
             "function f(o: Box): number { switch (true) { case isNum(o.v): return o.v + 1; default: return 0; } }",
-            &[("o.v", "predicate")],
+            "o.v",
         ),
         (
             "function f(o: Box): number { while (isNum(o.v)) { return o.v + 1; } return 0; }",
-            &[("o.v", "predicate")],
+            "o.v",
         ),
         (
             "function f(o: Box): number { if (isNum(o.v)) { const { v } = o; return v + 1; } return 0; }",
-            &[("v", "predicate")],
+            "v",
         ),
         (
             "class C { v: string | number = 1; m(): number { if (isNum(this.v)) { return this.v + 1; } return 0; } }",
-            &[("this.v", "predicate")],
+            "this.v",
         ),
+    ];
+    for (program, read) in forms {
+        let told = program.replace("string | number", "string | number | null");
+        holds(&[(program, &[]), (&told, &[])]);
+        let untold = program
+            .replace("Box", "Job")
+            .replace("string | number", "number | (() => number)");
+        holds(&[(&untold, &[(read, "predicate")])]);
+    }
+}
+
+/// What a predicate's call narrows besides the path it tests, and the tests,
+/// the uses and the writes around the call.
+#[test]
+fn a_users_predicate_narrows_what_its_call_tests_alone() {
+    holds(&[
         // The path's receiver, narrowed by the call.
         (
             "type S = { k: \"s\"; v: number }; type T = { k: \"t\"; v: string };
+function isS(x: S | T): x is S { return x.k === \"s\"; }
+function f(o: { u: S | T }): number { if (isS(o.u)) { return o.u.v + 1; } return 0; }",
+            &[],
+        ),
+        (
+            "type S = { k: \"s\"; v: number }; type T = { k: \"t\"; v: () => number };
 function isS(x: S | T): x is S { return x.k === \"s\"; }
 function f(o: { u: S | T }): number { if (isS(o.u)) { return o.u.v + 1; } return 0; }",
             &[("o.u", "predicate")],
         ),
         // A test after the call narrows; one before it does not.
         (
-            "function f(o: Box): number { if (isNum(o.v) && typeof o.v === \"number\") { return o.v + 1; } return 0; }",
+            "function f(o: Job): number { if (isNum(o.v) && typeof o.v === \"number\") { return o.v + 1; } return 0; }",
             &[],
         ),
         (
-            "function f(o: { v: string | number | null }): number { assert(o.v !== null); if (typeof o.v === \"number\") { return o.v + 1; } return 0; }",
+            "function f(o: { v: string | number | (() => number) }): number { assert(typeof o.v !== \"string\"); if (typeof o.v === \"number\") { return o.v + 1; } return 0; }",
             &[],
         ),
         (
-            "function f(o: { v: string | number | null }): void { assert(o.v !== null); if (typeof o.v !== \"number\") { len(o.v); } }",
+            "function f(o: { v: string | number | (() => number) }): void { assert(typeof o.v !== \"function\"); if (typeof o.v !== \"number\") { len(o.v); } }",
             &[("o.v", "predicate")],
+        ),
+        // What a test before the call ruled out, the call may store.
+        (
+            "function f(o: { v: string | number | (() => number) }): number { if (typeof o.v !== \"function\" && isNum(o.v)) { return o.v + 1; } return 0; }",
+            &[("o.v", "predicate")],
+        ),
+        (
+            "function f(o: { v: string | number | null }): number { if (o.v !== null && isNum(o.v)) { return o.v + 1; } return 0; }",
+            &[],
         ),
         // A name is a stable reference.
         (
@@ -1180,17 +1241,17 @@ function f(o: { u: S | T }): number { if (isS(o.u)) { return o.u.v + 1; } return
         ),
         // The use takes the declared type.
         (
-            "function f(o: Box): string | number { if (isNum(o.v)) { return o.v; } return 0; }",
+            "function f(o: Job): number | (() => number) { if (isNum(o.v)) { return o.v; } return 0; }",
             &[],
         ),
         // A predicate of another value.
         (
-            "function f(o: Box, x: unknown): number { if (typeof o.v === \"number\" && isNum(x)) { return x; } return 0; }",
+            "function f(o: Job, x: unknown): number { if (typeof o.v === \"number\" && isNum(x)) { return x; } return 0; }",
             &[],
         ),
         // Past a write of the path.
         (
-            "function f(o: Box): number { if (isNum(o.v)) { o.v = 2; return o.v + 1; } return 0; }",
+            "function f(o: Job): number { if (isNum(o.v)) { o.v = 2; return o.v + 1; } return 0; }",
             &[],
         ),
         // The library's own, which run no code of the program.
@@ -1201,11 +1262,571 @@ function f(o: { u: S | T }): number { if (isS(o.u)) { return o.u.v + 1; } return
     ]);
 }
 
+/// The types of the rows of [`TOLD`].
+const TOLD_TYPES: &str = "class C { a = \"a\"; }
+class D { b = \"b\"; m(): number { return 1; } }
+class Sub extends C { c = 1; }
+class Held<T> { constructor(readonly t: T) {} }
+class Bad extends Error { code = 1; }
+class Mapped extends Map<string, () => string> {}
+interface HasA { a: string }
+interface HasM { m(): number }
+type Node = { n: Node | null; v: string };
+type Leaf = { n: Leaf | null; v: number };
+type Called = { n: Called | null; v: () => string };
+";
+const CLASS: Option<&str> = Some("an instance of another class");
+const FUNCTION: Option<&str> = Some("a function");
+const OF_CLASS: Option<&str> = Some("a value that holds an instance of another class");
+const OF_FUNCTION: Option<&str> = Some("a value that holds a function");
+const OTHER: Option<&str> = Some("a value of another type");
+
+/// Each type a predicate narrows to, a type of the property beside it, and
+/// what of the second the check of a read takes for the first, if anything.
+const TOLD: &[(&str, &str, Option<&str>)] = &[
+    // A primitive: a function alone is taken for one that has methods.
+    ("string", "number", None),
+    ("string", "null", None),
+    ("string", "number[]", None),
+    ("string", "{ a: string }", None),
+    ("string", "C", None),
+    ("string", "Map<string, string>", None),
+    ("string", "() => string", FUNCTION),
+    ("number", "() => string", FUNCTION),
+    ("bigint", "(x: number) => void", FUNCTION),
+    ("boolean", "() => string", FUNCTION),
+    ("\"a\"", "() => string", FUNCTION),
+    ("string", "unknown", FUNCTION),
+    ("string", "object", FUNCTION),
+    ("string", "typeof C", FUNCTION),
+    // A place found to be empty has the type its use gives it.
+    ("undefined", "string", None),
+    ("undefined", "string[]", None),
+    ("undefined", "C", CLASS),
+    ("undefined", "HasA", CLASS),
+    ("undefined", "{ a: string }", CLASS),
+    ("null", "C[]", OF_CLASS),
+    ("null", "Map<string, C>", OF_CLASS),
+    ("undefined", "RegExp", None),
+    ("undefined", "Record<string, number>", None),
+    ("undefined", "() => string", FUNCTION),
+    ("undefined", "unknown", FUNCTION),
+    ("null", "(() => string)[]", OF_FUNCTION),
+    ("null", "Record<string, () => string>", OF_FUNCTION),
+    ("null", "Record<string, { a: () => string }>", OF_CLASS),
+    ("string | null", "D", None),
+    ("string | null", "() => string", FUNCTION),
+    // A literal, of which the type says the member that a key names: the
+    // key is refused, not the read.
+    ("\"a\"", "\"b\"", None),
+    ("\"a\"", "string", None),
+    ("\"a\" | 1", "\"b\"", None),
+    ("1", "2", None),
+    ("\"a\"", "1", None),
+    ("\"a\"", "null", None),
+    ("{ k: \"a\" }", "{ k: \"b\" }", None),
+    // A union: each part beside each.
+    ("string | number", "boolean | null", None),
+    ("string | null", "number | (() => string)", FUNCTION),
+    ("C | null", "string | D", CLASS),
+    // An instance of a class: any other object that is none of a kind of
+    // its own.
+    ("C", "string", None),
+    ("C", "string[]", None),
+    ("C", "RegExp", None),
+    ("C", "() => string", None),
+    ("C", "string & { b: () => string }", None),
+    ("C", "D", CLASS),
+    ("C", "Sub", None),
+    ("Sub", "C", CLASS),
+    ("C", "HasM", CLASS),
+    ("C", "{ b: number }", CLASS),
+    ("C", "Error", CLASS),
+    ("Error", "C", CLASS),
+    ("Bad", "Error", CLASS),
+    ("C", "unknown", CLASS),
+    ("Held<string>", "Held<number>", None),
+    ("Held<string>", "Held<() => string>", OF_FUNCTION),
+    ("Held<C>", "Held<D>", OF_CLASS),
+    // What the back end holds as no other value.
+    ("RegExp", "string", None),
+    ("RegExp", "C", None),
+    ("RegExp", "unknown", None),
+    ("Uint8Array", "number[]", None),
+    ("Uint8Array", "RegExp", None),
+    ("RegExp", "Uint8Array", None),
+    ("Map<string, string>", "Map<string, number>", None),
+    (
+        "Map<string, string>",
+        "Map<string, () => string>",
+        OF_FUNCTION,
+    ),
+    ("Map<string, string>", "Set<number>", None),
+    ("Map<string, string>", "ReadonlyMap<string, number>", None),
+    (
+        "Map<string, string>",
+        "ReadonlyMap<string, () => string>",
+        OF_FUNCTION,
+    ),
+    (
+        "ReadonlyMap<string, string>",
+        "Map<string, () => string>",
+        OF_FUNCTION,
+    ),
+    ("ReadonlySet<C>", "Set<D>", OF_CLASS),
+    ("Set<string>", "(() => string)[]", OF_FUNCTION),
+    ("string[]", "Set<() => string>", OF_FUNCTION),
+    ("Iterable<string>", "(() => string)[]", OF_FUNCTION),
+    ("Iterable<string>", "number[]", None),
+    ("Iterable<C>", "D[]", OF_CLASS),
+    ("Map<string, string>", "Mapped", OF_FUNCTION),
+    ("Map<string, string>", "C", None),
+    ("Map<string, string>", "unknown", OF_FUNCTION),
+    ("Set<C>", "Set<D>", OF_CLASS),
+    ("string[]", "number[]", None),
+    ("string[]", "(() => string)[]", OF_FUNCTION),
+    ("string[]", "unknown[]", OF_FUNCTION),
+    ("string[]", "unknown", OF_FUNCTION),
+    ("unknown[]", "unknown", None),
+    ("string[]", "[number, () => string]", OF_FUNCTION),
+    ("[string, number]", "[number, string]", None),
+    ("[string, number]", "[string, () => string]", OF_FUNCTION),
+    ("[string, () => string]", "[string, () => number]", None),
+    (
+        "[string, ...number[]]",
+        "[() => string, number]",
+        OF_FUNCTION,
+    ),
+    // A property of both, either way, as a write through the one is read
+    // through the other.
+    ("{ a: string }", "{ a: number }", None),
+    ("{ a: string }", "{ a: () => string }", OF_FUNCTION),
+    ("{ a: () => string }", "{ a: string }", OF_FUNCTION),
+    ("{ a: C }", "{ a: D }", OF_CLASS),
+    ("{ a: string }", "{ b: () => string }", None),
+    ("{ a: string }", "Record<string, () => string>", OF_FUNCTION),
+    ("{ a: string }", "unknown", OF_FUNCTION),
+    ("{ a: unknown }", "unknown", None),
+    (
+        "{ a: { b: string } }",
+        "{ a: { b: () => string } }",
+        OF_FUNCTION,
+    ),
+    ("HasA", "D", None),
+    ("HasM", "C", None),
+    ("HasA", "{ a: number[] }", None),
+    ("Node", "Leaf", None),
+    ("Node", "Called", OF_FUNCTION),
+    // A record's values: a method read by a key is told.
+    ("Record<string, string>", "Record<string, number>", None),
+    ("Record<string, string>", "{ a: number }", None),
+    ("Record<string, string>", "{ a: () => string }", OF_FUNCTION),
+    ("Record<string, string>", "HasM", None),
+    ("Record<string, string>", "{ get m(): () => string }", None),
+    ("Record<string, string>", "string[]", None),
+    ("Record<string, unknown>", "unknown", None),
+    ("Record<string, string>", "unknown", OF_FUNCTION),
+    // A function: what it takes and gives.
+    ("() => string", "string", None),
+    ("() => string", "{ a: number }", None),
+    ("() => string", "() => number", None),
+    ("() => string", "() => () => string", OF_FUNCTION),
+    ("(x: string) => void", "(x: number) => void", None),
+    (
+        "(x: string) => void",
+        "(x: () => string) => void",
+        OF_FUNCTION,
+    ),
+    ("() => C", "() => D", OF_CLASS),
+    ("() => string", "unknown", OTHER),
+    ("() => string", "(...xs: number[]) => number", OTHER),
+    ("() => string", "<T>(x: T) => number", OTHER),
+    (
+        "() => string",
+        "{ (x: string): string; (x: number): number }",
+        OTHER,
+    ),
+];
+
+/// What the check of a read past a predicate's call tells of the value the
+/// call may have stored (`stale_values`, D-1998).
+#[test]
+fn a_read_past_a_predicates_call_is_narrowed_where_its_check_tells_the_value() {
+    let mut wrong = String::new();
+    for &(narrowed, beside, untold) in TOLD {
+        let program = format!(
+            "{TOLD_TYPES}function is(x: unknown): x is {narrowed} {{ return true; }}
+function need(x: {narrowed}): void {{}}
+function f(o: {{ v: ({narrowed}) | ({beside}) }}): void {{ if (is(o.v)) {{ need(o.v); }} }}"
+        );
+        let messages: Vec<String> = diagnostics(&program)
+            .into_iter()
+            .map(|diagnostic| diagnostic.message)
+            .filter(|message| row(message) != "not lowered")
+            .collect();
+        let holds = match (untold, messages.as_slice()) {
+            (None, []) => true,
+            (Some(what), [message]) => message.contains(&format!("may have changed to {what},")),
+            _ => false,
+        };
+        if !holds {
+            writeln!(
+                wrong,
+                "{narrowed} <- {beside}: {untold:?}, found {messages:#?}"
+            )
+            .unwrap();
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// A value of a type parameter's type is of its constraint, and one read as
+/// it is of no told type.
+#[test]
+fn a_read_past_a_predicates_call_of_a_type_parameters_value() {
+    check(&[
+        (
+            "function f<T extends number | boolean>(o: { v: string | T }, is: (x: unknown) => x is string): number { if (is(o.v)) { return o.v.length; } return 0; }".to_string(),
+            vec![],
+        ),
+        (
+            "function f<T>(o: { v: string | T }, is: (x: unknown) => x is string): number { if (is(o.v)) { return len(o.v); } return 0; }".to_string(),
+            vec![("o.v", "predicate")],
+        ),
+        (
+            "class Store<T> { v: T | null = null; get(): T { assert(this.v !== null); return this.v; } }".to_string(),
+            vec![],
+        ),
+        (
+            "function f<T>(o: { v: T | undefined }): T { assert(o.v !== undefined); return o.v; }".to_string(),
+            vec![],
+        ),
+        (
+            "function f<T extends { a: number }>(o: { v: { a: number } | T }, is: (x: unknown) => x is T): T | null { if (is(o.v)) { const t: T = o.v; return t; } return null; }".to_string(),
+            vec![("o.v", "predicate")],
+        ),
+    ]);
+}
+
+/// Types of many parts, and of ever more, are compared within the limit: a
+/// value of one past it is not told.
+#[test]
+fn large_types_past_a_predicates_call_are_compared_in_bounded_time() {
+    let members = |of: &str, count: usize| {
+        (0..count).fold(String::new(), |mut text, at| {
+            write!(text, "p{at}: {of}; ").unwrap();
+            text
+        })
+    };
+    let beside = |types: &str, narrowed: &str, beside: &str| {
+        format!(
+            "{types}
+function is(x: unknown): x is {narrowed} {{ return true; }}
+function need(x: {narrowed}): void {{}}
+function f(o: {{ v: {narrowed} | {beside} }}): void {{ {} }}",
+            "if (is(o.v)) { need(o.v); } ".repeat(20)
+        )
+    };
+    let small = format!(
+        "type A = {{ {} }}; type B = {{ {} }};",
+        members("string", 100),
+        members("number", 100)
+    );
+    let large = format!(
+        "type A = {{ {} }}; type B = {{ {} }};",
+        members("{ a: string }", 600),
+        members("{ a: number }", 600)
+    );
+    let names = |of: &str| {
+        (0..200).fold(String::from("never"), |mut text, at| {
+            write!(text, " | \"{of}{at}\"").unwrap();
+            text
+        })
+    };
+    let literals = format!(
+        "type A = {{ kind: \"a\"; name: {} }}; type B = {{ kind: \"b\"; name: {} }};",
+        names("a"),
+        names("b")
+    );
+    let tuple = |of: &str| format!("[{} ...{of}[]]", format!("{of}, ").repeat(600));
+    let tuples = format!(
+        "type A = {}; type B = {};",
+        tuple("{ a: string }"),
+        tuple("{ a: number }")
+    );
+    let primitive =
+        |of: &str, rest: &str| format!("[{} ...{rest}[]]", format!("{of}, ").repeat(8_000));
+    let primitives = format!(
+        "type A = {}; type B = {};",
+        primitive("string", "number"),
+        primitive("number", "string")
+    );
+    let growing = "interface A<T> { t: T; next: A<T[]> | null } interface B<T> { t: T; next: B<T[]> | null } interface G<T> { [key: string]: G<T[]> | T[] }";
+    let keys = format!(
+        "class I {{ a = 1; b = 2; }}
+function is(x: unknown): x is \"a\" {{ return x === \"a\"; }}
+function f(o: {{ v: {} | \"a\" }}, i: I, l: [number]): number {{ if (!is(o.v)) {{ return 0; }} const k = o.v; return 0{}; }}",
+        names("b"),
+        " + i[k]".repeat(2_000)
+    );
+    for (what, program, refused) in [
+        ("small types", beside(&small, "A", "B"), false),
+        ("large types", beside(&large, "A", "B"), true),
+        ("large unions", beside(&literals, "A", "B"), false),
+        ("large tuples", beside(&tuples, "A", "B"), true),
+        (
+            "large tuples of primitives",
+            beside(&primitives, "A", "B"),
+            false,
+        ),
+        (
+            "ever larger types at null",
+            beside(growing, "null", "G<string>"),
+            true,
+        ),
+        (
+            "ever larger types",
+            beside(growing, "A<string>", "B<number>"),
+            true,
+        ),
+    ] {
+        // (A tuple with a rest is not lowered yet: an error of its own.)
+        let found: Vec<String> = in_bounded_time(what, &program)
+            .into_iter()
+            .map(|diagnostic| diagnostic.message)
+            .filter(|message| row(message) == "predicate")
+            .collect();
+        assert!(
+            found.is_empty() != refused
+                && found
+                    .iter()
+                    .all(|message| message.contains("a value of another type")),
+            "{what}: {:?}",
+            found.first()
+        );
+    }
+    let refused = in_bounded_time("many keys", &keys)
+        .into_iter()
+        .filter(|diagnostic| row(&diagnostic.message) == "key")
+        .count();
+    assert_eq!(refused, 2_000);
+}
+
+/// The types and the predicate of the tests of keys: past `isS(o.u)`,
+/// `o.u.k` is a `"a"`, and the call may have stored a `T`, of a `"b"`.
+const KEYED: &str = "class I { a = 1; b = 2; static a = 3; static b = 4; }
+interface Ms { a(): number; b(): number; }
+type S = { k: \"a\"; v: number }; type T = { k: \"b\"; v: string };
+function isS(x: S | T): x is S { return x.k === \"a\"; }
+";
+
+/// `body` past the predicate's call.
+fn keyed(body: &str) -> String {
+    format!(
+        "{KEYED}function f(o: {{ u: S | T }}, i: I, m: Ms, r: {{ a: number; b: number }}, c: boolean): number {{ let z = 0; if (!isS(o.u)) {{ return 0; }} {body} }}"
+    )
+}
+
+/// The lowering takes a class's member, a method, a built-in's member and
+/// what a pattern takes by the type of a key (I-3746), so a literal that the
+/// call may have changed is no such key, by whatever way it comes there.
+#[test]
+fn a_key_that_a_predicates_call_may_have_changed_takes_no_member_by_its_type() {
+    let refused = |key: &'static str| vec![(key, "key")];
+    check(&[
+        (keyed("return i[o.u.k];"), refused("o.u.k")),
+        (keyed("return i[(o.u.k)];"), refused("(o.u.k)")),
+        (keyed("i[o.u.k] = 9; return i.a;"), refused("o.u.k")),
+        (keyed("return I[o.u.k];"), refused("o.u.k")),
+        (keyed("return m[o.u.k]();"), refused("o.u.k")),
+        (
+            keyed("const { [o.u.k]: x } = r; return x;"),
+            refused("o.u.k"),
+        ),
+        (keyed("({ [o.u.k]: z } = r); return z;"), refused("o.u.k")),
+        // Kept first, by itself or within another value.
+        (keyed("const k = o.u.k; return i[k];"), refused("k")),
+        (keyed("const { k } = o.u; return i[k];"), refused("k")),
+        (keyed("const h = o.u; return i[h.k];"), refused("h.k")),
+        (
+            keyed("const k: \"a\" | \"b\" = o.u.k; return i[k];"),
+            refused("k"),
+        ),
+        (
+            keyed("return i[c ? o.u.k : \"a\"];"),
+            refused("c ? o.u.k : \"a\""),
+        ),
+        // Another literal, by the one read.
+        (
+            keyed("const t = { a: \"b\", b: \"a\" } as const; const k = t[o.u.k]; return i[k];"),
+            refused("k"),
+        ),
+        // In another function.
+        (
+            format!(
+                "function g(i: I, k: \"a\"): number {{ return i[k]; }}\n{}",
+                keyed("return g(i, o.u.k);")
+            ),
+            refused("k"),
+        ),
+        // Members of built-ins.
+        (
+            "type S = { k: \"trim\" }; type T = { k: \"toUpperCase\" };
+function isS(x: S | T): x is S { return x.k === \"trim\"; }
+function f(o: { u: S | T }): string { return isS(o.u) ? \" a \"[o.u.k]() : \"\"; }"
+                .to_string(),
+            refused("o.u.k"),
+        ),
+        (
+            "type S = { k: \"floor\" }; type T = { k: \"ceil\" };
+function isS(x: S | T): x is S { return x.k === \"floor\"; }
+function f(o: { u: S | T }): number { return isS(o.u) ? Math[o.u.k](1.5) : 0; }"
+                .to_string(),
+            refused("o.u.k"),
+        ),
+    ]);
+}
+
+/// A key is refused in another module than the read, and one that another
+/// module's `const` shows is not; nor is an enum's member.
+#[test]
+fn a_key_is_followed_through_the_modules_of_a_program() {
+    let keys = "export const KA = \"a\"; export enum E { A = \"a\", B = \"b\" }\nexport class I { a = 1; b = 2; }\nexport function of(i: I, k: \"a\"): number { return i[k]; }\n";
+    let root = |body: &str| {
+        format!(
+            "import {{ I, KA, E, of }} from \"./keys\";
+function isA(x: unknown): x is \"a\" {{ return x === \"a\"; }}
+export function f(o: {{ v: \"a\" | \"b\" }}, i: I): number {{ if (!isA(o.v)) {{ return 0; }} {body} }}"
+        )
+    };
+    let refused = |body: &str| {
+        package_messages(&[("lib", &root(body)), ("keys", keys)])
+            .iter()
+            .map(|message| row(message))
+            .collect::<Vec<_>>()
+    };
+    // (`keys`' own `i[k]` is the one.)
+    assert_eq!(refused("return of(i, o.v);"), ["key"]);
+    assert_eq!(
+        refused("const k = o.v; return k === KA ? i[KA] + i[E.A] : 0;"),
+        ["key"]
+    );
+    assert_eq!(
+        refused("const k = o.v; return i[k] + i[KA];"),
+        ["key", "key"]
+    );
+    assert_eq!(refused("return i[KA] + i[E.A] + of(i, KA);"), [""; 0]);
+}
+
+/// The value that the call stored may have no member where the narrowed type
+/// has a literal: whatever kind it is of, and however deep the literal is.
+#[test]
+fn a_key_that_the_changed_value_may_not_have_takes_no_member_by_its_type() {
+    let past = |narrowed: &str, beside: &str, key: &'static str| {
+        let body = format!("return is(o.v) ? i[{key}] : 0;");
+        let source = format!(
+            "class I {{ a = 1; b = 2; }}
+function is(x: unknown): x is {narrowed} {{ return true; }}
+function f(o: {{ v: ({narrowed}) | ({beside}) }}, i: I): number {{ {body} }}"
+        );
+        // (The body of the predicate proves nothing: no row of this table.)
+        let found = diagnostics(&source);
+        (
+            found
+                .iter()
+                .filter(|diagnostic| row(&diagnostic.message) == "key")
+                .count(),
+            source,
+        )
+    };
+    for (narrowed, beside, key, count) in [
+        ("{ k: \"a\"; v: number }", "{ z: number }", "o.v.k", 1),
+        ("{ k: \"a\" }", "string", "o.v.k", 1),
+        ("{ k: \"a\" }", "number", "o.v.k", 1),
+        ("{ k: \"a\" }", "number[]", "o.v.k", 1),
+        ("{ k: \"a\" }", "Map<string, string>", "o.v.k", 1),
+        ("{ k: \"a\" }", "() => void", "o.v.k", 1),
+        ("{ m: { k: \"a\" } }", "{ m: string }", "o.v.m.k", 1),
+        ("{ m: { k: \"a\" } }", "{ z: string }", "o.v.m.k", 1),
+        ("{ m(): \"a\" }", "{ z: string }", "o.v.m()", 1),
+        ("{ m: Record<string, \"a\"> }", "string", "o.v.m[\"x\"]!", 1),
+        // (A read on from no value throws.)
+        ("{ k: \"a\" }", "null | undefined", "o.v.k", 0),
+        ("\"a\"", "null", "o.v", 1),
+    ] {
+        let (found, source) = past(narrowed, beside, key);
+        assert_eq!(found, count, "{source}");
+    }
+}
+
+/// A key that reads by its value, or whose value the syntax shows, and a
+/// key in a program of no such read.
+#[test]
+fn a_key_past_a_predicates_call_reads_by_its_value() {
+    let accepted = |bodies: &[&str]| {
+        let rows: Vec<_> = bodies.iter().map(|body| (keyed(body), vec![])).collect();
+        check(&rows);
+    };
+    accepted(&[
+        // An object's own, a record's, an interface's of no method.
+        "return r[o.u.k];",
+        "const k = o.u.k; return r[k];",
+        "const q: { a: number; b: number } | undefined = c ? r : undefined; return q?.[o.u.k] ?? 0;",
+        "const q: Record<\"a\" | \"b\", number> = { a: 1, b: 2 }; return q[o.u.k];",
+        "const q = { [o.u.k]: 1 }; return o.u.v;",
+        // A literal's, or a `const` of one.
+        "const n = o.u.k; const k = \"a\"; return n === k ? i[k] : 0;",
+        "const n = o.u.k; const k = \"a\" as const; return n === k ? i[k] : i[\"b\"];",
+        "const n = o.u.k; const k = \"a\"; const { [k]: x } = r; return n === k ? x : 0;",
+    ]);
+    check(&[
+        (
+            "type S = { k: 0 }; type T = { k: 1 };
+function isS(x: S | T): x is S { return x.k === 0; }
+function f(o: { u: S | T }, l: string[], t: string): string { return isS(o.u) ? (l[o.u.k] ?? \"\") + (t[o.u.k] ?? \"\") : \"\"; }"
+                .to_string(),
+            vec![],
+        ),
+        // No read past a call may be another literal than its type says.
+        (
+            "class I { a = 1; b = 2; }
+function f(o: { v: string | number }, i: I, k: \"a\" | \"b\"): number { return isNum(o.v) ? o.v + i[k] : 0; }"
+                .to_string(),
+            vec![],
+        ),
+        // Nor one whose use takes the type before the call.
+        (
+            "class I { a = 1; b = 2; }
+function is(x: unknown): x is \"a\" { return x === \"a\"; }
+function f(o: { v: \"a\" | \"b\" }, i: I, k: \"a\" | \"b\"): number { return is(o.v) && o.v.length > 0 ? i[k] : 0; }"
+                .to_string(),
+            vec![],
+        ),
+    ]);
+}
+
+/// The forms the agents write, of values that JSON gives.
+#[test]
+fn a_predicate_narrows_a_records_key() {
+    const IS_OBJ: &str = "function isObj(v: unknown): v is Record<string, unknown> { return typeof v === \"object\" && v !== null && !Array.isArray(v); }\n";
+    for body in [
+        "if (isObj(j[\"data\"])) { return j[\"data\"][\"name\"]; } return null;",
+        "const c = isObj(j[\"c\"]) ? (j[\"c\"] as Record<string, unknown>) : {}; return c[\"x\"];",
+        "const c = isObj(j[\"c\"]) ? j[\"c\"] : {}; return c[\"x\"];",
+        "if (!isObj(j.data) || !isObj(j.data[\"in\"])) { return null; } return j.data[\"in\"][\"x\"];",
+        "assert(isObj(j[\"data\"])); return Object.keys(j[\"data\"]).length;",
+    ] {
+        let program =
+            format!("{IS_OBJ}function f(j: Record<string, unknown>): unknown {{ {body} }}");
+        holds(&[(&program, &[])]);
+    }
+}
+
 #[test]
 fn a_condition_kept_in_a_const_narrows_as_typescript_narrows() {
     // Past code that may change the path too, which the runtime's check of the
     // read meets (row `path-narrowing-across-calls`, D-1021); a predicate's
-    // call in the condition narrows nothing, as where it is tested.
+    // call in the condition narrows as where it is tested.
     const RO: &str = "type Ro = { readonly v: string | number };\n";
     let program = |body: &str| format!("{RO}{body}");
     let rows: Vec<(String, Vec<(&str, &str)>)> = vec![
@@ -1239,6 +1860,10 @@ fn a_condition_kept_in_a_const_narrows_as_typescript_narrows() {
             program(
                 "function f(o: Ro): number { const ok = isNum(o.v); if (ok) { return o.v + 1; } return 0; }",
             ),
+            vec![],
+        ),
+        (
+            "function f(o: { readonly v: number | (() => number) }): number { const ok = isNum(o.v); if (ok) { return o.v + 1; } return 0; }".to_string(),
             vec![("o.v", "predicate")],
         ),
         // The call before the condition.
@@ -1348,7 +1973,7 @@ fn found_with_a_library_predicate(second: Type, source: &str) -> Vec<(String, St
 }
 
 #[test]
-fn a_librarys_predicate_narrows_a_path_unless_it_takes_a_function_to_call() {
+fn a_librarys_predicate_that_takes_a_function_to_call_is_as_the_programs() {
     let source = "function f(o: { v: string | number }): number { if (probes(o.v, SECOND)) { return o.v + 1; } return 0; }\n";
     let callback = Type::Function {
         generics: GenericParameters::default(),
@@ -1362,10 +1987,30 @@ fn a_librarys_predicate_narrows_a_path_unless_it_takes_a_function_to_call() {
         found_with_a_library_predicate(Type::Number, &source.replace("SECOND", "1")),
         []
     );
+    // (It may run what writes the path: to a value the check tells, or not.)
+    let called = source.replace("SECOND", "() => true");
     assert_eq!(
-        found_with_a_library_predicate(callback, &source.replace("SECOND", "() => true")),
+        found_with_a_library_predicate(callback.clone(), &called),
+        []
+    );
+    assert_eq!(
+        found_with_a_library_predicate(
+            callback,
+            &called.replace("string | number", "number | (() => number)")
+        ),
         [("o.v".to_string(), "predicate".to_string())]
     );
+    // An array's own, given a function.
+    holds(&[
+        (
+            "function f(o: { v: (string | number)[] }): number { return o.v.every((e): e is number => isNum(e)) ? o.v.reduce((a, b) => a + b, 0) : 0; }",
+            &[],
+        ),
+        (
+            "function f(o: { v: (number | (() => number))[] }): number { return o.v.every((e): e is number => isNum(e)) ? o.v.reduce((a, b) => a + b, 0) : 0; }",
+            &[("o.v", "predicate")],
+        ),
+    ]);
     // The runtime's own, of a path that holds a function too.
     holds(&[(
         "function f(o: { v: string[] | (() => number) }): number { if (Array.isArray(o.v)) { return o.v.push(\"a\"); } return 0; }",
@@ -2102,7 +2747,7 @@ fn a_literal_that_holds_a_read_needs_the_type_of_its_place() {
 fn the_walk_from_a_read_to_a_predicates_call_follows_the_flow() {
     let long = format!("o{}.v", ".n".repeat(40));
     let of_long = format!(
-        "type N = {{ n: N; v: string | number }};\nfunction f(o: N): number {{ if (isNum({long})) {{ return {long} + 1; }} return 0; }}"
+        "type N = {{ n: N; v: number | (() => number) }};\nfunction f(o: N): number {{ if (isNum({long})) {{ return {long} + 1; }} return 0; }}"
     );
     check(&[
         // A join after the test ends it; a test after the join narrows.
@@ -2112,20 +2757,20 @@ fn the_walk_from_a_read_to_a_predicates_call_follows_the_flow() {
         ),
         // Each way to the read is of a predicate, or one is.
         (
-            "function f(o: Box, b: boolean): number { if (b) { assertNum(o.v); } else { assertNum(o.v); } return o.v + 1; }".to_string(),
+            "function f(o: Job, b: boolean): number { if (b) { assertNum(o.v); } else { assertNum(o.v); } return o.v + 1; }".to_string(),
             vec![("o.v", "predicate")],
         ),
         (
-            "function f(o: Box, b: boolean): number { if (b) { assertNum(o.v); } else { if (typeof o.v !== \"number\") { return 0; } } return o.v + 1; }".to_string(),
+            "function f(o: Job, b: boolean): number { if (b) { assertNum(o.v); } else { if (typeof o.v !== \"number\") { return 0; } } return o.v + 1; }".to_string(),
             vec![("o.v", "predicate")],
         ),
         // Through a `finally`, and a loop.
         (
-            "function f(o: Box): number { try { assertNum(o.v); } finally {} return o.v + 1; }".to_string(),
+            "function f(o: Job): number { try { assertNum(o.v); } finally {} return o.v + 1; }".to_string(),
             vec![("o.v", "predicate")],
         ),
         (
-            "function f(o: Box): number { let n = 0; while (n < 3) { assertNum(o.v); n += o.v; } return n; }".to_string(),
+            "function f(o: Job): number { let n = 0; while (n < 3) { assertNum(o.v); n += o.v; } return n; }".to_string(),
             vec![("o.v", "predicate")],
         ),
         // The path's receiver assigned after the call.
@@ -2136,7 +2781,7 @@ fn the_walk_from_a_read_to_a_predicates_call_follows_the_flow() {
         // A receiver narrowed by a member that tells it apart, where it is
         // an argument too (`hasMatchingArgument`).
         (
-            "type S = { k: \"s\"; v: number }; type T = { k: \"t\"; v: string };
+            "type S = { k: \"s\"; v: number }; type T = { k: \"t\"; v: () => number };
 function isS(x: unknown, y: unknown): x is \"s\" { return x === \"s\"; }
 function f(o: { u: S | T }): number { if (isS(o.u.k, o.u)) { return o.u.v + 1; } return 0; }".to_string(),
             vec![("o.u", "predicate")],
@@ -2158,7 +2803,7 @@ function f(h: { t: Tree }): number { if (h.t.isLeaf()) { return h.t.value; } ret
         // The call of a predicate as an optional member, and a negation of a
         // comparison to `true`.
         (
-            "function f(o: Box): number { if (isNum(o.v) === true) { return o.v + 1; } return 0; }".to_string(),
+            "function f(o: Job): number { if (isNum(o.v) === true) { return o.v + 1; } return 0; }".to_string(),
             vec![("o.v", "predicate")],
         ),
     ]);
@@ -2365,7 +3010,7 @@ fn each_element_of_a_pattern_is_the_read_it_takes() {
     const X: &str = "xs[1] === null";
     let program = |test: &str, statement: &str| {
         format!(
-            "function f(o: Box, xs: (string | null)[], q: {{ b: Box; w: number }}): void {{\n  let t: number = 0; let s = \"\";\n  if ({test}) {{ return; }}\n  {statement}\n}}"
+            "function f(o: Job, xs: (string | null)[], q: {{ b: Job; w: number }}): void {{\n  let t: number = 0; let s = \"\";\n  if ({test}) {{ return; }}\n  {statement}\n}}"
         )
     };
     let rows: Vec<(String, Vec<(&str, &str)>)> = vec![
@@ -2628,7 +3273,7 @@ fn an_operator_whose_right_operand_the_narrowed_type_rules_out_keeps_it() {
         ),
     ]);
     check(&[(
-        "function f(b: Box): string { if (isNum(b.v)) { return \"\"; } return b.v || \"d\"; }"
+        "function isFn(x: unknown): x is () => number { return typeof x === \"function\"; }\nfunction f(b: { v: string | (() => number) }): string { if (isFn(b.v)) { return \"\"; } return b.v || \"d\"; }"
             .to_string(),
         vec![("b.v", "predicate")],
     )]);
@@ -2929,11 +3574,11 @@ fn a_deleted_path_needs_no_type() {
 #[test]
 fn an_error_names_the_type_the_read_is_held_at() {
     let (message, _) = one(
-        "function assert(c: boolean): asserts c { if (!c) { throw new Error(\"no\"); } }\nfunction f(o: { v: string | number | null }): number {\n  assert(typeof o.v === \"number\" || o.v === null);\n  if (o.v !== null) { return o.v + 1; }\n  return 0;\n}\n",
+        "function assert(c: boolean): asserts c { if (!c) { throw new Error(\"no\"); } }\nfunction f(o: { v: number | null | (() => number) }): number {\n  assert(typeof o.v === \"number\" || o.v === null);\n  if (o.v !== null) { return o.v + 1; }\n  return 0;\n}\n",
     );
     assert!(
         message.ends_with(
-            "TypeScript types it 'number' here, this language profile 'string | number'."
+            "TypeScript types it 'number' here, this language profile 'number | (() => number)'."
         ),
         "{message}"
     );
@@ -2967,11 +3612,11 @@ fn a_switch_narrows_by_its_own_tests() {
         // it is not followed: an over-refusal), in a later one past a
         // `default`.
         (
-            "function f(o: Box): number { switch (true) { case isNum(o.v): return 0; case o.v === \"a\": return o.v.length; default: return o.v.length; } }".to_string(),
+            "function isFn(x: unknown): x is () => number { return typeof x === \"function\"; }\nfunction f(o: { v: string | (() => number) }): number { switch (true) { case isFn(o.v): return 0; case o.v === \"a\": return len(o.v); default: return len(o.v); } }".to_string(),
             vec![("o.v", "predicate"), ("o.v", "predicate")],
         ),
         (
-            "function f(o: Box): number { switch (true) { default: return o.v.length; case isNum(o.v): return 0; } }".to_string(),
+            "function isFn(x: unknown): x is () => number { return typeof x === \"function\"; }\nfunction f(o: { v: string | (() => number) }): number { switch (true) { default: return len(o.v); case isFn(o.v): return 0; } }".to_string(),
             vec![("o.v", "predicate")],
         ),
         // An aliased condition; asserted, the assertion's call narrows.
@@ -2984,7 +3629,7 @@ fn a_switch_narrows_by_its_own_tests() {
             vec![],
         ),
         (
-            format!("{RO}function f(o: Ro): number {{ const ok = typeof o.v === \"number\"; assert(ok); return o.v + 1; }}"),
+            "function f(o: { readonly v: number | (() => number) }): number { const ok = typeof o.v === \"number\"; assert(ok); return o.v + 1; }".to_string(),
             vec![("o.v", "predicate")],
         ),
     ];
@@ -3035,7 +3680,7 @@ fn many_reads_of_getters_elements_and_predicates_are_checked_in_bounded_time() {
     for n in 0..10 {
         let _ = writeln!(
             source,
-            "function f{n}(c: C, xs: (string | null)[], o: Box): number {{\n  let n = 0;"
+            "function f{n}(c: C, xs: (string | null)[], o: Job): number {{\n  let n = 0;"
         );
         for _ in 0..100 {
             source.push_str("  if (c.g !== null) { n += c.g.length; }\n  if (xs[0] !== null) { n += xs[0].length; }\n  if (isNum(o.v)) { n += o.v; }\n");
@@ -3272,12 +3917,12 @@ fn a_long_way_back_to_a_declaration_ends() {
 #[test]
 fn many_tests_kept_in_consts_are_checked_in_bounded_time() {
     let mut source = format!(
-        "{HEAD}type Ro = {{ readonly v: string | number }};\nfunction f(w: Box): number {{\n  const o: Ro = w;\n  let n = 0;\n"
+        "{HEAD}type Ro = {{ readonly v: number | (() => number) }};\nfunction touch2(o: Job): void {{ o.v = 2; }}\nfunction f(w: Job): number {{\n  const o: Ro = w;\n  let n = 0;\n"
     );
     for i in 0..500 {
         let _ = writeln!(
             source,
-            "  const ok{i} = isNum(o.v); touch(w); if (ok{i}) {{ n += o.v; }}"
+            "  const ok{i} = isNum(o.v); touch2(w); if (ok{i}) {{ n += o.v; }}"
         );
     }
     source.push_str("  return n;\n}\n");
@@ -3312,7 +3957,7 @@ fn a_program_past_the_rules_flow_queries_is_over_refused_and_no_more() {
         for n in 0..functions {
             let _ = writeln!(
                 source,
-                "function f{n}(o: Box, b: boolean): number {{\n  let t = 0;\n  if (isNum(o.v)) {{ t++; }}\n  if (typeof o.v !== \"number\") {{ return 0; }}"
+                "function f{n}(o: Job, b: boolean): number {{\n  let t = 0;\n  if (isNum(o.v)) {{ t++; }}\n  if (typeof o.v !== \"number\") {{ return 0; }}"
             );
             for _ in 0..60 {
                 source.push_str("  if (b) { t++; }\n");

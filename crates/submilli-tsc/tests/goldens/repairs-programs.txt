@@ -1001,7 +1001,7 @@ function f(b: Box, change: () => void): number {
   return value;
 }
 === STC0079 default
-type Box = { v: string | number };
+type Box = { v: number | (() => number) };
 function isNum(x: unknown): x is number { return typeof x === "number"; }
 function f(o: Box): number { if (isNum(o.v)) { return o.v + 1; } return 0; }
 === STC0075 none
@@ -1257,11 +1257,11 @@ namespace S { export const v = [1].map((n) => S.w + n); export const w = 2; }
 === STC0006 default
 namespace S { export const v = (): number => S.w; export const w = 2; }
 === STC0079 default
-type B = { v: string | number };
+type B = { v: string | (() => number) };
 function isText(x: unknown): asserts x is string { if (typeof x !== "string") { throw new Error("no"); } }
 function isKept(x: unknown): asserts x is string { try { if (typeof x !== "string") { throw new Error("no"); } } catch (e) { throw e; } }
-function g(b: B): number { isText(b.v); return b.v.length; }
-function h(b: B): number { isKept(b.v); return b.v.length; }
+function g(b: B): number { isText(b.v); return b.v.trim().length; }
+function h(b: B): number { isKept(b.v); return b.v.trim().length; }
 === STC0079 default
 class Box { private s: string | null = "a"; get v(): string | null { return this.s; } }
 function items(b: Box, items: { k: string }[]): void { if (b.v !== null) { for (const { k } of items) { console.log(k); } console.log(b.v.length); } }

@@ -332,9 +332,8 @@ fixtures/multi/errors/specifier_value_under_exported_class	differs ours TS2323@l
 fixtures/multi/namespace_import	rejected TS1192@lib:1	typescript TS1192
 fixtures/multi/signature_lift_unimported_receiver_type	refused STC0025[not-lowered]@lib:19 STC0025[not-lowered]@lib:22 STC0025[not-lowered]@lib:25	owner EXT-001
 fixtures/narrowing/aliased_conditions_narrow.ts	rejected STC0079[stable-predicate-reference]@59	row stable-predicate-reference
-fixtures/narrowing/assert_field_path.ts	rejected STC0079[stable-predicate-reference]@11 STC0079[stable-predicate-reference]@14	row stable-predicate-reference
 fixtures/narrowing/assert_truthy.ts	rejected STC0084[assertion-predicates]@2	row assertion-predicates
-fixtures/narrowing/call_rereads_field_path.ts	rejected STC0083[guard-false-branch]@80 STC0079[stable-predicate-reference]@94	row guard-false-branch; row stable-predicate-reference
+fixtures/narrowing/call_rereads_field_path.ts	rejected STC0083[guard-false-branch]@80	row guard-false-branch
 fixtures/narrowing/class_private_field_same_module.ts	rejected TS2341@14 TS2341@14 TS2341@14 TS2341@15 TS2341@15	typescript TS2341
 fixtures/narrowing/dropped_index_path_hint.ts	accepted upstream @10	dropped narrowed-key-path
 fixtures/narrowing/exhaustive_switch_after_stale_narrowing_throws.ts	accepted upstream @10 @15 @24 @29	row narrowing-across-calls

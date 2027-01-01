@@ -9,7 +9,11 @@
 //!   auto-accessor): each read runs the getter, whose value may differ.
 //! - **`stable-predicate-reference`** (O-37): a read of an element of an
 //!   array or a tuple; and a read of a property path that a call of a
-//!   user's predicate or assertion narrows ([`predicates`]).
+//!   user's predicate or assertion narrows ([`predicates`]), where that
+//!   call may have stored a value that the check at the read does not tell
+//!   from one of the narrowed type ([`stale_values`], D-1976); and, in a
+//!   program with such a read that is narrowed, a key whose member the
+//!   lowering takes by the key's type ([`stale_keys`]).
 //! - **`closure-assignment-extent`** (O-39): a read of a variable in a
 //!   function created within the value of an assignment of that variable,
 //!   in the declaration list that declares it (`let x: A | B = a, z = (x =
@@ -56,6 +60,8 @@
 
 mod callables;
 mod predicates;
+mod stale_keys;
+mod stale_values;
 mod stores;
 pub(crate) mod this_writes;
 mod uses;
@@ -134,19 +140,28 @@ pub(crate) fn check(
         ast,
         files,
         predicates,
+        stale_values: stale_values::StaleValues::default(),
         getters: Getters::default(),
         read_anew: FxHashMap::default(),
         reported: FxHashSet::default(),
         never: callables::NeverCalls::default(),
         stores: stores::Stores::new(),
         functions: FxHashMap::default(),
+        has_stale_literals: false,
         found: Vec::new(),
     };
     let mut classes = this_writes::Classes::default();
     let mut diagnostics = Vec::new();
+    let mut by_root = Vec::new();
     for root in files.roots() {
         rules.walk(root);
-        let mut found = std::mem::take(&mut rules.found);
+        by_root.push((root, std::mem::take(&mut rules.found)));
+    }
+    for (root, mut found) in by_root {
+        // (A literal goes from one file to another.)
+        if rules.has_stale_literals {
+            found.extend(stale_keys::findings(rules.checker, ast, root));
+        }
         found.extend(this_writes::findings(
             rules.checker,
             ast,
@@ -200,6 +215,7 @@ struct Rules<'c, 'a, 's> {
     ast: &'s Ast,
     files: &'s Files<'s>,
     predicates: predicates::Predicates,
+    stale_values: stale_values::StaleValues,
     getters: Getters,
     /// By the read of a getter: what the lowering takes at its type before
     /// the test (`getter_reads::taken`).
@@ -211,6 +227,9 @@ struct Rules<'c, 'a, 's> {
     /// Whether a type holds the checker's `Function`
     /// (`function_type_rules`).
     functions: FxHashMap<TypeId, bool>,
+    /// Whether a read that is narrowed past a predicate's call may give
+    /// another value than the literal its type says ([`stale_keys`]).
+    has_stale_literals: bool,
     found: Vec<Finding>,
 }
 
@@ -229,8 +248,12 @@ enum Held {
     Getter(SymbolId),
     /// An element's.
     Element,
-    /// By a predicate's call or an aliased condition.
-    Predicate,
+    /// By a predicate's call or an aliased condition, which may have stored
+    /// what the check at the read does not tell.
+    Predicate(stale_values::Untold),
+    /// By none: the check at the read tells what the predicate's call
+    /// stored, but for a key's use of it ([`stale_keys`]).
+    Literals,
     /// In a function that an assignment of the variable creates.
     Closure,
 }
@@ -395,12 +418,31 @@ impl Rules<'_, '_, '_> {
             );
         } else if self.is_element(node) {
             self.read(root, node, declared, facts.ty, declared, &Held::Element);
-        } else if let Some(without) =
-            self.predicates
-                .without(self.checker, ast, root, node, declared)
+        } else if let Some((without, by)) = self.held_by_predicate(root, node, (declared, facts.ty))
         {
-            self.read(root, node, declared, facts.ty, without, &Held::Predicate);
+            self.read(root, node, declared, facts.ty, without, &by);
         }
+    }
+
+    /// The type that the read `node` of the path, declared `declared` and
+    /// narrowed to `ty`, has without the narrowing of a predicate's call,
+    /// where one narrows it and the check at the read may not tell what the
+    /// call stored.
+    fn held_by_predicate(
+        &mut self,
+        root: Node,
+        node: Node,
+        (declared, ty): (TypeId, TypeId),
+    ) -> Option<(TypeId, Held)> {
+        let without = self
+            .predicates
+            .without(self.checker, self.ast, root, node, declared)?;
+        let held = match self.stale_values.told(self.checker, ty, without) {
+            stale_values::Told::All => return None,
+            stale_values::Told::ButLiterals => Held::Literals,
+            stale_values::Told::Not(untold) => Held::Predicate(untold),
+        };
+        Some((without, held))
     }
 
     /// The type of the access `node`, recorded with `facts`, before the
@@ -446,6 +488,10 @@ impl Rules<'_, '_, '_> {
         by: &Held,
     ) {
         if held == ty || uses::accepts(self, self.ast, node, held, ty) {
+            return;
+        }
+        if matches!(by, Held::Literals) {
+            self.has_stale_literals = true;
             return;
         }
         self.note_receivers(node);
@@ -510,13 +556,16 @@ impl Rules<'_, '_, '_> {
                 format!("'{text}' reads an element, which no test or write narrows: {types}"),
                 bind,
             ),
-            Held::Predicate => (
+            Held::Predicate(untold) => (
                 "stable-predicate-reference",
                 format!(
-                    "'{text}' reads a property that the call which tested it may have changed, so the test does not narrow it: {types}"
+                    "'{text}' reads a property that the call which tested it may have changed to {}, which no check at the read tells, so the test does not narrow it: {types}",
+                    untold.text()
                 ),
                 bind,
             ),
+            // (Its finding is the key's, `stale_keys`.)
+            Held::Literals => return,
             Held::Closure => (
                 "closure-assignment-extent",
                 format!(
@@ -620,9 +669,7 @@ impl Rules<'_, '_, '_> {
                 if reference.is_nil() {
                     continue;
                 }
-                self.predicates
-                    .without(self.checker, ast, root, reference, read.declared)
-                    .map(|without| (without, Held::Predicate))
+                self.held_by_predicate(root, reference, (read.declared, read.narrowed))
             };
             let Some((held, by)) = held else {
                 continue;
@@ -631,6 +678,10 @@ impl Rules<'_, '_, '_> {
                 || crate::pattern_reads::assigned(ast, read.element)
                     .is_some_and(|target| uses::target_takes(self.checker, ast, target, held))
             {
+                continue;
+            }
+            if matches!(by, Held::Literals) {
+                self.has_stale_literals = true;
                 continue;
             }
             let start = get_token_pos_of_node(ast, read.element, root, false);
@@ -699,6 +750,14 @@ pub(crate) fn parts(checker: &Checker<'_>, ty: TypeId) -> Vec<TypeId> {
         TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
         TypeData::Intersection(intersection) => intersection.union_or_intersection.types.to_vec(),
         _ => Vec::new(),
+    }
+}
+
+/// The parts of the union `ty`; of any other type, itself.
+fn alternatives(checker: &Checker<'_>, ty: TypeId) -> Vec<TypeId> {
+    match &checker.ty(ty).data {
+        TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+        _ => vec![ty],
     }
 }
 

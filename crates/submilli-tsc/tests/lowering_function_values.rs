@@ -887,8 +887,9 @@ fn an_intrinsic_read_the_checker_narrowed_is_its_held_function_narrowed() {
     // suppression directive (which does not hide it, its warning beside)
     // and beside an unrelated error, and the first read lowered, when
     // narrowed, gives the tree's function no other type than the
-    // intrinsic's. Each narrowed read is row `stable-predicate-reference`'s
-    // error (PRF-028), lowered all the same.
+    // intrinsic's. A read narrowed to a function that gives a string, where
+    // the intrinsic gives an `unknown`, is row `stable-predicate-reference`'s
+    // error (PRF-028, D-1998), lowered all the same.
     let guard = "function isP(x: unknown): x is (text: string, extra?: number) => string {\n  return typeof x === \"function\";\n}\n";
     for (prelude, errors) in [
         ("", 0),
@@ -925,7 +926,7 @@ fn an_intrinsic_read_the_checker_narrowed_is_its_held_function_narrowed() {
             "{guard}function isT(x: unknown): x is {{ tag: string }} {{\n  return typeof x === \"function\";\n}}\nfunction main(): number {{\n  if (isP(JSON[\"parse\"])) {{\n    const p = JSON[\"parse\"];\n    if (isT(Math[\"abs\"])) {{\n      const a = Math[\"abs\"];\n      return String(p(\"1\", 2)).length + a(-1);\n    }}\n  }}\n  return 0;\n}}\n"
         ),
         FILE,
-        &["JSON[\"parse\"]", "Math[\"abs\"]"],
+        &["JSON[\"parse\"]"],
     );
     let held: Vec<String> = held_narrowings(&typed_ast)
         .into_iter()

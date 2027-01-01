@@ -5,7 +5,8 @@
 //! flow walk applies the call's predicate, as TypeScript does. Here: whether
 //! such a call, or an aliased condition that holds one (`const ok =
 //! isNum(o.v); if (ok) o.v`), narrows a read, and the type the read has
-//! without it.
+//! without it, which is what the call may have stored
+//! ([`super::stale_values`] asks whether the read's check tells it).
 
 #![deny(
     clippy::unwrap_used,

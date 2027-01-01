@@ -86,9 +86,13 @@ export function f(v: unknown): number {
 //// ok: a parameter of the name asserts nothing, and its test is only that
 export function f(v: string | null, assert: (c: boolean) => void): number { assert(v !== null); return v === null ? 0 : v.length; }
 
-//// STC0079: an element of an array, by a guard of the program (O-37)
+//// ok: a property of an element of an array, by a guard of the program
 function isS(v: unknown): v is string { return typeof v === "string"; }
 export function f(xs: { v: string | number }[]): number { assert(isS(xs[0]!.v)); return xs[0]!.v.length; }
+
+//// STC0079: an element of an array, by a guard of the program (O-37)
+function isS(v: unknown): v is string { return typeof v === "string"; }
+export function f(xs: (string | number)[]): number { assert(isS(xs[0])); return xs[0].length; }
 
 //// STC0079: an element that an assertion compares, read into a name (O-37)
 export function f(): number { const xs = [3, 1, 2].sort(); assert(xs[0] === 1); const first = xs[0]; return first; }
@@ -393,9 +397,13 @@ export function f(v: unknown[]): v is string[] { v.forEach((e) => { assert(typeo
 //// STC0082: a `forEach` whose function throws (I-900)
 export function f(v: unknown[]): v is string[] { v.forEach((e) => { if (typeof e !== "string") throw new Error("no"); }); return true; }
 
-//// STC0079: a path past a function of the program (O-37)
+//// ok: a path past a function of the program
 function chk(c: boolean): asserts c { if (!c) throw new Error("no"); }
 export function f(o: { v: string | null }): number { chk(o.v !== null); return o.v.length; }
+
+//// STC0079: a path past a function of the program that may store a function in it (O-37)
+function chk(c: boolean): asserts c { if (!c) throw new Error("no"); }
+export function f(o: { v: string | (() => void) }): number { chk(typeof o.v === "string"); return o.v.trim().length; }
 
 //// STC0082: a call that writes the member before it is tested, which an `if` tells (I-900)
 function clear(v: { a: unknown }): boolean { v.a = 1; return true; }

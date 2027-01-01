@@ -3184,10 +3184,10 @@ function f(b: Box, change: () => void): number {
 (rule) getter-narrowing
 [note] read it once into a `const` before the test (`const value = b.v;`), then test and use `value`
 === STC0079
-type Box = { v: string | number };
+type Box = { v: number | (() => number) };
 function isNum(x: unknown): x is number { return typeof x === "number"; }
 function f(o: Box): number { if (isNum(o.v)) { return o.v + 1; } return 0; }
---- STC0079 'o.v' reads a property that the call which tested it may have changed, so the test does not narrow it: TypeScript types it 'number' here, this language profile 'string | number'.
+--- STC0079 'o.v' reads a property that the call which tested it may have changed to a function, which no check at the read tells, so the test does not narrow it: TypeScript types it 'number' here, this language profile 'number | (() => number)'.
 (at) o.v
 (rule) stable-predicate-reference
 [note] read it once into a `const` before the test (`const value = o.v;`), then test and use `value`
@@ -4077,19 +4077,19 @@ namespace S { export const v = (): number => S.w; export const w = 2; }
 [rewrite] declare an object: `const S = { v: (): number => S.w, w: 2 as const, };`
   applied: no error
 === STC0079
-type B = { v: string | number };
+type B = { v: string | (() => number) };
 function isText(x: unknown): asserts x is string { if (typeof x !== "string") { throw new Error("no"); } }
 function isKept(x: unknown): asserts x is string { try { if (typeof x !== "string") { throw new Error("no"); } } catch (e) { throw e; } }
-function g(b: B): number { isText(b.v); return b.v.length; }
-function h(b: B): number { isKept(b.v); return b.v.length; }
---- STC0079 'b.v' reads a property that the call which tested it may have changed, so the test does not narrow it: TypeScript types it 'string' here, this language profile 'string | number'.
+function g(b: B): number { isText(b.v); return b.v.trim().length; }
+function h(b: B): number { isKept(b.v); return b.v.trim().length; }
+--- STC0079 'b.v' reads a property that the call which tested it may have changed to a function, which no check at the read tells, so the test does not narrow it: TypeScript types it 'string' here, this language profile 'string | (() => number)'.
 (at) b.v
 (rule) stable-predicate-reference
 [note] read it once into a `const` before the test (`const value = b.v;`), then test and use `value`
 [rewrite] read it once: `function g(b: B): number { const value = b.v;
-isText(value); return value.length; }`
+isText(value); return value.trim().length; }`
   applied: STC0079
---- STC0079 'b.v' reads a property that the call which tested it may have changed, so the test does not narrow it: TypeScript types it 'string' here, this language profile 'string | number'.
+--- STC0079 'b.v' reads a property that the call which tested it may have changed to a function, which no check at the read tells, so the test does not narrow it: TypeScript types it 'string' here, this language profile 'string | (() => number)'.
 (at) b.v
 (rule) stable-predicate-reference
 [note] read it once into a `const` before the test (`const value = b.v;`), then test and use `value`

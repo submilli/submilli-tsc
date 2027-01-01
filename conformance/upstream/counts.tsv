@@ -2,9 +2,9 @@
 # of each suite by outcome, and the lines of ledger.tsv by reason (a line of
 # two reasons counts at both). Written by the update, as ledger.tsv.
 fixtures	cases	3170
-fixtures	pass	2672
+fixtures	pass	2673
 fixtures	refused	20
-fixtures	rejected	184
+fixtures	rejected	183
 fixtures	accepted	107
 fixtures	differs	183
 fixtures	fails	4
@@ -111,7 +111,7 @@ reason	row setter-only-read	1
 reason	row setter-over-getter	1
 reason	row spread-built-in-instance	2
 reason	row spread-position-shift	1
-reason	row stable-predicate-reference	14
+reason	row stable-predicate-reference	12
 reason	row suppression-directives	4
 reason	row this-outside-class	9
 reason	row throw-error-only	1

@@ -55,7 +55,7 @@ not-a-script	.tsbuildinfo	1
 not-a-script	.tsx	350
 not-text		1
 option-mismatch		3341
-pass		1687
+pass		1688
 relax	named-iterator-protocol	3
 relax	typed-multi-catch	1
 strict	any-ban	199
@@ -83,7 +83,7 @@ strict	readonly-member-view	7
 strict	required-initializer	50
 strict	rest-and-overrides	2
 strict	shared-contextual-type-parameters	1
-strict	stable-predicate-reference	4
+strict	stable-predicate-reference	3
 strict	static-field-init	19
 strict	suppression-directives	3
 strict	throw-error-only	6
@@ -173,7 +173,7 @@ row	setter-only-read	2
 row	shared-contextual-type-parameters	1
 row	spread-built-in	1
 row	spread-normalized-member	2
-row	stable-predicate-reference	10
+row	stable-predicate-reference	6
 row	static-field-init	112
 row	static-method-value-this	8
 row	super-call-value	9
