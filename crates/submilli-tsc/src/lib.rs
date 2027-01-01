@@ -110,6 +110,8 @@ mod joint_types_stack_tests;
 #[cfg(test)]
 mod left_way_hook_tests;
 #[cfg(test)]
+mod loop_call_hook_tests;
+#[cfg(test)]
 mod loop_condition_hook_tests;
 mod lowering;
 mod member_rules;

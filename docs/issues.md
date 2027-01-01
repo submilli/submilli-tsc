@@ -24054,3 +24054,28 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Ours: `TypeError: type mismatch: expected T, got string`: the type parameter is given `void`, so the run-time test of it refuses every value but `undefined`.
 - Owner: INT-604.
 - Status: open.
+
+## I-4198 — Two programs of INT-159 that TypeScript refuses with TS7022 and the back end's own front end accepts, of other forms than the paging conditional
+
+- Program 1 (`161dff…`, one of the 21 that PRF-481's row counted): a member of a call's result, whose argument is a `const` made of the cursor: `while (true) { const url = `x?c=${cursor ?? ""}`;
+  const next = fetchPage(url).next; if (next === null) { break; } cursor = next; }`. TypeScript: TS7022 at `url` and at `next`, as the type of a member of a call asks for the
+  call's in full (`getQuickTypeOfExpression` is of a call alone).
+- Program 2 (`1681ba…`): a greatest value: `for (const row of rows) { const d = text(o(row).timestamp).slice(0, 10); if (d > latest) { latest = d; } }`, beside a
+  second loop that compares and a `find` whose callback reads `d`. TS7022 at `d`, in `pin` mode too. Each part alone is accepted; the program is not minimized.
+- Ours: TypeScript's errors, in both modes, before and after PRF-481. Row `loop-call-circularity` (O-1150) is of conditionals of calls, so neither is its.
+- Repair: the written type (`const next: string | null = …`), which the error's help gives.
+- Owner: INT-159, whose table counts each as refused by TypeScript; to accept them would be a new row, the operator's.
+- Status: open.
+
+## I-4199 — STC0065 says that a function's type has no call signature, beside the circles of a loop
+
+- Program, with `declare function gen<T>(c: T): Page` and `interface Page { next: string | null; again(c: string | null): Page }`, in a loop that assigns `c`:
+  `const p0 = k ? listA(c) : gen(c); const p1 = k ? p0.again(c) : gen(p0.next); const p2 = k ? p1.again(c) : gen(p1.next); const p3 = k ? p2.again(c) : gen(p2.next); c = p3.next;`
+- TypeScript: TS7022 at each `const`. Ours: the same four, and since PRF-481 STC0065 at `p1.again(c)` too: "its callee's type '(c: string | null) => Page' has no call
+  signature". The call was typed `any` while the circle was open, and the callee's type was told after it. The program is refused either way.
+- So has a chain with no generic call: eight `const`s `p1 = n > 1 ? p0.next.by(cur) : p0.next.by(null)`, each of the one before, then `s = p7.next`, with `s` of a union of
+  two sources (the behavior review).
+- Fix: no STC0065 where a circle that the program's errors name gave the `any`.
+- Found by PRF-481's Rust review.
+- Owner: INT-386.
+- Status: open.

@@ -198,6 +198,10 @@
 //! `optional-member-values`, O-1136; `option_values`): what `Object.values` and
 //! `Object.entries` list has the `undefined` of a member that may be left out.
 //!
+//! And of PRF-481: `hook_loop_call_circularity` (row `loop-call-circularity`,
+//! O-1150; `loop_calls`): a `const` in a loop, of a conditional of calls, has the
+//! calls' types where a circle could ask for it.
+//!
 //! (Row `negated-chain-condition-narrowing`, O-589, is the binder's.) And of
 //! PRF-112's rows: what a function or a class gives back is read from its body
 //! where its type does not tell (`given_values`, O-434).
@@ -266,6 +270,7 @@ mod later_writes;
 mod left_out_tests;
 mod left_ways;
 mod literal_members;
+mod loop_calls;
 mod mapped_views;
 mod match_arrays;
 mod member_variance;

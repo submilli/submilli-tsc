@@ -1024,7 +1024,7 @@ fn loop_before(ast: &Ast, node: Node) -> Node {
 
 /// The innermost loop statement around `node` in its function, nil where
 /// there is none.
-fn enclosing_loop(ast: &Ast, node: Node) -> Node {
+pub(super) fn enclosing_loop(ast: &Ast, node: Node) -> Node {
     let mut at = node;
     while at.is_some() && !is_function_like_kind(at.kind(ast)) {
         if is_iteration_statement(ast, at, false) {

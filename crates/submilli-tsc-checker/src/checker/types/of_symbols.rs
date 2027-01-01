@@ -318,6 +318,14 @@ impl<'a> Checker<'a> {
             return self.get_widened_type(t);
         }
         // Handle variable, parameter or property
+        // SUBMILLI INTERVENTION (O-1150): in `submilli` mode a `const` in a
+        // loop, of a conditional of calls, has the calls' types where a
+        // circle could ask for it, as that of a plain call has (`hook_loop_call_circularity`,
+        // row `loop-call-circularity`); Go:
+        // checker/checker.go:getTypeOfVariableOrParameterOrPropertyWorker
+        if let Some(t) = self.hook_loop_call_circularity(declaration) {
+            return t;
+        }
         if !self.push_type_resolution(
             TypeSystemEntity::Symbol(symbol),
             TypeSystemPropertyName::TYPE,
