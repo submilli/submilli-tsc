@@ -149,7 +149,7 @@ pub(super) enum Filled {
 
 impl Filled {
     /// Whether the array is the receiver, which the method does not make.
-    fn is_receiver(self) -> bool {
+    pub(super) fn is_receiver(self) -> bool {
         matches!(self, Filled::Receiver | Filled::ReceiverGiven(_))
     }
 }
@@ -2179,7 +2179,7 @@ impl Checker<'_> {
 
     /// How the default library's method `declaration` fills the array it
     /// makes, where it makes one ([`MAKES_ARRAYS`]).
-    fn fills_an_array(&self, declaration: Node) -> Option<Filled> {
+    pub(super) fn fills_an_array(&self, declaration: Node) -> Option<Filled> {
         let (owner, method) = self.names_of_a_librarys(declaration)?;
         MAKES_ARRAYS
             .iter()
@@ -2226,7 +2226,7 @@ impl Checker<'_> {
     }
 
     /// The receiver of `call`, of a method, where it is written as one.
-    fn receiver_of(&self, call: Node) -> Option<Node> {
+    pub(super) fn receiver_of(&self, call: Node) -> Option<Node> {
         let ast = self.ast;
         let callee = past_transparent(ast, call.expression(ast));
         (callee.kind(ast) == SyntaxKind::PropertyAccessExpression).then(|| callee.expression(ast))

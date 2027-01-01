@@ -29,7 +29,7 @@ mod notes;
 use submilli_front_end::compiler_error::CompilerFailure;
 
 use self::notes::{
-    ARRAY_INVARIANCE, EMPTY_ARRAY_REPAIR, GUARD_FALSE_BRANCH, NOMINAL_CLASSES,
+    ARRAY_INVARIANCE, EMPTY_ARRAY_READ, EMPTY_ARRAY_REPAIR, GUARD_FALSE_BRANCH, NOMINAL_CLASSES,
     OPTIONAL_MEMBER_WIDTH, WRITABLE_MEMBER_INVARIANCE, heritage_repair_of, repair_of,
 };
 use super::Hinter;
@@ -78,9 +78,13 @@ impl Hinter<'_, '_, '_, '_> {
         if row == GUARD_FALSE_BRANCH {
             return self.guard_repairs(node);
         }
-        let Some(text) = repair_of(row) else {
+        let Some(mut text) = repair_of(row) else {
             return Ok((Vec::new(), None));
         };
+        let is_of_an_empty_array = row == ARRAY_INVARIANCE && diagnostic.is_of_an_empty_array;
+        if is_of_an_empty_array {
+            text = EMPTY_ARRAY_READ;
+        }
         let mut helps = Vec::new();
         if diagnostic.code == OVERLOAD_CODE {
             helps.extend(self.overload_note(node));
@@ -98,6 +102,7 @@ impl Hinter<'_, '_, '_, '_> {
             helps.extend(note);
         }
         let of_an_empty_array = row == ARRAY_INVARIANCE
+            && !is_of_an_empty_array
             && !is_an_assignment
             && checked.as_ref().is_some_and(|checked| {
                 self.work.charge(RELATION)
@@ -107,7 +112,8 @@ impl Hinter<'_, '_, '_, '_> {
             });
         let mut edits = Vec::new();
         let mut of_result = false;
-        if let Some(checked) = &checked {
+        // (No edit of the value gives the array another holder.)
+        if let Some(checked) = checked.as_ref().filter(|_| !is_of_an_empty_array) {
             if let Some((signature, target)) = self.function_pair(checked) {
                 let own = self.checker.get_return_type_of_signature(signature);
                 let expected = self.checker.get_return_type_of_signature(target);

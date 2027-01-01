@@ -59,7 +59,7 @@ use super::written_values::reads_a_literal;
 use crate::prelude::*;
 
 /// Row `array-invariance` (O-20).
-const ARRAY_INVARIANCE: &str = "array-invariance";
+pub(super) const ARRAY_INVARIANCE: &str = "array-invariance";
 /// Row `writable-member-invariance` (O-21).
 const WRITABLE_MEMBER_INVARIANCE: &str = "writable-member-invariance";
 /// Row `readonly-member-view` (O-22).

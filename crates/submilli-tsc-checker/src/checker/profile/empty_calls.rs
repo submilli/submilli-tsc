@@ -1,0 +1,937 @@
+//! What a call makes of an empty array (PRF-399, D-1988, D-1989, D-1993): what it gives back,
+//! what its callbacks are called with, and what its parameters take.
+//!
+//! TypeScript resolved the call for a `never[]`. For each holder of an array that is its
+//! receiver, an argument, or what a function given to it returns, the call is typed again with
+//! the holder's type of it ([`Checker::calls_held`]), beside what it is of an array of no
+//! element: the parts that the two do not have in common are the holder's.
+//!
+//! SUBMILLI INTERVENTION (D-231): this module is Submilli's, a part of the
+//! profile hooks' module, with no counterpart in the pin; Go: none.
+
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::dbg_macro,
+    clippy::exit,
+    clippy::string_slice,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+
+use super::empty_reads::{Apart, DEPTH, Test};
+use super::fresh_values::Filled;
+use super::held_empties::{HeldPart, Holder};
+use super::joint_types::Part;
+use super::pattern_values::index_named;
+use super::relations::{Outcome, PairPlace, RunOf};
+use super::written_values::{past_transparent, returns_as_written, values_of_returns};
+use crate::prelude::*;
+
+/// The methods of an array that give those of its elements that a test passes.
+const TESTED: [&str; 3] = ["filter", "find", "findLast"];
+
+/// A call as the holder of an empty array sees it: with that array of the holder's type.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct CallHeld {
+    signature: SignatureId,
+    /// The same as TypeScript sees the array: with no element.
+    own: SignatureId,
+    pub(super) holder: Holder,
+    /// Whether the call has a copy of the array, or gives one.
+    pub(super) is_copied: bool,
+}
+
+/// A type with a part of an empty array: at the type of what holds that, and at TypeScript's.
+#[derive(Clone, Copy)]
+struct Around {
+    at_the_holders: TypeId,
+    own: TypeId,
+}
+
+/// The type arguments of a generic function as a call that takes an empty array gives them.
+struct Instance {
+    generic: SignatureId,
+    /// TypeScript's; and where it is inferred from the array, that of what holds the array, and
+    /// what it is of an array of no element.
+    arguments: Vec<(TypeId, Option<(TypeId, TypeId)>)>,
+    /// Whether one that is inferred from more than the array is of both.
+    is_widened: bool,
+}
+
+impl Instance {
+    /// Whether no type argument is inferred from the arrays of both.
+    fn is_apart_from(&self, other: &Self) -> bool {
+        self.arguments
+            .iter()
+            .zip(&other.arguments)
+            .all(|((_, one), (_, other))| one.is_none() || other.is_none())
+    }
+
+    /// Takes what is inferred from the array of `other` too.
+    fn join(&mut self, other: Self) {
+        for ((_, known), (_, changed)) in self.arguments.iter_mut().zip(other.arguments) {
+            *known = known.or(changed);
+        }
+        self.is_widened |= other.is_widened;
+    }
+}
+
+impl Checker<'_> {
+    /// Adds to `found` who holds what `call` gives of the empty arrays that it is of, or is
+    /// given: at the type that the call has of each holder's.
+    pub(super) fn empties_of_a_call(
+        &mut self,
+        call: Node,
+        (steps, depth): (&mut usize, usize),
+        found: &mut Vec<HeldPart>,
+    ) {
+        let own = self.type_of_value(call);
+        if own.is_nil() {
+            return;
+        }
+        // (Of an element or `undefined`, as `pop` gives, TypeScript leaves the `undefined`. A
+        // type argument may have more than what the array gives it, `or(c[0], "a")`.)
+        let is_told = self.ty(own).flags.intersects(TypeFlags::UNDEFINED)
+            || self.has_an_empty_array(own)
+            || self.is_inferred(call);
+        if !is_told {
+            return;
+        }
+        let method = self.method_of_the_library(call);
+        let filled = method.and_then(|method| self.fills_an_array(method));
+        if filled.is_some_and(Filled::is_receiver) {
+            if let Some(receiver) = self.receiver_of(call) {
+                self.empties_of(receiver, (steps, depth), found);
+            }
+            return;
+        }
+        let makes_an_array = filled.is_some() && self.is_of_never(own);
+        if makes_an_array {
+            found.extend(self.made_empty(call));
+        }
+        if let Some(Filled::ByCallback(position) | Filled::ByCallbacksArrays(position)) = filled {
+            let is_of_arrays = matches!(filled, Some(Filled::ByCallbacksArrays(_)));
+            for held in self.given_by_a_callback(call, position) {
+                found.extend(if is_of_arrays {
+                    self.part_spread(held)
+                } else {
+                    Some(held.within(Part::Element))
+                });
+            }
+            return;
+        }
+        for held in self.calls_held(call, (steps, depth), None) {
+            let place = self.get_return_type_of_signature(held.signature);
+            let own = self.get_return_type_of_signature(held.own);
+            let Some(own) = self.own_beside(place, own) else {
+                continue;
+            };
+            let mut held = HeldPart::of_a_call(&held, place, own);
+            held.is_copied |= makes_an_array;
+            found.push(self.left_by_a_test(call, held));
+        }
+    }
+
+    /// Whether `call` is of a generic function whose type arguments TypeScript infers.
+    fn is_inferred(&mut self, call: Node) -> bool {
+        call.type_arguments(self.ast).is_empty()
+            && self.resolved_call(call).is_some_and(|resolved| {
+                let generic = self.sig(resolved).target;
+                generic.is_some() && !self.sig(generic).type_parameters.is_empty()
+            })
+    }
+
+    /// TypeScript's type of what a call gives of an array of no element, as `own` says, where it
+    /// is `place` of the holder's. Of a union that has more than the elements of the array
+    /// (`T | D`), that is of the part that TypeScript leaves out; none where both are the same.
+    fn own_beside(&mut self, place: TypeId, own: TypeId) -> Option<TypeId> {
+        if place.is_nil() || own.is_nil() || place == own {
+            return None;
+        }
+        if self.ty(own).flags.intersects(TypeFlags::UNDEFINED) {
+            return Some(self.never_type);
+        }
+        if self.has_an_empty_array(own) {
+            return Some(own);
+        }
+        let own = self.members_of_a_value(own, own);
+        if self.is_array_type(own) {
+            return Some(self.create_array_type(self.never_type));
+        }
+        self.is_all_primitive(own).then_some(self.never_type)
+    }
+
+    /// `held`, of what `call` gives, where it is of the elements that a test passes (`filter`,
+    /// `find`): as the test leaves their type.
+    fn left_by_a_test(&mut self, call: Node, mut held: HeldPart) -> HeldPart {
+        let ast = self.ast;
+        let is_of_a_test = self
+            .method_of_the_library(call)
+            .and_then(|method| self.names_of_a_librarys(method))
+            .is_some_and(|(_, name)| TESTED.contains(&name));
+        let test = call.arguments(ast).iter().next();
+        let (true, Some(test)) = (is_of_a_test, test) else {
+            return held;
+        };
+        let ty = self.type_of_value(test);
+        let signature = self.get_single_call_signature(ty);
+        if signature.is_nil() {
+            return held;
+        }
+        let test = Test::Function(signature);
+        let is_an_array = self.is_array_type(held.place);
+        if is_an_array {
+            held.place = self.element_type(held.place, None);
+        }
+        held = self.past_test(held, test);
+        // (A `find` gives `undefined` where nothing passes.)
+        held.place = if is_an_array {
+            self.create_array_type(held.place)
+        } else {
+            let missing = self.undefined_type;
+            self.get_union_type(&[held.place, missing])
+        };
+        held
+    }
+
+    /// Who holds what the callback at `position` of the arguments of `call` returns.
+    fn given_by_a_callback(&mut self, call: Node, position: usize) -> Vec<HeldPart> {
+        let ast = self.ast;
+        let Some(callback) = call.arguments(ast).iter().nth(position) else {
+            return Vec::new();
+        };
+        let ty = self.type_of_value(callback);
+        let signature = self.get_single_call_signature(ty);
+        if signature.is_nil() {
+            return Vec::new();
+        }
+        let function = self.sig(signature).declaration;
+        if function.is_nil()
+            || !returns_as_written(ast, function)
+            || !self.is_surely(callback, function)
+        {
+            return Vec::new();
+        }
+        self.empties_declared(function).to_vec()
+    }
+
+    /// `call` as it is of a value of the type of each holder of an empty array that it is a
+    /// method of, or that a generic function takes: of the arguments that are functions, only of
+    /// those before the position `until`, whose results are asked for.
+    pub(super) fn calls_held(
+        &mut self,
+        call: Node,
+        (steps, depth): (&mut usize, usize),
+        until: Option<usize>,
+    ) -> Vec<CallHeld> {
+        let ast = self.ast;
+        let mut calls = Vec::new();
+        let Some(resolved) = self.resolved_call(call) else {
+            return calls;
+        };
+        if call.kind(ast) == SyntaxKind::CallExpression
+            && let Some(receiver) = self.receiver_of(call)
+        {
+            let name = past_transparent(ast, call.expression(ast))
+                .name(ast)
+                .text_name(ast);
+            let mut found = Vec::new();
+            self.empties_of(receiver, (&mut *steps, depth), &mut found);
+            for held in found {
+                let whole = self.type_of_value(receiver);
+                if let Some(around) = self.around_held(whole, &held)
+                    && let Some(signature) = self.method_at(around.at_the_holders, &name, resolved)
+                {
+                    calls.push(CallHeld {
+                        signature,
+                        own: resolved,
+                        holder: held.holder,
+                        is_copied: false,
+                    });
+                }
+            }
+        }
+        let generic = self.sig(resolved).target;
+        if generic.is_nil() || self.sig(generic).type_parameters.is_empty() {
+            return calls;
+        }
+        let mut instances: Vec<(Instance, Holder, bool)> = Vec::new();
+        // (A function of the library that gives an array makes it.)
+        let given = self.get_return_type_of_signature(resolved);
+        let is_made = self.is_prelude_declaration(self.sig(generic).declaration)
+            && self.is_array_or_tuple_type(given);
+        for (index, argument) in call.arguments(ast).iter().enumerate() {
+            if is_spread_element(ast, argument) {
+                break;
+            }
+            let Ok(position) = i32::try_from(index) else {
+                break;
+            };
+            let mut found = Vec::new();
+            let function = self.function_of_no_result_type(argument);
+            match function {
+                Some(_) if until.is_some_and(|until| index >= until) => continue,
+                Some(function) => found.extend(self.empties_declared(function).iter().cloned()),
+                None => self.empties_of(argument, (&mut *steps, depth), &mut found),
+            }
+            for held in found {
+                let Some(instance) = self.call_at((call, position), argument, &held) else {
+                    continue;
+                };
+                // (A function that only reads its parameter gives a copy at most.)
+                let place = PairPlace::Argument(position);
+                let is_copied = held.is_copied
+                    || function.is_none()
+                        && (is_made
+                            || matches!(self.run_of_argument(call, place), Ok(RunOf::OnlyRead)));
+                // (With another argument's, where each is of a type argument of its own.)
+                let beside = instances.iter_mut().find(|(known, holder, copied)| {
+                    (*holder, *copied) == (held.holder, is_copied) && known.is_apart_from(&instance)
+                });
+                match beside {
+                    Some((known, _, _)) => known.join(instance),
+                    None => instances.push((instance, held.holder, is_copied)),
+                }
+            }
+        }
+        for (instance, holder, is_copied) in instances {
+            let (signature, own) = self.signatures_of(&instance);
+            calls.push(CallHeld {
+                signature,
+                own,
+                holder,
+                is_copied,
+            });
+        }
+        let mut met: FxHashSet<CallHeld> = FxHashSet::default();
+        calls.retain(|held| met.insert(*held));
+        calls
+    }
+
+    /// The instance that `call` is of its generic function, where its argument `argument` at
+    /// `position`, or what that function returns, has `held`: by what holds that, and as
+    /// TypeScript sees it.
+    fn call_at(
+        &mut self,
+        (call, position): (Node, i32),
+        argument: Node,
+        held: &HeldPart,
+    ) -> Option<Instance> {
+        let resolved = self.resolved_call(call)?;
+        let generic = self.sig(resolved).target;
+        if generic.is_nil() {
+            return None;
+        }
+        let parameter = self.try_get_type_at_position(generic, position);
+        let ty = self.type_of_value(argument);
+        let given = if self.function_of_no_result_type(argument).is_some() {
+            let signature = self.get_single_call_signature(ty);
+            if signature.is_nil() {
+                return None;
+            }
+            let result = self.get_return_type_of_signature(signature);
+            let result = self.around_held(result, held)?;
+            Around {
+                at_the_holders: self.function_giving(result.at_the_holders),
+                own: self.function_giving(result.own),
+            }
+        } else {
+            self.around_held(ty, held)?
+        };
+        let is_inferred = call.type_arguments(self.ast).is_empty();
+        self.instance_of((resolved, is_inferred), parameter, given)
+    }
+
+    /// The type of a function of no parameter that returns a `result`.
+    fn function_giving(&mut self, result: TypeId) -> TypeId {
+        let signature = self.new_signature(
+            SignatureFlags::NONE,
+            Node::NIL,
+            &[],
+            SymbolId::NIL,
+            &[],
+            result,
+            TypePredicateId::NIL,
+            0,
+        );
+        let members = self.symbols.new_table();
+        self.new_anonymous_type(SymbolId::NIL, members, &[signature], &[], &[])
+    }
+
+    /// The type of the parameter at `position` of `call` that `argument` with `held` is given
+    /// to, by the call as what holds that sees it: a type argument that TypeScript infers says
+    /// nothing of an array that it is inferred from. `target` is TypeScript's: so it is for the
+    /// array itself where another argument, or another part of this one, is held at that and not
+    /// at the holder's too (`both(c, b)`).
+    pub(super) fn slot_of_an_argument(
+        &mut self,
+        (call, position): (Node, i32),
+        (argument, held): (Node, &HeldPart),
+        target: TypeId,
+    ) -> TypeId {
+        let Some(instance) = self.call_at((call, position), argument, held) else {
+            return target;
+        };
+        let (signature, _) = self.signatures_of(&instance);
+        let slot = self.try_get_type_at_position(signature, position);
+        if slot.is_nil()
+            || instance.is_widened
+                && self.is_the_array(held)
+                && !self.takes_the_arguments(call, signature)
+        {
+            return target;
+        }
+        if self.function_of_no_result_type(argument).is_none() {
+            return slot;
+        }
+        let slot = self.get_non_nullable_type(slot);
+        let called = self.get_single_call_signature(slot);
+        if called.is_nil() {
+            target
+        } else {
+            self.get_return_type_of_signature(called)
+        }
+    }
+
+    /// Whether the instance `signature` of the function that `call` calls takes each of its
+    /// arguments, as TypeScript has it: of a function, what it returns, as what it is called
+    /// with is asked elsewhere ([`Checker::strict_check_callbacks`]).
+    fn takes_the_arguments(&mut self, call: Node, signature: SignatureId) -> bool {
+        let known = &self.strict_check.held_empties.taken;
+        if let Some(&known) = known.get(&(call, signature)) {
+            return known;
+        }
+        let ast = self.ast;
+        let is_taken = call
+            .arguments(ast)
+            .iter()
+            .enumerate()
+            .all(|(index, value)| {
+                !is_spread_element(ast, value)
+                    && i32::try_from(index).is_ok_and(|position| {
+                        let slot = self.try_get_type_at_position(signature, position);
+                        slot.is_nil() || self.takes_the_argument((call, position), value, slot)
+                    })
+            });
+        let known = &mut self.strict_check.held_empties.taken;
+        known.insert((call, signature), is_taken);
+        is_taken
+    }
+
+    /// See [`Checker::takes_the_arguments`], of the argument `value` at `position`, whose
+    /// parameter is of the type `slot`.
+    fn takes_the_argument(
+        &mut self,
+        (call, position): (Node, i32),
+        value: Node,
+        slot: TypeId,
+    ) -> bool {
+        let source = self.type_of_value(value);
+        if source.is_nil() {
+            return true;
+        }
+        let present = self.get_non_nullable_type(slot);
+        let functions = (
+            self.get_single_call_signature(source),
+            self.get_single_call_signature(present),
+        );
+        if functions.0.is_some() && functions.1.is_some() {
+            let given = self.get_return_type_of_signature(functions.0);
+            let slot = self.get_return_type_of_signature(functions.1);
+            if self.ty(slot).flags.intersects(TypeFlags::VOID) {
+                return true;
+            }
+            return match self.function_of_no_result_type(value) {
+                Some(function) => {
+                    let values = values_of_returns(self.ast, function);
+                    values.into_iter().all(|value| {
+                        let given = self.type_of_value(value);
+                        given.is_nil() || self.is_taken_by((given, slot), value)
+                    })
+                }
+                None => self.is_type_assignable_to(given, slot) && self.is_held_as(given, slot),
+            };
+        }
+        match self.run_of_argument(call, PairPlace::Argument(position)) {
+            Ok(RunOf::OnlyRead) => {
+                self.is_type_assignable_to(source, slot) && self.is_only_read_as(source, slot)
+            }
+            _ => self.is_taken_by((source, slot), value),
+        }
+    }
+
+    /// The type `whole` of a value with the part that `held` is of at the type of its holder,
+    /// and of what is around it no more than leads there; and the same with TypeScript's type
+    /// of the part. None where no one holds it, or where the way there is not known.
+    fn around_held(&mut self, whole: TypeId, held: &HeldPart) -> Option<Around> {
+        if held.holder == Holder::NoOne {
+            return None;
+        }
+        let mut ty = whole;
+        let mut levels = Vec::with_capacity(held.way.len());
+        for part in &held.way {
+            let part = part.clone()?;
+            let object = *self.objects_of(ty).first()?;
+            ty = self.part_type(object, &part)?;
+            levels.push((object, part));
+        }
+        let place = self.members_of_a_value(held.place, held.own);
+        Some(Around {
+            at_the_holders: self.type_around(&levels, place)?,
+            own: self.type_around(&levels, held.own)?,
+        })
+    }
+
+    /// A type of `part`, by the types that `levels` leads through, and the part of each.
+    fn type_around(&mut self, levels: &[(TypeId, Part)], part: TypeId) -> Option<TypeId> {
+        let mut around = part;
+        for (object, part) in levels.iter().rev() {
+            let object = *object;
+            around = match part {
+                Part::Member(name) if self.is_tuple_type(object) => {
+                    let position = index_named(self.ast.names.text(name))?;
+                    let mut elements = self.get_type_arguments(object).to_vec();
+                    *elements.get_mut(position)? = around;
+                    let target = self.ty(object).target();
+                    self.create_type_reference(target, &elements)
+                }
+                Part::Member(name) if !self.is_array_type(object) => {
+                    let property = self.get_property_of_type(object, name);
+                    if property.is_nil() {
+                        return None;
+                    }
+                    let member = self.create_symbol_with_type(property, around);
+                    let members = self.symbols.new_table();
+                    self.symbols.set(members, name, member);
+                    self.new_anonymous_type(SymbolId::NIL, members, &[], &[], &[])
+                }
+                _ => self.create_array_type(around),
+            };
+        }
+        Some(around)
+    }
+
+    /// The signature of the method `name` of the type `receiver` that the call resolved to
+    /// `resolved` of another instance of the same declaration.
+    fn method_at(
+        &mut self,
+        receiver: TypeId,
+        name: &Name,
+        resolved: SignatureId,
+    ) -> Option<SignatureId> {
+        // (The program calls a method of the array that it made.)
+        let receiver = self.get_non_nullable_type(receiver);
+        let receiver = self.as_written_to(receiver);
+        let method = self.get_type_of_property_of_type(receiver, name);
+        if method.is_nil() {
+            return None;
+        }
+        let declaration = self.declared_as(resolved);
+        let signatures = self.get_signatures_of_type(method, SignatureKind::CALL);
+        let signature = signatures.iter().copied().find(|&signature| {
+            declaration.is_some() && self.declared_as(signature) == declaration
+        })?;
+        if self.sig(signature).type_parameters.is_empty() {
+            return Some(signature);
+        }
+        let (generic, mapper) = (self.sig(resolved).target, self.sig(resolved).mapper);
+        if generic.is_nil() || mapper.is_nil() {
+            return None;
+        }
+        // (`flat` infers what it gives from the array that it is a method of.)
+        let this = self.get_this_type_of_signature(generic);
+        if this.is_some() {
+            let own = self.create_array_type(self.never_type);
+            let given = Around {
+                at_the_holders: receiver,
+                own,
+            };
+            let instance = self.instance_of((resolved, true), this, given)?;
+            return Some(self.signatures_of(&instance).0);
+        }
+        let parameters = self.sig(generic).type_parameters.clone();
+        let arguments: Vec<TypeId> = parameters
+            .into_iter()
+            .map(|parameter| self.instantiate_type(parameter, mapper))
+            .collect();
+        (arguments.len() == self.sig(signature).type_parameters.len())
+            .then(|| self.get_signature_instantiation(signature, &arguments, &[], 0))
+    }
+
+    /// The instance of the generic function that a call resolved to its instance `resolved`,
+    /// where the parameter of the type `parameter` is `given` a value with an empty array: each
+    /// type argument that says nothing of that is inferred again from the holder's type of it;
+    /// and the same instance as TypeScript sees the array. Where the type arguments
+    /// `are_inferred`, one that has more than the array gives it (`or(c[0], "a")`) is of both.
+    /// None where no type argument is of the array.
+    fn instance_of(
+        &mut self,
+        (resolved, are_inferred): (SignatureId, bool),
+        parameter: TypeId,
+        given: Around,
+    ) -> Option<Instance> {
+        let (generic, mapper) = (self.sig(resolved).target, self.sig(resolved).mapper);
+        if generic.is_nil()
+            || mapper.is_nil()
+            || parameter.is_nil()
+            || !self.could_contain_type_variables(parameter)
+        {
+            return None;
+        }
+        let inferred = self.inferred_from(generic, parameter, given.at_the_holders);
+        let of_its_own = self.inferred_from(generic, parameter, given.own);
+        let type_parameters = self.sig(generic).type_parameters.clone();
+        let mut arguments = Vec::new();
+        let mut is_widened = false;
+        for ((type_parameter, inferred), own) in
+            type_parameters.into_iter().zip(inferred).zip(of_its_own)
+        {
+            let argument = self.instantiate_type(type_parameter, mapper);
+            let mut changed = None;
+            if let Some(inferred) = inferred
+                && Some(inferred) != own
+                && !self.ty(argument).flags.intersects(TypeFlags::ANY)
+            {
+                if self.has_an_empty_array(argument) {
+                    changed = (inferred != argument).then_some((inferred, argument));
+                } else if are_inferred {
+                    let own = own.unwrap_or(self.never_type);
+                    changed = Some((self.joined(argument, inferred), own));
+                    is_widened = true;
+                }
+            }
+            arguments.push((argument, changed));
+        }
+        let is_changed = arguments.iter().any(|(_, changed)| changed.is_some());
+        is_changed.then_some(Instance {
+            generic,
+            arguments,
+            is_widened,
+        })
+    }
+
+    /// The signature that `instance` is by the holders of the array, and as TypeScript sees it.
+    fn signatures_of(&mut self, instance: &Instance) -> (SignatureId, SignatureId) {
+        let (places, owns): (Vec<TypeId>, Vec<TypeId>) = instance
+            .arguments
+            .iter()
+            .map(|&(argument, changed)| changed.unwrap_or((argument, argument)))
+            .unzip();
+        (
+            self.get_signature_instantiation(instance.generic, &places, &[], 0),
+            self.get_signature_instantiation(instance.generic, &owns, &[], 0),
+        )
+    }
+
+    /// What each type parameter of the function `generic` is inferred to be from a value of the
+    /// type `given` at a parameter of the type `parameter`.
+    fn inferred_from(
+        &mut self,
+        generic: SignatureId,
+        parameter: TypeId,
+        given: TypeId,
+    ) -> Vec<Option<TypeId>> {
+        let context = self.new_inference_context_of_signature(generic, InferenceFlags::NONE);
+        self.infer_types(context, given, parameter, InferencePriority::NONE, false);
+        let count = self.sig(generic).type_parameters.len();
+        (0..count)
+            .map(|index| {
+                let position = i32::try_from(index).ok()?;
+                self.has_inference_candidates(context, index)
+                    .then(|| self.get_inferred_type(context, position))
+            })
+            .collect()
+    }
+
+    /// The type of a value of the type `one` or `other`, by the wider one where it is so.
+    fn joined(&mut self, one: TypeId, other: TypeId) -> TypeId {
+        if self.is_type_assignable_to(one, other) {
+            other
+        } else if self.is_type_assignable_to(other, one) {
+            one
+        } else {
+            self.get_union_type(&[one, other])
+        }
+    }
+
+    /// What the parameter `parameter` of a callback takes of the empty arrays of the call that
+    /// it is given to.
+    pub(super) fn empties_of_a_parameter(
+        &mut self,
+        parameter: Node,
+        bounds: (&mut usize, usize),
+    ) -> Vec<HeldPart> {
+        let ast = self.ast;
+        let mut found = Vec::new();
+        let function = parameter.parent(ast);
+        if !matches!(
+            function.kind(ast),
+            SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
+        ) || parameter.dot_dot_dot_token(ast).is_some()
+        {
+            return found;
+        }
+        let mut argument = function;
+        while argument.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
+            argument = argument.parent(ast);
+        }
+        let call = argument.parent(ast);
+        if !matches!(
+            call.kind(ast),
+            SyntaxKind::CallExpression | SyntaxKind::NewExpression
+        ) {
+            return found;
+        }
+        let at = call.arguments(ast).iter().position(|each| each == argument);
+        let index = function
+            .parameters(ast)
+            .iter()
+            .position(|each| each == parameter);
+        let (Some(Ok(position)), Some(Ok(index))) =
+            (at.map(i32::try_from), index.map(i32::try_from))
+        else {
+            return found;
+        };
+        if !self.may_be_of_an_empty_array(call) {
+            return found;
+        }
+        // (What a function returns that is given before it, TypeScript infers first.)
+        for held in self.calls_held(call, bounds, at) {
+            let callbacks = (
+                self.callback_of(held.signature, position),
+                self.callback_of(held.own, position),
+            );
+            let (Some(callback), Some(own)) = callbacks else {
+                continue;
+            };
+            let place = self.try_get_type_at_position(callback, index);
+            let own = self.try_get_type_at_position(own, index);
+            if let Some(own) = self.own_beside(place, own) {
+                found.push(HeldPart::of_a_call(&held, place, own));
+            }
+        }
+        found
+    }
+
+    /// The signature of the callback that `signature` takes at `position`.
+    fn callback_of(&mut self, signature: SignatureId, position: i32) -> Option<SignatureId> {
+        let taken = self.try_get_type_at_position(signature, position);
+        if taken.is_nil() {
+            return None;
+        }
+        let taken = self.get_non_nullable_type(taken);
+        Some(self.get_single_call_signature(taken)).filter(|callback| callback.is_some())
+    }
+
+    /// The relation of each callback that `call` is given to what the call gives it of the empty
+    /// arrays that a place holds: the types that the program writes for its parameters.
+    pub(super) fn strict_check_callbacks(&mut self, call: Node, arguments: &[Node]) -> Outcome {
+        let ast = self.ast;
+        // (A tagged template's strings are no node of the program.)
+        let is_a_call = matches!(
+            call.kind(ast),
+            SyntaxKind::CallExpression | SyntaxKind::NewExpression
+        );
+        let takes_one = is_a_call && self.may_be_of_an_empty_array(call);
+        if !takes_one || arguments.iter().any(|&each| is_spread_element(ast, each)) {
+            return Outcome::Held;
+        }
+        let mut callbacks = Vec::new();
+        for (position, &argument) in arguments.iter().enumerate() {
+            let ty = self.type_of_value(argument);
+            let signature = if ty.is_some() {
+                self.get_single_call_signature(ty)
+            } else {
+                SignatureId::NIL
+            };
+            if signature.is_some()
+                && self.sig(signature).type_parameters.is_empty()
+                && !self.sig(signature).parameters.is_empty()
+                && let Ok(position) = i32::try_from(position)
+            {
+                callbacks.push((position, argument, (ty, signature)));
+            }
+        }
+        if callbacks.is_empty() {
+            return Outcome::Held;
+        }
+        if !self.strict_check.deciding {
+            return Outcome::Undecided;
+        }
+        for held in self.calls_held_there(call) {
+            for &(position, argument, callback) in &callbacks {
+                let called = (
+                    self.callback_of(held.own, position),
+                    self.callback_of(held.signature, position),
+                );
+                let (Some(own), Some(at_the_holders)) = called else {
+                    continue;
+                };
+                let outcome =
+                    self.strict_check_callback((argument, callback), (own, at_the_holders), &held);
+                if outcome != Outcome::Held {
+                    return outcome;
+                }
+            }
+        }
+        Outcome::Held
+    }
+
+    /// The positions of those parameters of the function that `argument` is written as which
+    /// have no written type.
+    fn parameters_of_no_written_type(&self, argument: Node) -> Vec<i32> {
+        let ast = self.ast;
+        let function = past_transparent(ast, argument);
+        if !matches!(
+            function.kind(ast),
+            SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
+        ) {
+            return Vec::new();
+        }
+        (0..)
+            .zip(function.parameters(ast).iter())
+            .filter(|(_, parameter)| parameter.type_(ast).is_nil())
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// The signature `called`, where the elements that `reader` stands for are of the type
+    /// `element`: for an error to name.
+    fn signature_read(
+        &mut self,
+        called: SignatureId,
+        (reader, element): (TypeId, TypeId),
+    ) -> SignatureId {
+        let mapper = self.new_simple_type_mapper(reader, element);
+        let mut parameters = Vec::new();
+        for parameter in self.sig(called).parameters.clone() {
+            let ty = self.get_type_of_symbol(parameter);
+            let ty = self.type_read(ty, mapper, DEPTH);
+            parameters.push(self.create_symbol_with_type(parameter, ty));
+        }
+        let result = self.get_return_type_of_signature(called);
+        let result = self.type_read(result, mapper, DEPTH);
+        let signature = self.sig(called);
+        let (flags, required) = (signature.flags, signature.min_argument_count);
+        let declaration = signature.declaration;
+        self.new_signature(
+            flags,
+            declaration,
+            &[],
+            SymbolId::NIL,
+            &parameters,
+            result,
+            TypePredicateId::NIL,
+            required,
+        )
+    }
+
+    /// `ty` by `mapper`, within the objects too that [`Checker::type_around`] made, which are no
+    /// type of the program's that the checker instantiates.
+    fn type_read(&mut self, ty: TypeId, mapper: MapperId, depth: usize) -> TypeId {
+        let Some(depth) = depth.checked_sub(1) else {
+            return ty;
+        };
+        let is_made = self.ty(ty).object_flags.intersects(ObjectFlags::ANONYMOUS)
+            && self.ty(ty).symbol.is_nil()
+            && !self.is_function_object_type(ty);
+        if is_made {
+            let members = self.symbols.new_table();
+            for property in self.get_properties_of_type(ty).to_vec() {
+                let member = self.get_type_of_symbol(property);
+                let member = self.type_read(member, mapper, depth);
+                let member = self.create_symbol_with_type(property, member);
+                let name = self.sym(property).name.clone();
+                self.symbols.set(members, &name, member);
+            }
+            return self.new_anonymous_type(SymbolId::NIL, members, &[], &[], &[]);
+        }
+        if self.is_array_type(ty) || self.is_tuple_type(ty) {
+            let mut elements = self.get_type_arguments(ty).to_vec();
+            for element in &mut elements {
+                *element = self.type_read(*element, mapper, depth);
+            }
+            let target = self.ty(ty).target();
+            return self.create_type_reference(target, &elements);
+        }
+        self.instantiate_type(ty, mapper)
+    }
+
+    /// See [`Checker::strict_check_callbacks`]: `argument`, a callback of the type and the
+    /// signature `callback`, which is called as `own` by TypeScript, and as `called` by what
+    /// holds the array.
+    fn strict_check_callback(
+        &mut self,
+        (argument, (ty, callback)): (Node, (TypeId, SignatureId)),
+        (own, called): (SignatureId, SignatureId),
+        held: &CallHeld,
+    ) -> Outcome {
+        let head = Some(diag::Argument_of_type_0_is_not_assignable_to_parameter_of_type_1);
+        let error_node = self.get_effective_check_node(argument);
+        self.forget_views(held.holder, error_node);
+        let count = i32::try_from(self.sig(callback).parameters.len()).unwrap_or(i32::MAX);
+        let mut parts = Vec::new();
+        let mut is_written = true;
+        let untyped = self.parameters_of_no_written_type(argument);
+        for index in 0..count {
+            // (TypeScript gives it the type that the call infers, and its reads are related.)
+            if untyped.contains(&index) {
+                is_written = false;
+                continue;
+            }
+            let taken = self.try_get_type_at_position(callback, index);
+            let given = self.try_get_type_at_position(own, index);
+            let place = self.try_get_type_at_position(called, index);
+            if taken.is_nil() || given.is_nil() || place.is_nil() {
+                continue;
+            }
+            is_written &= !self.has_an_empty_array(taken);
+            parts.push((taken, HeldPart::of_a_call(held, place, given)));
+        }
+        // (With each parameter's type written, the function is what the error is of: of the first
+        // that does not agree with what it is called with.)
+        let is_apart = is_written.then(|| {
+            parts.iter().find_map(|(taken, part)| {
+                let taken = (*taken, RunOf::Plain);
+                match held.holder {
+                    Holder::NoOne => None,
+                    Holder::Place => self.apart(taken, part, DEPTH).map(|_| called),
+                    Holder::Readers(reader) => {
+                        let (element, _) = self.apart_from_readers(taken, part, reader)?;
+                        let element = self.elements_read(reader, element);
+                        Some(self.signature_read(called, (reader, element)))
+                    }
+                }
+            })
+        });
+        if let Some(called) = is_apart.flatten() {
+            let place = self.get_or_create_type_from_signature(called);
+            let apart = if self.is_type_assignable_to(ty, place) {
+                Apart::Held(ty, place)
+            } else {
+                Apart::Unassignable(ty, place)
+            };
+            let outcome = self.report_apart(apart, argument, (error_node, head), None);
+            if outcome != Outcome::Held {
+                return outcome;
+            }
+        }
+        for (taken, part) in parts {
+            let taken = (taken, RunOf::Plain);
+            let outcome = self.relate_held_empty(taken, (argument, part), (error_node, None), None);
+            if outcome != Outcome::Held {
+                return outcome;
+            }
+        }
+        Outcome::Held
+    }
+}

@@ -882,7 +882,7 @@ impl Checker<'_> {
 
     /// The names of the members that a spread of a value of the object type `ty`
     /// always writes; none where they are more than [`STEPS`].
-    fn surely_spread(&mut self, ty: TypeId) -> Vec<Name> {
+    pub(super) fn surely_spread(&mut self, ty: TypeId) -> Vec<Name> {
         if !self.ty(ty).flags.intersects(TypeFlags::OBJECT) {
             return Vec::new();
         }

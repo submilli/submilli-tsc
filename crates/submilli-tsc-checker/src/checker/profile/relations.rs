@@ -135,7 +135,7 @@ use super::empty_arrays::EmptyArrays;
 use super::iterable_members::Redeclared;
 use super::literal_members::Read;
 use super::member_variance::{INDEX_VARIANCE, SpineEntry, UNWIDENED_LITERAL, ValueHold};
-use super::pattern_values::is_in_a_pattern;
+use super::pattern_values::{Step, is_in_a_pattern};
 use super::shared_parts::Sharing;
 use super::shared_type_parameters::SHARED_TYPE_PARAMETER_ASSIGNMENT;
 use crate::diagnostics::Message;
@@ -1039,6 +1039,13 @@ pub(super) enum DeferredSite {
         /// Whether an elaboration met it first (`elaboration_sites`).
         elaborated: bool,
     },
+    /// A cast of an empty array that a place holds
+    /// ([`Checker::strict_check_cast_of_empties`]).
+    Cast {
+        node: Node,
+        /// Whether an elaboration met it first (`elaboration_sites`).
+        elaborated: bool,
+    },
     /// The overloads of an implementation the pin finds compatible with it
     /// ([`Checker::strict_check_overloads_at`], I-793).
     Overloads {
@@ -1450,6 +1457,9 @@ impl Checker<'_> {
     /// as a cast's. The state to give back to
     /// [`Checker::leave_cast_comparison`].
     pub(crate) fn enter_cast_comparison(&mut self, node: Node) -> Option<Node> {
+        if !self.skips_elaborated_site(node) {
+            self.defer_a_cast_of_empties(node);
+        }
         std::mem::replace(&mut self.strict_check.cast_node, Some(node))
     }
 
@@ -2044,6 +2054,11 @@ impl Checker<'_> {
                         }
                         self.strict_check_comparison(comparison);
                     }
+                    DeferredSite::Cast { node, elaborated } => {
+                        if !self.met_by_the_program_since(elaborated, node) {
+                            self.strict_check_cast_of_empties(node);
+                        }
+                    }
                     DeferredSite::Overloads {
                         body,
                         implementation,
@@ -2300,6 +2315,27 @@ impl Checker<'_> {
         self.strict_check.site_values = saved;
     }
 
+    /// Whether `value` is what an arrow function gives as its body, or a branch of a
+    /// conditional, within what the pin looks through: it is then a site's error node and its
+    /// value both, as the target of a pattern is (I-3661, I-3662).
+    fn is_a_body(&self, value: Node) -> bool {
+        let ast = self.ast;
+        let mut around = value.parent(ast);
+        while around.is_some()
+            && matches!(
+                around.kind(ast),
+                SyntaxKind::ParenthesizedExpression | SyntaxKind::SatisfiesExpression
+            )
+        {
+            around = around.parent(ast);
+        }
+        around.is_some()
+            && matches!(
+                around.kind(ast),
+                SyntaxKind::ArrowFunction | SyntaxKind::ConditionalExpression
+            )
+    }
+
     /// The strict check of a site of the program: [`Checker::strict_check_held_at`],
     /// then, where its error node is a target that takes a part of a value
     /// (`pattern_values`), of each part that another place holds.
@@ -2315,12 +2351,10 @@ impl Checker<'_> {
         let (error_node, expr, head_message) = place;
         // (The pin relates a pattern's target as its own value, and a loop's
         // variable by the value looped over. A target's default is an
-        // assignment, whose site's value is no part of the pattern's. An
-        // arrow function's body is related as its own value too, D-1971.)
+        // assignment, whose site's value is no part of the pattern's.)
         let parent = error_node.parent(self.ast);
-        let is_returned = parent.is_some() && parent.kind(self.ast) == SyntaxKind::ArrowFunction;
         let takes_a_part = kind == RelationKind::Assignable
-            && (expr == error_node && !is_returned
+            && (expr == error_node && !self.is_a_body(error_node)
                 || parent.is_some() && parent.kind(self.ast) == SyntaxKind::ForOfStatement);
         if !takes_a_part {
             let outcome =
@@ -2442,6 +2476,17 @@ impl Checker<'_> {
             &[value],
             Some(hold),
         )
+    }
+
+    /// Whether the second type of `pair` takes `value`, of the first, by TypeScript and by the
+    /// hooks: nothing is reported.
+    pub(super) fn is_taken_by(&mut self, pair: (TypeId, TypeId), value: Node) -> bool {
+        self.is_type_assignable_to(pair.0, pair.1) && {
+            let place = (value, Node::NIL, None);
+            let kind = RelationKind::Assignable;
+            let output = Some(&mut Vec::new());
+            self.strict_check_held_at(pair, kind, None, place, output, &[value]) == Outcome::Held
+        }
     }
 
     /// [`Checker::strict_check_at`] of a relation whose source is the
@@ -3419,7 +3464,7 @@ impl Checker<'_> {
                 return outcome;
             }
         }
-        Outcome::Held
+        self.strict_check_callbacks(node, args)
     }
 
     /// [`Checker::strict_check_empties`] of each argument that the relation `pair` of the call
@@ -3438,11 +3483,18 @@ impl Checker<'_> {
             } else {
                 target
             };
-            if value.is_nil() || slot.is_nil() || is_spread_element(self.ast, value) {
+            if value.is_nil() || slot.is_nil() {
                 continue;
             }
             let error_node = self.get_effective_check_node(value);
             let place = (error_node, Some(pair.head));
+            // (Each element of a spread is an argument.)
+            let is_spread = is_spread_element(self.ast, value);
+            let value = if is_spread {
+                value.expression(self.ast)
+            } else {
+                value
+            };
             // (A parameter that its function only reads takes what the place holds as such,
             // where no assignment is the argument.)
             let is_alone = matches!(
@@ -3457,7 +3509,11 @@ impl Checker<'_> {
             } else {
                 RunOf::Plain
             };
-            let outcome = self.strict_check_empties((slot, of), (value, &[]), place, None);
+            let steps: &[Step] = if is_spread { &[Step::Each] } else { &[] };
+            let at = args.iter().position(|&each| each == value);
+            let at = at.and_then(|at| Some((node, i32::try_from(at).ok()?)));
+            let value = (value, steps, at.filter(|_| !is_spread));
+            let outcome = self.strict_check_empties_given((slot, of), value, place, None);
             if outcome != Outcome::Held {
                 return outcome;
             }
@@ -4146,6 +4202,7 @@ impl Checker<'_> {
             None,
         );
         if first.related {
+            self.defer_a_cast_of_empties(node);
             return;
         }
         let second = self.run_strict(
@@ -4158,6 +4215,7 @@ impl Checker<'_> {
             None,
         );
         if second.related {
+            self.defer_a_cast_of_empties(node);
             return;
         }
         let Some(fired) = first.fired.or(second.fired) else {
@@ -4196,6 +4254,17 @@ impl Checker<'_> {
             create_diagnostic_chain_from_error_chain(self.ast, Some(&chain), node, &[])
         {
             self.report_strict(vec![diagnostic], fired.row, None);
+        }
+    }
+
+    /// Leaves the cast `node` to the end of the file's check, where it may be of an empty array
+    /// that a place holds.
+    fn defer_a_cast_of_empties(&mut self, node: Node) {
+        if self.may_hold_an_empty_array(node.expression(self.ast)) {
+            self.strict_check.deferred.push(DeferredSite::Cast {
+                node,
+                elaborated: self.strict_check.elaborating,
+            });
         }
     }
 

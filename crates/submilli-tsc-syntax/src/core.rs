@@ -2310,6 +2310,10 @@ pub struct Diagnostic {
     /// of the relation hook whose strict check reported the diagnostic
     /// (`profile::relations`), none of every other; Go: ast/diagnostic.go:Diagnostic.
     pub submilli_rule: Option<&'static str>,
+    /// SUBMILLI INTERVENTION (D-906): new, whether the relation is of an
+    /// array written empty, or of what was read of one, whose holder's type
+    /// the error names (`profile::empty_reads`); Go: ast/diagnostic.go:Diagnostic.
+    pub is_of_an_empty_array: bool,
 }
 
 /// Go `...any` diagnostic arguments. Go formats each with `%v`; we use

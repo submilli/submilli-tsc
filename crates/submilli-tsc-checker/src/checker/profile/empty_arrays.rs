@@ -241,7 +241,7 @@ impl Checker<'_> {
                 self.is_aliasing_assignment(past_transparent(self.ast, given))
             });
         let mut ways = Ways::new();
-        for held in self.empties_at(value) {
+        for held in self.placed_empties_at(value) {
             // (A way that is not known leads to none that the site is related to.)
             let place = held.place;
             if let Some(way) = held.way.into_iter().collect() {
@@ -386,7 +386,7 @@ impl Checker<'_> {
             return None;
         }
         let mut only = None;
-        for held in self.empties_at(value) {
+        for held in self.placed_empties_at(value) {
             let place = held.whole_place()?;
             // (Its type is then that of each that writes the array.)
             if self.has_a_part(place, |c, part| c.is_readonly_array_type(part)) {

@@ -500,6 +500,7 @@ pub fn new_diagnostic(
         repopulate_info: None,
         // SUBMILLI INTERVENTION (D-906): no row's; Go: ast/diagnostic.go:NewDiagnostic.
         submilli_rule: None,
+        is_of_an_empty_array: false,
     }
 }
 
@@ -564,6 +565,7 @@ pub fn new_external_diagnostic(
         repopulate_info: None,
         // SUBMILLI INTERVENTION (D-906): no row's; Go: ast/diagnostic.go:NewExternalDiagnostic.
         submilli_rule: None,
+        is_of_an_empty_array: false,
     }
 }
 

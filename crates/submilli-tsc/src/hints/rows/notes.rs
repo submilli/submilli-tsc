@@ -17,6 +17,9 @@ pub(in crate::hints) const SHARED_TYPE_PARAMETER_ASSIGNMENT: &str =
 /// [`ARRAY_INVARIANCE`] of a value that holds a `[]` with no type of its own.
 pub(super) const EMPTY_ARRAY_REPAIR: &str = "TypeScript gives the type `never[]` to a `[]` for which none is written, and each function that takes it may put elements of its own type in: declare the type where the `[]` is written (`const o: { xs: string[] } = { xs: [] }`), so that each use of it has the same one";
 
+/// [`repair_of`] row [`ARRAY_INVARIANCE`] of what is read of an array that is written empty.
+pub(super) const EMPTY_ARRAY_READ: &str = "an array written empty with no type (`[]`) holds what every place that takes it may add, and the error names that type: read it at that type and test an element before use (`typeof x === \"string\"`), or declare one type for the array where it is made";
+
 /// Why the row `row` rejects what TypeScript accepts, and what to write;
 /// `None` of a row whose own hint says it.
 pub(super) fn repair_of(row: &str) -> Option<&'static str> {

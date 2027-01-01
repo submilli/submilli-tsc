@@ -22826,7 +22826,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (`fresh_values` knows them).
 - Found by PRF-384's programs.
 - Owner: PRF-399.
-- Status: open.
+- Status: resolved by PRF-399 (D-1987 to D-1993), but for what I-3716 to I-3718, I-3720 and I-3721 have and the bounds above, past which nothing is told.
 
 ## I-3597 — The rest of a declaration's object pattern keeps a literal's exemption
 
@@ -22903,19 +22903,24 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
     `n(o.a); o.a.slice().join()`, `return o.a.slice();` of a `number[]`; a method that takes elements out, whose result is used (`n(o.a); if (o.a.pop() === undefined) …`);
   - one that a function takes at a type parameter (`function len<T>(p: readonly T[]): number`), and one among the values of a loop: `for (const p of [o.a, o.b]) { n(p); }`;
   - one that a written literal puts in a part: `const o = { b: { c: [] } }; const x = { c: [] }; o.b = { c: x.c }; n(o.b.c); rn(x.c);`.
-  - of the arrays that an assignment gave to a place (D-1971), each read at the type of that: a variable that is assigned again (`let k = (o = []); k = (o = []); const p: SN[] = k;`),
-    an array in one that `slice` or `concat` copies (`[(o = [])].slice()`), one whose place only reads it and that two names write at one type
+  - of the arrays that an assignment gave to a place (D-1971), each read at the type of that:
+    one whose place only reads it and that two names write at one type
     (`const c = { x: (z = []) }; w(c.x); w(c.x);` of a `z: readonly SN[]`, or of an `unknown`), an array's elements that also go where no type is written
-    (`const c = [(o = [])]; const p: readonly SN[][] = c; return [p, c];`, and with `as const`), a generic function that does more than give its argument back
-    (`const kp = <X>(x: X): X => { kept.push(x); return x; }; w(kp((o = [])));`, one that wraps it, `id(id)(o = [])`, an argument cast to a tuple), a member of a namespace import (`M.c`),
-    one beside an array that no place has, in a literal given back (`const c = id({ a: (o = []), b: [] }); w(c.a); w(c.b); w(c.a);`), the rest of a pattern
-    (`const { z, ...r } = { a: (o = []), z: 1 }; w(r.a);`), and a loop over a literal (`for (const c of [(o = [])]) { w(c); }`). PRF-384 accepted them, and what each reads there at another type.
+    (`const c = [(o = [])]; const p: readonly SN[][] = c; return [p, c];`, and with `as const`), a generic function that is given an argument cast to a tuple,
+    a member of a namespace import (`M.c`),
+    one beside an array that no place has, in a literal given back (`const c = id({ a: (o = []), b: [] }); w(c.a); w(c.b); w(c.a);`), and the rest of a pattern
+    (`const { z, ...r } = { a: (o = []), z: 1 }; w(r.a);`). PRF-384 accepted them, and what each reads there at another type. PRF-399 accepts again a variable that is assigned again, an array in one that
+    `slice` copies, a generic function that does more than give its argument back (`id(id)(o = [])` too), and a loop over a literal.
     Also an array whose place has it at two types, read twice at one (`o: number[] | string[]`), one whose place is an `unknown` or only reads, given by an arrow function (`(): SN[] => c`) or
     in an object that is read once (`const c = { x: (o = []) }; const p: { readonly x: number[] } = c;`); a cast to its own type (`c as typeof c`); a `const` held by two members of a literal
     that is read at a view of one (`const d = { a: c, b: c }; const p: { readonly a: { readonly x: SN[] } } = d;`); one of a union, beside its own view (`return [c, p]`); `id({ v: c })` at a nested view.
     And those past a bound: 1,024 values or places of one value, some 511 such members of one literal, 32 views of a `const`, 64 levels;
   - with no place at all: `const { x } = { x: [] }; n(x);`, a member that a function of a written type gives (`const k = { x: [] }; const f: () => number[] = () => k.x;`), a `const` that is also held
     where no type is written (`const c = { x: [] }; const p: { readonly x: number[] } = c; return [p, c];`), and a `const` of another module (`export const e = { a: [] };`).
+  - of a `const c = { x: [] }`, a generic function that adds to the array at two calls (`add(c.x, "a"); add(c.x, "b");` of an `add<T>(xs: T[], v: T)`), and an element that a test tells beside a wider use
+    (`const q: (string | number)[] = c.x; for (const x of c.x) { if (typeof x === "string") { const s: string = x; } }`), which D-1990 would take (D-1994);
+  - what a generic function builds around one: `const p: { v: number[] } = wrap([]);` of a `wrap<X>(x: X): { v: X }`, which infers `never[]`; and of `wrap(o = [])` where the place read is a union
+    (`{ v: SN[] | null }`).
 - TypeScript: accepted. Ours: TS2345 with row `array-invariance`; accepted, holes and all, before PRF-388 where the array is given as itself or in a `readonly` member.
   Refused before it too, by rows O-20 and O-21: a function's result (`const o = mk();`), `Object.assign({}, { a: [] })`, a `let`, a `const` of the array alone (`const e = []`)
   and a conditional copy.
@@ -22990,7 +22995,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: look past what is around the value to the function whose body it is.
 - Found by the second fix check of PRF-388's landing.
 - Owner: PRF-399.
-- Status: open.
+- Status: closed. PRF-399 (D-1994), but for `=> c as (string | number)[]`: the cast is the program's own, and is accepted of an array of a written type too (D-1991). Tests: `crates/submilli-tsc/tests/empty_reads.rs`.
 
 ## I-3663 — A site that reads a `const` of many placed empty arrays builds its type twice
 
@@ -22999,4 +23004,80 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: build the second only where the first does not serve the target; share the types of the members that hold none.
 - Found by the second fix check of PRF-388's landing.
 - Owner: HRD-002.
+
+## I-3716 — A variable that is given empty arrays of several places is of none of them
+
+- Program, of an `o: (string | number)[]` and a `b: string[]`: `let c = (o = []); if (w) c = (b = []); o.push(1); const t: string = c[0]!; t.toUpperCase();`. The same
+  of `let c = (o = []); if (w) c = [];`, and of a loop or a method. The array itself (`const p: string[] = c;`) is refused since PRF-388 (D-1966), the sound uses too (I-3656).
+- TypeScript: accepted; JavaScript: `TypeError: x.toUpperCase is not a function`. Ours: accepted, before PRF-399 too: an unsound acceptance of row `array-invariance` (O-20). Refused where one
+  place holds every value (D-1992), and of a `const`.
+- Cause: TypeScript's type of each value is `never[]`, so its flow does not tell which one a read meets, and to take them all would refuse
+  `let c = (o = []); const q: (string | number)[] = c; c = (b = []); const p: string[] = c;`, which is sound.
+- Fix: walk the flow back from the read to the assignments that reach it, and take the places of those; from another function, of all.
+- Found by PRF-399's generated programs.
+- Owner: PRF-416.
+- Status: open.
+
+## I-3717 — A cast of an element of an empty array to a narrower type has no test at the run
+
+- Program, of an `o: (string | number)[]`: `const c = (o = []); o.push(1); const t = c[0]! as string; t.toUpperCase();`.
+- TypeScript: accepted; JavaScript: `TypeError: t.toUpperCase is not a function`. Of `const x: string | number = o[0]!; x as string`, the cast is tested at the run (row `checked-as`, O-40) and throws there. Here
+  TypeScript's type of the value is `never`, which proves any cast, so that no test is written.
+- Fix: a value whose type is `never` proves no cast: write the test (`is_cast_proven`, D-919), but where the program cannot reach it.
+- Found by PRF-399's programs. The same before it.
+- Owner: PRF-416.
+- Status: open.
+
+## I-3718 — Some empty arrays that no assignment gives to a place are held by no one
+
+- Programs, each of which reads the array at a `string[]` `p` and a `(string | number)[]` `q`, and pushes a number to `q`: `for (const c of [{ x: [] }]) { … c.x … }`, where no variable or assignment of the file
+  takes another empty array; `class A { xs = []; }` with `a.xs`; a function within a
+  literal at a function's type (`const k: { f: () => string[] } = { f: () => c }` of a `const c = (o = [])`), which is related where the function itself is given to the type.
+- Since PRF-388 (D-1966) these are refused, each use at an array type of its own; what D-1990 adds for a variable (D-1994: a cast that writes the array, an element of a copy) is not told of them.
+- TypeScript: accepted; JavaScript: `TypeError: x.toUpperCase is not a function`. Ours: where a cast or a copy is one of the uses, accepted, before PRF-399 too: an unsound acceptance of row `array-invariance` (O-20).
+- Also past the bounds of `profile/empty_reads.rs` and `held_empties.rs`, where nothing is told: 1,024 values or places of one value, 64 levels, 64 types of readers of one array, 16 copies one of
+  another.
+- Fix: note the empty array of a loop's literal (`note_empty_given`); give a class's field with no written type the readers of a variable (D-1990), by its declaration.
+- Found by PRF-399's programs.
+- Owner: PRF-416.
+- Status: open.
+
+## I-3719 — An object of many empty arrays given to a generic function many times takes time of the order of the square
+
+- Program: `const c = { k0: [], k1: [], … };` of n members, and n reads `const p0: string[] = id(c).k0;` of a `const id = <X>(x: X): X => x;`.
+- n = 500: 2.8 s in a build at `opt-level` 1, 0.5 s before PRF-399, which is of the same order: the square of n. Of members that a place holds (`k0: (o = [])`), n = 400: 1.9 s, 0.6 s before.
+- Cause: what the call gives is found of each member, and the one that is read is taken of these (`calls_held`, `profile/empty_calls.rs`), once for the call and once for the member
+  that is read of it: a site's further asks are answered by what was found last (`last`, `profile/held_empties.rs`).
+- Beside it, a read of an element of a union of up to 32 members, with a test on its way, walks the flow once for each member (`left_by`, `profile/empty_reads.rs`): 800 such reads in one function take
+  5.8 s, 1.1 s before, the pin's own walks being of that order (the square of the reads).
+- And `id(c)[i]` read once of each of the n elements of a tuple `c` of empty arrays: 400 take 3.4 s on a loaded machine, 0.5 s before.
+- Fix: walk once and take the members apart at the end of the walk; pass the way that is read down to `empties_of`.
+- Found by PRF-399's measurements and its review.
+- Owner: HRD-002 (budgets).
+- Status: open.
+
+## I-3720 — A value whose inferred type took in the element of an empty array is read at that type with no site
+
+- Programs, of an `o: (string | number)[]` that is pushed a number, a `b: string[]` and `const c = (o = [])`: `const h = c.length > 0 ? c[0]! : "none"; h.toUpperCase();`; of `const c = (b = [])`,
+  `const q = w ? c : o; q.push(1);`; `all.map((x: string) => x.toUpperCase())` and `upper(all.slice())` of a `const all = [...c, "x"]`; `const q: string[] = of(...c);` of an `of<T>(...xs: T[]): T[]`;
+  `const { z = c[0]! } = given();` of a `z?: string`; and `add(b, c[0]!)` of an `add<T>(xs: T[], v: T)` and the `b: string[]`.
+- TypeScript: accepted, as it types the element `never`, which a union drops; JavaScript: `TypeError: h.toUpperCase is not a function`. Of an array of a written type, TypeScript has the error (TS2339). Ours:
+  accepted, before PRF-399 too: an unsound acceptance of row `array-invariance` (O-20). Read at a written type (`const t: string = h;`), it is refused (D-1993).
+- Fix: a site at each use of a value with such a part whose type is not written: a member's read and a call's receiver; the inference of a type parameter
+  from a spread of the array; and the relation of the other arguments of a call to the type argument that the element gives.
+- Found by PRF-399's review.
+- Owner: PRF-416.
+- Status: open.
+
+## I-3721 — Some ways that an empty array goes are not followed
+
+- Programs, of the same `c`: `const s: Record<string, string> = { [k]: c[0]! };` of a computed name; `const q: string[] = memo(() => (o = []))();`, what a function gives that a generic call gave back,
+  which PRF-388 (D-1966) refuses.
+- And what an argument of a method adds to its receiver or to what it gives, past a test: of a `const c = { x: [] }; (c.x as number[]).push(1);`,
+  `const q: string[] = c.x.filter((v) => typeof v === "string").concat(c.x);`, the same with `as string[]` or of `toSpliced(0, 0, ...c.x)`, and `f.push(c.x[0]!)` or `f.push(...c.x)` of the filtered `f`; and
+  `c.filter((v) => typeof v === "string").concat(c)` of a `const c = (o = [])`. The result is taken for one whose elements all passed the test. Found by the fix check of PRF-399's landing.
+- TypeScript: accepted; JavaScript: `TypeError: … is not a function`. Ours: the first and the last accepted, before PRF-399 too: an unsound acceptance of row `array-invariance` (O-20).
+- Fix: add what the arguments of a method that keeps them add (`concat`, `push`, `toSpliced`) to what is held of its receiver and its result; relate a part of a name that is not known to the index signature of the place; and type the result of a function's type as that of a function.
+- Found by PRF-399's review.
+- Owner: PRF-416.
 - Status: open.
