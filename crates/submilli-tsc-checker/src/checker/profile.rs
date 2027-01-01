@@ -225,6 +225,7 @@
 )]
 
 mod absorbed;
+mod assigned_members;
 mod before_tests;
 mod brand_members;
 pub(crate) use absorbed::JoinedWays;
@@ -236,7 +237,9 @@ mod cast_values;
 mod context_places;
 mod empty_arrays;
 mod empty_calls;
+mod empty_members;
 mod empty_object_route;
+mod empty_patterns;
 mod empty_reads;
 mod empty_uses;
 mod equal_objects;
@@ -271,6 +274,8 @@ mod object_rewrites;
 mod object_uses;
 mod only_read;
 mod only_read_walk;
+mod operator_uses;
+mod other_names;
 mod overloads;
 mod passed_overloads;
 mod pattern_values;

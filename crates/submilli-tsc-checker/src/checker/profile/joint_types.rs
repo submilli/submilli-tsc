@@ -1036,6 +1036,18 @@ impl Checker<'_> {
         Some(found).filter(|found| found.is_some())
     }
 
+    /// [`Checker::part_type`] of a value of `ty` that is of any of several objects, where each has
+    /// the part: of all their types.
+    pub(super) fn part_type_of_each(&mut self, ty: TypeId, part: &Part) -> Option<TypeId> {
+        let ty = self.get_non_nullable_type(ty);
+        let mut found = Vec::new();
+        for member in self.union_members(ty) {
+            let object = self.get_apparent_type(member);
+            found.push(self.part_type(object, part)?);
+        }
+        (!found.is_empty()).then(|| self.get_union_type(&found))
+    }
+
     /// Whether the argument `argument` of `call` is given to a parameter that its
     /// function only reads.
     fn is_given_to_be_read(&mut self, call: Node, argument: Node) -> bool {

@@ -33,12 +33,12 @@
     clippy::cast_precision_loss
 )]
 
-use super::empty_reads::Apart;
+use super::empty_reads::{Apart, Use};
 use super::held_empties::{HeldPart, Holder};
 use super::joint_types::Part;
 use super::member_variance::ARRAY_INVARIANCE;
 use super::relations::{Outcome, RunOf};
-use super::written_values::past_transparent;
+use super::written_values::{cast_value, past_transparent};
 use crate::diagnostics::Message;
 use crate::prelude::*;
 
@@ -69,12 +69,17 @@ impl Checker<'_> {
                     }
                     // (Asked where each reader is known: `settle_casts_of_empties`.)
                     SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
-                        if checker.may_hold_an_empty_array(node.expression(ast)) =>
+                        // (An `as const` names no type.)
+                        if !is_const_assertion(ast, node)
+                            && checker.may_hold_an_empty_array(node.expression(ast)) =>
                     {
                         checker.strict_check.held_empties.casts.push(node);
                     }
                     _ => {}
                 }
+                checker.instantiation_count = 0;
+                checker.strict_check_operation(node);
+                checker.strict_check_pattern(node);
                 let from = pending.len();
                 node.for_each_child(ast, |child| {
                     pending.push(child);
@@ -91,6 +96,7 @@ impl Checker<'_> {
     fn strict_check_use(&mut self, access: Node) {
         let ast = self.ast;
         let whole = access.expression(ast);
+        self.strict_check_put_by_a_cast(access);
         let own = self.type_of_value(whole);
         if own.is_nil()
             || self.ty(own).flags.intersects(TypeFlags::ANY_OR_UNKNOWN)
@@ -107,7 +113,7 @@ impl Checker<'_> {
                 continue;
             }
             let is_told = if !self.is_never(held.own) {
-                self.strict_check_written_elements(access, (whole, own), &held)
+                self.strict_check_written_elements(access, own, &held)
             } else if self.is_never(own) {
                 // (TypeScript's own error is that a `never` has no member.)
                 Outcome::Held
@@ -120,9 +126,81 @@ impl Checker<'_> {
         }
     }
 
+    /// The check of what `access`, of a cast of an empty array that a variable alone holds, writes
+    /// in it: what the cast names is the program's word for it, and the value is put in it.
+    fn strict_check_put_by_a_cast(&mut self, access: Node) {
+        let ast = self.ast;
+        let whole = access.expression(ast);
+        let mut operand = past_exclamations(ast, whole);
+        while let Some(inner) = cast_value(ast, operand) {
+            operand = past_exclamations(ast, inner);
+        }
+        if operand == past_exclamations(ast, whole)
+            || !self.may_hold_an_empty_array(operand)
+            || self.is_told_where_given(operand)
+            || self.is_told_of_a_cast(whole)
+        {
+            return;
+        }
+        let (values, head) = self.values_written(access);
+        let puts = if values.is_empty() && access.kind(ast) == SyntaxKind::ElementAccessExpression {
+            self.puts_otherwise(access)
+        } else {
+            Vec::new()
+        };
+        if values.is_empty() && puts.is_empty() {
+            return;
+        }
+        for held in self.empties_at(operand) {
+            let Holder::Readers(reader) = held.holder else {
+                continue;
+            };
+            let array = self.array_of_never(held.own);
+            if !held.way.is_empty() || held.is_unsure || held.is_copied || !self.is_of_never(array)
+            {
+                continue;
+            }
+            for &value in &values {
+                let node = if head.is_some() { value } else { access };
+                let given = (value, self.type_written(value));
+                if self.strict_check_put(given, (reader, Use::Puts), (node, head)) != Outcome::Held
+                {
+                    return;
+                }
+            }
+            for put in &puts {
+                let element = self.get_base_type_of_literal_type(put.ty);
+                let added = (reader, element, Use::Puts);
+                if self.strict_check_added(added, put.value, (access, None)) != Outcome::Held {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// The values that `access`, by a method of the array or as the target of an assignment,
+    /// writes in it, and the head of an error of an argument.
+    fn values_written(&mut self, access: Node) -> (Vec<Node>, Option<&'static Message>) {
+        let ast = self.ast;
+        let call = access.parent(ast);
+        let is_called =
+            call.kind(ast) == SyntaxKind::CallExpression && call.expression(ast) == access;
+        if is_called {
+            let Some(from) = self.first_written((call, access)) else {
+                return (Vec::new(), None);
+            };
+            let head = diag::Argument_of_type_0_is_not_assignable_to_parameter_of_type_1;
+            let arguments = call.arguments(ast).iter().skip(from);
+            return (arguments.collect(), Some(head));
+        }
+        let is_an_element = access.kind(ast) == SyntaxKind::ElementAccessExpression;
+        let value = self.value_put(access).filter(|_| is_an_element);
+        (value.into_iter().collect(), None)
+    }
+
     /// Whether `name` is one of a variable, or of a part of one, whose declaration, or an
     /// assignment to it, has the error of what it holds: a use of it would say the same again.
-    fn is_told_where_given(&mut self, name: Node) -> bool {
+    pub(super) fn is_told_where_given(&mut self, name: Node) -> bool {
         let ast = self.ast;
         let mut name = past_exclamations(ast, name);
         while matches!(
@@ -165,7 +243,7 @@ impl Checker<'_> {
 
     /// The types that the holder of `held`, an element of its array, gives it, where TypeScript's
     /// type of the value is `own`.
-    fn types_of_an_element(&mut self, held: &HeldPart, own: TypeId) -> Vec<TypeId> {
+    pub(super) fn types_of_an_element(&mut self, held: &HeldPart, own: TypeId) -> Vec<TypeId> {
         match held.holder {
             Holder::Place => vec![held.place],
             Holder::Readers(reader) if self.union_members(held.place).contains(&reader) => {
@@ -236,7 +314,7 @@ impl Checker<'_> {
 
     /// Whether each value of the type `ty` has the member `name`: past a `?.`, where it
     /// `is_optional`, each that is some.
-    fn has_the_member(&mut self, ty: TypeId, name: &Name, is_optional: bool) -> bool {
+    pub(super) fn has_the_member(&mut self, ty: TypeId, name: &Name, is_optional: bool) -> bool {
         self.union_members(ty).into_iter().all(|member| {
             let flags = self.ty(member).flags;
             if flags.intersects(TypeFlags::NULLABLE) {
@@ -270,7 +348,7 @@ impl Checker<'_> {
     fn strict_check_written_elements(
         &mut self,
         access: Node,
-        (whole, own): (Node, TypeId),
+        own: TypeId,
         held: &HeldPart,
     ) -> Outcome {
         let ast = self.ast;
@@ -278,31 +356,19 @@ impl Checker<'_> {
         if held.is_copied || !self.is_of_never(array) {
             return Outcome::Held;
         }
-        let call = access.parent(ast);
-        let is_called = call.kind(ast) == SyntaxKind::CallExpression
-            && call.expression(ast) == access
-            && self.receiver_of(call) == Some(whole);
-        let (values, head): (Vec<Node>, _) = if is_called {
-            let Some(from) = self.first_written(call) else {
-                return Outcome::Held;
-            };
-            let head = diag::Argument_of_type_0_is_not_assignable_to_parameter_of_type_1;
-            let arguments = call.arguments(ast).iter().skip(from);
-            (arguments.collect(), Some(head))
-        } else {
-            let is_an_element = access.kind(ast) == SyntaxKind::ElementAccessExpression;
-            let value = self.value_put(access).filter(|_| is_an_element);
-            (value.into_iter().collect(), None)
-        };
+        let (values, head) = self.values_written(access);
+        if values.is_empty() && access.kind(ast) == SyntaxKind::ElementAccessExpression {
+            return self.strict_check_put_otherwise(access, held);
+        }
         // (Of an array that TypeScript says has no element, it has the error of a value.)
         let own = self.array_of_never(own);
         let is_told = self.is_of_never(own);
         for value in values {
-            let node = if is_called { value } else { access };
+            let node = if head.is_some() { value } else { access };
             let outcome = match held.holder {
                 Holder::Readers(reader) => {
                     let given = (value, self.type_written(value).filter(|_| !is_told));
-                    self.strict_check_put(given, reader, (node, head))
+                    self.strict_check_put(given, (reader, Use::Adds), (node, head))
                 }
                 _ => {
                     let place = self.members_of_a_value(held.place, held.own);
@@ -323,10 +389,17 @@ impl Checker<'_> {
         Outcome::Held
     }
 
-    /// The position of the first argument of `call` that it writes in its receiver, where it is
-    /// of a method of the library's array that writes one.
-    fn first_written(&mut self, call: Node) -> Option<usize> {
-        let method = self.method_of_the_library(call)?;
+    /// The position of the first argument of `call` that it writes in its receiver, where its
+    /// callee, `access`, is a method of the library's array that writes one.
+    fn first_written(&mut self, (call, access): (Node, Node)) -> Option<usize> {
+        let signature = self.resolved_call(call)?;
+        let method = self.declared_as(signature);
+        let is_a_librarys = method.is_some()
+            && self.is_prelude_declaration(method)
+            && self.is_a_librarys(access.expression(self.ast), method.parent(self.ast));
+        if !is_a_librarys {
+            return None;
+        }
         let (owner, name) = self.names_of_a_librarys(method)?;
         WRITES
             .iter()
@@ -388,12 +461,12 @@ impl Checker<'_> {
     fn strict_check_put(
         &mut self,
         (value, own): (Node, Option<TypeId>),
-        reader: TypeId,
+        (reader, of): (TypeId, Use),
         place: (Node, Option<&'static Message>),
     ) -> Outcome {
         if let Some(own) = own {
             let element = self.get_base_type_of_literal_type(own);
-            let outcome = self.strict_check_added((reader, element), value, place);
+            let outcome = self.strict_check_added((reader, element, of), value, place);
             if outcome != Outcome::Held {
                 return outcome;
             }
@@ -403,7 +476,7 @@ impl Checker<'_> {
                 continue;
             }
             for element in self.types_of_an_element(&held, held.own) {
-                let outcome = self.strict_check_added((reader, element), value, place);
+                let outcome = self.strict_check_added((reader, element, of), value, place);
                 if outcome != Outcome::Held {
                     return outcome;
                 }

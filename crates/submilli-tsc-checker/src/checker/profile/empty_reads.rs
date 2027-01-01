@@ -46,6 +46,7 @@
     clippy::cast_precision_loss
 )]
 
+use super::assigned_members::value_of_a_typed;
 use super::fresh_values::Filled;
 use super::held_empties::{HeldPart, Holder};
 use super::joint_types::Part;
@@ -88,6 +89,9 @@ type Place = (Node, Option<&'static Message>);
 #[derive(Default)]
 pub(super) struct Readers {
     arrays: FxHashMap<TypeId, NamedArray>,
+    /// By what gives the variable its value, and the part of that which the array is: the same
+    /// each time that it is asked for.
+    named: FxHashMap<(Node, Way), TypeId>,
     /// By type parameter that stands for the elements that passed a test: the one that stands
     /// for those before it, and the test.
     tested: FxHashMap<TypeId, (TypeId, Test)>,
@@ -131,12 +135,15 @@ pub(super) enum Test {
 
 /// What a site does with the elements of an array that no place holds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Use {
+pub(super) enum Use {
     Reads,
     /// It has the array at a type at which it may write it too.
     Writes,
     /// It gives a generic function the array and a value for it: the function may add that.
     Adds,
+    /// It puts a value in it under a type that a cast names, of which another cast says nothing:
+    /// that tests what it reads at the run.
+    Puts,
 }
 
 /// An empty array that a variable of no written type holds, and no place of an assignment.
@@ -379,12 +386,28 @@ impl Checker<'_> {
         let operand = cast.expression(self.ast);
         let target = self.get_type_from_type_node(cast.type_(self.ast));
         self.deciding(|c| {
-            let found = c.empties_at(operand);
+            let mut found = c.empties_at(operand);
+            if let Some(function) = c.function_it_is(operand) {
+                let named = c.once_followed(|c| {
+                    let mut named = Vec::new();
+                    c.empties_of_a_function(function, &mut named);
+                    named
+                });
+                found.extend(named);
+            }
             found.into_iter().all(|held| {
                 let way = held.way.iter().cloned().collect::<Option<Vec<Part>>>();
                 let Some(slot) = way.and_then(|way| c.type_of_the_part(target, &way)) else {
                     return true;
                 };
+                // (A function is what it returns: of its parameters TypeScript says all.)
+                let (mut slot, mut held) = (slot, held);
+                for _ in 0..DEPTH {
+                    let Some(given) = c.given_by_functions(slot, &held) else {
+                        break;
+                    };
+                    (slot, held) = given;
+                }
                 // (`c as typeof c` names TypeScript's own type, which says nothing.)
                 if c.has_an_empty_array(slot) {
                     return true;
@@ -397,7 +420,7 @@ impl Checker<'_> {
                         .into_iter()
                         .map(|element| {
                             let mapper = c.new_simple_type_mapper(reader, element);
-                            c.instantiate_type(held.place, mapper)
+                            c.type_read(held.place, mapper, DEPTH)
                         })
                         .collect(),
                 };
@@ -424,8 +447,21 @@ impl Checker<'_> {
         if run.related {
             return Outcome::Held;
         }
+        self.strict_check.held_empties.casts_told.insert(cast);
         self.report_of_an_empty_array(reported, Some(ARRAY_INVARIANCE), None);
         Outcome::Reported
+    }
+
+    /// Whether a cast that `value` is has the error of what it is of.
+    pub(super) fn is_told_of_a_cast(&self, value: Node) -> bool {
+        let mut at = past_non_null(self.ast, value);
+        while let Some(inner) = cast_value(self.ast, at) {
+            if self.strict_check.held_empties.casts_told.contains(&at) {
+                return true;
+            }
+            at = past_non_null(self.ast, inner);
+        }
+        false
     }
 
     /// Whether TypeScript takes a cast to the type `target` of a value with the part `held`, as
@@ -562,15 +598,22 @@ impl Checker<'_> {
                 Vec::new()
             } else {
                 let properties = self.get_properties_of_type(object).to_vec();
-                properties
+                let mut named: Vec<Part> = properties
                     .into_iter()
                     .map(|property| Part::Member(self.sym(property).name.clone()))
-                    .collect()
+                    .collect();
+                // (Of those that an index signature is of, one that every such has.)
+                let unlisted = self.element_at(0);
+                if self.type_of_the_unlisted(object).is_some() && !named.contains(&unlisted) {
+                    named.push(unlisted);
+                }
+                named
             };
             for part in around {
                 let step = std::slice::from_ref(&part);
                 let own = self.type_of_the_part(object, step);
-                let place = self.type_of_the_part(held.place, step);
+                let own = own.map(|own| self.without_the_missing(own));
+                let place = own.and_then(|own| self.type_at_the_holder((held.place, own), step));
                 if let (Some(own), Some(place)) = (own, place)
                     && self.has_an_empty_array(own)
                 {
@@ -588,7 +631,7 @@ impl Checker<'_> {
     }
 
     /// Whether the object type `ty` is one that the prelude declares.
-    fn is_prelude_type(&mut self, ty: TypeId) -> bool {
+    pub(super) fn is_prelude_type(&mut self, ty: TypeId) -> bool {
         let symbol = self.ty(ty).symbol;
         symbol.is_some()
             && self
@@ -670,10 +713,10 @@ impl Checker<'_> {
     }
 
     /// The relation of `element`, the type of a value that the site at `place` adds to the empty
-    /// array of `reader`, to the sites that read that.
+    /// array of `reader`, by a cast where `of` is [`Use::Puts`], to the sites that read that.
     pub(super) fn strict_check_added(
         &mut self,
-        (reader, element): (TypeId, TypeId),
+        (reader, element, of): (TypeId, TypeId, Use),
         value: Node,
         place: Place,
     ) -> Outcome {
@@ -684,17 +727,17 @@ impl Checker<'_> {
         };
         for earlier in views {
             let is_apart = if earlier.is_cast {
-                self.apart_as_casts(earlier, (element, reader)).is_some()
+                of != Use::Puts && self.apart_as_casts(earlier, (element, reader)).is_some()
             } else {
-                earlier.of != Use::Adds
-                    && self.written_apart((element, Use::Adds), earlier).is_some()
+                !matches!(earlier.of, Use::Adds | Use::Puts)
+                    && self.written_apart((element, of), earlier).is_some()
             };
             if is_apart {
                 let apart = Apart::Unassignable(element, earlier.element);
                 return self.report_apart(apart, value, place, None);
             }
         }
-        self.note_views(reader, vec![(element, Use::Adds)], (place.0, false));
+        self.note_views(reader, vec![(element, of)], (place.0, false));
         Outcome::Held
     }
 
@@ -948,7 +991,8 @@ impl Checker<'_> {
         }
         let is_an_element = |held: &HeldPart, c: &Self| held.way.is_empty() && c.is_never(held.own);
         if reference.kind(ast) == SyntaxKind::Identifier {
-            let given = self.empties_declared(place);
+            let place = value_of_a_typed(ast, place);
+            let given = self.once_followed(|c| c.empties_declared(place));
             return if given.iter().any(|held| is_an_element(held, self)) {
                 Gives::AnElement
             } else {
@@ -967,7 +1011,7 @@ impl Checker<'_> {
             return Gives::Unsure;
         } else {
             self.strict_check.held_empties.is_asking_what_is_given = true;
-            let given = self.empties_given_to(place);
+            let given = self.once_followed(|c| c.empties_given_to(place));
             self.strict_check.held_empties.is_asking_what_is_given = false;
             // (Of what it gave itself, or another that is given in turn, that is not told.)
             let gives = if given
@@ -992,7 +1036,7 @@ impl Checker<'_> {
     }
 
     /// Whether `reference` reads an element of an array, or a part of one.
-    fn is_within_an_array(&mut self, reference: Node) -> bool {
+    pub(super) fn is_within_an_array(&mut self, reference: Node) -> bool {
         let ast = self.ast;
         let mut at = past_non_null(ast, reference);
         while matches!(
@@ -1398,14 +1442,18 @@ impl Checker<'_> {
 
 // The readers of an empty array that a variable alone holds.
 impl Checker<'_> {
-    /// Gives each empty array of `found` that no one holds to the variable, or the parameter,
-    /// that `declaration` declares, where TypeScript says nothing of its elements there.
-    pub(super) fn name_empties(&mut self, declaration: Node, found: &mut Vec<HeldPart>) {
+    /// Gives each empty array of `found`, of what `place` gives it, that no one holds to the
+    /// variable, the parameter or the field that `declaration` declares, where TypeScript says
+    /// nothing of its elements there, in the type `whole` of what the place has.
+    pub(super) fn name_empties(
+        &mut self,
+        (place, declaration): (Node, Node),
+        whole: TypeId,
+        found: &mut Vec<HeldPart>,
+    ) {
         if found.iter().all(|held| held.holder != Holder::NoOne) {
             return;
         }
-        let symbol = self.get_symbol_of_declaration(declaration);
-        let whole = self.get_type_of_symbol(symbol);
         let mut named: Vec<(Way, TypeId)> = Vec::new();
         let unnamed = std::mem::take(found);
         for mut held in unnamed {
@@ -1423,7 +1471,7 @@ impl Checker<'_> {
                 let reader = match known {
                     // (Another way out of the same value.)
                     Some(_) => continue,
-                    None => self.new_reader(declaration),
+                    None => self.reader_of((place, &held.way), declaration),
                 };
                 named.push((held.way.clone(), reader));
                 held.place = self.create_array_type(reader);
@@ -1441,11 +1489,18 @@ impl Checker<'_> {
         });
     }
 
-    /// A type parameter that stands for the element of an empty array of `declaration`'s.
-    fn new_reader(&mut self, declaration: Node) -> TypeId {
+    /// The type parameter that stands for the element of the empty array that is the part `way`
+    /// of what `place` gives `declaration`.
+    fn reader_of(&mut self, (place, way): (Node, &Way), declaration: Node) -> TypeId {
+        let named = (place, way.clone());
+        if let Some(&known) = self.readers().named.get(&named) {
+            return known;
+        }
         let reader = self.new_type_parameter(SymbolId::NIL);
         self.ty_mut(reader).as_type_parameter_mut().constraint = self.no_constraint_type;
-        self.strict_check.held_empties.readers.arrays.insert(
+        let readers = &mut self.strict_check.held_empties.readers;
+        readers.named.insert(named, reader);
+        readers.arrays.insert(
             reader,
             NamedArray {
                 declaration,
@@ -1462,11 +1517,21 @@ impl Checker<'_> {
             if let Holder::Readers(reader) = held.holder
                 && let Some(array) = self.readers().arrays.get(&self.array_read(reader))
                 && is_node_descendant_of(self.ast, array.declaration, function)
+                && !self.is_what_a_callback_takes(array.declaration, function)
             {
                 held.holder = Holder::NoOne;
                 held.place = held.own;
             }
         }
+    }
+
+    /// Whether `declaration` is the parameter of the callback `function`, or a name of its pattern,
+    /// which one call alone gives its values: what it returns of them is the same there.
+    fn is_what_a_callback_takes(&self, declaration: Node, function: Node) -> bool {
+        let root = get_root_declaration(self.ast, declaration);
+        root.kind(self.ast) == SyntaxKind::Parameter
+            && root.parent(self.ast) == function
+            && root.initializer(self.ast).is_nil()
     }
 
     /// Leaves out what `site` was found to read of the array of `reader`: it is asked again.
@@ -1527,13 +1592,13 @@ impl Checker<'_> {
                     _ if earlier.is_cast => self.apart_as_casts(earlier, (view.0, reader)),
                     Use::Reads => self.written_apart(view, earlier),
                     // (Two that add values say nothing of each other's.)
-                    Use::Adds if view.1 == Use::Adds => None,
-                    Use::Adds | Use::Writes => {
+                    Use::Adds | Use::Puts if view.1 == Use::Adds => None,
+                    Use::Adds | Use::Puts | Use::Writes => {
                         let elements = self.elements_read(reader, earlier.element);
                         let mapper = self.new_simple_type_mapper(reader, elements);
                         let held = HeldPart {
                             place: self.instantiate_type(held.place, mapper),
-                            is_copied: held.is_copied || earlier.of == Use::Adds,
+                            is_copied: held.is_copied || earlier.of != Use::Writes,
                             ..held.clone()
                         };
                         let slot = self.instantiate_type(slot, mapper);
@@ -1561,6 +1626,7 @@ impl Checker<'_> {
         let Some(array) = arrays.get_mut(&array) else {
             return;
         };
+        let mut is_added = false;
         for (element, of) in views {
             let view = View {
                 site,
@@ -1575,7 +1641,11 @@ impl Checker<'_> {
                 .any(|known| View { site, ..*known } == view);
             if !is_known && array.views.len() < VIEWS {
                 array.views.push(view);
+                is_added = true;
             }
+        }
+        if is_added {
+            self.forget_what_was_made();
         }
     }
 
@@ -1601,6 +1671,9 @@ impl Checker<'_> {
             .get(&array)
             .map_or_else(Vec::new, |array| array.views.clone());
         for earlier in before {
+            if earlier.of == Use::Puts {
+                continue;
+            }
             for &(element, _) in &views {
                 if let Some(Apart::Unassignable(source, target) | Apart::Held(source, target)) =
                     self.apart_as_casts(earlier, (element, reader))

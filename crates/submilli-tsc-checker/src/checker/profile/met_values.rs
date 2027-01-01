@@ -38,7 +38,7 @@ use super::held_empties::HeldPart;
 use super::joint_types::Part;
 use super::pattern_values::{Wanted, is_a_rest};
 use super::shared_parts::is_a_default;
-use super::written_values::past_transparent;
+use super::written_values::{past_transparent, returns_as_written};
 use crate::prelude::*;
 use std::cell::OnceCell;
 
@@ -59,8 +59,8 @@ pub(super) struct MetValues {
     /// By variable that is assigned again: what gives it a value; none where that is not all
     /// known.
     given: FxHashMap<Node, Option<Rc<Given>>>,
-    /// By variable, and the node of the flow that a read of it is at: those that it meets.
-    met: FxHashMap<(Node, FlowNodeId), Rc<[Node]>>,
+    /// By what is read, and the node of the flow that a read of it is at: those that it meets.
+    met: FxHashMap<(Read, FlowNodeId), Rc<[Node]>>,
     /// By the same, where no other variable is being followed: the places that hold an empty
     /// array of these; and at no node, of each of its values.
     held: FxHashMap<(Node, FlowNodeId), Rc<[HeldPart]>>,
@@ -68,15 +68,66 @@ pub(super) struct MetValues {
     is_any_unnamed: OnceCell<bool>,
 }
 
-/// What gives a variable a value.
+impl MetValues {
+    /// Forgets the places of what reads meet, but not what they meet.
+    pub(super) fn forget_what_is_held(&mut self) {
+        self.held.clear();
+    }
+}
+
+/// What is read where a walk of the flow starts.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum Read {
+    /// The variable of this declaration.
+    Variable(Node),
+    /// The member of this number ([`super::assigned_members`]).
+    Member(usize),
+}
+
+/// What an assignment on the way back from a read leaves of what was there before it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Leaves {
+    Nothing,
+    /// The value that was there, which the read may meet too.
+    TheValue,
+    /// What the member had where its object was made, and nothing that the flow assigned it since:
+    /// another name of the object may have given it another value.
+    AsMade,
+    /// Nothing, and the assignment is of what the member is a part of: the read meets what that
+    /// has, as where the function starts.
+    TheWhole,
+}
+
+/// What gives a variable, or a member, a value.
 pub(super) struct Given {
     /// Its declaration and the targets of its assignments, in the order of the program.
     pub(super) places: Vec<Node>,
-    known: FxHashSet<Node>,
-    /// Those in other functions than the one it is declared in.
+    known: FxHashMap<Node, Leaves>,
+    /// Those in other functions than the one it is declared in, which a read may meet at any time.
     elsewhere: Vec<Node>,
     /// Those in the tests of a `switch`'s cases, which the flow past it does not go through.
     in_tests: Vec<Node>,
+}
+
+impl Given {
+    /// What gives a member a value in the function that reads it, where `known` says what each
+    /// leaves, and nothing else does; its first place, `whole`, is what the member is a part of.
+    pub(super) fn of_a_member(ast: &Ast, whole: Node, known: FxHashMap<Node, Leaves>) -> Self {
+        let mut places: Vec<Node> = known
+            .iter()
+            .filter(|&(_, &leaves)| leaves != Leaves::TheWhole)
+            .map(|(&place, _)| place)
+            .collect();
+        places.sort_unstable_by_key(|place| place.pos(ast));
+        let in_a_test = |place: &Node| is_in_the_test_of_a_case(ast, *place);
+        let in_tests = places.iter().copied().filter(in_a_test).collect();
+        Given {
+            places: std::iter::once(whole).chain(places).collect(),
+            known,
+            elsewhere: Vec::new(),
+            in_tests,
+        }
+    }
 }
 
 /// The label before a `finally` that a walk past it goes through by some of its ways alone: those
@@ -110,7 +161,7 @@ impl Checker<'_> {
                 .any(|&place| !self.empties_declared(place).is_empty()),
         };
         let met = if is_any {
-            self.places_met(read, declaration, &given)
+            self.places_met(read, Read::Variable(declaration), &given)
         } else {
             Rc::from([])
         };
@@ -165,7 +216,10 @@ impl Checker<'_> {
                     .collect()
             };
             Rc::new(Given {
-                known: places.iter().copied().collect(),
+                known: places
+                    .iter()
+                    .map(|&place| (place, left_by_an_assignment(ast, place)))
+                    .collect(),
                 elsewhere: those(&|place| function_around(ast, place) != home),
                 in_tests: those(&|place| is_in_the_test_of_a_case(ast, place)),
                 places,
@@ -245,18 +299,18 @@ impl Checker<'_> {
         }
     }
 
-    /// Those of `given`, the places that give the variable of `declaration` a value, whose value
-    /// `read` may meet.
-    fn places_met(&mut self, read: Node, declaration: Node, given: &Given) -> Rc<[Node]> {
+    /// Those of `given`, the places that give what `read` reads, `of`, a value, whose value it may
+    /// meet.
+    pub(super) fn places_met(&mut self, read: Node, of: Read, given: &Given) -> Rc<[Node]> {
         let flow = get_flow_node_of_node(self.ast, read);
         if flow.is_nil() {
             return Rc::from(given.places.as_slice());
         }
-        let key = (declaration, flow);
+        let key = (of, flow);
         if let Some(known) = self.strict_check.met_values.met.get(&key) {
             return Rc::clone(known);
         }
-        let met = match self.walk_to_the_places(read, declaration, given) {
+        let met = match self.walk_to_the_places(read, of, given) {
             Some(met) => Rc::from(met),
             None => Rc::from(given.places.as_slice()),
         };
@@ -268,18 +322,21 @@ impl Checker<'_> {
     }
 
     /// See [`Checker::places_met`]; none where `read` may meet each of them.
-    fn walk_to_the_places(
-        &mut self,
-        read: Node,
-        declaration: Node,
-        given: &Given,
-    ) -> Option<Vec<Node>> {
+    fn walk_to_the_places(&mut self, read: Node, of: Read, given: &Given) -> Option<Vec<Node>> {
         let ast = self.ast;
-        let home = function_around(ast, declaration);
+        let &whole = given.places.first()?;
         let mut inside = function_around(ast, read);
-        let symbol = self.get_symbol_of_declaration(declaration);
-        if get_source_file_of_node(ast, read) != get_source_file_of_node(ast, declaration)
-            || inside != home && !self.is_past_each_assignment(symbol, inside)
+        // (A member is asked for in the function that reads it alone.)
+        let (home, symbol) = match of {
+            Read::Variable(declaration) => (
+                function_around(ast, declaration),
+                self.get_symbol_of_declaration(declaration),
+            ),
+            Read::Member(_) => (inside, SymbolId::NIL),
+        };
+        if matches!(of, Read::Variable(_))
+            && (get_source_file_of_node(ast, read) != get_source_file_of_node(ast, whole)
+                || inside != home && !self.is_past_each_assignment(symbol, inside))
         {
             return None;
         }
@@ -299,7 +356,7 @@ impl Checker<'_> {
             }
             // (A read before this one went on from here.)
             if within == 0
-                && let Some(known) = self.strict_check.met_values.met.get(&(declaration, flow))
+                && let Some(known) = self.strict_check.met_values.met.get(&(of, flow))
             {
                 met.extend(known.iter().copied());
                 if met.len() == given.places.len() {
@@ -315,7 +372,7 @@ impl Checker<'_> {
             if flags.intersects(FlowFlags::START) {
                 if inside == home {
                     // (A parameter has its value where its function starts.)
-                    met.insert(declaration);
+                    met.insert(whole);
                     continue;
                 }
                 // (A function that is past each assignment reads what was there where it is
@@ -360,9 +417,13 @@ impl Checker<'_> {
                 }
             } else if flags.intersects(FlowFlags::ASSIGNMENT) {
                 let place = past_marks(ast, data.node);
-                if given.known.contains(&place) {
-                    met.insert(place);
-                    if !keeps_the_value_before(ast, place) {
+                if let Some(&leaves) = given.known.get(&place) {
+                    let is_of_the_whole = leaves == Leaves::TheWhole;
+                    met.insert(if is_of_the_whole { whole } else { place });
+                    if leaves == Leaves::AsMade {
+                        met.insert(whole);
+                    }
+                    if leaves != Leaves::TheValue {
                         continue;
                     }
                 }
@@ -421,8 +482,8 @@ impl Checker<'_> {
             && assignment.left(ast) == whole
             && !is_a_default(ast, assignment);
         if is_given_alone {
-            // (What a `+=` gives is no array.)
             if !self.is_aliasing_assignment(assignment) {
+                self.empties_of_an_operation(assignment, (steps, depth), found);
                 return;
             }
             self.empties_of(assignment.right(ast), (steps, depth), found);
@@ -490,16 +551,26 @@ impl Checker<'_> {
                 return found;
             }
             let field = self.sym(property).value_declaration;
-            if is_a_field_of_no_type(self.ast, field) {
+            if is_a_field_of_no_type(self.ast, field) || is_a_getter_of_no_type(self.ast, field) {
                 let beyond = way.get(position.saturating_add(1)..).unwrap_or_default();
-                for held in self.empties_declared(field).iter() {
-                    found.extend(self.part_held(held, beyond));
-                }
+                let held = self.empties_of_a_field(field);
+                found.extend(held.iter().filter_map(|held| self.part_held(held, beyond)));
                 return found;
             }
             ty = self.get_type_of_symbol(property);
         }
         found
+    }
+
+    /// The places that hold an empty array of `field`, of a class: of its initializer, or of what
+    /// a getter returns, and of each assignment to it.
+    pub(super) fn empties_of_a_field(&mut self, field: Node) -> Vec<HeldPart> {
+        let mut held = self.empties_declared(field).to_vec();
+        if is_a_field_of_no_type(self.ast, field) {
+            let given = self.assignments_of_a_field(field);
+            held.extend(self.empties_of_the_members(&given));
+        }
+        held
     }
 
     /// The type of the value that the pattern of `declaration`, a variable's or a parameter's,
@@ -601,14 +672,21 @@ fn is_declared_by(ast: &Ast, declaration: Node, name: Node) -> bool {
 }
 
 /// Whether `field` declares a class's field, or a parameter that is one, whose type TypeScript
-/// takes from its value.
+/// takes from its value, or from what the constructor assigns to it.
 pub(super) fn is_a_field_of_no_type(ast: &Ast, field: Node) -> bool {
     field.is_some()
         && (field.kind(ast) == SyntaxKind::PropertyDeclaration
             || field.kind(ast) == SyntaxKind::Parameter
-                && is_parameter_property_declaration(ast, field, field.parent(ast)))
+                && is_parameter_property_declaration(ast, field, field.parent(ast))
+                && field.initializer(ast).is_some())
         && field.type_(ast).is_nil()
-        && field.initializer(ast).is_some()
+}
+
+/// Whether `member` is a getter whose type TypeScript takes from what it returns.
+pub(super) fn is_a_getter_of_no_type(ast: &Ast, member: Node) -> bool {
+    member.is_some()
+        && member.kind(ast) == SyntaxKind::GetAccessor
+        && returns_as_written(ast, member)
 }
 
 /// What an assignment of the flow writes, past what its target is written in.
@@ -629,8 +707,17 @@ pub(super) fn past_marks(ast: &Ast, target: Node) -> Node {
     at
 }
 
+/// What the assignment to `place` leaves of what was there.
+fn left_by_an_assignment(ast: &Ast, place: Node) -> Leaves {
+    if keeps_the_value_before(ast, place) {
+        Leaves::TheValue
+    } else {
+        Leaves::Nothing
+    }
+}
+
 /// Whether the assignment to `place` may leave the value that was there (`??=`).
-fn keeps_the_value_before(ast: &Ast, place: Node) -> bool {
+pub(super) fn keeps_the_value_before(ast: &Ast, place: Node) -> bool {
     let mut at = place;
     while past_marks(ast, at.parent(ast)) == place {
         at = at.parent(ast);

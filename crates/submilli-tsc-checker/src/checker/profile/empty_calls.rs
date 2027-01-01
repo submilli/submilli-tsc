@@ -50,6 +50,8 @@ pub(super) struct CallHeld {
     pub(super) is_copied: bool,
     /// See [`HeldPart::is_unsure`].
     pub(super) is_unsure: bool,
+    /// See [`HeldPart::is_made`].
+    pub(super) is_made: bool,
 }
 
 /// A type with a part of an empty array: at the type of what holds that, and at TypeScript's.
@@ -207,7 +209,10 @@ impl Checker<'_> {
     /// Adds to `found` the function `function` of no written result, by who holds what it
     /// returns.
     pub(super) fn empties_of_a_function(&mut self, function: Node, found: &mut Vec<HeldPart>) {
-        let ty = if function.kind(self.ast) == SyntaxKind::MethodDeclaration {
+        let ty = if matches!(
+            function.kind(self.ast),
+            SyntaxKind::MethodDeclaration | SyntaxKind::FunctionDeclaration
+        ) {
             let symbol = self.get_symbol_of_declaration(function);
             self.get_type_of_symbol(symbol)
         } else {
@@ -247,12 +252,24 @@ impl Checker<'_> {
         let mut inner = Vec::new();
         if let Some(around) = around {
             let access = past_transparent(self.ast, callee);
-            self.empties_of_a_member(access, around, &mut inner);
+            self.empties_of_a_member((access, false), around, &mut inner);
         } else {
             self.empties_of(callee, bounds, &mut inner);
         }
         for held in inner {
             if !held.way.is_empty() {
+                continue;
+            }
+            // (Of an element, TypeScript calls what the value may be besides.)
+            if self.is_never(held.own) {
+                let place = self.get_non_nullable_type(held.place);
+                if let Some(place) = self.result_of(place) {
+                    found.push(HeldPart {
+                        place,
+                        is_given: true,
+                        ..held
+                    });
+                }
                 continue;
             }
             let results = (self.result_of(held.place), self.result_of(held.own));
@@ -402,7 +419,8 @@ impl Checker<'_> {
             for held in found {
                 let whole = self.type_of_value(receiver);
                 if let Some(around) = self.around_held(whole, &held)
-                    && let Some(signature) = self.method_at(around.at_the_holders, &name, resolved)
+                    && let Some(signature) =
+                        self.method_at((around.at_the_holders, held.is_made), &name, resolved)
                 {
                     calls.push(CallHeld {
                         signature,
@@ -410,6 +428,7 @@ impl Checker<'_> {
                         holder: held.holder,
                         is_copied: false,
                         is_unsure: held.is_unsure,
+                        is_made: held.is_made,
                     });
                 }
             }
@@ -418,7 +437,7 @@ impl Checker<'_> {
         if generic.is_nil() || self.sig(generic).type_parameters.is_empty() {
             return calls;
         }
-        let mut instances: Vec<(Instance, Holder, (bool, bool))> = Vec::new();
+        let mut instances: Vec<(Instance, Holder, (bool, bool, bool))> = Vec::new();
         // (A function of the library that gives an array makes it.)
         let given = self.get_return_type_of_signature(resolved);
         let is_made = self.is_prelude_declaration(self.sig(generic).declaration)
@@ -452,7 +471,7 @@ impl Checker<'_> {
                     || function.is_none()
                         && (is_made
                             || matches!(self.run_of_argument(call, place), Ok(RunOf::OnlyRead)));
-                let of = (is_copied, held.is_unsure);
+                let of = (is_copied, held.is_unsure, held.is_made);
                 // (With another argument's, where each is of a type argument of its own.)
                 let beside = instances.iter_mut().find(|(known, holder, known_of)| {
                     (*holder, *known_of) == (held.holder, of) && known.is_apart_from(&instance)
@@ -467,7 +486,7 @@ impl Checker<'_> {
                 break;
             }
         }
-        for (instance, holder, (is_copied, is_unsure)) in instances {
+        for (instance, holder, (is_copied, is_unsure, is_made)) in instances {
             let (signature, own) = self.signatures_of(&instance);
             calls.push(CallHeld {
                 signature,
@@ -475,6 +494,7 @@ impl Checker<'_> {
                 holder,
                 is_copied,
                 is_unsure,
+                is_made,
             });
         }
         let mut met: FxHashSet<CallHeld> = FxHashSet::default();
@@ -521,7 +541,8 @@ impl Checker<'_> {
             self.around_held(ty, held)?
         };
         let is_inferred = call.type_arguments(self.ast).is_empty();
-        self.instance_of((resolved, is_inferred), parameter, given)
+        let of = (resolved, is_inferred, held.is_made);
+        self.instance_of(of, parameter, given)
     }
 
     /// The type of a function of no parameter that returns a `result`.
@@ -664,13 +685,19 @@ impl Checker<'_> {
         }
         let place = self.members_of_a_value(held.place, held.own);
         Some(Around {
-            at_the_holders: self.type_around(&levels, place)?,
-            own: self.type_around(&levels, held.own)?,
+            at_the_holders: self.type_around((&levels, held.is_made), place)?,
+            own: self.type_around((&levels, held.is_made), held.own)?,
         })
     }
 
     /// A type of `part`, by the types that `levels` leads through, and the part of each.
-    fn type_around(&mut self, levels: &[(TypeId, Part)], part: TypeId) -> Option<TypeId> {
+    /// Of a part that an operator made (`is_made`), an object literal's stays one, whose members an
+    /// index signature takes: TypeScript's own type of the part says nothing of it.
+    fn type_around(
+        &mut self,
+        (levels, is_made): (&[(TypeId, Part)], bool),
+        part: TypeId,
+    ) -> Option<TypeId> {
         let mut around = part;
         for (object, part) in levels.iter().rev() {
             let object = *object;
@@ -690,7 +717,12 @@ impl Checker<'_> {
                     let member = self.create_symbol_with_type(property, around);
                     let members = self.symbols.new_table();
                     self.symbols.set(members, name, member);
-                    self.new_anonymous_type(SymbolId::NIL, members, &[], &[], &[])
+                    let symbol = if is_made {
+                        self.ty(object).symbol
+                    } else {
+                        SymbolId::NIL
+                    };
+                    self.new_anonymous_type(symbol, members, &[], &[], &[])
                 }
                 _ => self.create_array_type(around),
             };
@@ -702,7 +734,7 @@ impl Checker<'_> {
     /// `resolved` of another instance of the same declaration.
     pub(super) fn method_at(
         &mut self,
-        receiver: TypeId,
+        (receiver, is_made): (TypeId, bool),
         name: &Name,
         resolved: SignatureId,
     ) -> Option<SignatureId> {
@@ -733,7 +765,7 @@ impl Checker<'_> {
                 at_the_holders: receiver,
                 own,
             };
-            let instance = self.instance_of((resolved, true), this, given)?;
+            let instance = self.instance_of((resolved, true, is_made), this, given)?;
             return Some(self.signatures_of(&instance).0);
         }
         let parameters = self.sig(generic).type_parameters.clone();
@@ -753,7 +785,7 @@ impl Checker<'_> {
     /// None where no type argument is of the array.
     fn instance_of(
         &mut self,
-        (resolved, are_inferred): (SignatureId, bool),
+        (resolved, are_inferred, is_made): (SignatureId, bool, bool),
         parameter: TypeId,
         given: Around,
     ) -> Option<Instance> {
@@ -783,7 +815,13 @@ impl Checker<'_> {
                     changed = (inferred != argument).then_some((inferred, argument));
                 } else if are_inferred {
                     let own = own.unwrap_or(self.never_type);
-                    changed = Some((self.joined(argument, inferred), own));
+                    // (TypeScript inferred its own of what an operator made of a `never`.)
+                    let given = if is_made {
+                        inferred
+                    } else {
+                        self.joined(argument, inferred)
+                    };
+                    changed = Some((given, own));
                     is_widened = true;
                 }
             }
@@ -1060,7 +1098,7 @@ impl Checker<'_> {
 
     /// `ty` by `mapper`, within the objects too that [`Checker::type_around`] made, which are no
     /// type of the program's that the checker instantiates.
-    fn type_read(&mut self, ty: TypeId, mapper: MapperId, depth: usize) -> TypeId {
+    pub(super) fn type_read(&mut self, ty: TypeId, mapper: MapperId, depth: usize) -> TypeId {
         let Some(depth) = depth.checked_sub(1) else {
             return ty;
         };

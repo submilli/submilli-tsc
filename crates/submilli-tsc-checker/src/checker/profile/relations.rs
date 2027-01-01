@@ -828,6 +828,8 @@ pub struct StrictCheck {
     pub(super) shared_parts: super::shared_parts::SharedParts,
     /// Who holds the empty arrays that sites read (`held_empties`).
     pub(super) held_empties: super::held_empties::HeldEmpties,
+    /// What the program assigns to members (`assigned_members`).
+    pub(super) assigned_members: super::assigned_members::AssignedMembers,
     /// Which values the reads of variables meet (`met_values`).
     pub(super) met_values: super::met_values::MetValues,
     /// The names `profile::read_once` was asked of.
@@ -1292,6 +1294,7 @@ impl Default for StrictCheck {
             pattern_values: super::pattern_values::PatternValues::default(),
             shared_parts: super::shared_parts::SharedParts::default(),
             held_empties: super::held_empties::HeldEmpties::default(),
+            assigned_members: super::assigned_members::AssignedMembers::default(),
             met_values: super::met_values::MetValues::default(),
             functions: super::sure_functions::SureFunctions::default(),
             apart: super::values_apart::ValuesApart::default(),
@@ -2453,6 +2456,7 @@ impl Checker<'_> {
                 [value] => {
                     let place = (error_node, head_message);
                     let target = (pair.1, RunOf::Plain);
+                    let value = self.made_by_the_assignment(error_node).unwrap_or(value);
                     self.strict_check_empties(target, (value, &[]), place, output)
                 }
                 _ => Outcome::Held,

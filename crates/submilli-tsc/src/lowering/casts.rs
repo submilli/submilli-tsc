@@ -315,7 +315,10 @@ impl Lowerer<'_, '_> {
             } else {
                 self.class_tests_by_members(target, &target_ty, by_members.as_ref())?
             };
-            if !is_proven && let Some(untested) = self.untested_part(&tested) {
+            // (A function that gives an element of such an array, no test tells from another's.)
+            if (!is_proven || is_of_a_holder)
+                && let Some(untested) = self.untested_part(&tested)
+            {
                 return Err(self.refuse_untested_cast(node, target, untested));
             }
             if !is_proven && tested == target_ty {

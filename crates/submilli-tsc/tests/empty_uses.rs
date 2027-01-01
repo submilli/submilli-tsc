@@ -524,16 +524,22 @@ fn a_member_past_a_test_or_another_value_is_of_what_is_left() {
 #[test]
 fn a_member_that_is_given_what_was_made_of_it_keeps_its_holder_s_type() {
     let given = "const c = (o = []); o.push(\"d\", 1); const h = { v: w ? c[0]! : 1 };";
-    for assigned in [
-        "h.v += 1;",
-        "h.v = h.v + 1;",
-        "const n = h.v + 1; h.v = n;",
-        "({ v: h.v } = { v: h.v + 1 });",
-        "h.v = Object.assign({ a: 1 }, { b: c[0]! }).b;",
-        "for (const x of [1, 2]) h.v = h.v + x;",
+    // (Of a `+`, TypeScript has an error of the holder's type too, as it has of a written one.)
+    for (assigned, added) in [
+        ("h.v += 1;", Some("h.v += 1")),
+        ("h.v = h.v + 1;", Some("h.v + 1")),
+        ("const n = h.v + 1; h.v = n;", Some("h.v + 1")),
+        ("({ v: h.v } = { v: h.v + 1 });", Some("h.v + 1")),
+        ("h.v = Object.assign({ a: 1 }, { b: c[0]! }).b;", None),
+        ("for (const x of [1, 2]) h.v = h.v + x;", Some("h.v + x")),
     ] {
         let body = format!("{given} {assigned} const t: number = h.v; return t.toFixed();");
-        all_refused(&[(&body, &[("TS2322", "t")])]);
+        let at: Vec<_> = added
+            .map(|added| ("TS2365", added))
+            .into_iter()
+            .chain([("TS2322", "t")])
+            .collect();
+        all_refused(&[(&body, &at)]);
     }
     // (What an assignment or a test left of a written type, or a generic method gives.)
     let given = "const c = (o = []); o.push(1); const h = { v: w ? c[0]! : \"a\" };";
@@ -572,7 +578,7 @@ fn a_member_that_is_given_what_was_made_of_it_keeps_its_holder_s_type() {
     all_refused(&[
         (
             r#"const c = (o = []); o.push("d"); const h = [w ? c[0]! : 1]; h[0]! += 1; const t: number = h[0]!; return t.toFixed();"#,
-            &[("TS2322", "t")],
+            &[("TS2365", "h[0]! += 1"), ("TS2322", "t")],
         ),
         (
             r#"const c = (o = []); o.push("x", 1); const all = [...c, "x"]; all[0] = "q"; all.shift(); const t: string = all[0]!; return t.toUpperCase();"#,

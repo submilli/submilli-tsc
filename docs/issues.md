@@ -23217,7 +23217,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: take the assignments to the member as the walk of D-2010 takes those to a variable: of a `const`'s member by the reference that the flow names, of a field by every assignment to it.
 - Found by PRF-416's probes.
 - Owner: PRF-426.
-- Status: open.
+- Status: closed. PRF-426 (D-2082), but for an assignment by a second name of the object (I-3987). Tests: `crates/submilli-tsc/tests/empty_members.rs`.
 
 ## I-3777 — An operator, a call or an iteration of an element of an empty array is at the type that TypeScript inferred
 
@@ -23229,7 +23229,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: ask the operators, the calls and the loops in `empty_uses.rs` what TypeScript asks of each type of the holder, and give the result of a `+` the type that it has of that.
 - Found by PRF-416's probes.
 - Owner: PRF-426.
-- Status: open.
+- Status: closed. PRF-426 (D-2084), but for a `never` within another written type (I-3988). Tests: `crates/submilli-tsc/tests/empty_members.rs`.
 
 ## I-3778 — An instance of a class given at a type of its fields takes an empty array of no written type with it
 
@@ -23240,16 +23240,18 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: for a value whose type is of a class with such fields, add the part of each to what the value holds.
 - Found by PRF-416's probes.
 - Owner: PRF-426.
-- Status: open.
+- Status: closed. PRF-426 (D-2085). Tests: `crates/submilli-tsc/tests/empty_members.rs`.
 
 ## I-3779 — A `null` of an empty array's place is read past `?.` at a type that has none
 
 - Program, of a `q: (string | null)[]`: `const c = (q = []); q.push(null); const h = c.length > 0 ? c[0] : "a"; String(h?.toUpperCase());`.
 - TypeScript: accepted, as it types `h` `string | undefined`; JavaScript: `"undefined"`. Ours: accepted, before PRF-416 too, and throws `TypeError: Cannot read property of null or undefined` at the run: the tree gives the
   receiver the type `string | undefined`, of which a `null` is no value.
-- Fix: the `null` is one of row `array-invariance` (O-20): refuse the use where the holder's type has a `null` that TypeScript's type of the value has not.
+- Decided (D-2087): TypeScript has no error of it at the type of the holder, so it is accepted; a refusal was built by PRF-426 and taken back, as it refused right programs for the sake of the back end.
+- Also a call: of a `q: ((() => string) | null)[]`, `const h = w ? c[0] : () => "a"; String(h?.());`, and `h.f?.()` of a member: `"undefined"` in JavaScript, `TypeError: type mismatch: expected () => string, got null` here.
+- Fix: give the receiver in the tree the type that the holder gives it, `null` included.
 - Found by PRF-416's parity script.
-- Owner: PRF-426.
+- Owner: INT-574.
 - Status: open.
 
 ## I-3780 — A read under the test of the assignment that it meets, or beside another, is refused
@@ -23271,7 +23273,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: keep what was found within a cycle once nothing is added to any of its variables: ask them again until then.
 - Found by PRF-416's rust review.
 - Owner: PRF-426.
-- Status: open.
+- Status: closed. PRF-426 (D-2083). Tests: `crates/submilli-tsc/tests/empty_members.rs`.
 
 ## I-3782 — Ways to give, to write and to read an empty array that are not followed
 
@@ -23286,7 +23288,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Also two errors of one cause: `c = c.concat((o = [])); const t: string = c[0]!;` of a `let c = (b = [])` has one at `o = []` and one at `t`, as each is a site of its own.
 - Found by PRF-416's behavior review.
 - Owner: PRF-426.
-- Status: open.
+- Status: closed. PRF-426 (D-2086); the two errors of one cause stay, as decided there. Tests: `crates/submilli-tsc/tests/empty_members.rs`.
 
 ## I-3783 — A cast of a function that gives an element of an empty array is taken as proven
 
@@ -23296,7 +23298,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: ask it of the function's result too (`given_by_functions`), and refuse the cast as that of a typed function.
 - Found by PRF-416's behavior review.
 - Owner: PRF-426.
-- Status: open.
+- Status: closed. PRF-426 (D-2088). Tests: `crates/submilli-tsc/tests/empty_members.rs`.
 
 ## I-3784 — `c[0] ?? "e"` of an array that TypeScript types `never[]` stops the run where the element is missing
 
@@ -23327,7 +23329,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: of a place with a union type, relate each read at a narrower type to what the assignment before it gave, by the walk of D-2012.
 - Found by PRF-416's behavior review.
 - Owner: PRF-426.
-- Status: open.
+- Status: closed. PRF-426 (D-2083). Tests: `crates/submilli-tsc/tests/empty_members.rs`.
 
 ## I-3806 — A number is accepted at `object` where a source's type does not say that it holds the member
 
@@ -23575,4 +23577,95 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   value beside each literal of a type of its own. It ends; TypeScript's own limit of a union stops an array of 2,000 shapes.
 - Fix: keep, for the length of a proof, the values beside a place by the names of their members.
 - Owner: HRD-002, beside I-3446.
+- Status: open.
+
+## I-3986 — A template's part, and `Object.fromEntries`, of an element of an empty array stop with a `TypeError`
+
+- Programs, of `const c = (o = []); o.push(1);` with an `o: (string | number)[]` and a `w: boolean`: `const h = w ? c[0]! : "none"; return `${h}`;`; and of `const c = (b = []); b.push("x");` with a `b: string[]`:
+  `const u: string = Object.fromEntries([["a", c[0]!]])["a"]!; return u;`.
+- And an index: of a `q: ("a" | "b")[]`, `const c = (q = []); q.push("a"); const m: Record<"a" | "b", number> = { a: 1, b: 2 }; let n = 0; for (const k of c) n += m[k];` gives `1` in JavaScript, and here `TypeError: type mismatch: expected never, got number`.
+- TypeScript: accepted; JavaScript: `"1"` and `"x"`. Ours: accepted, and the run throws `TypeError: type mismatch: expected string, got number`, and `expected never, got string`. At the base too. `h + "x"`, `String(h)`, `h.toString()`, `[h].join()`,
+  `r += h`, `new Map([["a", c[0]!]]).get("a")` and `Object.assign({}, { b: c[0]! }).b` give JavaScript's result.
+- Cause: the tree gives each value TypeScript's type, a `string` or a `never`, which the value of an empty array's element is not. A part of a template of the type `string` is not turned into text, and the result of `fromEntries` is tested at its type.
+- Fix: of a template's part that holds an element of an empty array, write the type that the holder gives it, or a conversion; of the result of a call that took one, the type of the holder.
+- Found by PRF-426's parity script and its behavior review.
+- Owner: INT-574.
+- Status: open.
+
+## I-3987 — An array that a member is given by a second name of its object is not met
+
+- Program, of an `o: (string | number)[]` and a `b: string[]`: `const c = { x: (b = []) }; const d = c; d.x = (o = []); o.push(1); const t: string = c.x[0]!; t.toUpperCase();`; the same of `const c = { x: [] };`, and of an object that a function takes and assigns to.
+- TypeScript: accepted; JavaScript: `TypeError: t.toUpperCase is not a function`. Ours: accepted, before PRF-426 too: an unsound acceptance of row `array-invariance` (O-20). Where the literal gave the wide array and `c.x` is given a narrow one between, it is refused, as before (D-2082).
+- Cause: an assignment is found by the name that its target starts from (`assigned_by_name`); `object_rewrites.rs` has the variables that hold one object, for another row.
+- Fix: of a member of an object that another variable holds, take the assignments by each of them as ones that may run at any time (D-2082), within that module's bounds.
+- Found by PRF-426's probes.
+- Owner: PRF-455.
+- Status: open.
+
+## I-3988 — A `never` within a written type takes an element of an empty array
+
+- Programs, of `const c = (o = []); o.push(1);` with an `o: (string | number)[]`: `const u: { v: never } = { v: c[0]! }; const t: string = u.v; t.toUpperCase();`, and `const u: never[] = c; const t: string = u[0]!;`.
+- TypeScript: accepted; JavaScript: `TypeError: t.toUpperCase is not a function`. Ours: accepted, before PRF-426 too: an unsound acceptance of row `array-invariance` (O-20).
+- Cause: a written `never` is told by the type's node alone (`is_given_to_a_written_never`, D-2084), as a target's `never` is most often the one that TypeScript inferred of a `[]`.
+- Fix: ask the written type's node at the way to the element.
+- Found by PRF-426's probes.
+- Owner: PRF-455.
+- Status: open.
+
+## I-3989 — A long chain of `+=` of elements, and members that all take each other's arrays, take longer than the source grows
+
+- Program: `const c = (b = []); let r = ""; for (const h of c) { r += h; r += h; … }` of 2,000 statements: 18 s, where the base takes 9 s, and as long for a typed array: the time grows faster than the source in TypeScript's own walk of the flow, which each
+  operation is asked through once more (D-2084).
+- And N times `if (w) c.x = []; { const t: string = c.x[0] ?? "a"; }` of a `const c = { x: [] };`: 3.9 s of 400 and 15.1 s of 800, where the base takes 0.8 s and 3.7 s; the same of a class's field.
+- And `const c = { m0: (b = []), … };` of 31 members, each assigned each other one by a function (930 assignments): 3.9 s, where the base, which does not follow them, takes 0.1 s; four such objects: 16 s. Each is followed
+  up to 16 times (`ROUNDS`, D-2083), and past 1,024 assignments of one object nothing is told. A chain of 1,000 members takes 2.4 s (base 2.0 s).
+- TypeScript: accepted. Ours: accepted.
+- Fix: bound the walk as HRD-002 bounds the others, or keep what the flow gave the left operand, as an operator's left spine keeps it (`Made`).
+- Found by PRF-426's timings and its Rust review.
+- Owner: HRD-002.
+- Status: open.
+
+## I-3990 — An object or a function that a cast puts in an array of a variable alone is read at another type
+
+- Programs, of a `w: boolean`: `type V = { v: string | number }; const m = { x: [] }; (m.x as V[]).push({ v: 1 }); const h = w ? m.x[0]! : { v: "a" }; const t: string = h.v; t.toUpperCase();`; and of `type F = () => string | number`, a pushed `() => 1` and `h()`.
+- TypeScript: accepted; JavaScript: `TypeError: t.toUpperCase is not a function`. Ours: accepted, before PRF-426 too: an unsound acceptance of row `array-invariance` (O-20). Of a `string` or a `number` put there it is refused (D-2082).
+- Cause: what a cast puts in the array is related to what each reader names (D-1990), and a read of a member of an element names a type of the member alone.
+- Fix: keep a reader of a part of the element with its way, and relate that part of what the cast puts there.
+- Found by PRF-426's generated programs.
+- Owner: PRF-455.
+- Status: open.
+
+## I-3991 — Containers and calls that an element of an empty array, or the array, goes through and is not followed
+
+- Programs, of an `o: (string | number)[]` that is pushed a number, a `b: string[]` and `const e = (o = []);`:
+  - `const c = [(b = [])]; c.push((o = [])); o.push(1); const t: string = c[1]![0]!;`, and the same of `new Map([["a", (b = [])]])` and `c.set("b", (o = []))`;
+  - `class A { m = new Map([["k", []]]); }`, `(a.m.get("k")! as number[]).push(1); const t: string = a.m.get("k")![0]!;`;
+  - `const t: string = Object.values({ a: e[0]! })[0]!;`, and `Object.entries({ a: e[0]! })[0]![1]`;
+  - `const g = { b: "q" }; Object.assign(g, { b: e[0]! }); g.b.toUpperCase();`, where D-2086 follows what the call gives alone;
+  - `["x"].map(h)[0]!.toUpperCase()` of an `h = w ? f[0]! : () => "a"` that holds a `() => string | number`;
+  - `const m = { g }; const f: () => string = m.g; f().toUpperCase();` of a `function g() { return e[0]!; }`, and the same of `const h = g;`, of `const fs: (() => string)[] = [g];` and of `const f: () => string = w ? g : g;`: a declared function is followed by its own name alone (D-2088);
+  - `a as { readonly xs: readonly string[] }` of an `a` of `class A { xs = []; }` that is filled with numbers: the cast is not tested.
+- TypeScript: accepted; JavaScript: a `TypeError`. Ours: accepted, before PRF-426 too: unsound acceptances of row `array-invariance` (O-20), and the last of row `checked-as` (O-40).
+- Found by PRF-426's behavior review.
+- Owner: PRF-455.
+- Status: open.
+
+## I-3992 — An assignment to a member by an earlier call of the function that reads it is not met
+
+- Program, of an `o: (string | number)[]` and a `b: string[]`: `const c = { x: (b = []) }; function f(k: boolean): string { if (k) { c.x = (o = []); o.push(1); return ""; } const t: string = c.x[0]!; return t.toUpperCase(); } f(true); f(false);`; the same where `g(c)` of a function that reads it stands for the read.
+- TypeScript: accepted; JavaScript: `TypeError: t.toUpperCase is not a function`. Ours: accepted, before PRF-426 too: an unsound acceptance of row `array-invariance` (O-20). The same of a variable (`let c = (b = []);`) is refused.
+- Cause: an assignment of the function that reads is met by the flow of one call alone (`what_assigns`).
+- Fix: at the function's start, of an object of an outer function, meet each assignment of the function too, as a variable's are met (`Given::elsewhere`).
+- Found by PRF-426's Rust review.
+- Owner: PRF-455.
+- Status: open.
+
+## I-3993 — A value beside what an operator made of an element of an empty array is not related
+
+- Program: `const c = (b = []); b.push("s"); const h = w ? c[0]! + 1 : 5; return String(h + 1);` of a `b: string[]`.
+- TypeScript: accepted; of a typed `c: string[]` it has TS2365 (`string | number` and `number`). JavaScript: `"s11"`, or `"6"`. Ours: accepted, before PRF-426 too, and right at the run: what is not told is TypeScript's error alone.
+- Cause: TypeScript's `number` of the whole may be that of the `5` or what it made of the `never`, and `HeldPart::is_made` does not tell which: it takes none of it (D-2084).
+- Fix: keep, of a conditional and of a join of the flow, TypeScript's type of the branches that no operator made.
+- Found by PRF-426's Rust review.
+- Owner: PRF-455.
 - Status: open.

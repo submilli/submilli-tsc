@@ -186,7 +186,7 @@ pub(super) struct FreshValues {
     checked: FxHashMap<Node, TypeId>,
     /// While a value is checked again: the loops then in the flow walk
     /// ([`Checker::keep_checked`]).
-    keeping: Option<usize>,
+    pub(super) keeping: Option<usize>,
     /// By an instance of a function's signature, what it is seen through
     /// further and how, [`Seen::below`] aside: the function's built result
     /// ([`Checker::fresh_result`]), and whether a cast was met there.
@@ -2582,7 +2582,7 @@ impl Checker<'_> {
     /// one), a string or the constructor itself.
     /// Another type may name the type of `owner`'s method for a function of
     /// its own (`{ slice: string[]["slice"] }`, a `Pick`).
-    fn is_a_librarys(&mut self, receiver: Node, owner: Node) -> bool {
+    pub(super) fn is_a_librarys(&mut self, receiver: Node, owner: Node) -> bool {
         let ty = self.type_of_value(receiver);
         let ty = self.get_non_nullable_type(ty);
         self.union_members(ty).into_iter().all(|member| {
