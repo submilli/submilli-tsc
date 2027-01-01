@@ -1622,3 +1622,399 @@ fn the_type_of_a_filled_value_is_read_in_bounded_time() {
         start.elapsed()
     );
 }
+
+// --- Members that `Object.values` and `Object.entries` list as `undefined`
+
+/// An object with an optional member, and a use of it in a function.
+fn with_an_option(body: &str) -> String {
+    format!(
+        "type O = {{ a?: number; b: number }};\nfunction f(o: O): {body}\nconsole.log(f({{ b: 1 }}));\n"
+    )
+}
+
+/// The rewrites of an error that leave the optional member out.
+fn leaving_out(source: &str, code: &str) -> Vec<String> {
+    let mut diagnostic = diagnostic(source, code);
+    diagnostic.help.retain(|help| {
+        matches!(help, Help::Rewrite { label, .. } if label.contains("row `optional-member-values`"))
+    });
+    applied_to(source, &diagnostic)
+}
+
+#[test]
+fn an_error_of_a_listed_option_is_repaired_at_the_call() {
+    const VALUES: &str = "Object.values(o)";
+    const KEPT: &str = "Object.values(o).filter((v) => v !== undefined)";
+    const ENTRIES: &str = "Object.entries(o)";
+    const PAIRS: &str =
+        "Object.entries(o).filter((e): e is [string, number] => e[1] !== undefined)";
+    for (body, code, call, repaired) in [
+        // A callback's parameter, and a value read at once.
+        (
+            "number { return Object.values(o).reduce((t, n) => t + n, 0); }",
+            "TS18048",
+            VALUES,
+            KEPT,
+        ),
+        (
+            "string[] { return Object.values(o).slice().map((n) => n.toFixed(1)); }",
+            "TS18048",
+            VALUES,
+            KEPT,
+        ),
+        (
+            "string { return Object.values(o)[0].toFixed(1); }",
+            "TS2532",
+            VALUES,
+            KEPT,
+        ),
+        // A name, a loop's variable, a pattern, a spread.
+        (
+            "number[] { const vs = Object.values(o); return vs; }",
+            "TS2322",
+            VALUES,
+            KEPT,
+        ),
+        (
+            "number { let t = 0; for (const v of Object.values(o)) { t += v; } return t; }",
+            "TS18048",
+            VALUES,
+            KEPT,
+        ),
+        (
+            "number { const [first] = Object.values(o); return first * 2; }",
+            "TS18048",
+            VALUES,
+            KEPT,
+        ),
+        (
+            "number { return Math.max(...Object.values(o)); }",
+            "TS2345",
+            VALUES,
+            KEPT,
+        ),
+        (
+            "number[] { return [...Object.values(o)]; }",
+            "TS2322",
+            VALUES,
+            KEPT,
+        ),
+        // With its type argument written.
+        (
+            "number[] { return Object.values<number>(o); }",
+            "TS2345",
+            "Object.values<number>(o)",
+            "Object.values<number | undefined>(o).filter((v) => v !== undefined)",
+        ),
+        (
+            "(number | string)[] { return Object.values<number | string>(o); }",
+            "TS2345",
+            "Object.values<number | string>(o)",
+            "Object.values<number | string | undefined>(o).filter((v) => v !== undefined)",
+        ),
+        (
+            "[string, number][] { return Object.entries<number>(o); }",
+            "TS2345",
+            "Object.entries<number>(o)",
+            "Object.entries<number | undefined>(o).filter((e): e is [string, number] => e[1] !== undefined)",
+        ),
+        // Pairs.
+        (
+            "[string, number][] { return Object.entries(o); }",
+            "TS2322",
+            ENTRIES,
+            PAIRS,
+        ),
+        (
+            "number { let t = 0; for (const [, v] of Object.entries(o)) { t += v; } return t; }",
+            "TS18048",
+            ENTRIES,
+            PAIRS,
+        ),
+        (
+            "string[] { return Object.entries(o).map((e) => e[1].toFixed(1)); }",
+            "TS2532",
+            ENTRIES,
+            PAIRS,
+        ),
+        (
+            "Record<string, number> { return Object.fromEntries(Object.entries(o)); }",
+            "TS2322",
+            ENTRIES,
+            PAIRS,
+        ),
+        // A test of a part of the pair, which narrows nothing, is made one that does.
+        (
+            "string[] { return Object.entries(o).filter(([, v]) => v !== undefined).map(([k, v]) => k + v.toFixed(1)); }",
+            "TS18048",
+            "([, v]) => v !== undefined",
+            "(e): e is [string, number] => e[1] !== undefined",
+        ),
+        (
+            "number { return Object.entries(o).filter((e) => e[1] !== undefined).map((e) => e[1]).reduce((t, n) => t + n, 0); }",
+            "TS18048",
+            "(e) => e[1] !== undefined",
+            "(e): e is [string, number] => e[1] !== undefined",
+        ),
+        (
+            "number[] { return Object.entries(o).map((e) => e[1]); }",
+            "TS2322",
+            ENTRIES,
+            PAIRS,
+        ),
+        // A filter of another thing stays as it is written.
+        (
+            "string[] { const allowed: Record<string, number | undefined> = {}; return Object.entries(o).filter(([k]) => allowed[k] !== undefined).map(([k, v]) => k + v.toFixed(1)); }",
+            "TS18048",
+            ENTRIES,
+            PAIRS,
+        ),
+        (
+            "string[] { const ids: (number | undefined)[] = []; return Object.entries(o).filter(([, v], i) => ids[i] !== undefined).map(([k, v]) => k + v.toFixed(1)); }",
+            "TS18048",
+            ENTRIES,
+            PAIRS,
+        ),
+    ] {
+        let source = with_an_option(body);
+        let expected = source.replacen(call, repaired, 1);
+        assert_eq!(leaving_out(&source, code), [expected.as_str()], "{source}");
+        assert!(
+            codes(&expected).is_empty(),
+            "{expected}: {:?}",
+            codes(&expected)
+        );
+    }
+}
+
+#[test]
+fn an_error_of_a_listed_option_of_another_object_is_repaired_at_the_call() {
+    for (source, code, call, repaired) in [
+        // The members of a listed object, by a pattern.
+        (
+            "function f(o: { a?: { n: number }; b: { n: number } }): number[] { return Object.values(o).map(({ n }) => n); }\nconsole.log(f);\n",
+            "TS2339",
+            "Object.values(o)",
+            "Object.values(o).filter((v) => v !== undefined)",
+        ),
+        (
+            "type V = { n: number };\nfunction f(o: { a?: V; b: V }): number { let t = 0; for (const [, { n: m }] of Object.entries(o)) { t += m; } return t; }\nconsole.log(f);\n",
+            "TS2339",
+            "Object.entries(o)",
+            "Object.entries(o).filter((e): e is [string, V] => e[1] !== undefined)",
+        ),
+        // A generic object: a bound that no `undefined` is of.
+        (
+            "function f<T extends string>(o: { a?: T; b: T }): [string, T][] { return Object.entries(o); }\nconsole.log(f);\n",
+            "TS2322",
+            "Object.entries(o)",
+            "Object.entries(o).filter((e): e is [string, T] => e[1] !== undefined)",
+        ),
+        // Values that are pairs are values.
+        (
+            "function f(o: { p?: [string, number]; q: [string, number] }): [string, number][] { return Object.values(o); }\nconsole.log(f);\n",
+            "TS2322",
+            "Object.values(o)",
+            "Object.values(o).filter((v) => v !== undefined)",
+        ),
+        (
+            "function f(o: { p?: [string, number]; q: [string, number] }): [string, number][] { return Object.values<[string, number]>(o); }\nconsole.log(f);\n",
+            "TS2345",
+            "Object.values<[string, number]>(o)",
+            "Object.values<[string, number] | undefined>(o).filter((v) => v !== undefined)",
+        ),
+    ] {
+        let expected = source.replacen(call, repaired, 1);
+        assert_eq!(leaving_out(source, code), [expected.as_str()], "{source}");
+        assert!(
+            codes(&expected).is_empty(),
+            "{expected}: {:?}",
+            codes(&expected)
+        );
+    }
+    // A `T` that may be `undefined` itself has no predicate: the repair is in words.
+    let helps = one(
+        "function f<T>(o: { a?: T; b: T }): [string, T][] { return Object.entries(o); }\nconsole.log(f);\n",
+        "TS2322",
+    );
+    assert!(
+        helps[0].starts_with("[note] `Object.entries` lists"),
+        "{helps:?}"
+    );
+}
+
+/// Each error tells a bounded part of a member's name, and follows its value a
+/// bounded way.
+#[test]
+fn many_errors_of_listed_options_are_told_in_bounded_room_and_time() {
+    let start = Instant::now();
+    let name = "n".repeat(50_000);
+    let mut source =
+        format!("type O = {{ {name}?: number; b: number }};\nfunction f(o: O): void {{\n");
+    for _ in 0..2_000 {
+        source.push_str("  Object.values(o)[0].toFixed();\n");
+    }
+    source.push_str("}\nconsole.log(f);\n");
+    let told: usize = structured(&source)
+        .iter()
+        .flat_map(|diagnostic| &diagnostic.help)
+        .map(|help| format!("{help:?}").len())
+        .sum();
+    assert!(told > 0 && told < 4_000_000, "{told}");
+    // (A chain longer than the steps that are followed: an element, nine names, the
+    // first of them and the call.)
+    let mut chain =
+        "type O = { a?: number; b: number };\nfunction f(o: O): void {\n  const x0 = Object.values(o);\n"
+            .to_owned();
+    for name in 1..3_000 {
+        writeln!(
+            chain,
+            "  const x{name} = x{}; x{name}[0].toFixed();",
+            name - 1
+        )
+        .unwrap();
+    }
+    chain.push_str("}\nconsole.log(f);\n");
+    let followed = structured(&chain)
+        .iter()
+        .filter(|diagnostic| format!("{:?}", diagnostic.help).contains("optional-member-values"))
+        .count();
+    assert_eq!(followed, 9);
+    assert!(
+        start.elapsed() < crate::time_limits::time_limit(Duration::from_secs(5)),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn an_error_of_a_listed_option_names_the_member_and_the_value_to_give_it() {
+    let source = with_an_option("number[] { return Object.values(o); }");
+    assert_eq!(
+        one(&source, "TS2322"),
+        [
+            "[rewrite] `Object.values` lists the `undefined` that a member that may be left out, such as `a`, may hold (row `optional-member-values`); leave it out: `Object.values(o).filter((v) => v !== undefined)`",
+            "[note] or give it a value first: `Object.values({ ...o, a: o.a ?? fallback })` (replace `fallback` with the value)"
+        ]
+    );
+    // More than one such member, and an object of a union.
+    for object in [
+        "{ a?: number; b: number; c?: number }",
+        "{ a?: number; b: number } | { c: number }",
+    ] {
+        let source = format!(
+            "function f(o: {object}): number[] {{ return Object.values(o); }}\nconsole.log(f);\n"
+        );
+        let helps = one(&source, "TS2322");
+        assert!(!helps[1].contains("fallback"), "{helps:?}");
+        assert!(
+            helps[1].contains("a value where the object is made"),
+            "{helps:?}"
+        );
+    }
+    // An object that no name reads, and a call too long to write again.
+    let source = with_an_option("number[] { return Object.values({ ...o }); }");
+    assert!(
+        one(&source, "TS2322")
+            .contains(&"[note] or give `a` a value where the object is made".to_string())
+    );
+    let long = "{ ...o, aVeryLongNameOfAMember: 1, anotherVeryLongNameOfAMember: 2 }";
+    for (body, told) in [
+        (
+            format!("number[] {{ return Object.values({long}); }}"),
+            "leave it out by `.filter((v) => v !== undefined)` after the call",
+        ),
+        (
+            format!("[string, number][] {{ return Object.entries({long}); }}"),
+            "leave such a pair out before its value is used, in a loop by `if (value === undefined) { continue; }`",
+        ),
+    ] {
+        let helps = one(&with_an_option(&body), "TS2322");
+        assert!(helps.iter().any(|help| help.contains(told)), "{helps:?}");
+    }
+}
+
+#[test]
+fn an_undefined_of_another_cause_has_no_repair_of_a_listed_option() {
+    for (body, code) in [
+        // What `find` finds none of, a member that is declared with it, and a
+        // value that no removal of `undefined` makes fit.
+        (
+            "number { const v = Object.values(o).find((n) => n !== undefined); return v + 1; }",
+            "TS18048",
+        ),
+        (
+            "number[] { const r: { c: number | undefined } = { c: o.b }; return Object.values(r); }",
+            "TS2322",
+        ),
+        ("string[] { return Object.values(o); }", "TS2322"),
+        (
+            "number { const xs: (number | undefined)[] = Object.values(o); return xs[0] + 1; }",
+            "TS2532",
+        ),
+        ("number { return o.a + 1; }", "TS18048"),
+        // What `reduce` has gathered, a name that another value is assigned to, and
+        // an array with more in it.
+        (
+            "string | undefined { return Object.values(o).filter((v) => v !== undefined).reduce((best, n) => best.slice(1) + n, undefined as string | undefined); }",
+            "TS18048",
+        ),
+        (
+            "number[] { let vs = Object.values(o); vs = [undefined]; return vs; }",
+            "TS2322",
+        ),
+        (
+            "number[] { const more: (number | undefined)[] = []; return Object.values(o).concat(more); }",
+            "TS2322",
+        ),
+        // A `null` that is left.
+        (
+            "number { const p: { a?: number; b: number | null } = { b: 1 }; let t = 0; for (const v of Object.values(p).filter((v) => v !== undefined)) { t += v; } return t; }",
+            "TS18047",
+        ),
+        (
+            "number { const p: { a?: number | null } = {}; let t = 0; for (const v of Object.values(p)) { t += v; } return t; }",
+            "TS18049",
+        ),
+        // A written type argument that another member is not of, and an interface,
+        // which no index signature takes.
+        (
+            "number[] { const p: { a?: string; b: number } = { b: 1 }; return Object.values<number>(p); }",
+            "TS2345",
+        ),
+        (
+            "number[] { interface P { a?: number; b: number } const p: P = { b: 1 }; return Object.values<number>(p); }",
+            "TS2345",
+        ),
+    ] {
+        let source = with_an_option(body);
+        let helps = one(&source, code);
+        assert!(
+            !helps
+                .iter()
+                .any(|help| help.contains("optional-member-values")),
+            "{source}: {helps:?}"
+        );
+    }
+}
+
+#[test]
+fn a_spread_argument_has_no_operator_written_at_it() {
+    for (source, note) in [
+        (
+            "function f(xs: (number | undefined)[]): number { return Math.max(...xs); }\nconsole.log(f([1]));\n",
+            "[note] test it first: inside `if (value !== undefined)",
+        ),
+        (
+            "function f(xs: unknown[]): number { return Math.max(...xs); }\nconsole.log(f([1]));\n",
+            "[note] narrow the value first",
+        ),
+    ] {
+        let helps = one(source, "TS2345");
+        assert!(
+            !helps.iter().any(|help| help.starts_with("[rewrite]")),
+            "{helps:?}"
+        );
+        assert!(helps.iter().any(|help| help.starts_with(note)), "{helps:?}");
+    }
+}

@@ -126,6 +126,8 @@ mod narrowing_rules;
 #[cfg(test)]
 mod only_read_stack_tests;
 mod operator_rules;
+#[cfg(test)]
+mod optional_value_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod oracle;
 #[cfg(test)]

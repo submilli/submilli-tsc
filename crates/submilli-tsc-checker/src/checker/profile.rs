@@ -194,6 +194,10 @@
 //! cast to a type of an optional member, or an index signature, that it does not
 //! declare.
 //!
+//! And of PRF-471: `hook_option_inferred_from` and `hook_options_listed` (row
+//! `optional-member-values`, O-1136; `option_values`): what `Object.values` and
+//! `Object.entries` list has the `undefined` of a member that may be left out.
+//!
 //! (Row `negated-chain-condition-narrowing`, O-589, is the binder's.) And of
 //! PRF-112's rows: what a function or a class gives back is read from its body
 //! where its type does not tell (`given_values`, O-434).
@@ -275,6 +279,7 @@ mod object_uses;
 mod only_read;
 mod only_read_walk;
 mod operator_uses;
+mod option_values;
 mod other_names;
 mod overloads;
 mod passed_overloads;

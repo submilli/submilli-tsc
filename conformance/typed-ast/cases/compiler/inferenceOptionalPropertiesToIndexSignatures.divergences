@@ -1,8 +1,16 @@
-types: 28 of 71 tsc entries compared, 1 differ
+types: 25 of 71 tsc entries compared, 3 differ
 
 line 19: param2
   tsc:  string
   ours: "value2"
+
+line 22: Object.entries(obj)
+  tsc:  [string, string][]
+  ours: [string, string | undefined][]
+
+line 23: ([k, v]) => `${k}=${encodeURIComponent(v)}`
+  tsc:  ([k, v]: [string, string]) => string
+  ours: (arg0: [string, string | undefined]) => string
 
 errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
@@ -14,3 +22,4 @@ line 8: ours: Argument of type '{ a: string; b: number; }' is not assignable to 
 line 9: ours: Argument of type '{ a: string; b: number | undefined; }' is not assignable to parameter of type '{ [x: string]: string | number | undefined; }'. (tsc accepts)
 line 10: ours: Argument of type '{ a: string; b?: number | undefined; }' is not assignable to parameter of type '{ [x: string]: string | number; }'. (tsc accepts)
 line 11: ours: Argument of type '{ a: string; b?: number | undefined; }' is not assignable to parameter of type '{ [x: string]: string | number; }'. (tsc accepts)
+line 23: ours: Argument of type 'string | undefined' is not assignable to parameter of type 'string | number | boolean'. (tsc accepts)

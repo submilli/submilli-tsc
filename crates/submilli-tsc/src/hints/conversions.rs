@@ -42,6 +42,29 @@ impl Hinter<'_, '_, '_, '_> {
         root: Node,
         checked: &Checked,
     ) -> Result<Vec<Help>, CompilerFailure> {
+        let mut helps = self.conversions_of(root, checked)?;
+        // (`...xs` is no value to write an operator at, nor to call: what is wrong
+        // is the type of its elements, of which the notes tell.)
+        if checked.value.kind(self.ast) == SyntaxKind::SpreadElement {
+            helps.retain_mut(|help| match help {
+                Help::Note { text } => {
+                    if let Some(alone) = text.strip_prefix("or ") {
+                        *text = alone.to_string();
+                    }
+                    true
+                }
+                _ => false,
+            });
+        }
+        Ok(helps)
+    }
+
+    /// The repairs of [`Self::conversions`], as of a value an operator is written at.
+    fn conversions_of(
+        &mut self,
+        root: Node,
+        checked: &Checked,
+    ) -> Result<Vec<Help>, CompilerFailure> {
         if !self.work.charge(RELATION.saturating_mul(4)) {
             return Ok(Vec::new());
         }

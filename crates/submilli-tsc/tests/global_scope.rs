@@ -4653,9 +4653,16 @@ fn object_statics_keep_the_preludes_signatures() {
     checks(
         "const r: Record<string, number> = { a: 1 };\nconst xs: number[] = Object.values(r);\nconst es: [string, number][] = Object.entries(r);\nconst ys: (string | number)[] = Object.values({ a: 1, b: \"s\" });\nconst zs: string[] = Object.values([\"a\"]);\n",
     );
-    // (TypeScript leaves out the `undefined` of an optional member, row
-    // `optional-member-values`, `Proposed`.)
-    checks("const o: { a?: number } = { a: undefined };\nconst xs: number[] = Object.values(o);\n");
+    // (TypeScript leaves out the `undefined` of an optional member; the two
+    // calls list it, row `optional-member-values`, O-1136.)
+    rejects(
+        "const o: { a?: number } = { a: undefined };\nconst xs: number[] = Object.values(o);\n",
+        "Type '(number | undefined)[]' is not assignable to type 'number[]'",
+        "xs",
+    );
+    checks(
+        "const o: { a?: number } = { a: undefined };\nconst xs: (number | undefined)[] = Object.values(o);\nconst r: Record<string, number> = o;\n",
+    );
     rejects(
         "interface O { a: number }\nfunction f(o: O): number[] { return Object.values(o); }\n",
         "is not assignable",
@@ -4977,4 +4984,58 @@ fn a_constrained_infer_name_of_a_package_is_its_constraint_s_to_a_script() {
     let unconstrained = ["Type 'number' is not assignable to type 'never'."];
     assert_eq!(messages(vec![None]), unconstrained);
     assert_eq!(messages(Vec::new()), unconstrained);
+}
+
+// Row `optional-member-values` (O-1136, PRF-471) of an object from a package.
+#[test]
+fn the_values_of_a_packages_object_have_its_options_undefined() {
+    let field = |optional: bool| submilli_front_end::ObjectField {
+        ty: Type::Number,
+        optional,
+        readonly: false,
+        method: false,
+    };
+    let limits = Type::Object {
+        more_indexes: Vec::new(),
+        fields: BTreeMap::from([
+            ("rows".to_string(), field(true)),
+            ("pages".to_string(), field(false)),
+        ]),
+        index: None,
+    };
+    let package = || {
+        vec![package_of(
+            "@acme/limits",
+            vec![function("@acme/limits", "limits", vec![], limits.clone())],
+        )]
+    };
+    let found = infer_with(
+        "import { limits } from \"@acme/limits\";\nconst xs: number[] = Object.values(limits());\nconst es: [string, number][] = Object.entries(limits());\n",
+        package(),
+        &[],
+    )
+    .unwrap();
+    assert!(
+        has(
+            &found,
+            "Type '(number | undefined)[]' is not assignable to type 'number[]'",
+            "xs"
+        ),
+        "{found:?}"
+    );
+    assert!(
+        has(
+            &found,
+            "Type '[string, number | undefined][]' is not assignable",
+            "es"
+        ),
+        "{found:?}"
+    );
+    let found = infer_with(
+        "import { limits } from \"@acme/limits\";\nconst xs: number[] = Object.values(limits()).filter((v) => v !== undefined);\nconst r: Record<string, number> = limits();\n",
+        package(),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(found, []);
 }

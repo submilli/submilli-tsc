@@ -931,7 +931,13 @@ impl<'a> Checker<'a> {
                     if self.is_applicable_index_type(literal, target_key_type) {
                         let mut prop_type = self.get_type_of_symbol(prop);
                         if self.sym(prop).flags.intersects(SymbolFlags::OPTIONAL) {
-                            prop_type = self.remove_missing_or_undefined_type(prop_type);
+                            let present = self.remove_missing_or_undefined_type(prop_type);
+                            // SUBMILLI INTERVENTION (O-1136): `Object.values` and
+                            // `Object.entries` list the `undefined` that an
+                            // optional member may hold (`hook_option_inferred_from`,
+                            // row `optional-member-values`); Go:
+                            // checker/inference.go:inferFromIndexTypes
+                            prop_type = self.hook_option_inferred_from(target, prop_type, present);
                         }
                         prop_types.push(prop_type);
                     }

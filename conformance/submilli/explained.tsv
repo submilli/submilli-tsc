@@ -49,6 +49,9 @@
 # narrowing-equality-overlap (O-253): the equal branch keeps an object type, so
 # a comparison the pin reports once (TS2367) and then makes of two `never`s
 # is reported each time.
+# optional-member-values (O-1136): what `Object.values` and `Object.entries` list
+# of a member that may be left out may be `undefined`, so a use that takes none
+# is an error (TS2345).
 compiler/arrayFrom.ts	missing	TS2741	15	named-iterator-protocol
 compiler/catchClauseRestProperties.ts	missing	TS2700	3	catch-binding-error
 compiler/catchClauseWithInitializer1.ts	extra	TS2322	3	catch-binding-error
@@ -97,6 +100,7 @@ compiler/implicitAnyInCatch.ts	missing	TS18046	3	catch-binding-error
 compiler/inOperator.ts	missing	TS7005	3	no-evolving-any
 compiler/inOperator.ts	missing	TS7005	5	no-evolving-any
 compiler/inOperator.ts	missing	TS7034	1	no-evolving-any
+compiler/inferenceOptionalPropertiesToIndexSignatures.ts	extra	TS2345	23	optional-member-values
 compiler/iteratorZip.ts	missing	TS2322	b.ts:34	named-iterator-protocol
 compiler/iteratorZip.ts	missing	TS2322	b.ts:34	named-iterator-protocol
 compiler/iteratorZip.ts	missing	TS2741	a.ts:141	named-iterator-protocol

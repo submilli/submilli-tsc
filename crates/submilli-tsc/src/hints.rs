@@ -68,6 +68,10 @@
 //!   of a `new Array(n).fill(v)` or an `Array(n).fill(v)`, where the program
 //!   stores or asks for elements of another type than `v`'s.
 //!
+//! - **Members that may be left out** (`listed_options`, PRF-471): the
+//!   `undefined` that `Object.values` and `Object.entries` list of one, left
+//!   out.
+//!
 //! All the hints of one program share one budget of work ([`WORK`],
 //! `rank::Work`, D-830): a program that spends it gets no more hints. The
 //! notes of DIA-008 that walk have one of their own ([`FACTS`]).
@@ -114,6 +118,7 @@ mod filled_arrays;
 mod fixed_places;
 mod flow;
 mod lift;
+mod listed_options;
 mod members;
 mod names;
 mod narrowing;
@@ -551,6 +556,7 @@ pub(crate) fn attach(
                 causes.extend(hinter.void_note(diagnostic, node));
                 causes.extend(hinter.assigned_note(diagnostic, node));
                 causes.extend(hinter.filled_array_repair(diagnostic, node)?);
+                causes.extend(hinter.listed_option_repair(diagnostic, node)?);
                 // Why the value has its type is the repair, and not what the
                 // notes alone say to do of the error, nor a conversion.
                 if !causes.is_empty()

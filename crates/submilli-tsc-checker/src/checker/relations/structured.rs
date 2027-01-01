@@ -409,6 +409,21 @@ impl<'a> Checker<'a> {
             // For example, if `T extends 1 | 2` and `U extends 2 | 3` and we compare `T & U` to `T & U & (1 | 2 | 3)`
             let source_flags = self.ty(source).flags;
             let target_flags = self.ty(target).flags;
+            // SUBMILLI INTERVENTION (O-1136): `Object.values` and
+            // `Object.entries` list the `undefined` that an optional member may
+            // hold (`hook_options_listed`, row `optional-member-values`), asked of
+            // objects alone, as each type read is priced in a loop (D-983); Go:
+            // checker/relater.go:structuredTypeRelatedTo.
+            if target_flags.intersects(TypeFlags::OBJECT)
+                && source_flags.intersects(TypeFlags::OBJECT | TypeFlags::INTERSECTION)
+            {
+                result = self.hook_options_listed(
+                    r,
+                    (source, target),
+                    result,
+                    (report_errors, intersection_state),
+                );
+            }
             if result == Ternary::FALSE
                 && (source_flags.intersects(TypeFlags::INTERSECTION)
                     || source_flags.intersects(TypeFlags::TYPE_PARAMETER)

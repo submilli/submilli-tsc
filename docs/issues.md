@@ -518,7 +518,8 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Closed by INT-545 (2027-01-01, D-2030): fixed upstream at `d77f62a4` (SUB-2899; also SUB-2841): the
   prelude declares TypeScript's two signatures of `Object.values` and `entries`, so
   the value type of a record, an array or an object's members is kept, and any other
-  object gives `unknown`. What it opens: I-3837.
+  object gives `unknown`. What it opened: I-3837, closed by PRF-471 (row
+  `optional-member-values`).
 - INT-157 (2026-12-27): upstream issue SUB-2841 (the Submilli team's
   `interpreter` project), for the two that are left. Upstream's cases it
   reaches: `loops/for_head_disambiguation.ts`,
@@ -23443,18 +23444,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: tell at the call of a parameter's `{}`, or of one that no literal gives, which needs no wait.
 - Found by INT-545.
 - Owner: the row that takes the overloads of a program (row `overloads`).
-- Status: open.
-
-## I-3837 — The `undefined` of an optional member is lost at a type of index signatures
-
-- Program: `function total(o: { a?: number; b: number }): number { return Object.values(o).reduce((t, n) => t + n, 0); }`, called
-  `total({ a: undefined, b: 1 })`; `Object.values(o).map((s) => s.toUpperCase())` of a `{ a?: string }`; `const r: Record<string, number> = o;`.
-- TypeScript: accepts each. JavaScript: `NaN`; a `TypeError`; a record whose `a` is `undefined`. Ours: the same (a read of `r["a"]`
-  throws, row `missing-value`).
-- Of the record so at the base; of the two calls since the prelude has TypeScript's signatures (SUB-2899).
-- Row: `optional-member-values`, approved (O-1136, D-2122; of the two calls alone), with both ways.
-- Found by INT-545.
-- Owner: PRF-471.
 - Status: open.
 
 ## I-3838 — Some uses of the pairs of `Object.entries` are refused at a wider tuple though nothing else holds them
