@@ -145,7 +145,7 @@ use submilli_tsc_core::options::{ClassAccessor, ClassInterface};
 /// Row `nominal-enums` (O-31).
 const NOMINAL_ENUMS: &str = "nominal-enums";
 /// Row `empty-object-type` (O-26).
-const EMPTY_OBJECT_TYPE: &str = "empty-object-type";
+pub(super) const EMPTY_OBJECT_TYPE: &str = "empty-object-type";
 pub(super) const ROUTED_PRIMITIVE_VIEW: &str = "routed-primitive-view";
 /// Row `relation-depth` (O-121).
 const RELATION_DEPTH: &str = "relation-depth";
@@ -453,6 +453,11 @@ pub(super) enum RunOf {
     /// [`RunOf::Reading`], where a read-only member may be of a writable one's
     /// place too (O-22).
     OnlyRead,
+    /// Whether each value that a site's may be is an object where the site asks
+    /// for one (O-26, `object_places`), by a type that tells them apart: as
+    /// [`RunOf::OnlyRead`], where each object literal written there has its own
+    /// type.
+    Objects,
 }
 
 /// The writable places that a run of the strict check relates back.
@@ -466,6 +471,8 @@ enum PlacesHeld {
     None,
     /// None, and none is asked to be writable ([`RunOf::OnlyRead`]).
     NoneWritten,
+    /// As that ([`RunOf::Objects`]).
+    NoneOfObjects,
 }
 
 impl From<Option<CastValue>> for RunOf {
@@ -497,9 +504,12 @@ pub struct StrictCheck {
     reading_members_relation: Rc<RefCell<Relation>>,
     /// The cache of [`RunOf::OnlyRead`], as that.
     only_read_relation: Rc<RefCell<Relation>>,
+    /// The cache of [`RunOf::Objects`], as that.
+    objects_relation: Rc<RefCell<Relation>>,
     /// The writable places related back: fewer than all while a run of
-    /// [`RunOf::Reading`], [`RunOf::ReadingMembers`] or [`RunOf::OnlyRead`] relates (and no other run
-    /// of the strict check inside it).
+    /// [`RunOf::Reading`], [`RunOf::ReadingMembers`], [`RunOf::OnlyRead`] or
+    /// [`RunOf::Objects`] relates (and no other run of the strict check inside
+    /// it).
     places_held: PlacesHeld,
     /// While an overload's compatibility with its implementation is
     /// related (`profile::overloads`), the pair of signatures: row O-35
@@ -814,6 +824,9 @@ pub struct StrictCheck {
     /// What the sites ask of the unions that dropped a member
     /// (`values_apart`).
     pub(super) apart: super::values_apart::ValuesApart,
+    /// The object literals of no member whose type may be another value's too
+    /// (`object_places`).
+    pub(super) objects: super::object_places::ObjectPlaces,
     /// By object literal: the members of a name not known there, and the
     /// spreads, that it writes (`literal_members`).
     pub(super) unnamed_members: FxHashMap<Node, Rc<[Node]>>,
@@ -1126,6 +1139,7 @@ enum StrictCache {
     Reading,
     ReadingMembers,
     OnlyRead,
+    Objects,
 }
 
 /// The sites of a file's check that wait for its end
@@ -1170,6 +1184,7 @@ impl Default for StrictCheck {
             reading_relation: Rc::new(RefCell::new(Relation::default())),
             reading_members_relation: Rc::new(RefCell::new(Relation::default())),
             only_read_relation: Rc::new(RefCell::new(Relation::default())),
+            objects_relation: Rc::new(RefCell::new(Relation::default())),
             places_held: PlacesHeld::All,
             overload_pair: None,
             run: RunState::default(),
@@ -1249,6 +1264,7 @@ impl Default for StrictCheck {
             held_empties: super::held_empties::HeldEmpties::default(),
             functions: super::sure_functions::SureFunctions::default(),
             apart: super::values_apart::ValuesApart::default(),
+            objects: super::object_places::ObjectPlaces::default(),
             unnamed_members: FxHashMap::default(),
             later_values: FxHashMap::default(),
             kept_by_a_member: FxHashMap::default(),
@@ -1331,6 +1347,7 @@ impl Checker<'_> {
             || Rc::ptr_eq(relation, &self.strict_check.reading_relation)
             || Rc::ptr_eq(relation, &self.strict_check.reading_members_relation)
             || Rc::ptr_eq(relation, &self.strict_check.only_read_relation)
+            || Rc::ptr_eq(relation, &self.strict_check.objects_relation)
         {
             Strictness::Strict
         } else {
@@ -1348,6 +1365,7 @@ impl Checker<'_> {
             || Rc::ptr_eq(relation, &self.strict_check.reading_relation)
             || Rc::ptr_eq(relation, &self.strict_check.reading_members_relation)
             || Rc::ptr_eq(relation, &self.strict_check.only_read_relation)
+            || Rc::ptr_eq(relation, &self.strict_check.objects_relation)
         {
             Some(RelationKind::Assignable)
         } else if Rc::ptr_eq(relation, &self.strict_check.comparable) {
@@ -1374,6 +1392,7 @@ impl Checker<'_> {
                 PlacesHeld::Indexes => &self.strict_check.reading_members_relation,
                 PlacesHeld::None => &self.strict_check.reading_relation,
                 PlacesHeld::NoneWritten => &self.strict_check.only_read_relation,
+                PlacesHeld::NoneOfObjects => &self.strict_check.objects_relation,
             },
             (Strictness::Strict, RelationKind::Comparable) => &self.strict_check.comparable,
             _ => self.relation_of(kind),
@@ -1615,7 +1634,7 @@ impl Checker<'_> {
         let is_held = match self.strict_check.places_held {
             PlacesHeld::All => true,
             PlacesHeld::Indexes => row == INDEX_VARIANCE,
-            PlacesHeld::None | PlacesHeld::NoneWritten => false,
+            PlacesHeld::None | PlacesHeld::NoneWritten | PlacesHeld::NoneOfObjects => false,
         };
         if held == view || !is_held {
             return Ternary::TRUE;
@@ -1658,7 +1677,10 @@ impl Checker<'_> {
     /// Whether the running relation is of a place that writes nothing of the
     /// value ([`RunOf::OnlyRead`]).
     pub(super) fn is_only_read(&self) -> bool {
-        self.strict_check.places_held == PlacesHeld::NoneWritten
+        matches!(
+            self.strict_check.places_held,
+            PlacesHeld::NoneWritten | PlacesHeld::NoneOfObjects
+        )
     }
 
     /// Whether a relation of a relater of `strictness` fails at once: a
@@ -1715,7 +1737,8 @@ impl Checker<'_> {
             | RunOf::CastProof
             | RunOf::Reading
             | RunOf::ReadingMembers
-            | RunOf::OnlyRead => None,
+            | RunOf::OnlyRead
+            | RunOf::Objects => None,
         };
         let proving_cast = matches!(of, RunOf::CastProof);
         let places_held = match of {
@@ -1723,6 +1746,7 @@ impl Checker<'_> {
             RunOf::ReadingMembers => PlacesHeld::Indexes,
             RunOf::Reading => PlacesHeld::None,
             RunOf::OnlyRead => PlacesHeld::NoneWritten,
+            RunOf::Objects => PlacesHeld::NoneOfObjects,
         };
         let saved_run = std::mem::take(&mut self.strict_check.run);
         let saved_cast = std::mem::replace(&mut self.strict_check.cast_value, cast);
@@ -1889,6 +1913,7 @@ impl Checker<'_> {
                 PlacesHeld::Indexes => StrictCache::ReadingMembers,
                 PlacesHeld::None => StrictCache::Reading,
                 PlacesHeld::NoneWritten => StrictCache::OnlyRead,
+                PlacesHeld::NoneOfObjects => StrictCache::Objects,
             }),
             RelationKind::Comparable => Some(StrictCache::Comparable),
             _ => None,
@@ -2676,7 +2701,11 @@ impl Checker<'_> {
             source = apart;
             run = self.run_strict(source, target, kind, of, None, None, None);
         }
+        let place = (error_node, expr, head_message);
         if run.related {
+            if kind == RelationKind::Assignable && !is_cast {
+                return self.check_objects(stated, target, place, output);
+            }
             return Outcome::Held;
         }
         if run.undecided {
@@ -2685,7 +2714,11 @@ impl Checker<'_> {
         // (A failure the strict caches held names the hook that caused it,
         // `note_cached_failure`.)
         let Some(mut fired) = run.fired else {
-            return Outcome::Held;
+            return if apart.is_some() {
+                self.check_objects(stated, target, place, output)
+            } else {
+                Outcome::Held
+            };
         };
         // D-1006: what the type of the value does not tell, where a hook made
         // the failure: the functions the value surely is or holds, and the
@@ -2715,7 +2748,7 @@ impl Checker<'_> {
                 let run = self.run_strict(again, target, kind, of, None, None, None);
                 self.strict_check.sure = around;
                 if run.related {
-                    return Outcome::Held;
+                    return self.check_objects(stated, target, place, output);
                 }
                 if run.undecided {
                     return Outcome::Undecided;
@@ -2744,20 +2777,15 @@ impl Checker<'_> {
             }
         }
         let around = std::mem::replace(&mut self.strict_check.sure, sure);
-        let outcome = self.report_strict_failure(
-            (source, target),
-            (kind, of),
-            (error_node, expr, head_message),
-            &fired,
-            output,
-        );
+        let outcome =
+            self.report_strict_failure((source, target), (kind, of), place, &fired, output);
         self.strict_check.sure = around;
         outcome
     }
 
     /// Reports the relation from `source` to `target` that the hook `fired`
     /// made fail ([`Checker::strict_check_runs`]).
-    fn report_strict_failure(
+    pub(super) fn report_strict_failure(
         &mut self,
         (source, target): (TypeId, TypeId),
         (kind, of): (RelationKind, RunOf),
@@ -3909,11 +3937,11 @@ impl Checker<'_> {
         }
         if run.related {
             // (Asked again with what the pin's type leaves out,
-            // `values_apart`.)
+            // `values_apart`, and what it takes for an object, `object_places`.)
             match self.site_type_apart(source) {
                 Err(Undecided) => return Outcome::Undecided,
-                Ok(None) => return Outcome::Held,
-                Ok(Some(_)) => {}
+                Ok(None) if !self.may_share_a_literal(source) => return Outcome::Held,
+                Ok(_) => {}
             }
         }
         let is_of_depth = run.fired.is_some_and(|fired| fired.row == RELATION_DEPTH);
@@ -3936,14 +3964,24 @@ impl Checker<'_> {
         } else {
             Node::NIL
         };
-        self.strict_check_at(
+        let position = match pair.place {
+            PairPlace::Argument(position) => usize::try_from(position)
+                .ok()
+                .and_then(|position| self.position_in_a_spread(args, position)),
+            PairPlace::This | PairPlace::Rest(_) => None,
+        };
+        let objects = &mut self.strict_check.objects;
+        let around = std::mem::replace(&mut objects.position_in_a_spread, position);
+        let outcome = self.strict_check_at(
             source,
             target,
             RelationKind::Assignable,
             of,
             (error_node, expr, Some(pair.head)),
             None,
-        )
+        );
+        self.strict_check.objects.position_in_a_spread = around;
+        outcome
     }
 
     /// The expressions whose values the relation `pair` of the call `node`
@@ -4342,7 +4380,9 @@ impl Checker<'_> {
     /// Whether `source` is the own type of an object literal, an object's
     /// (O-26, D-907, D-1955):
     ///
-    /// - its fresh type;
+    /// - its fresh type, though the pin gives that to a value beside the literal,
+    ///   or in its place, too: where it may, the site asks again
+    ///   ([`Checker::note_object_literal`], D-1977);
     /// - the type the pin has not widened but no longer marks fresh, as it
     ///   relates the regular type of a literal, and of each literal in it, to
     ///   a union's members: where the literal is written in the site's value,
@@ -4356,13 +4396,15 @@ impl Checker<'_> {
     fn is_object_literals_own_type(&mut self, source: TypeId) -> bool {
         let flags = self.ty(source).object_flags;
         if flags.intersects(ObjectFlags::FRESH_LITERAL) {
+            self.note_object_literal(source);
             return true;
         }
         if !flags.contains(UNWIDENED_LITERAL) {
             return self.is_of_held_source(source);
         }
         self.object_literal_of(source).is_some_and(|literal| {
-            self.is_written_literal(literal) && self.is_told_from_others(literal)
+            self.strict_check.places_held == PlacesHeld::NoneOfObjects
+                || self.is_written_literal(literal) && self.is_told_from_others(literal)
         })
     }
 

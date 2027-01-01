@@ -23,6 +23,11 @@
 //! built from what is written (`fresh_values`), which tells what the read
 //! gives, and the site related to it.
 //!
+//! The same type is built for another question ([`Telling::Objects`], D-1977):
+//! which values may be beside an object literal of no member, or in its place
+//! (`object_places`, which says what each part of a value that is written
+//! nowhere is of).
+//!
 //! What it does not own: the types of what a call makes (`fresh_values`), and
 //! the report of a dropped member that is not of the union (`absorbed`),
 //! which stands for the site's.
@@ -48,13 +53,14 @@
     clippy::cast_precision_loss
 )]
 
+use super::object_places::Telling;
 use super::relations::Undecided;
 use super::written_values::{is_value, member_name, past_transparent};
 use crate::prelude::*;
 
 /// Most levels of a value whose operands are told apart: those of the syntax
 /// a program may have (row `front-end-limits`).
-const LEVELS: usize = 256;
+pub(super) const LEVELS: usize = 256;
 
 /// Source positions a bucket of [`PlacedNodes`] holds.
 const BUCKET: i32 = 64;
@@ -69,7 +75,7 @@ pub(super) struct PlacedNodes {
 }
 
 impl PlacedNodes {
-    fn insert(&mut self, ast: &Ast, node: Node) {
+    pub(super) fn insert(&mut self, ast: &Ast, node: Node) {
         if self.nodes.insert(node) {
             let (file, pos) = (get_source_file_of_node(ast, node), node.pos(ast));
             let bucket = self.by_place.entry((file, pos / BUCKET)).or_default();
@@ -81,8 +87,12 @@ impl PlacedNodes {
         self.nodes.contains(&node)
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
     /// The nodes that start within `node`.
-    fn within(&self, ast: &Ast, node: Node) -> Vec<Node> {
+    pub(super) fn within(&self, ast: &Ast, node: Node) -> Vec<Node> {
         if self.nodes.is_empty() {
             return Vec::new();
         }
@@ -107,7 +117,7 @@ pub(super) struct ValuesApart {
     /// By value: its type told apart, none where that is the pin's. (Asked
     /// where the files are checked: a value within several sites' is built
     /// once.)
-    types: FxHashMap<Node, Option<TypeId>>,
+    types: FxHashMap<(Node, Telling), Option<TypeId>>,
     /// By value that a pattern takes apart or a loop goes over, where a union within it
     /// dropped a member: its type told apart, as in `types`; `Undecided` until the files are
     /// checked. (Each target asks.)
@@ -171,7 +181,7 @@ impl Checker<'_> {
         if !self.is_the_sites_type(own, source) {
             return Ok(None);
         }
-        Ok(self.type_apart(value, LEVELS))
+        Ok(self.type_apart(value, LEVELS, Telling::Shapes))
     }
 
     /// The type of `value`, which a pattern takes apart or a loop goes over, that tells
@@ -199,7 +209,7 @@ impl Checker<'_> {
             return Ok(None);
         }
         self.type_of_value(value);
-        let apart = Ok(self.type_apart(value, LEVELS));
+        let apart = Ok(self.type_apart(value, LEVELS, Telling::Shapes));
         self.strict_check.apart.taken.insert(value, apart);
         apart
     }
@@ -230,118 +240,199 @@ impl Checker<'_> {
 
     /// The type of the value `value` that tells its operands apart; none where
     /// that is the pin's.
-    fn type_apart(&mut self, value: Node, depth: usize) -> Option<TypeId> {
-        let depth = depth.checked_sub(1)?;
+    pub(super) fn type_apart(
+        &mut self,
+        value: Node,
+        depth: usize,
+        telling: Telling,
+    ) -> Option<TypeId> {
         let value = past_transparent(self.ast, value);
-        if let Some(&known) = self.strict_check.apart.types.get(&value) {
+        let Some(depth) = depth.checked_sub(1) else {
+            return self.untold_type(value, telling);
+        };
+        let asked = (value, telling);
+        if let Some(&known) = self.strict_check.apart.types.get(&asked) {
             return known;
         }
-        let apart = self.find_type_apart(value, depth);
-        self.strict_check.apart.types.insert(value, apart);
+        let around = self.start_telling();
+        let apart = self.find_type_apart(value, depth, telling);
+        if self.is_told_whole(around) {
+            self.strict_check.apart.types.insert(asked, apart);
+        }
         apart
     }
 
     /// See [`Checker::type_apart`].
-    fn find_type_apart(&mut self, value: Node, depth: usize) -> Option<TypeId> {
+    fn find_type_apart(&mut self, value: Node, depth: usize, telling: Telling) -> Option<TypeId> {
         let ast = self.ast;
+        if let Telling::Objects(places) = telling
+            && let Some(told) = self.object_told(value, depth, places)
+        {
+            return told;
+        }
         match value.kind(ast) {
             SyntaxKind::NonNullExpression => {
-                let apart = self.type_apart(value.expression(ast), depth)?;
+                let apart = self.type_apart(value.expression(ast), depth, telling)?;
                 Some(self.get_non_nullable_type(apart))
+            }
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+                if is_const_assertion(ast, value) =>
+            {
+                self.type_apart(value.expression(ast), depth, telling)
             }
             SyntaxKind::ConditionalExpression => {
                 let ways = [value.when_true(ast), value.when_false(ast)];
-                self.union_apart(value, &ways, depth)
+                self.union_apart(value, &ways.map(|way| (way, telling)), depth)
             }
             SyntaxKind::BinaryExpression => {
                 let (left, right) = (value.left(ast), value.right(ast));
-                let operator = value.operator_token(ast).kind(ast);
+                // (A logical assignment gives what its operator does.)
+                let (operator, held) = match (telling, value.operator_token(ast).kind(ast)) {
+                    (Telling::Objects(places), operator) if self.is_aliasing_assignment(value) => {
+                        let operator = match operator {
+                            SyntaxKind::QuestionQuestionEqualsToken => {
+                                SyntaxKind::QuestionQuestionToken
+                            }
+                            SyntaxKind::BarBarEqualsToken => SyntaxKind::BarBarToken,
+                            SyntaxKind::AmpersandAmpersandEqualsToken => {
+                                SyntaxKind::AmpersandAmpersandToken
+                            }
+                            _ => SyntaxKind::CommaToken,
+                        };
+                        (operator, self.told_as_assigned(value, places))
+                    }
+                    (_, operator) => (operator, telling),
+                };
                 match operator {
-                    SyntaxKind::CommaToken => self.type_apart(right, depth),
+                    SyntaxKind::CommaToken => self.type_apart(right, depth, held),
                     SyntaxKind::QuestionQuestionToken
                     | SyntaxKind::BarBarToken
                     | SyntaxKind::AmpersandAmpersandToken => {
-                        let ways = [left, right];
-                        let [left, right] =
-                            self.parts_apart(value, &ways, depth)?.try_into().ok()?;
+                        let ways = [(left, telling), (right, held)];
+                        let dropped = self.strict_check.apart.dropped.contains(value);
+                        let parts = self.parts_apart(dropped, &ways, depth)?;
+                        let [left, right] = parts.try_into().ok()?;
                         let left = match operator {
                             SyntaxKind::QuestionQuestionToken => self.get_non_nullable_type(left),
                             SyntaxKind::BarBarToken => self.remove_definitely_falsy_types(left),
                             _ => self.extract_definitely_falsy_types(left),
                         };
-                        Some(self.told_apart(&[left, right]))
+                        Some(self.told_apart(&[left, right], telling))
                     }
                     _ => None,
                 }
             }
-            SyntaxKind::ArrayLiteralExpression => self.array_apart(value, depth),
-            SyntaxKind::ObjectLiteralExpression => self.object_apart(value, depth),
+            SyntaxKind::ArrayLiteralExpression => self.array_apart(value, depth, telling),
+            SyntaxKind::ObjectLiteralExpression => self.object_apart(value, depth, telling),
             _ => None,
         }
     }
 
-    /// The type of each of `parts`, the operands of `value`: none where each
-    /// is the pin's and the union of them dropped none.
-    fn parts_apart(&mut self, value: Node, parts: &[Node], depth: usize) -> Option<Vec<TypeId>> {
-        let mut changed = self.strict_check.apart.dropped.contains(value);
+    /// The type of each of `parts`, the operands of a value, each with how it is
+    /// told: none where each is the pin's and the union of them `dropped` none, but
+    /// for what is told of objects.
+    fn parts_apart(
+        &mut self,
+        dropped: bool,
+        parts: &[(Node, Telling)],
+        depth: usize,
+    ) -> Option<Vec<TypeId>> {
+        let mut changed = dropped;
         let mut types = Vec::with_capacity(parts.len());
-        for &part in parts {
+        for &(part, telling) in parts {
+            changed |= telling != Telling::Shapes;
             // (Before its own parts: a check of it again keeps theirs too.)
             let own = self.type_of_value(part);
-            let apart = self.type_apart(part, depth);
+            let apart = self.type_apart(part, depth, telling);
             changed |= apart.is_some();
             types.push(apart.unwrap_or(own));
         }
         changed.then_some(types)
     }
 
-    fn union_apart(&mut self, value: Node, parts: &[Node], depth: usize) -> Option<TypeId> {
-        let types = self.parts_apart(value, parts, depth)?;
-        Some(self.told_apart(&types))
+    fn union_apart(
+        &mut self,
+        value: Node,
+        parts: &[(Node, Telling)],
+        depth: usize,
+    ) -> Option<TypeId> {
+        let telling = parts.first().map(|&(_, telling)| telling)?;
+        let dropped = self.strict_check.apart.dropped.contains(value);
+        let types = self.parts_apart(dropped, parts, depth)?;
+        Some(self.told_apart(&types, telling))
     }
 
     /// The union of `types`, each kept: a literal's as its regular type, which
-    /// is related with no check of its extra members (the pin's was).
-    fn told_apart(&mut self, types: &[TypeId]) -> TypeId {
-        let types: Vec<TypeId> = types
+    /// is related with no check of its extra members (the pin's was). An object
+    /// literal's of no member tells nothing beside a value that may be no object.
+    pub(super) fn told_apart(&mut self, types: &[TypeId], telling: Telling) -> TypeId {
+        let mut types: Vec<TypeId> = types
             .iter()
             .flat_map(|&ty| self.union_members(ty))
             .collect::<Vec<_>>()
             .into_iter()
             .map(|ty| self.get_regular_type_of_object_literal(ty))
             .collect();
+        if telling != Telling::Shapes && types.iter().any(|&ty| self.may_be_no_object(ty)) {
+            types.retain(|&ty| !self.is_of_an_empty_literal(ty));
+        }
         self.get_union_type_ex(&types, UnionReduction::LITERAL, None, TypeId::NIL)
     }
 
     /// [`Checker::type_apart`] of the array literal `literal`.
-    fn array_apart(&mut self, literal: Node, depth: usize) -> Option<TypeId> {
-        let ast = self.ast;
-        let elements: Vec<Node> = literal.elements(ast).iter().collect();
-        let values: Vec<Node> = elements
-            .iter()
-            .map(|&element| {
-                if is_spread_element(ast, element) {
-                    element.expression(ast)
-                } else {
-                    element
-                }
-            })
-            .filter(|value| value.kind(ast) != SyntaxKind::OmittedExpression)
-            .collect();
-        let parts = self.parts_apart(literal, &values, depth)?;
+    fn array_apart(&mut self, literal: Node, depth: usize, telling: Telling) -> Option<TypeId> {
+        let elements: Vec<Node> = literal.elements(self.ast).iter().collect();
         let ty = self.type_of_value(literal);
+        let dropped = self.strict_check.apart.dropped.contains(literal);
+        self.elements_apart((ty, dropped), &elements, depth, telling)
+    }
+
+    /// [`Checker::type_apart`] of an array of `elements`, of the pin's type `ty`:
+    /// a literal's, whose union `dropped` a member or not, or one that a call packs
+    /// its arguments into.
+    pub(super) fn elements_apart(
+        &mut self,
+        (ty, dropped): (TypeId, bool),
+        elements: &[Node],
+        depth: usize,
+        telling: Telling,
+    ) -> Option<TypeId> {
+        let ast = self.ast;
+        let mut values = Vec::with_capacity(elements.len());
+        let mut spread = false;
+        for (position, &element) in elements.iter().enumerate() {
+            if is_spread_element(ast, element) {
+                spread = true;
+                values.push((element.expression(ast), telling.of_a_copy()));
+            } else if element.kind(ast) != SyntaxKind::OmittedExpression {
+                let position = (!spread).then_some(position);
+                values.push((element, self.told_as_element(telling, position)));
+            }
+        }
+        let parts = self.parts_apart(dropped, &values, depth)?;
         let stated = self.get_type_arguments(ty).to_vec();
         let types = if self.is_tuple_type(ty) {
             // (Each element at its position, but beside a spread.)
-            if parts.len() != stated.len() || values != elements {
+            if values.len() != elements.len() {
                 return None;
             }
-            parts
+            let types = if spread && telling != Telling::Shapes {
+                self.elements_of_a_tuple(elements, &parts)
+            } else {
+                parts
+            };
+            if types.len() != stated.len() || spread && telling == Telling::Shapes {
+                return None;
+            }
+            types
         } else if self.is_array_type(ty) {
             let mut types = Vec::with_capacity(parts.len());
-            for (value, part) in values.iter().zip(parts) {
+            for (&(value, _), part) in values.iter().zip(parts) {
                 if !is_spread_element(ast, value.parent(ast)) {
                     types.push(part);
+                } else if telling != Telling::Shapes {
+                    let given = self.elements_spread(part);
+                    types.extend(given.or_else(|| stated.first().copied()));
                 } else if self.is_array_type(part) || self.is_tuple_type(part) {
                     let number = self.number_type;
                     types.push(self.get_index_type_of_type(part, number));
@@ -352,7 +443,11 @@ impl Checker<'_> {
             if values.len() != elements.len() {
                 types.push(self.undefined_type);
             }
-            vec![self.told_apart(&types)]
+            let element = self.told_apart(&types, telling);
+            match stated.first() {
+                Some(&stated) if self.is_as_stated(element, stated, telling) => vec![stated],
+                _ => vec![element],
+            }
         } else {
             return None;
         };
@@ -372,28 +467,80 @@ impl Checker<'_> {
     /// [`Checker::type_apart`] of the object literal `literal`: of the pin's
     /// type but for the members whose value's is told apart, those a spread
     /// gives, and what its computed names hold.
-    fn object_apart(&mut self, literal: Node, depth: usize) -> Option<TypeId> {
+    fn object_apart(&mut self, literal: Node, depth: usize, telling: Telling) -> Option<TypeId> {
         let ast = self.ast;
         let ty = self.type_of_value(literal);
-        if self.object_literal_of(ty) != Some(literal)
-            || !self.ty(ty).flags.intersects(TypeFlags::OBJECT)
-        {
+        let written = match telling {
+            Telling::Shapes => vec![ty],
+            Telling::Objects(_) => self.written_parts(ty),
+        };
+        if !written.iter().any(|&ty| self.is_of_literal(ty, literal)) {
             return None;
         }
         let properties: Vec<Node> = literal.properties(ast).iter().collect();
-        let values: Vec<Node> = properties
-            .iter()
-            .filter_map(|&property| match property.kind(ast) {
-                SyntaxKind::PropertyAssignment => Some(property.initializer(ast)),
-                SyntaxKind::SpreadAssignment => Some(property.expression(ast)),
-                _ => None,
-            })
+        let mut values = Vec::with_capacity(properties.len());
+        for &property in &properties {
+            match property.kind(ast) {
+                SyntaxKind::PropertyAssignment => {
+                    let held = self.told_as_property(telling, property);
+                    values.push((property.initializer(ast), held));
+                }
+                SyntaxKind::ShorthandPropertyAssignment if telling != Telling::Shapes => {
+                    let held = self.told_as_property(telling, property);
+                    values.push((property.name(ast), held));
+                }
+                SyntaxKind::SpreadAssignment => {
+                    values.push((property.expression(ast), telling.of_a_copy()));
+                }
+                _ => {}
+            }
+        }
+        let dropped = self.strict_check.apart.dropped.contains(literal);
+        let parts = self.parts_apart(dropped, &values, depth)?;
+        let apart: FxHashMap<Node, TypeId> = values
+            .into_iter()
+            .map(|(value, _)| value)
+            .zip(parts)
             .collect();
-        let parts = self.parts_apart(literal, &values, depth)?;
-        let apart: FxHashMap<Node, TypeId> = values.into_iter().zip(parts).collect();
+        let mut made = FxHashMap::default();
+        for ty in written {
+            if self.is_of_literal(ty, literal) {
+                let given = (properties.as_slice(), &apart);
+                made.insert(ty, self.members_apart(literal, ty, given, telling));
+            }
+        }
+        Some(self.with_parts(ty, &made))
+    }
+
+    /// Whether the type `part`, told of a part of a value, is what the pin's `stated`
+    /// says: that, or, where objects alone are asked of, a literal's type that it is
+    /// widened to (`1` of a `number`), which an error need not name.
+    fn is_as_stated(&mut self, part: TypeId, stated: TypeId, telling: Telling) -> bool {
+        part == stated
+            || telling != Telling::Shapes
+                && self.ty(stated).flags.intersects(TypeFlags::PRIMITIVE)
+                && self.get_widened_literal_type(part) == stated
+    }
+
+    /// Whether `ty` is an object type of the object literal `literal`.
+    fn is_of_literal(&self, ty: TypeId, literal: Node) -> bool {
+        self.object_literal_of(ty) == Some(literal)
+            && self.ty(ty).flags.intersects(TypeFlags::OBJECT)
+    }
+
+    /// The type `ty` of the object literal `literal`, of `properties`, each of
+    /// whose members is of the type that `apart` tells its value.
+    fn members_apart(
+        &mut self,
+        literal: Node,
+        ty: TypeId,
+        (properties, apart): (&[Node], &FxHashMap<Node, TypeId>),
+        telling: Telling,
+    ) -> TypeId {
+        let ast = self.ast;
         self.resolve_structured_type_members(ty);
         let members = self.symbols.new_table();
-        let written = self.given_members_before_spreads(&properties);
+        let written = self.given_members_before_spreads(properties);
         for property in self.get_properties_of_object_type(ty) {
             let stated = self.get_type_of_symbol(property);
             let declaration = self.sym(property).value_declaration;
@@ -401,15 +548,24 @@ impl Checker<'_> {
                 && declaration.parent(ast) == literal
                 && !written.contains_key(&self.sym(property).name)
             {
-                // (A shorthand's value and a method are no operands told apart.)
-                (declaration.kind(ast) == SyntaxKind::PropertyAssignment)
-                    .then(|| apart.get(&declaration.initializer(ast)).copied())
-                    .flatten()
+                // (A method is no operand told apart, and of a shorthand's value only
+                // the objects are told.)
+                match declaration.kind(ast) {
+                    SyntaxKind::PropertyAssignment => {
+                        apart.get(&declaration.initializer(ast)).copied()
+                    }
+                    SyntaxKind::ShorthandPropertyAssignment => {
+                        apart.get(&declaration.name(ast)).copied()
+                    }
+                    _ => None,
+                }
             } else {
-                self.spread_member_apart((&properties, &written), property, &apart)
+                self.spread_member_apart((properties, &written), property, apart, telling)
             };
             let member = match part {
-                Some(part) if part != stated => self.create_symbol_with_type(property, part),
+                Some(part) if !self.is_as_stated(part, stated, telling) => {
+                    self.create_symbol_with_type(property, part)
+                }
                 _ => property,
             };
             let name = self.sym(property).name.clone();
@@ -421,20 +577,20 @@ impl Checker<'_> {
             let info = self.index_info(info);
             let (key, stated, readonly) = (info.key_type, info.value_type, info.is_readonly);
             let mut types = vec![stated];
-            for &property in &properties {
+            for &property in properties {
                 if property.kind(ast) == SyntaxKind::PropertyAssignment
                     && self.is_of_key(property.symbol(ast), key)
                 {
                     types.extend(apart.get(&property.initializer(ast)));
                 }
             }
-            let held = self.told_apart(&types);
+            let held = self.told_apart(&types, telling);
             index_infos.push(self.new_index_info(key, held, readonly, Node::NIL, &[]));
         }
         let (symbol, flags) = (self.ty(ty).symbol, self.ty(ty).object_flags);
         let made = self.new_anonymous_type(symbol, members, &[], &[], &index_infos);
         self.ty_mut(made).object_flags |= flags.without(ObjectFlags::FRESH_LITERAL);
-        Some(made)
+        made
     }
 
     /// The type that the spreads of an object literal's `properties` give its
@@ -446,6 +602,7 @@ impl Checker<'_> {
         (properties, written): (&[Node], &FxHashMap<Name, Node>),
         member: SymbolId,
         apart: &FxHashMap<Node, TypeId>,
+        telling: Telling,
     ) -> Option<TypeId> {
         let ast = self.ast;
         let name = self.sym(member).name.clone();
@@ -455,11 +612,15 @@ impl Checker<'_> {
             if property.kind(ast) != SyntaxKind::SpreadAssignment {
                 if own == Some(property) {
                     if property.kind(ast) == SyntaxKind::ShorthandPropertyAssignment {
-                        types.push(self.type_of_value(property.name(ast)));
+                        let name = property.name(ast);
+                        types.push(match apart.get(&name) {
+                            Some(&told) => told,
+                            None => self.type_of_value(name),
+                        });
                     } else {
                         types.extend(apart.get(&property.initializer(ast)));
                     }
-                    return Some(self.told_apart(&types));
+                    return Some(self.told_apart(&types, telling));
                 }
                 continue;
             }
@@ -467,14 +628,21 @@ impl Checker<'_> {
             let mut always = true;
             for part in self.union_members(spread) {
                 let given = self.get_property_of_type(part, &name);
-                always &=
-                    given.is_some() && !self.sym(given).flags.intersects(SymbolFlags::OPTIONAL);
+                let optional =
+                    given.is_some() && self.sym(given).flags.intersects(SymbolFlags::OPTIONAL);
+                always &= given.is_some() && !optional;
                 if given.is_some() {
-                    types.push(self.get_type_of_symbol(given));
+                    let ty = self.get_type_of_symbol(given);
+                    // (Where it is missing, the value before the spread stays.)
+                    types.push(if optional {
+                        self.remove_missing_or_undefined_type(ty)
+                    } else {
+                        ty
+                    });
                 }
             }
             if always {
-                return Some(self.told_apart(&types));
+                return Some(self.told_apart(&types, telling));
             }
         }
         None

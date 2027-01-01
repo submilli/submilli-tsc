@@ -495,6 +495,399 @@ fn many_literals_at_unions_with_object_are_told_in_linear_time() {
     }
 }
 
+/// A function of the statements `body` below [`HELD`].
+fn in_a_function(body: &str) -> String {
+    format!("{HELD}function m(): void {{\n  {body}\n}}\nm();\n")
+}
+
+/// Asserts that each of `bodies` has the one error of row `empty-object-type` in
+/// `submilli` mode, and no diagnostic in `pin` mode.
+fn numbers_at_object(bodies: &[&str]) {
+    for body in bodies {
+        let source = in_a_function(body);
+        let (ours, pin) = both(&source);
+        assert_eq!(seen(&source, &pin), [], "pin: {source}");
+        let rows: Vec<_> = seen(&source, &ours)
+            .into_iter()
+            .map(|seen| seen.2)
+            .collect();
+        assert_eq!(rows, [Some(EMPTY_OBJECT_TYPE)], "{source}");
+    }
+}
+
+fn objects_at_object(bodies: &[&str]) {
+    for body in bodies {
+        accepted(&in_a_function(body));
+    }
+}
+
+#[test]
+fn a_number_beside_a_literal_at_object_is_rejected() {
+    // I-3628: TypeScript's union keeps the literal's fresh type for the `{}` beside
+    // it. In each program a number is at `object`.
+    numbers_at_object(&[
+        "const o: { q: object } = { q: (h.n ??= {}) };",
+        "const o: { q: object } = { q: h.n ??= {} };",
+        "const o: { q: object } = { q: {}, ...s };",
+        "const o: { q: object } = { q: (w ||= {}) };",
+        "const o: { p: { q: object } } = { p: { q: {}, ...s } };",
+        "const o: { q: object } = { q: {}, ...(c ? s : { a: 1 }) };",
+        "const o: { q: object } = { q: {}, ...(c && y) };",
+        "const o: object[] = [{}, ...(h.l ?? [])];",
+        "const o: object[] = [...(h.l ?? [{}])];",
+        "const o: object[] = [(w ||= {}), {}];",
+        "const o: [object] = [(h.n ??= {})];",
+        "const o: Record<string, object> = { a: {}, b: (h.n ??= {}) };",
+        "const o: Record<string, object> = { [k]: (h.n ??= {}) };",
+        "const o: { q: object } = c ? { q: {} } : { q: (h.n ??= {}) };",
+        "const o: { q: object } = { q: ({ q: (h.n ??= {}) }).q };",
+        "const o: { q: string | object } = { q: (h.n ??= {}) };",
+        "const o: { q?: object } = { q: (h.n ??= {}) };",
+        "let o: { q: object };\n  o = { q: (h.n ??= {}) };",
+        "let o: object;\n  ({ q: o } = { q: (h.n ??= {}) });",
+        "let o: object;\n  [o] = [(h.n ??= {})];",
+        "for (const o of [(h.n ??= {}), {}]) {\n    const p: object = o;\n  }",
+        "((p: { q: object }): void => {})({ q: (h.n ??= {}) });",
+        "((...p: object[]): void => {})({}, (h.n ??= {}));",
+        // An argument that a spread gives.
+        "((...p: object[]): void => {})(...(h.l ?? [{}]));",
+        "((...p: object[]): void => {})({}, ...(h.l ?? [{}]));",
+        "((p: { q: object }): void => {})(...[{ q: {}, ...s }]);",
+        "((p: object): void => {})(...([h.n ?? {}] as const));",
+        "((n: number, p: {}, q: object): void => {})(1, ...([{}, h.n ?? {}] as const));",
+        "const a: object[] = [];\n  a.push(...(h.l ?? [{}]));",
+        "let r;\n  r = [{}];\n  r[0] = 5;\n  ((...p: object[]): void => {})({}, ...r);",
+        "const f = (): { q: object } => ({ q: (h.n ??= {}) });",
+        "const o = { q: (h.n ??= {}) } satisfies { q: object };",
+        "const o: { readonly q: object } = { q: (h.n ??= {}) } as const;",
+        "const o: { readonly q: object } = { q: h.n ?? {} } as const;",
+    ]);
+}
+
+#[test]
+fn a_literal_that_another_holder_writes_is_no_object_of_its_own() {
+    // `y.q = 5`, `ys[0] = 5` and `w = 5` are each right at the holder's type.
+    numbers_at_object(&[
+        "const o: { q: readonly object[] } = { q: (ys = [{}]) };\n  ys[0] = 5;",
+        "const o: readonly object[] = (ys = [{}]);\n  ys[0] = 5;",
+        "const o: { readonly q: object } = (y = { q: {} });\n  y.q = 5;",
+        "const o: { p: { readonly q: object } } = { p: (y = { q: {} }) };\n  y.q = 5;",
+        "let r;\n  r = { q: {} };\n  y = r;\n  y.q = 5;\n  const o: object = r.q;",
+        "let r;\n  r = { q: {} };\n  const z = r;\n  z.q = 5;\n  const o: object = r.q;",
+        "let r;\n  r = { q: {} };\n  const o: { readonly q: object } = r;\n  r.q = 5;",
+        "let r;\n  r = [{}];\n  r.push(5);\n  const o: object = r[1]!;",
+        "let r;\n  r = [{}];\n  const o: readonly object[] = r;\n  r[0] = 5;",
+        "let zs: readonly {}[] = [];\n  let a;\n  const o: object[] = (zs = (a = [{}]));\n  a[0] = 5;",
+    ]);
+    // What is assigned is the value itself: a write of the variable is of another.
+    objects_at_object(&[
+        "const o: { q: object } = { q: (w = {}) };\n  w = 5;",
+        "const o: { q: object } = { q: (y.q = {}) };\n  y.q = 5;",
+    ]);
+}
+
+#[test]
+fn a_variable_of_no_written_type_is_an_object_where_each_assignment_is() {
+    numbers_at_object(&[
+        // A closure that a call may have run.
+        "let x;\n  const g = () => {\n    x = 5;\n  };\n  x = {};\n  g();\n  const o: object = x;",
+        "let x;\n  const g = () => {\n    x = e;\n  };\n  x = {};\n  g();\n  const o: { q: object } = { q: x };",
+        // One assignment of several, beside the literal's.
+        "let x;\n  x = h.n ?? {};\n  const o: object = x;",
+        "let x;\n  x = (w ||= {});\n  const o: object = x;",
+        "let x;\n  if (c) {\n    x = e;\n  } else {\n    x = {};\n  }\n  const o: object = x;",
+        "let x;\n  x = {};\n  for (const _ of [1, 2]) {\n    const o: object = x;\n    x = e;\n  }",
+        "let x;\n  x = {};\n  let z;\n  z = c ? x : e;\n  const o: object = z;",
+        "let q;\n  q = h.n ?? {};\n  const o: { q: object } = { q };",
+        "let x;\n  for (x of [e, {}]) {\n    const o: object = x;\n  }",
+        "let x;\n  [x] = [h.n ?? {}];\n  const o: object = x;",
+        "let r;\n  r = { q: {}, ...s };\n  const o: object = r.q;",
+        "let r;\n  r = { q: h.n ?? {} };\n  const o: { q: object } = { ...r };",
+        // A closure called twice: its write is before its second read.
+        "let r;\n  r = { q: {} };\n  const f = (): object => {\n    const o: object = r.q;\n    r.q = 5;\n    return o;\n  };\n  f();\n  f();",
+    ]);
+    objects_at_object(&[
+        "let x;\n  x = {};\n  const o: object = x;",
+        "let x;\n  x = e;\n  x = {};\n  const o: object = x;",
+        "let x;\n  x = {};\n  const o: object = x;\n  x = 5;",
+        "let x;\n  if (c) {\n    x = {};\n  } else {\n    x = {};\n  }\n  const o: { q: object } = { q: x };",
+        "let x;\n  const g = () => {\n    x = {};\n  };\n  x = {};\n  g();\n  const o: object = x;",
+        "let x;\n  x = h.n ?? {};\n  if (typeof x === \"object\") {\n    const o: object = x;\n  }",
+        "let x;\n  x = {};\n  for (const _ of [1, 2]) {\n    x = {};\n  }\n  const o: object = x;",
+        "let q;\n  q = {};\n  const o: { q: object } = { q };",
+        "let q;\n  q = e;\n  q = {};\n  const f = (): { q: object } => ({ q });",
+        "let x;\n  x = {};\n  const g = (y: typeof x): typeof x => y;\n  const o: object = x;",
+        // A parameter of the variable's name is no use of it.
+        "let q;\n  const g = ({ q }: { q: {} }) => ({ q });\n  g({ q: e });\n  q = {};\n  const o: object = q;",
+        "let r;\n  r = { q: {} };\n  const o: { q: object } = r;",
+        "let r;\n  r = { q: {} };\n  const o: object = r.q;\n  r.q = 5;",
+        "let r;\n  r = { a: { q: {} } };\n  const o: { a: { q: object } } = { ...r };",
+        "let r;\n  r = [{}];\n  const o: object[] = [...r];",
+    ]);
+}
+
+#[test]
+fn a_use_of_a_variable_writes_the_part_it_names() {
+    // Another member is written or read, or an object is written: `r.q` stays one.
+    objects_at_object(&[
+        "let r;\n  r = { q: {}, n: 0 };\n  r.n += 1;\n  const o: object = r.q;",
+        "let r;\n  r = { q: {}, n: 0 };\n  r.n = 1;\n  const o: { q: object; n: number } = r;",
+        "let r;\n  r = { q: {}, l: [1] };\n  const a = r.l.length;\n  r.l.push(2);\n  const o: object = r.q;",
+        "let r;\n  r = { q: { q: {} } };\n  const o: object = r.q.q;",
+        "let r;\n  r = [{ q: {} }];\n  const o: object = r[0]!.q;",
+        "let r;\n  r = [{ q: {}, n: 1 }];\n  const t = r.map((v) => v.n);\n  r.sort((a, b) => a.n - b.n);\n  r.forEach((v) => {\n    v.n += 1;\n  });\n  const o: object = r[0]!.q;",
+        "let r;\n  r = [{ q: {}, n: 1 }];\n  const t = r.reduce((sum, v) => {\n    sum.n += v.n;\n    return sum;\n  }, { n: 0 });\n  const o: object = r[0]!.q;",
+        "let r;\n  r = [{ q: {}, n: 1 }];\n  const t = r.map((v) => ({ v, n: 1 }));\n  t[0]!.n = 5;\n  const o: object = r[0]!.q;",
+        "let r;\n  r = { q: {} };\n  const z = r;\n  z.q = c ? {} : {};\n  const o: { q: object } = r;",
+        "let r;\n  r = { a: { q: {} }, b: { q: {} } };\n  r.b.q = 5;\n  const o: object = r.a.q;",
+        "let r;\n  r = { q: {} };\n  const z = { ...r };\n  z.q = 5;\n  const o: { q: object } = r;",
+        "let r;\n  r = [{}];\n  r.push({}, ...[{}]);\n  const o: object = r[0]!;",
+        "let r;\n  r = { q: {} };\n  const t = [r].map((z) => z);\n  t[0]!.q = {};\n  const o: { q: object } = r;",
+        "let r;\n  r = { q: {} };\n  ((p: { q: object }): void => {})(...[r]);",
+        "let best = null;\n  for (const v of [1, 2]) {\n    if (best === null) {\n      best = { n: v, m: {} };\n    } else {\n      best.n += v;\n    }\n  }\n  const o: { n: number; m: object } | null = best;",
+        // One that has itself within, at every depth.
+        "let r;\n  r = { q: {} };\n  if (c) {\n    r = { q: r };\n  }\n  const o: object = r.q;",
+        // A pattern with a hole, and one within another.
+        "let r;\n  r = [{}, {}];\n  const [, b] = r;\n  const o: object[] = r;",
+        "let r;\n  r = [{}, {}];\n  const [a, , b] = [r, r, r];\n  const o: object[] = r;",
+        "let r;\n  r = [{}, {}];\n  for (const [, b] of [r]) {\n  }\n  const o: object[] = r;",
+        "let r;\n  r = [[{}, {}]];\n  r.forEach(([, b]) => {\n  });\n  const o: object[][] = r;",
+        "let r;\n  r = { q: {} };\n  const [{ q }] = [r];\n  const o: object = r.q;",
+        "let r;\n  r = { q: {} };\n  const { a: { q } } = { a: r };\n  const o: object = r.q;",
+        // A default, of a pattern or of a parameter.
+        "let r;\n  r = { q: {} };\n  const [{ z } = { z: r }] = [{ z: r }];\n  const o: object = r.q;",
+        "let r;\n  r = { q: {}, n: 1 };\n  const [{ n } = r] = [r];\n  const o: object = r.q;",
+        "let r;\n  r = { q: {} };\n  const a = [r];\n  const [z = r] = a;\n  const o: object = r.q;",
+        "let r;\n  r = { q: {} };\n  const f = (z = { a: [r] }) => z.a.length;\n  f();\n  const o: object = r.q;",
+        // A function of the library that reads it, or gives a copy.
+        "let r;\n  r = { q: {}, n: 1 };\n  const t = Object.assign({}, r, { z: 1 });\n  t.q = 5;\n  const o: object = r.q;",
+        "let r;\n  r = { q: {}, n: 1 };\n  Object.assign(r, { n: 2 });\n  const o: object = r.q;",
+        "let r;\n  r = { q: {} };\n  const l = [{ q: {} }];\n  l.includes(r);\n  const o: object = r.q;",
+        "let r;\n  r = [{}];\n  const t = Array.from(r);\n  t[0] = 5;\n  const o: object = r[0]!;",
+        // A member that is tested, and one that is assigned before the read.
+        "let r;\n  r = { a: { q: h.n ?? {} } };\n  if (typeof r.a.q !== \"object\") {\n    r.a.q = {};\n  }\n  const o: object = r.a.q;",
+        "let r;\n  r = [{ q: h.n ?? {} }];\n  r[0]!.q = {};\n  const o: object = r[0]!.q;",
+        "let r;\n  r = { q: h.n ?? {} };\n  if (typeof r.q === \"object\") {\n    const o: object = r.q;\n  }",
+        "let r;\n  r = { q: h.n ?? {} };\n  r.q = {};\n  const o: object = r.q;",
+    ]);
+    numbers_at_object(&[
+        // The part itself, by what else has it.
+        "let r;\n  r = { a: { q: {} }, b: { q: {} } };\n  r.b.q = 5;\n  const o: object = r.b.q;",
+        "let r;\n  r = { a: { q: {} } };\n  const z = { ...r };\n  z.a.q = 5;\n  const o: object = r.a.q;",
+        "let r;\n  r = { q: {} };\n  r.q = e;\n  const o: object = r.q;",
+        "let r;\n  r = { a: { q: {} } };\n  r.a = y;\n  const o: object = r.a.q;",
+        "let r;\n  r = { a: { q: {} } };\n  r.a = { q: 5 };\n  const o: object = r.a.q;",
+        "let r;\n  let z;\n  z = r = { q: {} };\n  z.q = 5;\n  const o: object = r.q;",
+        "let r;\n  r = { q: {} };\n  let t;\n  t = [r];\n  t[0]!.q = 5;\n  const o: object = r.q;",
+        "let r;\n  r = { q: {} };\n  let t;\n  t = { a: r };\n  t.a.q = 5;\n  const o: object = r.q;",
+        "let r;\n  r = { q: {} };\n  let t;\n  [t] = [r];\n  t.q = 5;\n  const o: object = r.q;",
+        "let r;\n  r = { q: {} };\n  const [, [t]] = [0, [r]];\n  t.q = 5;\n  const o: object = r.q;",
+        "let r;\n  r = { q: {} };\n  const [z = r] = [];\n  z.q = 5;\n  const o: object = r.q;",
+        "let r;\n  r = { q: {} };\n  const f = ({ z } = { z: r }) => {\n    z.q = 5;\n  };\n  f();\n  const o: object = r.q;",
+        "let r;\n  r = { q: {} };\n  const f = (z: { q: {} } = r) => {\n    z.q = 5;\n  };\n  f();\n  const o: object = r.q;",
+        "let r;\n  r = [{}];\n  r.forEach((v, i, all) => {\n    all[0] = 5;\n  });\n  const o: object = r[0]!;",
+        "let r;\n  r = [{ q: {} }];\n  r.forEach((v) => {\n    v.q = 5;\n  });\n  const o: object = r[0]!.q;",
+        "let r;\n  r = [{ q: {} }];\n  const t = r.map((v) => v);\n  t[0]!.q = 5;\n  const o: object = r[0]!.q;",
+        "let r;\n  r = [{ q: {} }];\n  for (const v of r) {\n    v.q = 5;\n  }\n  const o: object = r[0]!.q;",
+        "let r;\n  r = { q: { v: {} } };\n  const t = Object.assign({}, r);\n  t.q.v = 5;\n  const o: object = r.q.v;",
+        "let r;\n  r = { q: {} };\n  Object.assign(r, { q: 5 });\n  const o: object = r.q;",
+        "let r;\n  r = [{ q: {} }];\n  const t = Array.from(r);\n  t[0]!.q = 5;\n  const o: object = r[0]!.q;",
+        // A member that is assigned an object, and then written by another name.
+        "let r;\n  r = { a: { q: {} } };\n  r.a.q = {};\n  const z = r.a;\n  z.q = 5;\n  const o: object = r.a.q;",
+        "let r;\n  r = [{}, {}];\n  r[0] = {};\n  const i: number = 0;\n  r[i] = 5;\n  const o: object = r[0]!;",
+        // A function that the read's own runs, its result used.
+        "let r;\n  r = { q: {} };\n  const g = (): number => {\n    r = { q: 5 };\n    return 1;\n  };\n  const t = g();\n  const o: object = r.q;",
+        "let x;\n  const g = (): boolean => {\n    x = 5;\n    return true;\n  };\n  x = {};\n  if (g()) {\n    const o: object = x;\n  }",
+        // Its variable is assigned again after the member was.
+        "let r;\n  const g = (): void => {\n    r = { q: 5 };\n  };\n  r = { q: {} };\n  r.q = {};\n  g();\n  const o: object = r.q;",
+    ]);
+    // Deeper than a use is followed: a number may be there where one that has the value
+    // writes one (D-1979).
+    let deep = |write: &str| {
+        let mut body = String::from("let r0;\n  r0 = { q: {} };\n");
+        for index in 1..=12 {
+            let within = index - 1;
+            writeln!(body, "  let r{index};\n  r{index} = {{ z: r{within} }};").unwrap();
+        }
+        let path = ".z".repeat(12);
+        write!(
+            body,
+            "  const z = r12{path};\n  {write}\n  const o: object = r0.q;"
+        )
+        .unwrap();
+        body
+    };
+    objects_at_object(&[&deep("z.q = {};")]);
+    numbers_at_object(&[&deep("z.q = 5;")]);
+}
+
+#[test]
+fn what_a_loop_gives_a_name_is_told_in_each_order() {
+    // PRF-403's review: `y = x`, `x = t`, `t = y` in a loop, so that `t`'s number comes
+    // round to each. What a name was told to be in part, while another one of the loop
+    // was, says nothing where that is told.
+    let looped = |first: &str, target: &str, value: &str| {
+        format!(
+            "let t;\n  let x;\n  let y;\n  let w;\n  let r;\n  let z;\n  y = {{}};\n  x = {{}};\n  w = {{}};\n  for (const i of [1, 2, 3, 4]) {{\n    r = {first};\n    z = {{ b: w }};\n    const o: {target} = {value};\n    t = y;\n    w = t;\n    if (i > 0) {{\n      t = h.n ?? {{}};\n    }}\n    x = t;\n    y = x;\n  }}"
+        )
+    };
+    let both_parts = "{ a: {}; b: object }";
+    numbers_at_object(&[
+        &looped("{ a: x }", both_parts, "{ a: r.a, b: z.b }"),
+        &looped("{ a: x }", both_parts, "{ b: z.b, a: r.a }"),
+        &looped("{ a: x }", both_parts, "{ ...r, ...z }"),
+        &looped("{ a: x }", both_parts, "{ ...z, ...r }"),
+        &looped("{ a: x }", "{ b: object }", "{ b: z.b }"),
+        &looped(
+            "{ a: x && {}, b: w }",
+            "{ readonly a: {}; readonly b: object }",
+            "r",
+        ),
+    ]);
+    // Many names, or many reads, in no circle are each told once.
+    let mut reads = String::new();
+    for index in 0..300 {
+        write!(reads, "a{index}: x, ").unwrap();
+    }
+    objects_at_object(&[&format!(
+        "let x;\n  x = {{}};\n  const o: Record<string, object> = {{ {reads}}};"
+    )]);
+    // So is what one function has of what many others spend.
+    let mut many = String::new();
+    for index in 0..1_500 {
+        writeln!(
+            many,
+            "function f{index}(): void {{\n  let a;\n  let b;\n  a = {{}};\n  b = {{}};\n  while (c) {{\n    a = b;\n    b = a;\n    u(a);\n    u(b);\n  }}\n}}"
+        )
+        .unwrap();
+    }
+    accepted(&format!("{HELD}function u(p: object): void {{}}\n{many}"));
+}
+
+#[test]
+fn a_literal_that_is_the_value_at_object_is_accepted() {
+    objects_at_object(&[
+        "const o: object = {};",
+        "const o: { q: object } = { q: {} };",
+        "((n: number, p: {}, q: object): void => {})(1, ...([h.n ?? {}, {}] as const));",
+        "const o: { q: object } = { ...s, q: {} };",
+        "const o: { q: object } = { q: {}, ...{ a: 1 } };",
+        "const o: { q: object } = { q: c ? {} : {} };",
+        "const o: { q: object } = { q: c ? {} : { a: 1 } };",
+        "const o: { p: {}; q: object } = { p: (h.n ??= {}), q: {} };",
+        "const o: { p: {}[]; q: object[] } = { p: [...ys], q: [{}] };",
+        "const o: object[] = [...[{}]];",
+        "const o: Record<string, object> = { [k]: {} };",
+        "const o: { readonly q: object } = { q: {} } as const;",
+        "const o: object = { ...e };",
+        "const o: {} = (h.n ??= {});",
+        "const o: { q: unknown } = { q: (h.n ??= {}) };",
+    ]);
+}
+
+#[test]
+fn many_places_of_object_literals_are_told_in_linear_time() {
+    // Reads after many branches, chains of assignments, variables that a loop
+    // assigns from each other, and a literal's many spreads.
+    let many =
+        |count: usize, part: &dyn Fn(usize) -> String| -> String { (0..count).map(part).collect() };
+    let programs = [
+        format!(
+            "let r;\n  r = {{ q: {{}} }};\n{}",
+            many(200, &|_| "if (c) { r = { q: {} }; }\nu(r.q);\n".to_string())
+        ),
+        format!(
+            "let x;\n  x = {{}};\n{}u(x);",
+            many(200, &|_| "x = c ? x : (x ?? {});\n".to_string())
+        ),
+        format!(
+            "{}while (c) {{\n{}}}",
+            many(200, &|index| format!("let x{index};\nx{index} = {{}};\n")),
+            many(200, &|index| format!(
+                "x{index} = x{};\nu(x{index});\n",
+                (index + 1) % 200
+            ))
+        ),
+        format!(
+            "const o: {{ q: object }} = {{ q: {{}}{} }};",
+            ", ...s".repeat(400)
+        ),
+        // A variable that many others hold, and one of many members, each written.
+        format!(
+            "let r;\n  r = {{ q: {{}}, n: 1 }};\n{}",
+            many(200, &|index| format!(
+                "let t{index};\nt{index} = [r];\nt{index}[0]!.n = 2;\nu(r.q);\n"
+            ))
+        ),
+        format!(
+            "let r;\n  r = {{ q: {{}}{} }};\n{}",
+            many(100, &|index| format!(", n{index}: 0")),
+            many(100, &|index| format!(
+                "r.n{index} += 1;\nr.q = {{}};\nu(r.q);\n"
+            ))
+        ),
+        // One that is given to many functions, each of a type of its own.
+        format!(
+            "{}let r;\n  r = {{ q: {{}} }};\n{}u(r.q);",
+            many(150, &|index| format!(
+                "interface T{index} {{ q: {{}} }}\nconst k{index} = (p: T{index}): void => {{}};\n"
+            )),
+            many(150, &|index| format!(
+                "if (c) {{\n r = {{ q: {{}} }};\n}}\nk{index}(r);\n"
+            ))
+        ),
+        format!(
+            "const o: {{ q: object }} = {{ q: {}(h.n ??= {{}}){} }};",
+            "(w = ".repeat(60),
+            ")".repeat(60)
+        ),
+    ];
+    for body in programs {
+        let source = format!("function u(p: object): void {{}}\n{}", in_a_function(&body));
+        let started = Instant::now();
+        let (ours, _) = both(&source);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}: {}",
+            started.elapsed(),
+            &body[..80]
+        );
+        for (_, _, row) in seen(&source, &ours) {
+            assert_eq!(row, Some(EMPTY_OBJECT_TYPE));
+        }
+    }
+}
+
+#[test]
+fn names_are_followed_to_a_bound_and_refused_past_it() {
+    // `x1 = x0`, `x2 = x1`, …: 64 names are followed, on the compile stack, each
+    // with a value of many levels; past them a name may hold anything (D-1979).
+    let chain = |names: usize, first: &str, value: &dyn Fn(usize) -> String| {
+        let mut body = format!("let x0;\n  x0 = {first};\n");
+        for index in 1..=names {
+            writeln!(body, "  let x{index};\n  x{index} = {};", value(index - 1)).unwrap();
+        }
+        write!(body, "  const o: object = x{names};").unwrap();
+        body
+    };
+    let same = |index: usize| format!("x{index}");
+    let nested = |index: usize| {
+        let levels = 12;
+        format!(
+            "{}x{index}{}",
+            "({ q: ".repeat(levels),
+            " }).q".repeat(levels)
+        )
+    };
+    objects_at_object(&[&chain(60, "{}", &same)]);
+    numbers_at_object(&[
+        &chain(60, "h.n ?? {}", &same),
+        &chain(60, "h.n ?? {}", &nested),
+        &chain(100, "h.n ?? {}", &same),
+        &chain(100, "{}", &same),
+    ]);
+}
+
 #[test]
 fn an_object_literal_is_a_body_of_a_union_with_object() {
     // The body `submilli:http` takes since SUB-2902, of today's

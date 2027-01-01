@@ -99,7 +99,7 @@ enum Returned {
 
 /// What a method of the default library's does with its receiver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Method {
+pub(super) enum Method {
     /// It tells something of it.
     Tells,
     /// It gives a part of it.
@@ -118,7 +118,7 @@ enum Method {
 
 /// What a method of the default library's does with an argument.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Argument {
+pub(super) enum Argument {
     /// It only reads it.
     Reads,
     /// It gives a new container of its parts.
@@ -143,7 +143,7 @@ enum Argument {
 
 /// What the method `name` of the library's type `owner` does with its receiver;
 /// none where no table has it.
-fn method(owner: &str, name: &str) -> Option<Method> {
+pub(super) fn method(owner: &str, name: &str) -> Option<Method> {
     Some(match owner {
         "Array" | "ReadonlyArray" => match name {
             "every" | "findIndex" | "findLastIndex" | "flatMap" | "forEach" | "includes"
@@ -172,7 +172,7 @@ fn method(owner: &str, name: &str) -> Option<Method> {
 
 /// What the method `name` of the library's type `owner` does with its argument
 /// at `position`; none where no table has it, or where it is a function.
-fn argument_of(owner: &str, name: &str, position: usize) -> Option<Argument> {
+pub(super) fn argument_of(owner: &str, name: &str, position: usize) -> Option<Argument> {
     Some(match (owner, name, position) {
         ("Array" | "ReadonlyArray", "includes" | "indexOf" | "lastIndexOf", 0)
         | ("Map" | "ReadonlyMap", "get" | "has" | "delete", 0)
@@ -202,7 +202,7 @@ fn argument_of(owner: &str, name: &str, position: usize) -> Option<Argument> {
 
 /// How a method of the library's calls the function that it is given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Callback {
+pub(super) enum Callback {
     /// What it returns is dropped, or read as a truth or a number.
     Dropped,
     /// What it returns is put into what the method gives.
@@ -213,7 +213,7 @@ enum Callback {
 
 /// How the method `name` of the library's type `owner` calls the function at
 /// `position`, before it returns; none where it does not, or no table has it.
-fn callback(owner: &str, name: &str, position: usize) -> Option<Callback> {
+pub(super) fn callback(owner: &str, name: &str, position: usize) -> Option<Callback> {
     Some(match (owner, name, position) {
         (
             "Array" | "ReadonlyArray",

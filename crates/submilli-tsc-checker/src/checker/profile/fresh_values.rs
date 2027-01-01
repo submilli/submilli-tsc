@@ -1262,7 +1262,7 @@ impl Checker<'_> {
 
     /// The names that `access` may read a member by; none where it is not
     /// known.
-    fn names_read(&mut self, access: Node) -> Vec<Name> {
+    pub(super) fn names_read(&mut self, access: Node) -> Vec<Name> {
         let ast = self.ast;
         if access.kind(ast) == SyntaxKind::PropertyAccessExpression {
             return vec![access.name(ast).text_name(ast)];

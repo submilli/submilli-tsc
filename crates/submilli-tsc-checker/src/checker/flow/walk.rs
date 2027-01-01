@@ -863,6 +863,16 @@ impl<'a> Checker<'a> {
                 let base = self.get_base_type_of_literal_type(flow_type.t);
                 return self.new_flow_type(base, flow_type.incomplete);
             }
+            // SUBMILLI INTERVENTION (O-26): in the walk that asks which values the
+            // reference may have, the assigned one is of the type that tells its
+            // operands apart (`hook_told_assignment`, row `empty-object-type`);
+            // Go: checker/flow.go:getTypeAtFlowAssignment
+            if let Some(t) = self.hook_told_assignment(f, node) {
+                return FlowType {
+                    t,
+                    incomplete: false,
+                };
+            }
             if declared_type == self.auto_type || declared_type == self.auto_array_type {
                 if self.is_empty_array_assignment(node) {
                     // SUBMILLI INTERVENTION (O-177): in `submilli` mode an

@@ -928,3 +928,42 @@ fn a_call_of_an_intrinsic_and_a_name_of_the_programs_own_are_accepted() {
     let source = "interface P { parse(text: string): number }\nconst own: P = { parse: (text) => text.length };\nfunction f(assert: (x: boolean) => void): void { const g = assert; g(true); }\nf((x) => assert(x));\nconst p = own.parse;\nassert(true);\n(assert)(true, \"m\");\nconsole.log(p(\"1\"), JSON.stringify(JSON.parse!(\"1\")), JSON[\"parse\"](\"2\"), BigInt.fromString(\"1\"), own.parse.length);\ntype Q = typeof JSON.parse;\nconst q: Q = (text) => text;\nconsole.log(q(\"\"));\n";
     assert_eq!(intrinsic_values(source), [] as [&str; 0]);
 }
+
+/// Row `empty-object-type` (O-26, PRF-403) where the feature `async` is on: what an
+/// `await` gives is told as its operand. (Submilli declares no `Promise` and no
+/// `PromiseLike`, which each `await` reports.)
+#[test]
+fn a_number_beside_a_literal_is_rejected_through_an_await() {
+    let is_refused_at_object = |body: &str| -> bool {
+        let source = format!("const h: {{ n?: {{}} }} = {{ n: 5 }};\n{body}\n");
+        let found = found(Features::ALL, &source);
+        let refused: Vec<bool> = found
+            .iter()
+            .filter(|(_, message, _)| {
+                !message.starts_with(REFUSAL) && !message.contains("'PromiseLike'")
+            })
+            .map(|(_, message, help)| {
+                message.contains("is not assignable to")
+                    && help
+                        .iter()
+                        .any(|line| line.contains("typeof v === \"object\""))
+            })
+            .collect();
+        assert!(refused.iter().all(|&refused| refused), "{body}: {found:?}");
+        !refused.is_empty()
+    };
+    for (body, is_refused) in [
+        ("const o: { q: object } = { q: await (h.n ??= {}) };", true),
+        ("const o: { q: object } = { q: await {} };", false),
+        (
+            "let x;\nx = h.n ?? {};\nconst o: { q: object } = { q: await x };",
+            true,
+        ),
+        (
+            "let x;\nx = {};\nconst o: { q: object } = { q: await x };",
+            false,
+        ),
+    ] {
+        assert_eq!(is_refused_at_object(body), is_refused, "{body}");
+    }
+}

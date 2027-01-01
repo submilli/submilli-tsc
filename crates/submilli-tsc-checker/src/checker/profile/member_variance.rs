@@ -2792,7 +2792,7 @@ impl Checker<'_> {
     /// x;`, an evolving array's `const xs = [];`), through property and
     /// element accesses: its flow type is its assignment's, a fresh
     /// literal's or an array literal's, which the variable holds.
-    fn reads_automatic_variable(&self, node: Node) -> bool {
+    pub(super) fn reads_automatic_variable(&self, node: Node) -> bool {
         let ast = self.ast;
         let mut root = node;
         loop {

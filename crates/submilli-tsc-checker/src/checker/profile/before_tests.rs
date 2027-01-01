@@ -145,12 +145,13 @@ impl<'a> Checker<'a> {
     }
 
     /// Which walk of `reference` one asked as `asked` is: the reference whose
-    /// type before its tests is asked has a walk of its own.
+    /// type before its tests is asked has a walk of its own, and so has one whose
+    /// values are asked ([`Checker::walk_of_objects`], O-26).
     pub(crate) fn hook_walk_before_tests(&self, reference: Node, asked: WalkKind) -> WalkKind {
         if self.strict_check.before_tests == Some(reference) {
             WalkKind::BeforeTests
         } else {
-            asked
+            self.walk_of_objects(reference).unwrap_or(asked)
         }
     }
 

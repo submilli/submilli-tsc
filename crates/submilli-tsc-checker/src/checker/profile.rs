@@ -262,6 +262,8 @@ mod match_arrays;
 mod member_variance;
 mod named_types;
 mod object_assign;
+mod object_places;
+mod object_uses;
 mod only_read;
 mod only_read_walk;
 mod overloads;

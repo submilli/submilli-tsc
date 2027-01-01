@@ -110,6 +110,11 @@ pub enum WalkKind {
     /// (`Checker::type_before_tests`), as `Reference` but for what each leaves
     /// (O-435); it is noted nowhere.
     BeforeTests,
+    /// One that asks which values the reference may have, each assigned one of the
+    /// type that tells it apart (`Checker::name_told`, O-26), as `Reference` but
+    /// for that; it is noted nowhere. By its number, as each is given types of its
+    /// own.
+    Objects(u32),
 }
 
 /// A read whose walk met an end, with what a walk of it needs
@@ -295,7 +300,8 @@ impl<'a> FlowState<'a> {
             | WalkKind::Pinned
             | WalkKind::Kept
             | WalkKind::PredicateMember
-            | WalkKind::BeforeTests => {}
+            | WalkKind::BeforeTests
+            | WalkKind::Objects(_) => {}
         }
     }
 
@@ -376,7 +382,10 @@ impl<'a> Checker<'a> {
         result: TypeId,
     ) -> TypeId {
         match f.walk {
-            WalkKind::Reference | WalkKind::Predicate | WalkKind::BeforeTests => {
+            WalkKind::Reference
+            | WalkKind::Predicate
+            | WalkKind::BeforeTests
+            | WalkKind::Objects(_) => {
                 if self.outgrows_the_pin(analysis, types) {
                     f.meet_end_at(at, EndKind::Loop, result);
                 }

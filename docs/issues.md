@@ -22810,6 +22810,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   accepted as without it.
 - To do: at `object` ask what D-1955 asks at a union (`is_told_from_others`), and for the last program that the read is of the literal.
 - Owner: PRF-403.
+- Status: fixed (PRF-403, D-1977): each of the four is TS2322, row `empty-object-type`.
 
 ## I-3596 — An empty array is still read at a type of its own where no site relates an array
 
@@ -23080,4 +23081,58 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: add what the arguments of a method that keeps them add (`concat`, `push`, `toSpliced`) to what is held of its receiver and its result; relate a part of a name that is not known to the index signature of the place; and type the result of a function's type as that of a function.
 - Found by PRF-399's review.
 - Owner: PRF-416.
+
+## I-3686 — A variable of no written type that a loop spreads its own assignment of does not end the check
+
+- Program (PRF-403's generated programs, 2026-12-31; its base and `pin` mode give the same, stopped after 10 s), in a function of a `c: boolean`, an
+  `e: {}` and an `s: { q?: {} }`: `let r; if (c) { r = { q: {}, ...(c ? s : { a: 1 }) }; } else { r = { q: e }; } for (const _ of [1, 2]) { r = { ...(r = r) }; }`.
+  Simpler (from the row's reviews): `let r; r = { q: {} }; while (c) { r = { q: r }; }` and a read of `r.q`; and a list that agents may write,
+  `let l; l = { v: {}, next: null }; for (const i of [1, 2]) { l = { v: {}, next: l }; }` and a read of `l.v`. And one with a member assigned,
+  `for (const _ of [1, 2]) { r = { n: r, q: r.q }; r.n = r; }`.
+- TypeScript at the pin: not measured (the reference checkout is not run from this repository).
+- Owner: HRD-002 (bounded work).
+- Status: open.
+
+## I-3687 — A number is accepted at `object` where TypeScript's union keeps `object` for a `{}` that a literal gives
+
+- Program (PRF-403's generated programs, 2026-12-31; accepted at its base too), with a `c: boolean` that is true and an `oo: object`:
+  `let x; let a; a = [{}]; a[0] = 5; if (c) { x = a[0]!; } else { x = oo; } const o: object = x;`. `o` is `5`.
+- TypeScript at the pin: no error. The union of the two assignments' types is of subtypes, and an object literal's own type of no member is one of
+  `object`, so `x` is `object` there: nothing of the literal is left for row `empty-object-type` to ask of. The same of a variable that is tested
+  (`typeof x === "object"`) on one way and assigned such a part on the other.
+- To do: ask a read of a variable of no written type whose type has `object` for what each assignment gives, as D-1977 asks one that has a literal's.
+- Owner: PRF-412.
+- Status: open.
+
+## I-3688 — A number is accepted at `object` where a use of a variable of no written type is not followed
+
+- Programs (PRF-403's first fix check, 2026-12-31; each accepted at its base too), of `let r; let t; r = { q: {} };` and a read of `r.q` at `object`:
+  1. A container whose elements move: `t = [r, { q: {} }]; t.reverse(); t[1]!.q = 5;`, and so by `shift`, `unshift`, `splice`, `copyWithin`, and a
+     `const t = [{ q: {} }, r].reverse()`. The position of the element in the literal is kept past the move (`Part::Element`, `object_uses.rs`).
+  2. A pattern within a pattern of an assignment: `[[t]] = [[r]]; t.q = 5;`. One level is followed; a declaration's (`const [[t]] = [[r]]`) is at any.
+  3. An element assigned before a move: `let a; a = [{}, {}]; a[0] = {}; a[1] = 5; a.reverse(); const o: object = a[0]!;`.
+  4. An accessor that a pattern or a string's key runs, of a `get v() { x = 5; return 1; }`: `x = {}; const { v } = b; const o: object = x;`, `b["v"]`
+     (`runs_a_function` asks `b.v` alone).
+  5. A use or a call within an operand of a conditional: `const z = c ? r : r; z.q = 5;`, and with `let x; const g = (): number => { x = 5; return 1; };`,
+     `x = {}; const t = c ? g() : g(); const o: object = x;`. Such a place is taken not to run before the read (`is_before`, `is_run_before`): the
+     binder keeps no flow of it.
+  6. A rest of an object pattern, of an `h: { n?: {} }` that holds `5`: `const { a, ...q } = { a: 1, b: h.n ?? {} }; const o: { readonly b: object } = q;`.
+  7. A write through another way to the object, after the member was assigned: `let z; z = { q: {} }; let r; r = z; r.q = {}; z.q = 5;`, the same of
+     `r = { a: z }; r.a.q = {};`, and `r = { a: s, b: s }; r.a.q = {}; y = r.b; y.q = 5;`, `r.a = sh; r.a.q = {}; sh.q = 5;` of a `sh: { q: {} }`. `assignments_of_a_member` asks the uses of the variable that
+     is read, and those that name the member (second fix check).
+  8. `Object.assign` of what its type does not say: into an array, `r = [{}]; Object.assign(r, [5]); const o: object[] = r;`, whose `0`
+     `members_assigned` gives as a member, which meets no element; and of a source `s: {}` that holds `{ q: 5 }` (second fix check).
+  9. A rest of an assignment's pattern, of an `s: { q?: {} }` that holds `5`: `let o: { q: object } = { q: {} }; ({ ...o } = { q: {}, ...s });` (the landing).
+- TypeScript at the pin: no error; Node: each `o` is `5` (of 6 its `b`, of 8 its element, of 9 its `q`).
+- Owner: PRF-412.
+- Status: open.
+
+## I-3689 — An array of object literals in a variable of no written type, spread as an argument, is an internal failure of the audit
+
+- Program (PRF-403's parity case, 2026-12-31; its base gives the same): `function f(...p: { a: number }[]): number { return p.length; }` and, in a
+  function, `let r; r = [{ a: 1 }]; return f(...r);`.
+- TypeScript: no error. Ours, in a build with `test-support` alone, whose records keep what the audit of D-230 compares: "the record of the expression
+  … is of another check than its operand's". The product lowers it: the call is checked twice, each check of `r` types the assigned literal anew, and the
+  two types are of one shape.
+- Owner: HRD-002, with the program as a test, beside I-2789.
 - Status: open.
