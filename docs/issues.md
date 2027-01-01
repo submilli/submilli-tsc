@@ -23451,9 +23451,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepts each. JavaScript: `NaN`; a `TypeError`; a record whose `a` is `undefined`. Ours: the same (a read of `r["a"]`
   throws, row `missing-value`).
 - Of the record so at the base; of the two calls since the prelude has TypeScript's signatures (SUB-2899).
-- Row: `optional-member-values`, `Proposed`, with both ways.
+- Row: `optional-member-values`, approved (O-1136, D-2122; of the two calls alone), with both ways.
 - Found by INT-545.
-- Owner: the operator (the row).
+- Owner: PRF-471.
 - Status: open.
 
 ## I-3838 — Some uses of the pairs of `Object.entries` are refused at a wider tuple though nothing else holds them
@@ -23486,9 +23486,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `{ length: number }`, whose `r[0].length` is `undefined` in JavaScript and a `TypeError` here.
 - TypeScript: accepts both (`U | ReadonlyArray<U>`, where `U` is the callback's type, which may be an array's). JavaScript flattens by
   the value. Ours: as TypeScript, since the prelude has its signature (SUB-2923, INT-545); before, the prelude's `U[]` refused both.
-- Row: `flat-map-static-type`, `Proposed`, as row `flat-static-type` is of `flat`.
+- Row: `flat-map-static-type`, approved (O-1139, D-2122), as row `flat-static-type` is of `flat`.
 - Found by INT-545's behavior review.
-- Owner: the operator (the row).
+- Owner: PRF-473.
 - Status: open.
 
 ## I-3840 — An assignment in a literal that an argument spreads gives its value to two places
