@@ -23513,8 +23513,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepted; JavaScript: `"e"`. Ours: `MissingValueError: index 0 is out of range for `c` (length 0); use `c[0] ?? …``, before PRF-416 too. With `const c: string[] = (b = [])` it gives `"e"`.
 - Not looked into: whether the tree lacks the mark of a read that a `??` takes, as the read's type is `never`, or the back end leaves it out.
 - Found by PRF-416's parity script, whose programs fill such an array before they read it.
+- Cause: the tree: the pass of row `missing-value` left out a read typed `never` (D-2209).
 - Owner: INT-546.
-- Status: open.
+- Status: closed. INT-546 (D-2209); a local that holds the read is I-4349. Tests: `crates/submilli-tsc/tests/lowering_missing_reads.rs`, parity `1510_an_element_of_a_never_array_may_miss.ts`.
 
 ## I-3785 — Many reads of a variable, each in a branch of its own past many assignments, take time of the order of the square
 
@@ -24524,4 +24525,40 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: of a file to come, ask for a put by its names alone (`may_be_asked_for`), and decide a site that such a file's other puts may reach once that is checked.
 - Found by PRF-463's review.
 - Owner: PRF-500.
+- Status: open.
+
+## I-4349 — A local that holds a missing element of a `never[]` throws where it is declared
+
+- Programs, of a `const c = (b = [])` that is empty: `const r = c[0]; return r ?? "e";`, `if (r === undefined) …`, `let t: string | undefined; t = c[0]; return t ?? "e";`, `t &&= c[0]`, `const [r] = c;`, `for (let i = 0; i < 2; i++) { const r = c[i]; if (r === undefined) continue; … }`; and where the lowering holds an assignment's
+  value: `(g = c[0]) ?? 5` of a global, `o.a ??= c[0]`. So of a parameter bounded by one: `<Q extends never[]>(xs: Q) => { const r = xs[0]; return String(r ?? 5); }`.
+- And a local that holds another read takes an `undefined` that is there for a missing one: `const xs: number[] = [7]; let s = xs[0]; const e: never[] = []; (e as unknown[]).push(undefined); s = e[0]; return String(s);` stops with
+  `MissingValueError: s is missing: xs[0] … found no value`, where JavaScript gives `"undefined"`.
+- TypeScript: accepted; JavaScript: `"e"`, and so on. Ours: `MissingValueError` at the read, before INT-546 too. Of a `string[]` each has JavaScript's result.
+- Why: the array may hold an `undefined` that is there, and only a present flag tells a use at the local's type which it has (D-2210).
+- Fix: hold the read where every use of the local is a check or a place of `undefined`, or where a cast stops an `undefined`, which needs no flag; for the others the flag, once CD-508 is approved.
+- Found by INT-546's generated programs.
+- Owner: INT-626.
+- Status: open.
+
+## I-4350 — An element that a `never[]` holds stops or traps where the tree gives the value a type it is not of
+
+- Programs, of a `const c = { x: [] }` with `(c.x as number[]).push(3)`:
+  - `try { throw c.x[0] ?? new Error("m"); } catch (e) { return String(e); }`: a `cast failure` trap that no `catch` sees; JavaScript gives `"3"`;
+  - `` return `${c.x[0] ?? "z"}`; ``: `TypeError: type mismatch: expected string, got number`; JavaScript gives `"3"` (I-3986's cause, in a `??`);
+  - `const g = <Q extends never[]>(xs: Q): string => String(xs[0] ?? 5); return g(c.x);`: `TypeError: type mismatch: expected Q & never[], got array`; JavaScript gives `"3"`.
+  - `return String(c.x[0]?.[0] ?? 5);`: `TypeError: non-null assertion failed: value is null or undefined`; JavaScript gives `"5"`.
+- TypeScript: accepted. At INT-546's review base too.
+- Cause: the first throws a value the tree types `never` or an `Error`; the second and the third are at a `string` and at `Q & never[]`, which the value is not. Not looked into: the fourth's, and whether the back end should throw the first as it is.
+- Fix: as I-3986's: the type that the array's holder gives, or a conversion.
+- Found by INT-546's behavior review.
+- Owner: INT-627.
+- Status: open.
+
+## I-4351 — Nested logical assignments whose right operands are conditionals take time that grows faster than the source
+
+- Program: `let a0: number | undefined = 1, …; a0 &&= w ? c[0] : (a1 &&= w ? c[0] : ( … xs[0]));`: 0.4 s of 80 levels, 2.0 s of 160 and 5.9 s of 320, at INT-546's review base too. Nested `w ? (… as number) : xs[0]` is alike.
+- TypeScript: accepted.
+- Not looked into: which stage takes the time.
+- Found by INT-546's rust review.
+- Owner: PRF-467.
 - Status: open.

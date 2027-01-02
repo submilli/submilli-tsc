@@ -322,6 +322,7 @@ fn decide(
         closures: 0,
         depth: 0,
         missable: FxHashSet::default(),
+        never_elements: FxHashSet::default(),
         uses: FxHashMap::default(),
         written: Vec::new(),
         retyped: FxHashSet::default(),
@@ -484,6 +485,9 @@ struct Pass<'t, 'f> {
     /// The reads that may find no value, and the nodes whose value is one
     /// (a conditional's branch, a comma's result).
     missable: FxHashSet<ExprId>,
+    /// The reads of an element of a `never[]`, in `missable` until a local
+    /// would hold one ([`Pass::leave_never_elements`]).
+    never_elements: FxHashSet<ExprId>,
     /// The uses of a local holding a read (a `LocalRef`, or a `Narrowed`
     /// read of one), with the local.
     uses: FxHashMap<ExprId, usize>,
@@ -561,6 +565,7 @@ impl Pass<'_, '_> {
         self.visible.clear();
         self.scopes.clear();
         self.missable.clear();
+        self.never_elements.clear();
         self.uses.clear();
         self.closures = 0;
         self.depth = 0;
@@ -997,6 +1002,11 @@ impl Pass<'_, '_> {
                     }
                     BinOp::And => {
                         self.forward(id, lhs)?;
+                        // (What `t &&= c[0]` stores, whose operator names the
+                        // `undefined` of `t` itself.)
+                        if self.facts.logical_rights.contains(&rhs) && self.names_holder(lhs)? {
+                            self.leave_never_elements(rhs)?;
+                        }
                         self.forward(id, rhs)?;
                         self.note_carrier(id, &[lhs, rhs])?;
                     }
@@ -1168,10 +1178,26 @@ impl Pass<'_, '_> {
         // (`call_spread_index_reads`): no read of the program's. (A
         // parameter's input, `parameter_inputs`, is a `LocalRef`, which
         // the validator holds it to, never an element read.)
-        if !Self::decided_type(&expr.ty) || self.ast.call_spread_index_reads.contains(&id) {
+        if self.ast.call_spread_index_reads.contains(&id) {
             return Ok(());
         }
         let span = expr.span;
+        if !Self::decided_type(&expr.ty) {
+            // An element of an array that TypeScript types `never[]` (`c[0]`
+            // of a `const c = (b = [])`, I-3784): the back end gives what the
+            // array holds and throws where it holds none, unless the read is
+            // typed with `undefined`. (A missing key of a `never` record it
+            // gives as `undefined` already.)
+            if matches!(expr.ty.peel(), Type::Never) {
+                let index = &self.ast.try_expr(index).map_err(arena)?.kind;
+                let receiver = self.ast.source_type(receiver).map_err(arena)?;
+                if element_read_may_miss(receiver, index) == Some(true) {
+                    self.missable.insert(id);
+                    self.never_elements.insert(id);
+                }
+            }
+            return Ok(());
+        }
         if let Some(gives_undefined) = self.facts.generic_reads.get(&span) {
             if *gives_undefined {
                 self.ast.missing_reads_undefined.insert(id);
@@ -1277,7 +1303,11 @@ impl Pass<'_, '_> {
             return Ok(());
         }
         let ty = self.type_of_parts(&parts)?;
-        self.ast.try_expr_mut(id).map_err(arena)?.ty = ty;
+        // (Of elements of a `never[]` alone it is the `never` it was, which
+        // `widen` types with `undefined`.)
+        if ty != Type::Undefined {
+            self.ast.try_expr_mut(id).map_err(arena)?.ty = ty;
+        }
         Ok(())
     }
 
@@ -2275,6 +2305,11 @@ impl Pass<'_, '_> {
             self.storage_store(value)?;
             return Ok(());
         }
+        // (What a chain's `?.` tests is used past that test alone, which takes an
+        // `undefined` that is there and a missing element alike.)
+        if !is_role(&name, super::chains::CHAIN_TEMPORARY) {
+            self.leave_never_elements(value)?;
+        }
         // (One whose slot the lowering gives an `undefined`, `ruled_out`'s, is as
         // one annotated with it.)
         let is_stated = self.facts.annotated.contains(&span) || ty.names_undefined();
@@ -2370,6 +2405,7 @@ impl Pass<'_, '_> {
             None => return Ok(()),
         };
         if widened_storage {
+            self.leave_never_elements(value)?;
             if let Some(part) = self.absorb_store(value)? {
                 self.hold(index, part, assigned_message(&name))?;
             }
@@ -2391,6 +2427,7 @@ impl Pass<'_, '_> {
             .get(index)
             .is_some_and(|local| self.facts.auto_typed.contains(&local.span));
         if auto_typed && !is_const && self.can_hold(index) {
+            self.leave_never_elements(value)?;
             if let Some(part) = self.absorb_store(value)? {
                 self.hold(index, part, assigned_message(&name))?;
             }
@@ -2405,8 +2442,58 @@ impl Pass<'_, '_> {
             self.storage_store(value)?;
             return Ok(());
         }
+        self.leave_never_elements(value)?;
         if let Some(part) = self.absorb_store(value)? {
             self.hold(index, part, assigned_message(&name))?;
+        }
+        Ok(())
+    }
+
+    /// Whether `id` reads, narrowed or not, a local that may hold a read.
+    fn names_holder(&self, id: ExprId) -> Result<bool, CompilerFailure> {
+        let mut kind = &self.ast.try_expr(id).map_err(arena)?.kind;
+        if let TypedExprKind::Narrowed { source, .. } = kind {
+            kind = &self.ast.try_expr(*source).map_err(arena)?.kind;
+        }
+        Ok(match kind {
+            TypedExprKind::LocalRef { ident, .. } => self
+                .resolve(&ident.name)
+                .is_some_and(|index| self.can_hold(index)),
+            _ => false,
+        })
+    }
+
+    /// Leaves each element of a `never[]` that `value` may be to throw where
+    /// it is read, as no local holds one: its array may hold an `undefined`
+    /// that is there (TypeScript gives an array of any type that name), which
+    /// a use of the local at its type tells from a missing one by a present
+    /// flag alone, and the contract gives that to a type parameter's (CD-508).
+    /// Each part is a part of one value, so of the locals' values together each
+    /// is met once.
+    fn leave_never_elements(&mut self, value: ExprId) -> Result<(), CompilerFailure> {
+        if self.never_elements.is_empty() || !self.missable.contains(&value) {
+            return Ok(());
+        }
+        if self.never_elements.contains(&value) {
+            self.missable.remove(&value);
+            return Ok(());
+        }
+        let kind = &self.ast.try_expr(value).map_err(arena)?.kind;
+        let parts = match self.carried_cast(kind) {
+            Some((operand, _)) => vec![operand],
+            None => carried_parts(kind),
+        };
+        if parts.is_empty() {
+            return Ok(());
+        }
+        self.enter()?;
+        let left = parts
+            .iter()
+            .try_for_each(|part| self.leave_never_elements(*part));
+        self.leave();
+        left?;
+        if !parts.iter().any(|part| self.may_be_missing(*part)) {
+            self.missable.remove(&value);
         }
         Ok(())
     }

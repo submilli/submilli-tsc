@@ -1,7 +1,7 @@
 // result: 0
 // What another name, a container, a call and a cast give of an empty array (PRF-455, D-2102 to
 // D-2108): each program is one that tests/empty_containers.rs of the product accepts, with Node's
-// result. (But those of `c.x[0] ?? "q"`, whose lowering is INT-546's.)
+// result. (Those of `c.x[0] ?? "q"` are in `1510_*`.)
 let failed = 0;
 function check(id: number, actual: string, expected: string): void {
   if (actual !== expected) {

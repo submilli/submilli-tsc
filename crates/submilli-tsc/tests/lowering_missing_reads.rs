@@ -3095,3 +3095,184 @@ fn a_view_of_a_read_that_may_miss_is_such_a_read_at_each_check_and_place() {
     let source = "function f(r: Record<string, string | number>): number { if (typeof r[\"k\"] === \"string\") { return 1; } return r[\"k\"]; }\n";
     assert_eq!(reads_with_undefined(source), [true, false]);
 }
+
+/// A function that reads arrays TypeScript types `never[]`: `c`, which another
+/// name may fill, and the `x` of `m`.
+fn of_empty_arrays(body: &str) -> String {
+    format!(
+        "let g: number | undefined;
+function f(w: boolean): unknown {{
+  let b: number[] = [];
+  const c = (b = []);
+  const m = {{ x: [] }};
+  b.push(3);
+  if (m.x.length > 9) {{ return 0; }}
+  {body}
+}}
+"
+    )
+}
+
+/// An element of a `never[]` (I-3784) is a read that may find no value at each
+/// check and place that takes it, as an element of a `string[]` is.
+#[test]
+fn an_element_of_a_never_array_may_miss_at_a_check_and_a_place() {
+    let read = |text: &str| {
+        (
+            text.to_string(),
+            "never".to_string(),
+            "undefined".to_string(),
+        )
+    };
+    for body in [
+        "return c[0] ?? 5;",
+        "return (c[0]) ?? 5;",
+        "return c[0] || 5;",
+        "return !c[0];",
+        "if (c[0]) { return 1; } return 2;",
+        "while (c[0]) { return 1; } return 2;",
+        "return c[0] ? 1 : 2;",
+        "return typeof c[0];",
+        "return c[0] === undefined;",
+        "return undefined !== c[0];",
+        "return c[0] as number | undefined;",
+        "const o: { a?: number } = { a: c[0] }; return o;",
+        "const o: (number | undefined)[] = [c[0]]; return o;",
+        "const h = (p?: number): unknown => p; return h(c[0]);",
+        "const h = (): number | undefined => c[0]; return h;",
+        "const h = (p = c[0] ?? 5): unknown => p; return h();",
+    ] {
+        let source = of_empty_arrays(body);
+        assert_eq!(
+            widened(&lowered(&source), &source),
+            [read("c[0]")],
+            "{body}"
+        );
+    }
+    let source = of_empty_arrays("return m.x[0] ?? m.x[1] ?? 5;");
+    assert_eq!(
+        widened(&lowered(&source), &source),
+        [read("m.x[0]"), read("m.x[1]"), read("m.x[0] ?? m.x[1]")]
+    );
+    let source = of_empty_arrays(
+        "const u: never[] | [number] = w ? [] : [1]; if (u.length === 0) { return u[0] ?? 5; } return 1;",
+    );
+    assert_eq!(widened(&lowered(&source), &source), [read("u[0]")]);
+    let source = of_empty_arrays("return (m.x[0] as { v: number })?.v ?? 5;");
+    let found = widened(&lowered(&source), &source);
+    assert!(found.contains(&read("m.x[0]")), "{found:?}");
+    for body in [
+        "return (w ? c[0] : 1) ?? 5;",
+        "return (w ? 1 : c[0]) ?? 5;",
+        "return (w && c[0]) ?? 5;",
+        "return (c[0] as number) ?? 5;",
+    ] {
+        let source = of_empty_arrays(body);
+        let found = widened(&lowered(&source), &source);
+        assert!(found.contains(&read("c[0]")), "{body}: {found:?}");
+    }
+}
+
+/// Where no check and no place of `undefined` takes it, such an element is left
+/// to throw, and so is one that a local would hold: the local could not tell a
+/// missing element from an `undefined` that the array holds (CD-508).
+#[test]
+fn an_element_of_a_never_array_is_left_to_throw_elsewhere_and_by_a_local() {
+    for body in [
+        "return String(c[0]);",
+        "return `${c[0]}`;",
+        "const t: number = c[0]; return t;",
+        "c[0]; return 1;",
+        "const r = c[0]; return r ?? 5;",
+        "let r = c[0]; if (w) { r = c[1]; } return r ?? 5;",
+        "const r = w ? c[0] : 1; return r ?? 5;",
+        "const r = c[0] as number; return r ?? 5;",
+        "const t: number | undefined = w ? c[0] : 1; return t;",
+        "let t: number | undefined = 1; t = c[0]; return t;",
+        "let t: number | undefined = 1; t &&= c[0]; return t;",
+        "let t: number | undefined = 1; t &&= w ? c[0] : 2; return t;",
+        "let t: number | undefined = 1; if (t !== undefined) { t &&= c[0]; } return t;",
+        "let t; t = c[0]; return t ?? 5;",
+    ] {
+        let source = of_empty_arrays(body);
+        let typed_ast = lowered(&source);
+        assert!(held(&typed_ast, &source).is_empty(), "{body}");
+        assert!(widened(&typed_ast, &source).is_empty(), "{body}");
+    }
+    // A place no local is takes it: a captured variable's, and a global's.
+    for body in [
+        "let t: number | undefined = 1; const h = (): unknown => t; t &&= c[0]; return h;",
+        "g = 1; g &&= c[0]; return 1;",
+    ] {
+        let source = of_empty_arrays(body);
+        let typed_ast = lowered(&source);
+        assert!(held(&typed_ast, &source).is_empty(), "{body}");
+        let found = widened(&typed_ast, &source);
+        assert!(found.iter().any(|(text, _, _)| text == "c[0]"), "{body}");
+    }
+    // A local that holds another read takes none of them later.
+    let source =
+        of_empty_arrays("const xs: number[] = []; let r = xs[0]; r = c[0]; return r ?? 5;");
+    let typed_ast = lowered(&source);
+    assert_eq!(held_names(&source), ["r"]);
+    let found = widened(&typed_ast, &source);
+    assert!(
+        found.iter().any(|(text, _, _)| text == "xs[0]"),
+        "{found:?}"
+    );
+    assert!(found.iter().all(|(text, _, _)| text != "c[0]"), "{found:?}");
+    // A local that another part may leave missing holds that one alone.
+    let source =
+        of_empty_arrays("const xs: number[] = []; const r = w ? c[0] : xs[0]; return r ?? 5;");
+    let typed_ast = lowered(&source);
+    assert_eq!(held_names(&source), ["r"]);
+    let found = widened(&typed_ast, &source);
+    assert!(
+        found.iter().any(|(text, _, _)| text == "xs[0]"),
+        "{found:?}"
+    );
+    assert!(found.iter().all(|(text, _, _)| text != "c[0]"), "{found:?}");
+}
+
+/// A missing key of a record of `never` the back end gives as `undefined` with
+/// no mark, and takes none there.
+#[test]
+fn a_key_of_a_never_record_is_not_marked() {
+    for read in ["o[\"k\"]", "o.k"] {
+        let source =
+            format!("function f(o: Record<string, never>): unknown {{ return {read} ?? 5; }}\n");
+        assert!(widened(&lowered(&source), &source).is_empty(), "{read}");
+    }
+}
+
+/// The elements that locals' values may be are found in one walk of each value,
+/// of many locals and of one value of many parts.
+#[test]
+fn elements_of_a_never_array_in_locals_values_are_decided_in_linear_time() {
+    grows_linearly(
+        |functions| {
+            let mut source = String::new();
+            for function in 0..functions {
+                write!(
+                    source,
+                    "function f{function}(w: boolean): number {{\n  let b: string[] = [];\n  const c = (b = []);\n"
+                )
+                .unwrap();
+                for index in 0..20 {
+                    writeln!(
+                        source,
+                        "  const r{index} = w ? c[0] : w ? c[1] : 1;\n  if (r{index}) {{ return 1; }}"
+                    )
+                    .unwrap();
+                }
+                source.push_str("  return 2;\n}\n");
+            }
+            source
+        },
+        |typed_ast, _| assert!(typed_ast.maybe_missing_locals.is_empty()),
+        100,
+    );
+    let parts = "w ? c[0] : ".repeat(60);
+    let source = of_empty_arrays(&format!("const r = {parts}1; return r;"));
+    assert!(held(&lowered(&source), &source).is_empty());
+}
