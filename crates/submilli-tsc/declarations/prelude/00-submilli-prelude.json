@@ -12218,13 +12218,6 @@
               "default": null,
               "optional": false,
               "rest": false
-            },
-            {
-              "name": "arg3",
-              "ty": "Unknown",
-              "default": null,
-              "optional": false,
-              "rest": false
             }
           ],
           "ret": "Unknown",
@@ -29548,16 +29541,31 @@
                 "names": [],
                 "constraints": {}
               },
-              "params": [],
+              "params": [
+                {
+                  "name": "options",
+                  "ty": {
+                    "InterfaceRef": {
+                      "mangled": "submilli:prelude#Temporal#InstantToStringOptions",
+                      "package": "submilli:prelude",
+                      "name": "Temporal.InstantToStringOptions",
+                      "args": []
+                    }
+                  },
+                  "default": "Undefined",
+                  "optional": true,
+                  "rest": false
+                }
+              ],
               "ret": "String",
               "predicate": null,
               "doc": {
                 "span": {
                   "file": 4294967295,
                   "start": 0,
-                  "end": 79
+                  "end": 117
                 },
-                "summary": "Returns the ISO 8601 representation (e.g. `\"2024-03-09T15:30:45.123Z\"`).",
+                "summary": "Returns the ISO 8601 representation (e.g. `\"2024-03-09T15:30:45.123Z\"`), optionally rounded or in a time zone.",
                 "params": [],
                 "returns": null,
                 "capabilities": [],
@@ -30167,6 +30175,238 @@
               "end": 49
             },
             "summary": "Options for `Temporal.Instant.round(...)`.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "Temporal#InstantToStringOptions": {
+      "name": "Temporal.InstantToStringOptions",
+      "mangled_name": "submilli:prelude#Temporal#InstantToStringOptions",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "methods": {},
+          "properties": {
+            "fractionalSecondDigits": {
+              "ty": {
+                "Union": [
+                  {
+                    "NumberLiteral": 0.0
+                  },
+                  {
+                    "NumberLiteral": 1.0
+                  },
+                  {
+                    "NumberLiteral": 2.0
+                  },
+                  {
+                    "NumberLiteral": 3.0
+                  },
+                  {
+                    "NumberLiteral": 4.0
+                  },
+                  {
+                    "NumberLiteral": 5.0
+                  },
+                  {
+                    "NumberLiteral": 6.0
+                  },
+                  {
+                    "NumberLiteral": 7.0
+                  },
+                  {
+                    "NumberLiteral": 8.0
+                  },
+                  {
+                    "NumberLiteral": 9.0
+                  },
+                  {
+                    "StringLiteral": "auto"
+                  }
+                ]
+              },
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 99
+                },
+                "summary": "Exact fraction digits of the seconds to print, or `\"auto\"` (default) to drop trailing zeros.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "roundingMode": {
+              "ty": {
+                "Union": [
+                  {
+                    "StringLiteral": "ceil"
+                  },
+                  {
+                    "StringLiteral": "expand"
+                  },
+                  {
+                    "StringLiteral": "floor"
+                  },
+                  {
+                    "StringLiteral": "halfCeil"
+                  },
+                  {
+                    "StringLiteral": "halfEven"
+                  },
+                  {
+                    "StringLiteral": "halfExpand"
+                  },
+                  {
+                    "StringLiteral": "halfFloor"
+                  },
+                  {
+                    "StringLiteral": "halfTrunc"
+                  },
+                  {
+                    "StringLiteral": "trunc"
+                  }
+                ]
+              },
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 68
+                },
+                "summary": "How to round to the last unit printed; defaults to `\"trunc\"`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "smallestUnit": {
+              "ty": {
+                "Union": [
+                  {
+                    "StringLiteral": "microsecond"
+                  },
+                  {
+                    "StringLiteral": "microseconds"
+                  },
+                  {
+                    "StringLiteral": "millisecond"
+                  },
+                  {
+                    "StringLiteral": "milliseconds"
+                  },
+                  {
+                    "StringLiteral": "minute"
+                  },
+                  {
+                    "StringLiteral": "minutes"
+                  },
+                  {
+                    "StringLiteral": "nanosecond"
+                  },
+                  {
+                    "StringLiteral": "nanoseconds"
+                  },
+                  {
+                    "StringLiteral": "second"
+                  },
+                  {
+                    "StringLiteral": "seconds"
+                  }
+                ]
+              },
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 106
+                },
+                "summary": "Last unit to print, from minute through nanosecond; takes precedence over `fractionalSecondDigits`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "timeZone": {
+              "ty": {
+                "Union": [
+                  "String",
+                  {
+                    "ClassRef": {
+                      "mangled": "submilli:prelude#Temporal#ZonedDateTime",
+                      "package": "submilli:prelude",
+                      "name": "Temporal.ZonedDateTime",
+                      "args": []
+                    }
+                  }
+                ]
+              },
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 86
+                },
+                "summary": "Time zone to print the instant in, with its UTC offset; `Z` (UTC) when omitted.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967295,
+              "start": 0,
+              "end": 62
+            },
+            "summary": "Options for `Temporal.Instant.prototype.toString(...)`.",
             "params": [],
             "returns": null,
             "capabilities": [],
@@ -31042,7 +31282,22 @@
                 "names": [],
                 "constraints": {}
               },
-              "params": [],
+              "params": [
+                {
+                  "name": "options",
+                  "ty": {
+                    "InterfaceRef": {
+                      "mangled": "submilli:prelude#Temporal#PlainDateToStringOptions",
+                      "package": "submilli:prelude",
+                      "name": "Temporal.PlainDateToStringOptions",
+                      "args": []
+                    }
+                  },
+                  "default": "Undefined",
+                  "optional": true,
+                  "rest": false
+                }
+              ],
               "ret": "String",
               "predicate": null,
               "doc": {
@@ -33021,7 +33276,22 @@
                 "names": [],
                 "constraints": {}
               },
-              "params": [],
+              "params": [
+                {
+                  "name": "options",
+                  "ty": {
+                    "InterfaceRef": {
+                      "mangled": "submilli:prelude#Temporal#PlainDateTimeToStringOptions",
+                      "package": "submilli:prelude",
+                      "name": "Temporal.PlainDateTimeToStringOptions",
+                      "args": []
+                    }
+                  },
+                  "default": "Undefined",
+                  "optional": true,
+                  "rest": false
+                }
+              ],
               "ret": "String",
               "predicate": null,
               "doc": {
@@ -34387,6 +34657,314 @@
         }
       }
     },
+    "Temporal#PlainDateTimeToStringOptions": {
+      "name": "Temporal.PlainDateTimeToStringOptions",
+      "mangled_name": "submilli:prelude#Temporal#PlainDateTimeToStringOptions",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "methods": {},
+          "properties": {
+            "calendarName": {
+              "ty": {
+                "Union": [
+                  {
+                    "StringLiteral": "always"
+                  },
+                  {
+                    "StringLiteral": "auto"
+                  },
+                  {
+                    "StringLiteral": "critical"
+                  },
+                  {
+                    "StringLiteral": "never"
+                  }
+                ]
+              },
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 142
+                },
+                "summary": "Whether to print the calendar, `[u-ca=iso8601]`: `\"always\"`, or `\"critical\"` with a `!`; `\"auto\"` (default) and `\"never\"` leave it out.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "fractionalSecondDigits": {
+              "ty": {
+                "Union": [
+                  {
+                    "NumberLiteral": 0.0
+                  },
+                  {
+                    "NumberLiteral": 1.0
+                  },
+                  {
+                    "NumberLiteral": 2.0
+                  },
+                  {
+                    "NumberLiteral": 3.0
+                  },
+                  {
+                    "NumberLiteral": 4.0
+                  },
+                  {
+                    "NumberLiteral": 5.0
+                  },
+                  {
+                    "NumberLiteral": 6.0
+                  },
+                  {
+                    "NumberLiteral": 7.0
+                  },
+                  {
+                    "NumberLiteral": 8.0
+                  },
+                  {
+                    "NumberLiteral": 9.0
+                  },
+                  {
+                    "StringLiteral": "auto"
+                  }
+                ]
+              },
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 99
+                },
+                "summary": "Exact fraction digits of the seconds to print, or `\"auto\"` (default) to drop trailing zeros.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "roundingMode": {
+              "ty": {
+                "Union": [
+                  {
+                    "StringLiteral": "ceil"
+                  },
+                  {
+                    "StringLiteral": "expand"
+                  },
+                  {
+                    "StringLiteral": "floor"
+                  },
+                  {
+                    "StringLiteral": "halfCeil"
+                  },
+                  {
+                    "StringLiteral": "halfEven"
+                  },
+                  {
+                    "StringLiteral": "halfExpand"
+                  },
+                  {
+                    "StringLiteral": "halfFloor"
+                  },
+                  {
+                    "StringLiteral": "halfTrunc"
+                  },
+                  {
+                    "StringLiteral": "trunc"
+                  }
+                ]
+              },
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 68
+                },
+                "summary": "How to round to the last unit printed; defaults to `\"trunc\"`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "smallestUnit": {
+              "ty": {
+                "Union": [
+                  {
+                    "StringLiteral": "microsecond"
+                  },
+                  {
+                    "StringLiteral": "microseconds"
+                  },
+                  {
+                    "StringLiteral": "millisecond"
+                  },
+                  {
+                    "StringLiteral": "milliseconds"
+                  },
+                  {
+                    "StringLiteral": "minute"
+                  },
+                  {
+                    "StringLiteral": "minutes"
+                  },
+                  {
+                    "StringLiteral": "nanosecond"
+                  },
+                  {
+                    "StringLiteral": "nanoseconds"
+                  },
+                  {
+                    "StringLiteral": "second"
+                  },
+                  {
+                    "StringLiteral": "seconds"
+                  }
+                ]
+              },
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 106
+                },
+                "summary": "Last unit to print, from minute through nanosecond; takes precedence over `fractionalSecondDigits`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967295,
+              "start": 0,
+              "end": 68
+            },
+            "summary": "Options for `Temporal.PlainDateTime.prototype.toString(...)`.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "Temporal#PlainDateToStringOptions": {
+      "name": "Temporal.PlainDateToStringOptions",
+      "mangled_name": "submilli:prelude#Temporal#PlainDateToStringOptions",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "methods": {},
+          "properties": {
+            "calendarName": {
+              "ty": {
+                "Union": [
+                  {
+                    "StringLiteral": "always"
+                  },
+                  {
+                    "StringLiteral": "auto"
+                  },
+                  {
+                    "StringLiteral": "critical"
+                  },
+                  {
+                    "StringLiteral": "never"
+                  }
+                ]
+              },
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 142
+                },
+                "summary": "Whether to print the calendar, `[u-ca=iso8601]`: `\"always\"`, or `\"critical\"` with a `!`; `\"auto\"` (default) and `\"never\"` leave it out.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967295,
+              "start": 0,
+              "end": 97
+            },
+            "summary": "Options for `toString(...)` of `Temporal.PlainDate`, `PlainYearMonth` and `PlainMonthDay`.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
     "Temporal#PlainDateToZonedOptions": {
       "name": "Temporal.PlainDateToZonedOptions",
       "mangled_name": "submilli:prelude#Temporal#PlainDateToZonedOptions",
@@ -34832,7 +35410,22 @@
                 "names": [],
                 "constraints": {}
               },
-              "params": [],
+              "params": [
+                {
+                  "name": "options",
+                  "ty": {
+                    "InterfaceRef": {
+                      "mangled": "submilli:prelude#Temporal#PlainDateToStringOptions",
+                      "package": "submilli:prelude",
+                      "name": "Temporal.PlainDateToStringOptions",
+                      "args": []
+                    }
+                  },
+                  "default": "Undefined",
+                  "optional": true,
+                  "rest": false
+                }
+              ],
               "ret": "String",
               "predicate": null,
               "doc": {
@@ -35908,7 +36501,22 @@
                 "names": [],
                 "constraints": {}
               },
-              "params": [],
+              "params": [
+                {
+                  "name": "options",
+                  "ty": {
+                    "InterfaceRef": {
+                      "mangled": "submilli:prelude#Temporal#PlainTimeToStringOptions",
+                      "package": "submilli:prelude",
+                      "name": "Temporal.PlainTimeToStringOptions",
+                      "args": []
+                    }
+                  },
+                  "default": "Undefined",
+                  "optional": true,
+                  "rest": false
+                }
+              ],
               "ret": "String",
               "predicate": null,
               "doc": {
@@ -36871,6 +37479,205 @@
         }
       }
     },
+    "Temporal#PlainTimeToStringOptions": {
+      "name": "Temporal.PlainTimeToStringOptions",
+      "mangled_name": "submilli:prelude#Temporal#PlainTimeToStringOptions",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "methods": {},
+          "properties": {
+            "fractionalSecondDigits": {
+              "ty": {
+                "Union": [
+                  {
+                    "NumberLiteral": 0.0
+                  },
+                  {
+                    "NumberLiteral": 1.0
+                  },
+                  {
+                    "NumberLiteral": 2.0
+                  },
+                  {
+                    "NumberLiteral": 3.0
+                  },
+                  {
+                    "NumberLiteral": 4.0
+                  },
+                  {
+                    "NumberLiteral": 5.0
+                  },
+                  {
+                    "NumberLiteral": 6.0
+                  },
+                  {
+                    "NumberLiteral": 7.0
+                  },
+                  {
+                    "NumberLiteral": 8.0
+                  },
+                  {
+                    "NumberLiteral": 9.0
+                  },
+                  {
+                    "StringLiteral": "auto"
+                  }
+                ]
+              },
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 99
+                },
+                "summary": "Exact fraction digits of the seconds to print, or `\"auto\"` (default) to drop trailing zeros.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "roundingMode": {
+              "ty": {
+                "Union": [
+                  {
+                    "StringLiteral": "ceil"
+                  },
+                  {
+                    "StringLiteral": "expand"
+                  },
+                  {
+                    "StringLiteral": "floor"
+                  },
+                  {
+                    "StringLiteral": "halfCeil"
+                  },
+                  {
+                    "StringLiteral": "halfEven"
+                  },
+                  {
+                    "StringLiteral": "halfExpand"
+                  },
+                  {
+                    "StringLiteral": "halfFloor"
+                  },
+                  {
+                    "StringLiteral": "halfTrunc"
+                  },
+                  {
+                    "StringLiteral": "trunc"
+                  }
+                ]
+              },
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 68
+                },
+                "summary": "How to round to the last unit printed; defaults to `\"trunc\"`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "smallestUnit": {
+              "ty": {
+                "Union": [
+                  {
+                    "StringLiteral": "microsecond"
+                  },
+                  {
+                    "StringLiteral": "microseconds"
+                  },
+                  {
+                    "StringLiteral": "millisecond"
+                  },
+                  {
+                    "StringLiteral": "milliseconds"
+                  },
+                  {
+                    "StringLiteral": "minute"
+                  },
+                  {
+                    "StringLiteral": "minutes"
+                  },
+                  {
+                    "StringLiteral": "nanosecond"
+                  },
+                  {
+                    "StringLiteral": "nanoseconds"
+                  },
+                  {
+                    "StringLiteral": "second"
+                  },
+                  {
+                    "StringLiteral": "seconds"
+                  }
+                ]
+              },
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 106
+                },
+                "summary": "Last unit to print, from minute through nanosecond; takes precedence over `fractionalSecondDigits`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967295,
+              "start": 0,
+              "end": 64
+            },
+            "summary": "Options for `Temporal.PlainTime.prototype.toString(...)`.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
     "Temporal#PlainYearMonth": {
       "name": "Temporal.PlainYearMonth",
       "mangled_name": "submilli:prelude#Temporal#PlainYearMonth",
@@ -37485,7 +38292,22 @@
                 "names": [],
                 "constraints": {}
               },
-              "params": [],
+              "params": [
+                {
+                  "name": "options",
+                  "ty": {
+                    "InterfaceRef": {
+                      "mangled": "submilli:prelude#Temporal#PlainDateToStringOptions",
+                      "package": "submilli:prelude",
+                      "name": "Temporal.PlainDateToStringOptions",
+                      "args": []
+                    }
+                  },
+                  "default": "Undefined",
+                  "optional": true,
+                  "rest": false
+                }
+              ],
               "ret": "String",
               "predicate": null,
               "doc": {
@@ -39742,16 +40564,31 @@
                 "names": [],
                 "constraints": {}
               },
-              "params": [],
+              "params": [
+                {
+                  "name": "options",
+                  "ty": {
+                    "InterfaceRef": {
+                      "mangled": "submilli:prelude#Temporal#ZonedDateTimeToStringOptions",
+                      "package": "submilli:prelude",
+                      "name": "Temporal.ZonedDateTimeToStringOptions",
+                      "args": []
+                    }
+                  },
+                  "default": "Undefined",
+                  "optional": true,
+                  "rest": false
+                }
+              ],
               "ret": "String",
               "predicate": null,
               "doc": {
                 "span": {
                   "file": 4294967295,
                   "start": 0,
-                  "end": 93
+                  "end": 142
                 },
-                "summary": "Returns the ISO 8601 form with bracketed tz (e.g. `\"2024-03-09T12:00:00+00:00[UTC]\"`).",
+                "summary": "Returns the ISO 8601 form with bracketed tz (e.g. `\"2024-03-09T12:00:00+00:00[UTC]\"`), optionally rounded or without some of its parts.",
                 "params": [],
                 "returns": null,
                 "capabilities": [],
@@ -41143,6 +41980,304 @@
               "end": 55
             },
             "summary": "Options for `Temporal.ZonedDateTime.round(...)`.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "Temporal#ZonedDateTimeToStringOptions": {
+      "name": "Temporal.ZonedDateTimeToStringOptions",
+      "mangled_name": "submilli:prelude#Temporal#ZonedDateTimeToStringOptions",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "methods": {},
+          "properties": {
+            "calendarName": {
+              "ty": {
+                "Union": [
+                  {
+                    "StringLiteral": "always"
+                  },
+                  {
+                    "StringLiteral": "auto"
+                  },
+                  {
+                    "StringLiteral": "critical"
+                  },
+                  {
+                    "StringLiteral": "never"
+                  }
+                ]
+              },
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 142
+                },
+                "summary": "Whether to print the calendar, `[u-ca=iso8601]`: `\"always\"`, or `\"critical\"` with a `!`; `\"auto\"` (default) and `\"never\"` leave it out.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "fractionalSecondDigits": {
+              "ty": {
+                "Union": [
+                  {
+                    "NumberLiteral": 0.0
+                  },
+                  {
+                    "NumberLiteral": 1.0
+                  },
+                  {
+                    "NumberLiteral": 2.0
+                  },
+                  {
+                    "NumberLiteral": 3.0
+                  },
+                  {
+                    "NumberLiteral": 4.0
+                  },
+                  {
+                    "NumberLiteral": 5.0
+                  },
+                  {
+                    "NumberLiteral": 6.0
+                  },
+                  {
+                    "NumberLiteral": 7.0
+                  },
+                  {
+                    "NumberLiteral": 8.0
+                  },
+                  {
+                    "NumberLiteral": 9.0
+                  },
+                  {
+                    "StringLiteral": "auto"
+                  }
+                ]
+              },
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 99
+                },
+                "summary": "Exact fraction digits of the seconds to print, or `\"auto\"` (default) to drop trailing zeros.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "offset": {
+              "ty": {
+                "Union": [
+                  {
+                    "StringLiteral": "auto"
+                  },
+                  {
+                    "StringLiteral": "never"
+                  }
+                ]
+              },
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 65
+                },
+                "summary": "`\"never\"` leaves out the UTC offset; defaults to `\"auto\"`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "roundingMode": {
+              "ty": {
+                "Union": [
+                  {
+                    "StringLiteral": "ceil"
+                  },
+                  {
+                    "StringLiteral": "expand"
+                  },
+                  {
+                    "StringLiteral": "floor"
+                  },
+                  {
+                    "StringLiteral": "halfCeil"
+                  },
+                  {
+                    "StringLiteral": "halfEven"
+                  },
+                  {
+                    "StringLiteral": "halfExpand"
+                  },
+                  {
+                    "StringLiteral": "halfFloor"
+                  },
+                  {
+                    "StringLiteral": "halfTrunc"
+                  },
+                  {
+                    "StringLiteral": "trunc"
+                  }
+                ]
+              },
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 68
+                },
+                "summary": "How to round to the last unit printed; defaults to `\"trunc\"`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "smallestUnit": {
+              "ty": {
+                "Union": [
+                  {
+                    "StringLiteral": "microsecond"
+                  },
+                  {
+                    "StringLiteral": "microseconds"
+                  },
+                  {
+                    "StringLiteral": "millisecond"
+                  },
+                  {
+                    "StringLiteral": "milliseconds"
+                  },
+                  {
+                    "StringLiteral": "minute"
+                  },
+                  {
+                    "StringLiteral": "minutes"
+                  },
+                  {
+                    "StringLiteral": "nanosecond"
+                  },
+                  {
+                    "StringLiteral": "nanoseconds"
+                  },
+                  {
+                    "StringLiteral": "second"
+                  },
+                  {
+                    "StringLiteral": "seconds"
+                  }
+                ]
+              },
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 106
+                },
+                "summary": "Last unit to print, from minute through nanosecond; takes precedence over `fractionalSecondDigits`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "timeZoneName": {
+              "ty": {
+                "Union": [
+                  {
+                    "StringLiteral": "auto"
+                  },
+                  {
+                    "StringLiteral": "critical"
+                  },
+                  {
+                    "StringLiteral": "never"
+                  }
+                ]
+              },
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 115
+                },
+                "summary": "`\"never\"` leaves out the time zone in brackets, and `\"critical\"` prints it with a `!`; defaults to `\"auto\"`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967295,
+              "start": 0,
+              "end": 68
+            },
+            "summary": "Options for `Temporal.ZonedDateTime.prototype.toString(...)`.",
             "params": [],
             "returns": null,
             "capabilities": [],
@@ -48032,16 +49167,31 @@
                     "names": [],
                     "constraints": {}
                   },
-                  "params": [],
+                  "params": [
+                    {
+                      "name": "options",
+                      "ty": {
+                        "InterfaceRef": {
+                          "mangled": "submilli:prelude#Temporal#InstantToStringOptions",
+                          "package": "submilli:prelude",
+                          "name": "Temporal.InstantToStringOptions",
+                          "args": []
+                        }
+                      },
+                      "default": "Undefined",
+                      "optional": true,
+                      "rest": false
+                    }
+                  ],
                   "ret": "String",
                   "predicate": null,
                   "doc": {
                     "span": {
                       "file": 4294967295,
                       "start": 0,
-                      "end": 79
+                      "end": 117
                     },
-                    "summary": "Returns the ISO 8601 representation (e.g. `\"2024-03-09T15:30:45.123Z\"`).",
+                    "summary": "Returns the ISO 8601 representation (e.g. `\"2024-03-09T15:30:45.123Z\"`), optionally rounded or in a time zone.",
                     "params": [],
                     "returns": null,
                     "capabilities": [],
@@ -48651,6 +49801,238 @@
                   "end": 49
                 },
                 "summary": "Options for `Temporal.Instant.round(...)`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          }
+        },
+        "InstantToStringOptions": {
+          "name": "Temporal.InstantToStringOptions",
+          "mangled_name": "submilli:prelude#Temporal#InstantToStringOptions",
+          "declaration_span": {
+            "file": 4294967295,
+            "start": 0,
+            "end": 0
+          },
+          "kind": {
+            "Interface": {
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
+              "methods": {},
+              "properties": {
+                "fractionalSecondDigits": {
+                  "ty": {
+                    "Union": [
+                      {
+                        "NumberLiteral": 0.0
+                      },
+                      {
+                        "NumberLiteral": 1.0
+                      },
+                      {
+                        "NumberLiteral": 2.0
+                      },
+                      {
+                        "NumberLiteral": 3.0
+                      },
+                      {
+                        "NumberLiteral": 4.0
+                      },
+                      {
+                        "NumberLiteral": 5.0
+                      },
+                      {
+                        "NumberLiteral": 6.0
+                      },
+                      {
+                        "NumberLiteral": 7.0
+                      },
+                      {
+                        "NumberLiteral": 8.0
+                      },
+                      {
+                        "NumberLiteral": 9.0
+                      },
+                      {
+                        "StringLiteral": "auto"
+                      }
+                    ]
+                  },
+                  "readonly": true,
+                  "optional": true,
+                  "intrinsic": false,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 99
+                    },
+                    "summary": "Exact fraction digits of the seconds to print, or `\"auto\"` (default) to drop trailing zeros.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                },
+                "roundingMode": {
+                  "ty": {
+                    "Union": [
+                      {
+                        "StringLiteral": "ceil"
+                      },
+                      {
+                        "StringLiteral": "expand"
+                      },
+                      {
+                        "StringLiteral": "floor"
+                      },
+                      {
+                        "StringLiteral": "halfCeil"
+                      },
+                      {
+                        "StringLiteral": "halfEven"
+                      },
+                      {
+                        "StringLiteral": "halfExpand"
+                      },
+                      {
+                        "StringLiteral": "halfFloor"
+                      },
+                      {
+                        "StringLiteral": "halfTrunc"
+                      },
+                      {
+                        "StringLiteral": "trunc"
+                      }
+                    ]
+                  },
+                  "readonly": true,
+                  "optional": true,
+                  "intrinsic": false,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 68
+                    },
+                    "summary": "How to round to the last unit printed; defaults to `\"trunc\"`.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                },
+                "smallestUnit": {
+                  "ty": {
+                    "Union": [
+                      {
+                        "StringLiteral": "microsecond"
+                      },
+                      {
+                        "StringLiteral": "microseconds"
+                      },
+                      {
+                        "StringLiteral": "millisecond"
+                      },
+                      {
+                        "StringLiteral": "milliseconds"
+                      },
+                      {
+                        "StringLiteral": "minute"
+                      },
+                      {
+                        "StringLiteral": "minutes"
+                      },
+                      {
+                        "StringLiteral": "nanosecond"
+                      },
+                      {
+                        "StringLiteral": "nanoseconds"
+                      },
+                      {
+                        "StringLiteral": "second"
+                      },
+                      {
+                        "StringLiteral": "seconds"
+                      }
+                    ]
+                  },
+                  "readonly": true,
+                  "optional": true,
+                  "intrinsic": false,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 106
+                    },
+                    "summary": "Last unit to print, from minute through nanosecond; takes precedence over `fractionalSecondDigits`.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                },
+                "timeZone": {
+                  "ty": {
+                    "Union": [
+                      "String",
+                      {
+                        "ClassRef": {
+                          "mangled": "submilli:prelude#Temporal#ZonedDateTime",
+                          "package": "submilli:prelude",
+                          "name": "Temporal.ZonedDateTime",
+                          "args": []
+                        }
+                      }
+                    ]
+                  },
+                  "readonly": true,
+                  "optional": true,
+                  "intrinsic": false,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 86
+                    },
+                    "summary": "Time zone to print the instant in, with its UTC offset; `Z` (UTC) when omitted.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                }
+              },
+              "index": null,
+              "dispatch": "VTable",
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 62
+                },
+                "summary": "Options for `Temporal.Instant.prototype.toString(...)`.",
                 "params": [],
                 "returns": null,
                 "capabilities": [],
@@ -49526,7 +50908,22 @@
                     "names": [],
                     "constraints": {}
                   },
-                  "params": [],
+                  "params": [
+                    {
+                      "name": "options",
+                      "ty": {
+                        "InterfaceRef": {
+                          "mangled": "submilli:prelude#Temporal#PlainDateToStringOptions",
+                          "package": "submilli:prelude",
+                          "name": "Temporal.PlainDateToStringOptions",
+                          "args": []
+                        }
+                      },
+                      "default": "Undefined",
+                      "optional": true,
+                      "rest": false
+                    }
+                  ],
                   "ret": "String",
                   "predicate": null,
                   "doc": {
@@ -51505,7 +52902,22 @@
                     "names": [],
                     "constraints": {}
                   },
-                  "params": [],
+                  "params": [
+                    {
+                      "name": "options",
+                      "ty": {
+                        "InterfaceRef": {
+                          "mangled": "submilli:prelude#Temporal#PlainDateTimeToStringOptions",
+                          "package": "submilli:prelude",
+                          "name": "Temporal.PlainDateTimeToStringOptions",
+                          "args": []
+                        }
+                      },
+                      "default": "Undefined",
+                      "optional": true,
+                      "rest": false
+                    }
+                  ],
                   "ret": "String",
                   "predicate": null,
                   "doc": {
@@ -52871,6 +54283,314 @@
             }
           }
         },
+        "PlainDateTimeToStringOptions": {
+          "name": "Temporal.PlainDateTimeToStringOptions",
+          "mangled_name": "submilli:prelude#Temporal#PlainDateTimeToStringOptions",
+          "declaration_span": {
+            "file": 4294967295,
+            "start": 0,
+            "end": 0
+          },
+          "kind": {
+            "Interface": {
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
+              "methods": {},
+              "properties": {
+                "calendarName": {
+                  "ty": {
+                    "Union": [
+                      {
+                        "StringLiteral": "always"
+                      },
+                      {
+                        "StringLiteral": "auto"
+                      },
+                      {
+                        "StringLiteral": "critical"
+                      },
+                      {
+                        "StringLiteral": "never"
+                      }
+                    ]
+                  },
+                  "readonly": true,
+                  "optional": true,
+                  "intrinsic": false,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 142
+                    },
+                    "summary": "Whether to print the calendar, `[u-ca=iso8601]`: `\"always\"`, or `\"critical\"` with a `!`; `\"auto\"` (default) and `\"never\"` leave it out.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                },
+                "fractionalSecondDigits": {
+                  "ty": {
+                    "Union": [
+                      {
+                        "NumberLiteral": 0.0
+                      },
+                      {
+                        "NumberLiteral": 1.0
+                      },
+                      {
+                        "NumberLiteral": 2.0
+                      },
+                      {
+                        "NumberLiteral": 3.0
+                      },
+                      {
+                        "NumberLiteral": 4.0
+                      },
+                      {
+                        "NumberLiteral": 5.0
+                      },
+                      {
+                        "NumberLiteral": 6.0
+                      },
+                      {
+                        "NumberLiteral": 7.0
+                      },
+                      {
+                        "NumberLiteral": 8.0
+                      },
+                      {
+                        "NumberLiteral": 9.0
+                      },
+                      {
+                        "StringLiteral": "auto"
+                      }
+                    ]
+                  },
+                  "readonly": true,
+                  "optional": true,
+                  "intrinsic": false,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 99
+                    },
+                    "summary": "Exact fraction digits of the seconds to print, or `\"auto\"` (default) to drop trailing zeros.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                },
+                "roundingMode": {
+                  "ty": {
+                    "Union": [
+                      {
+                        "StringLiteral": "ceil"
+                      },
+                      {
+                        "StringLiteral": "expand"
+                      },
+                      {
+                        "StringLiteral": "floor"
+                      },
+                      {
+                        "StringLiteral": "halfCeil"
+                      },
+                      {
+                        "StringLiteral": "halfEven"
+                      },
+                      {
+                        "StringLiteral": "halfExpand"
+                      },
+                      {
+                        "StringLiteral": "halfFloor"
+                      },
+                      {
+                        "StringLiteral": "halfTrunc"
+                      },
+                      {
+                        "StringLiteral": "trunc"
+                      }
+                    ]
+                  },
+                  "readonly": true,
+                  "optional": true,
+                  "intrinsic": false,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 68
+                    },
+                    "summary": "How to round to the last unit printed; defaults to `\"trunc\"`.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                },
+                "smallestUnit": {
+                  "ty": {
+                    "Union": [
+                      {
+                        "StringLiteral": "microsecond"
+                      },
+                      {
+                        "StringLiteral": "microseconds"
+                      },
+                      {
+                        "StringLiteral": "millisecond"
+                      },
+                      {
+                        "StringLiteral": "milliseconds"
+                      },
+                      {
+                        "StringLiteral": "minute"
+                      },
+                      {
+                        "StringLiteral": "minutes"
+                      },
+                      {
+                        "StringLiteral": "nanosecond"
+                      },
+                      {
+                        "StringLiteral": "nanoseconds"
+                      },
+                      {
+                        "StringLiteral": "second"
+                      },
+                      {
+                        "StringLiteral": "seconds"
+                      }
+                    ]
+                  },
+                  "readonly": true,
+                  "optional": true,
+                  "intrinsic": false,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 106
+                    },
+                    "summary": "Last unit to print, from minute through nanosecond; takes precedence over `fractionalSecondDigits`.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                }
+              },
+              "index": null,
+              "dispatch": "VTable",
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 68
+                },
+                "summary": "Options for `Temporal.PlainDateTime.prototype.toString(...)`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          }
+        },
+        "PlainDateToStringOptions": {
+          "name": "Temporal.PlainDateToStringOptions",
+          "mangled_name": "submilli:prelude#Temporal#PlainDateToStringOptions",
+          "declaration_span": {
+            "file": 4294967295,
+            "start": 0,
+            "end": 0
+          },
+          "kind": {
+            "Interface": {
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
+              "methods": {},
+              "properties": {
+                "calendarName": {
+                  "ty": {
+                    "Union": [
+                      {
+                        "StringLiteral": "always"
+                      },
+                      {
+                        "StringLiteral": "auto"
+                      },
+                      {
+                        "StringLiteral": "critical"
+                      },
+                      {
+                        "StringLiteral": "never"
+                      }
+                    ]
+                  },
+                  "readonly": true,
+                  "optional": true,
+                  "intrinsic": false,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 142
+                    },
+                    "summary": "Whether to print the calendar, `[u-ca=iso8601]`: `\"always\"`, or `\"critical\"` with a `!`; `\"auto\"` (default) and `\"never\"` leave it out.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                }
+              },
+              "index": null,
+              "dispatch": "VTable",
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 97
+                },
+                "summary": "Options for `toString(...)` of `Temporal.PlainDate`, `PlainYearMonth` and `PlainMonthDay`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          }
+        },
         "PlainDateToZonedOptions": {
           "name": "Temporal.PlainDateToZonedOptions",
           "mangled_name": "submilli:prelude#Temporal#PlainDateToZonedOptions",
@@ -53316,7 +55036,22 @@
                     "names": [],
                     "constraints": {}
                   },
-                  "params": [],
+                  "params": [
+                    {
+                      "name": "options",
+                      "ty": {
+                        "InterfaceRef": {
+                          "mangled": "submilli:prelude#Temporal#PlainDateToStringOptions",
+                          "package": "submilli:prelude",
+                          "name": "Temporal.PlainDateToStringOptions",
+                          "args": []
+                        }
+                      },
+                      "default": "Undefined",
+                      "optional": true,
+                      "rest": false
+                    }
+                  ],
                   "ret": "String",
                   "predicate": null,
                   "doc": {
@@ -54392,7 +56127,22 @@
                     "names": [],
                     "constraints": {}
                   },
-                  "params": [],
+                  "params": [
+                    {
+                      "name": "options",
+                      "ty": {
+                        "InterfaceRef": {
+                          "mangled": "submilli:prelude#Temporal#PlainTimeToStringOptions",
+                          "package": "submilli:prelude",
+                          "name": "Temporal.PlainTimeToStringOptions",
+                          "args": []
+                        }
+                      },
+                      "default": "Undefined",
+                      "optional": true,
+                      "rest": false
+                    }
+                  ],
                   "ret": "String",
                   "predicate": null,
                   "doc": {
@@ -55355,6 +57105,205 @@
             }
           }
         },
+        "PlainTimeToStringOptions": {
+          "name": "Temporal.PlainTimeToStringOptions",
+          "mangled_name": "submilli:prelude#Temporal#PlainTimeToStringOptions",
+          "declaration_span": {
+            "file": 4294967295,
+            "start": 0,
+            "end": 0
+          },
+          "kind": {
+            "Interface": {
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
+              "methods": {},
+              "properties": {
+                "fractionalSecondDigits": {
+                  "ty": {
+                    "Union": [
+                      {
+                        "NumberLiteral": 0.0
+                      },
+                      {
+                        "NumberLiteral": 1.0
+                      },
+                      {
+                        "NumberLiteral": 2.0
+                      },
+                      {
+                        "NumberLiteral": 3.0
+                      },
+                      {
+                        "NumberLiteral": 4.0
+                      },
+                      {
+                        "NumberLiteral": 5.0
+                      },
+                      {
+                        "NumberLiteral": 6.0
+                      },
+                      {
+                        "NumberLiteral": 7.0
+                      },
+                      {
+                        "NumberLiteral": 8.0
+                      },
+                      {
+                        "NumberLiteral": 9.0
+                      },
+                      {
+                        "StringLiteral": "auto"
+                      }
+                    ]
+                  },
+                  "readonly": true,
+                  "optional": true,
+                  "intrinsic": false,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 99
+                    },
+                    "summary": "Exact fraction digits of the seconds to print, or `\"auto\"` (default) to drop trailing zeros.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                },
+                "roundingMode": {
+                  "ty": {
+                    "Union": [
+                      {
+                        "StringLiteral": "ceil"
+                      },
+                      {
+                        "StringLiteral": "expand"
+                      },
+                      {
+                        "StringLiteral": "floor"
+                      },
+                      {
+                        "StringLiteral": "halfCeil"
+                      },
+                      {
+                        "StringLiteral": "halfEven"
+                      },
+                      {
+                        "StringLiteral": "halfExpand"
+                      },
+                      {
+                        "StringLiteral": "halfFloor"
+                      },
+                      {
+                        "StringLiteral": "halfTrunc"
+                      },
+                      {
+                        "StringLiteral": "trunc"
+                      }
+                    ]
+                  },
+                  "readonly": true,
+                  "optional": true,
+                  "intrinsic": false,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 68
+                    },
+                    "summary": "How to round to the last unit printed; defaults to `\"trunc\"`.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                },
+                "smallestUnit": {
+                  "ty": {
+                    "Union": [
+                      {
+                        "StringLiteral": "microsecond"
+                      },
+                      {
+                        "StringLiteral": "microseconds"
+                      },
+                      {
+                        "StringLiteral": "millisecond"
+                      },
+                      {
+                        "StringLiteral": "milliseconds"
+                      },
+                      {
+                        "StringLiteral": "minute"
+                      },
+                      {
+                        "StringLiteral": "minutes"
+                      },
+                      {
+                        "StringLiteral": "nanosecond"
+                      },
+                      {
+                        "StringLiteral": "nanoseconds"
+                      },
+                      {
+                        "StringLiteral": "second"
+                      },
+                      {
+                        "StringLiteral": "seconds"
+                      }
+                    ]
+                  },
+                  "readonly": true,
+                  "optional": true,
+                  "intrinsic": false,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 106
+                    },
+                    "summary": "Last unit to print, from minute through nanosecond; takes precedence over `fractionalSecondDigits`.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                }
+              },
+              "index": null,
+              "dispatch": "VTable",
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 64
+                },
+                "summary": "Options for `Temporal.PlainTime.prototype.toString(...)`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          }
+        },
         "PlainYearMonth": {
           "name": "Temporal.PlainYearMonth",
           "mangled_name": "submilli:prelude#Temporal#PlainYearMonth",
@@ -55969,7 +57918,22 @@
                     "names": [],
                     "constraints": {}
                   },
-                  "params": [],
+                  "params": [
+                    {
+                      "name": "options",
+                      "ty": {
+                        "InterfaceRef": {
+                          "mangled": "submilli:prelude#Temporal#PlainDateToStringOptions",
+                          "package": "submilli:prelude",
+                          "name": "Temporal.PlainDateToStringOptions",
+                          "args": []
+                        }
+                      },
+                      "default": "Undefined",
+                      "optional": true,
+                      "rest": false
+                    }
+                  ],
                   "ret": "String",
                   "predicate": null,
                   "doc": {
@@ -58226,16 +60190,31 @@
                     "names": [],
                     "constraints": {}
                   },
-                  "params": [],
+                  "params": [
+                    {
+                      "name": "options",
+                      "ty": {
+                        "InterfaceRef": {
+                          "mangled": "submilli:prelude#Temporal#ZonedDateTimeToStringOptions",
+                          "package": "submilli:prelude",
+                          "name": "Temporal.ZonedDateTimeToStringOptions",
+                          "args": []
+                        }
+                      },
+                      "default": "Undefined",
+                      "optional": true,
+                      "rest": false
+                    }
+                  ],
                   "ret": "String",
                   "predicate": null,
                   "doc": {
                     "span": {
                       "file": 4294967295,
                       "start": 0,
-                      "end": 93
+                      "end": 142
                     },
-                    "summary": "Returns the ISO 8601 form with bracketed tz (e.g. `\"2024-03-09T12:00:00+00:00[UTC]\"`).",
+                    "summary": "Returns the ISO 8601 form with bracketed tz (e.g. `\"2024-03-09T12:00:00+00:00[UTC]\"`), optionally rounded or without some of its parts.",
                     "params": [],
                     "returns": null,
                     "capabilities": [],
@@ -59627,6 +61606,304 @@
                   "end": 55
                 },
                 "summary": "Options for `Temporal.ZonedDateTime.round(...)`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          }
+        },
+        "ZonedDateTimeToStringOptions": {
+          "name": "Temporal.ZonedDateTimeToStringOptions",
+          "mangled_name": "submilli:prelude#Temporal#ZonedDateTimeToStringOptions",
+          "declaration_span": {
+            "file": 4294967295,
+            "start": 0,
+            "end": 0
+          },
+          "kind": {
+            "Interface": {
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
+              "methods": {},
+              "properties": {
+                "calendarName": {
+                  "ty": {
+                    "Union": [
+                      {
+                        "StringLiteral": "always"
+                      },
+                      {
+                        "StringLiteral": "auto"
+                      },
+                      {
+                        "StringLiteral": "critical"
+                      },
+                      {
+                        "StringLiteral": "never"
+                      }
+                    ]
+                  },
+                  "readonly": true,
+                  "optional": true,
+                  "intrinsic": false,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 142
+                    },
+                    "summary": "Whether to print the calendar, `[u-ca=iso8601]`: `\"always\"`, or `\"critical\"` with a `!`; `\"auto\"` (default) and `\"never\"` leave it out.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                },
+                "fractionalSecondDigits": {
+                  "ty": {
+                    "Union": [
+                      {
+                        "NumberLiteral": 0.0
+                      },
+                      {
+                        "NumberLiteral": 1.0
+                      },
+                      {
+                        "NumberLiteral": 2.0
+                      },
+                      {
+                        "NumberLiteral": 3.0
+                      },
+                      {
+                        "NumberLiteral": 4.0
+                      },
+                      {
+                        "NumberLiteral": 5.0
+                      },
+                      {
+                        "NumberLiteral": 6.0
+                      },
+                      {
+                        "NumberLiteral": 7.0
+                      },
+                      {
+                        "NumberLiteral": 8.0
+                      },
+                      {
+                        "NumberLiteral": 9.0
+                      },
+                      {
+                        "StringLiteral": "auto"
+                      }
+                    ]
+                  },
+                  "readonly": true,
+                  "optional": true,
+                  "intrinsic": false,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 99
+                    },
+                    "summary": "Exact fraction digits of the seconds to print, or `\"auto\"` (default) to drop trailing zeros.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                },
+                "offset": {
+                  "ty": {
+                    "Union": [
+                      {
+                        "StringLiteral": "auto"
+                      },
+                      {
+                        "StringLiteral": "never"
+                      }
+                    ]
+                  },
+                  "readonly": true,
+                  "optional": true,
+                  "intrinsic": false,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 65
+                    },
+                    "summary": "`\"never\"` leaves out the UTC offset; defaults to `\"auto\"`.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                },
+                "roundingMode": {
+                  "ty": {
+                    "Union": [
+                      {
+                        "StringLiteral": "ceil"
+                      },
+                      {
+                        "StringLiteral": "expand"
+                      },
+                      {
+                        "StringLiteral": "floor"
+                      },
+                      {
+                        "StringLiteral": "halfCeil"
+                      },
+                      {
+                        "StringLiteral": "halfEven"
+                      },
+                      {
+                        "StringLiteral": "halfExpand"
+                      },
+                      {
+                        "StringLiteral": "halfFloor"
+                      },
+                      {
+                        "StringLiteral": "halfTrunc"
+                      },
+                      {
+                        "StringLiteral": "trunc"
+                      }
+                    ]
+                  },
+                  "readonly": true,
+                  "optional": true,
+                  "intrinsic": false,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 68
+                    },
+                    "summary": "How to round to the last unit printed; defaults to `\"trunc\"`.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                },
+                "smallestUnit": {
+                  "ty": {
+                    "Union": [
+                      {
+                        "StringLiteral": "microsecond"
+                      },
+                      {
+                        "StringLiteral": "microseconds"
+                      },
+                      {
+                        "StringLiteral": "millisecond"
+                      },
+                      {
+                        "StringLiteral": "milliseconds"
+                      },
+                      {
+                        "StringLiteral": "minute"
+                      },
+                      {
+                        "StringLiteral": "minutes"
+                      },
+                      {
+                        "StringLiteral": "nanosecond"
+                      },
+                      {
+                        "StringLiteral": "nanoseconds"
+                      },
+                      {
+                        "StringLiteral": "second"
+                      },
+                      {
+                        "StringLiteral": "seconds"
+                      }
+                    ]
+                  },
+                  "readonly": true,
+                  "optional": true,
+                  "intrinsic": false,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 106
+                    },
+                    "summary": "Last unit to print, from minute through nanosecond; takes precedence over `fractionalSecondDigits`.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                },
+                "timeZoneName": {
+                  "ty": {
+                    "Union": [
+                      {
+                        "StringLiteral": "auto"
+                      },
+                      {
+                        "StringLiteral": "critical"
+                      },
+                      {
+                        "StringLiteral": "never"
+                      }
+                    ]
+                  },
+                  "readonly": true,
+                  "optional": true,
+                  "intrinsic": false,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 115
+                    },
+                    "summary": "`\"never\"` leaves out the time zone in brackets, and `\"critical\"` prints it with a `!`; defaults to `\"auto\"`.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                }
+              },
+              "index": null,
+              "dispatch": "VTable",
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 68
+                },
+                "summary": "Options for `Temporal.ZonedDateTime.prototype.toString(...)`.",
                 "params": [],
                 "returns": null,
                 "capabilities": [],

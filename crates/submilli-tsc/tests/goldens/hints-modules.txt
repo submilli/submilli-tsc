@@ -42,7 +42,7 @@ import { nope } from "@acme/d";
 type X = Temporal.Nope;
 --- TS2694 Namespace 'Temporal' has no exported member 'Nope'.
 [did_you_mean] did you mean `Now`?
-[candidates] exports: Now, Instant, PlainDate, PlainTime, Duration, PlainDateTime, PlainMonthDay, ZonedDateTime, DurationFields, PlainYearMonth, PlainDateFields, PlainTimeFields, SinceUntilOptions, InstantConstructor, InstantRoundOptions, PlainMonthDayFields, DurationConstructor, DurationRoundOptions, DurationTotalOptions, PlainDateTimeFields (34)
+[candidates] exports: Now, Instant, PlainDate, PlainTime, Duration, PlainDateTime, PlainMonthDay, ZonedDateTime, DurationFields, PlainYearMonth, PlainDateFields, PlainTimeFields, SinceUntilOptions, InstantConstructor, InstantRoundOptions, PlainMonthDayFields, DurationConstructor, DurationRoundOptions, DurationTotalOptions, PlainDateTimeFields (39)
 === TS2694
 enum E { A, B }
 type T = E.C;

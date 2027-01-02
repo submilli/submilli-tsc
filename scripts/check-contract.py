@@ -306,7 +306,7 @@ def check():
 def selftest():
     commit = "a" * 40
     other = "b" * 40
-    pin = {"commit": commit, FRONT_END: "0.9.0", ENGINE: "0.6.9"}
+    pin = {"commit": commit, FRONT_END: "0.9.1", ENGINE: "0.6.10"}
     failures = []
 
     def expect(label, problems, wanted):
@@ -314,10 +314,10 @@ def selftest():
         if (wanted == "") != (not problems) or wanted not in text:
             failures.append(f"{label}: expected {wanted!r}, got {problems!r}")
 
-    lines = f"x\nCONTRACT_PIN={commit}\nCONTRACT_FRONT_END=0.9.0\nCONTRACT_ENGINE=0.6.9\n"
+    lines = f"x\nCONTRACT_PIN={commit}\nCONTRACT_FRONT_END=0.9.1\nCONTRACT_ENGINE=0.6.10\n"
     expect("the pin is read", [] if pin_of(lines) == pin else ["no"], "")
     expect("a short commit is none", [] if pin_of(lines.replace(commit, "abc")) is None else ["read"], "")
-    expect("a missing version is none", [] if pin_of(lines.replace("CONTRACT_ENGINE=0.6.9", "")) is None else ["read"], "")
+    expect("a missing version is none", [] if pin_of(lines.replace("CONTRACT_ENGINE=0.6.10", "")) is None else ["read"], "")
     git = f'git = "https://{UPSTREAM}"'
     section = "[dependencies]\n"
     good = section + 'submilli-front-end = "0.9"\n'
@@ -395,14 +395,14 @@ def selftest():
         check_manifest("m", good + 'submilli-tsc-contract = { path = "../x" }\n', front_end),
         "retired mirror",
     )
-    lock = f'[[package]]\nname = "submilli-front-end"\nversion = "0.9.0"\nsource = "{REGISTRY}"\n'
+    lock = f'[[package]]\nname = "submilli-front-end"\nversion = "0.9.1"\nsource = "{REGISTRY}"\n'
     expect("a lock at the pin", check_lock("l", lock, pin, front_end), "")
-    expect("a lock at another version", check_lock("l", lock.replace("0.9.0", "0.9.1"), pin, front_end), "not the pin 0.9.0")
+    expect("a lock at another version", check_lock("l", lock.replace("0.9.1", "0.9.2"), pin, front_end), "not the pin 0.9.1")
     from_git = lock.replace(REGISTRY, f"git+https://{UPSTREAM}?rev={commit}#{commit}")
     expect("a lock from git", check_lock("l", from_git, pin, front_end), "comes from git+")
     ssh = f'[[package]]\nname = "submilli-build"\nsource = "git+ssh://git@{UPSTREAM}?rev={other}#{other}"\n'
     expect("another crate of the repository locked", check_lock("l", lock + ssh, pin, front_end), "submilli-build comes from")
-    path = '[[package]]\nname = "submilli-front-end"\nversion = "0.9.0"\n'
+    path = '[[package]]\nname = "submilli-front-end"\nversion = "0.9.1"\n'
     expect("a path front end", check_lock("l", path, pin, front_end), "comes from a path")
     expect("two front ends", check_lock("l", lock + lock, pin, front_end), "2 packages")
     expect("no engine", check_lock("l", lock, pin, {FRONT_END, ENGINE}), "0 packages named submilli-engine")
@@ -444,7 +444,7 @@ def selftest():
         failures.append("an unknown commit: compared")
     except SystemExit:
         pass
-    node = lambda features: {"id": f"{REGISTRY}#submilli-front-end@0.9.0", "features": features}
+    node = lambda features: {"id": f"{REGISTRY}#submilli-front-end@0.9.1", "features": features}
     expect("no feature resolved", check_features("w", {"resolve": {"nodes": [node([])]}}), "")
     expect(
         "test-support resolved",

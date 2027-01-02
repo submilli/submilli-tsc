@@ -1217,21 +1217,32 @@ fn a_place_typescript_narrows_by_the_store_takes_the_read_as_undefined() {
 /// A logical assignment of a local that holds a read takes the missing
 /// value as its store (D-767), where the target's type names `undefined`
 /// or the local holds a read; so does a global's whose type names it (row
-/// `missing-read-storage`).
+/// `missing-read-storage`). The operator is listed as its parts are
+/// (D-2189).
 #[test]
 fn a_logical_assignment_of_a_local_takes_the_read_as_its_store() {
     for (source, expected) in [
         (
             "function f(xs: number[]): number { let n: number | undefined = 0; n ||= xs[5]; return n === undefined ? 1 : 2; }",
-            vec!["n", "xs[5]"],
+            vec!["n", "n ||= xs[5]", "xs[5]"],
         ),
         (
             "function f(xs: number[]): number { let n: number | undefined = undefined; n ??= xs[5]; return n ?? 9; }",
-            vec!["n", "xs[5]"],
+            vec!["n", "n ??= xs[5]", "xs[5]"],
         ),
         (
             "function f(xs: number[]): number { let v = xs[0]; v ||= xs[5]; return v === undefined ? 1 : 2; }",
-            vec!["v", "v", "xs[0]", "xs[5]"],
+            vec!["v", "v", "v ||= xs[5]", "xs[0]", "xs[5]"],
+        ),
+        // Of `&&=` the left operand gives the value too, so the operator is
+        // listed for it alone; not where neither may be missing.
+        (
+            "function f(xs: number[]): number { let v = xs[0]; v &&= 5; return v === undefined ? 1 : 2; }",
+            vec!["v", "v", "v &&= 5", "xs[0]"],
+        ),
+        (
+            "function f(): number { let n: number | undefined = 0; n &&= 5; return n === undefined ? 1 : 2; }",
+            vec![],
         ),
         // A `??` that is the stored value, not the assignment's operator:
         // its right operand is stored as a plain `n = xs[5]` is (INT-140;
@@ -1248,7 +1259,7 @@ fn a_logical_assignment_of_a_local_takes_the_read_as_its_store() {
         ),
         (
             "let G: number | undefined = 0;\nfunction f(xs: number[]): void { G ||= xs[5]; }",
-            vec!["xs[5]"],
+            vec!["G ||= xs[5]", "xs[5]"],
         ),
     ] {
         let mut found = widened_texts(source);

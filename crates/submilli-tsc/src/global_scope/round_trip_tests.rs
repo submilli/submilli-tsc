@@ -1803,8 +1803,9 @@ fn round_trip_with(
 /// alias, with its alias namespace's entry; SUB-2700); `f354577a` the
 /// module `submilli:csv`, its five functions and three types (SUB-2804;
 /// and the prelude's value `Date`, SUB-2807, since INT-155: its type
-/// `DateConstructor` was an entry before, a hidden one).
-const RUNTIME_ENTRIES: usize = 319;
+/// `DateConstructor` was an entry before, a hidden one); `9552962d` the
+/// five interfaces of the options of `Temporal`'s `toString` (SUB-2952).
+const RUNTIME_ENTRIES: usize = 324;
 
 /// The entries of the alias namespaces the kitchen package's aliases add
 /// (`Keys`, bounded, among them).

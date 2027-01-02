@@ -2981,9 +2981,9 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "submilli-engine"
-version = "0.6.9"
+version = "0.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7ddc0181061d3c10df09d0aad79781945a53592ccaa29a04449a1dd0e679eb4"
+checksum = "16cb03ec66ca6ee60e5d432c7a2ff2c4a596149ada85cee7986484c091ce5c03"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3042,9 +3042,9 @@ dependencies = [
 
 [[package]]
 name = "submilli-front-end"
-version = "0.9.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc536c96abb32867488a72849464eabcb4e51067fccaa0849e90db33b75d9425"
+checksum = "85fa93f40d5651c00d3e56b74b88fa09c0b71c1a28a9b92fedae8b18d2600b46"
 dependencies = [
  "serde",
  "unicode-ident",

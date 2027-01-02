@@ -4356,6 +4356,45 @@ console.log(read([1]), made.name);
 }
 
 #[test]
+fn temporals_to_string_takes_typescripts_options() {
+    // Since `submilli-engine` 0.6.10 (SUB-2952, SUB-2603, INT-617), each class
+    // with the options that TypeScript's `lib.esnext.temporal` gives it.
+    checks(
+        r#"const date = Temporal.PlainDate.from("2026-11-09");
+const time = Temporal.PlainTime.from("09:30");
+const at = Temporal.Instant.from("2026-11-09T09:30:00Z");
+const zoned = at.toZonedDateTimeISO("UTC");
+const dates: Temporal.PlainDateToStringOptions = { calendarName: "always" };
+const texts: string[] = [
+  date.toString(dates),
+  time.toString({ fractionalSecondDigits: 3, roundingMode: "ceil" }),
+  date.toPlainDateTime(time).toString({ smallestUnit: "minute", calendarName: "never" }),
+  date.toPlainYearMonth().toString({ calendarName: "critical" }),
+  date.toPlainMonthDay().toString({ calendarName: "auto" }),
+  at.toString({ timeZone: "UTC", fractionalSecondDigits: "auto" }),
+  zoned.toString({ offset: "never", timeZoneName: "critical" }),
+];
+console.log(texts.join());
+"#,
+    );
+    rejects(
+        "const s = Temporal.PlainDate.from(\"2026-11-09\").toString({ calendarName: \"no\" });\n",
+        "is not assignable to type",
+        "calendarName",
+    );
+    rejects(
+        "const s = Temporal.PlainDate.from(\"2026-11-09\").toString({ smallestUnit: \"minute\" });\n",
+        "Object literal may only specify known properties",
+        "smallestUnit",
+    );
+    rejects(
+        "const s = Temporal.PlainTime.from(\"09:30\").toString({ fractionalSecondDigits: 10 });\n",
+        "is not assignable to type",
+        "fractionalSecondDigits",
+    );
+}
+
+#[test]
 fn temporal_takes_like_bags_with_an_overflow_option() {
     // f8d3e19a (SUB-2133): `from`, `compare` and `equals` take a fields
     // bag, and `from` an overflow option.

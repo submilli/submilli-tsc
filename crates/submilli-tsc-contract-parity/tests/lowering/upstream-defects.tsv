@@ -45,8 +45,6 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 # 459: since `e319ffe7` the back end tests a type parameter's
 # runtime type argument at a `Cast` of no check of an erased value (I-868,
 # SUB-2465's fix).
-386_fixed_function_in_a_dispatched_rest_field.ts	SUB-1828	throws	TypeError: type mismatch: expected (arg0: number, ...arg1: number[]) => number, got function	(nothing)
-424_fixed_function_in_a_dispatched_tuple_rest_field.ts	SUB-1828	throws	TypeError: type mismatch: expected (...arg0: [number, number]) => number, got function	(nothing)
 459_rest_parameter_of_a_type_parameter_in_its_scope.ts	SUB-2465	throws	type mismatch: expected T & number[], got array	(nothing)
 485_written_method_of_a_built_in_at_the_script_interface.ts	SUB-2357	throws	TypeError: Cannot set property 'join' of a built-in value	(nothing)
 498_function_length_of_optional_parameters.ts	SUB-1829	result	1	1\n2\n3\n
@@ -94,9 +92,9 @@ packages/modules/reserved_export_names	SUB-2677	load	duplicate export name `@t/f
 packages/modules/test_module_early_read	SUB-2852	result	0	(nothing)
 packages/modules/test_merged_type_and_const	SUB-2853	throws	unknown import: `@t/geo::mod:@t/geo#more#Own`	(nothing)
 packages/modules/test_function_identity	SUB-2854	result	2 false	(nothing)
+packages/modules/statics_run_on_a_dependents_class	SUB-2958	throws	TypeError: Member is not callable	(nothing)
 1190_a_type_argument_with_a_utility_part.ts	SUB-2856	throws	cannot validate an unresolved type operator at runtime	(nothing)
 1193_falsy_primitive_at_an_intersection.ts	SUB-2762	result	5	5\n8\n
-1242_a_local_of_a_type_parameters_type_holds_a_present_undefined.ts	SUB-2873	result	9	a chain\nan assigned chain\na conditional\na `??`\na comma\nan assignment's value\nan annotated local\nan absent member by a generic key\na member's assignment as a value\n
 1250_field_over_regexp_accessor.ts	SUB-2649	result	4	4\n5\n6\n7\n8\n9\n
 1251_field_over_temporal_duration_accessor.ts	SUB-2649	result	4	4\n5\n6\n7\n8\n9\n
 1252_field_over_temporal_instant_accessor.ts	SUB-2649	result	4	4\n5\n6\n7\n8\n9\n
@@ -116,10 +114,11 @@ packages/modules/test_function_identity	SUB-2854	result	2 false	(nothing)
 1275_an_iterator_in_a_record_of_iterables.ts	SUB-2876	throws	TypeError: type mismatch: expected Iterable<number>, got object at $["iterator"] (expected () => Iterator<number>, got undefined)	(nothing)
 1276_an_array_at_the_iterator_member_of_an_iterable.ts	SUB-2877	throws	TypeError: type mismatch: expected () => Iterator<number>, got undefined	(nothing)
 1287_a_local_narrowed_to_a_type_it_is_not_of.ts	SUB-2880	throws	cast failure	(nothing)
-packages/modules/overloaded_value_at_a_rest_type	SUB-1828	result	a/1,2 a/	(nothing)
 1497_a_cast_of_an_array_that_adds_a_member.ts	SUB-2816	throws	TypeError: type mismatch: expected number[] & { tag?: string }, got array	(nothing)
 1498_a_cast_of_a_byte_array_that_adds_a_member.ts	SUB-2816	throws	TypeError: type mismatch: expected Uint8Array & { x?: 1 }, got object	(nothing)
 1316_a_method_read_through_an_index_signature_by_an_element.ts	SUB-2816	result	TypeError: type mismatch: expected X & { [key: string]: number }, got array / TypeError: type mismatch: expected X & { [key: string]: number }, got array / TypeError: type mismatch: expected X & { [key: string]: number }, got array	(nothing)
 1397_inherited_members_of_empty_utilities.ts	SUB-2526	result	function,undefined / function3,undefinedundefined	(nothing)
 1451_a_loop_over_an_interface_over_an_array.ts	SUB-2877	throws	TypeError: Value is not callable	(nothing)
 1474_a_loop_over_a_rest_of_an_interface_over_a_tuple.ts	SUB-2877	throws	TypeError: Value is not callable	(nothing)
+1508_a_cast_to_a_tuple_rest_past_the_parameters.ts	SUB-1828	throws	TypeError: type mismatch: expected (...arg0: [number, number]) => string, got function	(nothing)
+packages/modules/static_rest_value_takes_its_first_argument	SUB-2958	result	5 a|3|bcd 1	(nothing)

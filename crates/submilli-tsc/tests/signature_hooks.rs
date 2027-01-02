@@ -476,6 +476,36 @@ fn override_error(kind: &str, member: &str, count: &str, base: &str, base_count:
 }
 
 #[test]
+fn a_parameter_dropped_over_the_prelude_and_taken_back_is_typescripts() {
+    // The prelude declares no class's method, so the rule does not ask an
+    // instance's method that overrides it. (A class below that takes the parameter back at another type
+    // is TypeScript's: row `retaken-override-parameter`, `Proposed`.)
+    for member in [
+        "  toString(): string {\n    return \"plain\";\n  }\n",
+        "  toString(options?: Temporal.PlainDateToStringOptions): string {\n    return super.toString(options);\n  }\n",
+    ] {
+        let source = format!("class Plain extends Temporal.PlainDate {{\n{member}}}\n");
+        accepted(&source);
+    }
+    let source = "class Plain extends Temporal.PlainDate {\n  toString(): string {\n    return \"plain\";\n  }\n}\nclass Padded extends Plain {\n  toString(pad?: number): string {\n    return `${pad}`;\n  }\n}\nconst p: Plain = new Padded(2024, 1, 2);\nconst d: Temporal.PlainDate = p;\nd.toString({ calendarName: \"always\" });\n";
+    accepted(source);
+    // A static is compared with the signature of the constructor's member.
+    let source = "class Dated extends Temporal.PlainDate {\n  static compare(): -1 | 0 | 1 {\n    return 0;\n  }\n}\n";
+    assert_eq!(
+        sites(source).0,
+        [error("STC0074", "compare", REST_AND_OVERRIDES)],
+        "{source}"
+    );
+    // Beside the class that declares the options, TypeScript compares them.
+    let source = "class Padded extends Temporal.PlainDate {\n  toString(pad?: number): string {\n    return `${pad}`;\n  }\n}\n";
+    let (ours, pin) = both(source);
+    for found in [&ours, &pin] {
+        let codes: Vec<String> = found.iter().map(|d| d.code.to_string()).collect();
+        assert_eq!(codes, ["TS2416"], "{source}");
+    }
+}
+
+#[test]
 fn an_override_of_fewer_parameters_is_rejected() {
     let source = "class B {\n  m(x: number, y: number): number {\n    return x + y;\n  }\n  static k(x: number): number {\n    return x;\n  }\n}\nclass D extends B {\n  override m(x: number): number {\n    return x;\n  }\n  static override k(): number {\n    return 1;\n  }\n}\nabstract class A1 {\n  abstract q(a: number, b: number): void;\n}\nclass A2 extends A1 {\n  q(this: A2, a: number): void {}\n}\n";
     let (found, diagnostics) = sites(source);

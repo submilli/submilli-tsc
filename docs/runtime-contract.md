@@ -9,9 +9,9 @@ its own change: re-survey, update this file, the versions and the three
 lines of `scripts/fetch-references.sh` that `scripts/check-contract.py`
 holds the manifests, the locks and the releases to, and propose a row for
 anything that cannot follow upstream.
-PIN: d77f62a4 (2027-01-01, "Release v0.6.9"), INT-545's re-pin (D-2008,
-D-2030): the source of `submilli-engine` 0.6.9, and of `submilli-front-end`
-0.9.0 (made from 4db80b63, whose contract sources are the pin's). Section 13 lists every contract change from b13b1727 to
+PIN: 9552962d (2027-01-01, "Release v0.6.10"), INT-617's re-pin (D-2187,
+D-2188): the source of `submilli-engine` 0.6.10, and of `submilli-front-end`
+0.9.1 (made from 0c493f42, whose contract sources are the pin's). Section 13 lists every contract change from b13b1727 to
 aa40a204 and is the description of the API (§13.1); section 14 lists every
 change from aa40a204 to 3f7ba121, section 15 every change from 3f7ba121
 to 00c48549, section 16 every change from 00c48549 to fe70ef28, section 17
@@ -22,7 +22,8 @@ change from a9c910fb to 465e9495, section 22 every change from
 465e9495 to 4df3e80e, section 23 every change from 4df3e80e to 19268bf9,
 section 24 every change from 19268bf9 to e319ffe7, section 25 every
 change from e319ffe7 to f354577a, section 26 every change from f354577a
-to 8f37a4b9, and section 27 every change from 8f37a4b9 to the pin. Sections 1 to 7 and
+to 8f37a4b9, section 27 every change from 8f37a4b9 to d77f62a4, and
+section 28 every change from d77f62a4 to the pin. Sections 1 to 7 and
 9 were
 surveyed at b13b1727 (first at e983a4f3, re-surveyed at ecfff0c7 for
 INT-001, moved to 88625380 for INT-012 and to b13b1727 for INT-017, §10 to
@@ -31,10 +32,10 @@ citations of the contract's files are at b13b1727 (`git show
 b13b1727:<path>`), whose files aa40a204 moved to
 `crates/submilli-front-end/src/` (§13). Section 8 is history.
 -->
-# Submilli compiler/runtime contract (submilli-public, pin d77f62a4)
+# Submilli compiler/runtime contract (submilli-public, pin 9552962d)
 
-Read-only survey. Repository: `~/git/submilli-public` at the pin `d77f62a4`
-(2027-01-01, "Release v0.6.9"). The original survey (2026-10-28) was at
+Read-only survey. Repository: `~/git/submilli-public` at the pin `9552962d`
+(2027-01-01, "Release v0.6.10"). The original survey (2026-10-28) was at
 `e983a4f3`; sections 1 to 9 were re-surveyed at `ecfff0c7` on 2026-11-07
 for INT-001, moved to `88625380` on 2026-11-09 for INT-012 (§11.10), to
 `b13b1727` on 2026-11-13 for INT-017 (§12.9), their changes to `aa40a204`
@@ -44,7 +45,8 @@ are §13 (INT-018), those to `3f7ba121` §14 (INT-029), those to `00c48549`
 §19 (INT-054), those to `a9c910fb` §20 (INT-070), those to `465e9495`
 §21 (INT-091), those to `4df3e80e` §22 (INT-123), those to `19268bf9`
 §23 (INT-128), those to `e319ffe7` §24 (INT-150), those to `f354577a` §25 (INT-160), those to
-`8f37a4b9` §26 (INT-446), and those to the pin §27 (INT-545). Paths below are under `crates/interpreter/src/` unless
+`8f37a4b9` §26 (INT-446), those to `d77f62a4` §27 (INT-545), and those to the
+pin §28 (INT-617). Paths below are under `crates/interpreter/src/` unless
 they name another crate; sections 1 to 7 cite lines at `b13b1727`.
 Signatures are abbreviated (`PD` = `PackageDeclaration`).
 
@@ -4217,3 +4219,61 @@ others are byte for byte the same.
 (`1490` to `1495`), none with an entry. The 27 curated packages compile, and the one
 cause left in their comparison is I-670. Of upstream's suites
 (`conformance/upstream`) no line has the reason `?`.
+
+## 28. Drift, d77f62a4 to 9552962d (surveyed 2027-01-01)
+
+`d77f62a4` is an ancestor of `9552962d` (2027-01-01, "Release v0.6.10"), six
+commits. `submilli-front-end` 0.9.1 is made from `0c493f42` and
+`submilli-engine` 0.6.10 from `9552962d`; the contract crate is the same at
+both. Method as in §17.
+
+**28.1 The contract crate.** No type changed. The documentation of
+`widened_missing_reads` says more of a composite value (SUB-2873): of a
+conditional, `??`, `||` and `&&`, a part that is not listed is present, so an
+`undefined` it gives is the value. This compiler lists every part that may be
+a read that finds none (`lowering/missing_reads.rs`, `widen_parts`), as it did,
+and since INT-617 the operator of a logical assignment too (to a local, or to a
+module's variable or a field whose type names `undefined`), whose missing value
+a local took as present before (D-2189).
+
+**28.2 The engine.**
+
+- A local's present flag is that of the part which gives its value, through a
+  conditional's branches, the sides of `??`, `||` and `&&`, a sequence's and an
+  effect's result, an assignment's value and a cast (SUB-2873, row
+  `present-undefined-in-a-generic-local`).
+- A function held at a type of a rest parameter takes the packed arguments one by
+  one, and its own rest the others; a cast to such a type takes any function that
+  requires no more than the parameters before the rest (SUB-1828, row
+  `fixed-function-at-rest-type`), for which a tuple's elements do not count (I-4291).
+- With it, a static method of a package's class that has a rest parameter takes the
+  rest's first argument as the whole array where its value is read outside the
+  package (SUB-2958, row `package-static-rest-value`): a defect new at this pin,
+  in silence where the body runs on that value.
+- `toString` of `Temporal` takes TypeScript's options (SUB-2952, SUB-2603).
+- Upstream's own front end lets a class's `toString` and `toJson` declare parameters
+  a caller may omit, and an override of them leave the inherited ones out; it
+  compares such an override with each class above, not the direct base alone.
+  TypeScript does not (row `retaken-override-parameter`).
+- The server and the MCP client bound bodies, redirects and sessions (SUB-1350,
+  SUB-2927 to SUB-2929): nothing of a front end's.
+
+**28.3 The runtime's declarations.** The prelude differs; the others are byte
+for byte the same.
+
+- `toString(options?)` of `Temporal.Instant`, `PlainDate`, `PlainDateTime`,
+  `PlainMonthDay`, `PlainTime`, `PlainYearMonth` and `ZonedDateTime`, which took no
+  parameter, and the interfaces `Temporal.InstantToStringOptions`,
+  `PlainDateToStringOptions`, `PlainDateTimeToStringOptions`,
+  `PlainTimeToStringOptions` and `ZonedDateTimeToStringOptions`. Every member is
+  optional and `readonly`.
+- The internal `__value_defaults_fit` has no fourth parameter.
+
+**28.4 The ledgers.** Four entries leave the parity ledger: scripts 386 and 424 and
+the package case `overloaded_value_at_a_rest_type` (SUB-1828), and script 1242
+(SUB-2873). Two come, of SUB-2958: the package cases
+`statics_run_on_a_dependents_class` and `static_rest_value_takes_its_first_argument`,
+which is new. Five scripts are added (`1505` to `1509`), one with an entry (`1508`, what
+is left of SUB-1828, I-4291). The 27 curated packages compile. Upstream rewrote its tests so that both front ends accept
+them (SUB-2949): of its suites (`conformance/upstream`), 177 more cases pass, 169
+lines leave the ledger and 91 are new or changed; no line has the reason `?`.

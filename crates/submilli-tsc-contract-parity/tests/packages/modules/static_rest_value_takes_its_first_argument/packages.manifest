@@ -1,0 +1,5 @@
+# A package's class's static method of a rest parameter, read as a value by a
+# package that is not its own (row `package-static-rest-value`, SUB-2958): the
+# back end at 0.6.10 takes the first argument of the rest as the whole array.
+@t/b   lib   -
+main   app   @t/b   root

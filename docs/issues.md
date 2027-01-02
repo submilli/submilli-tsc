@@ -3258,11 +3258,10 @@ INT-030.
   silently wrong (`40` for JavaScript's `23`). Parity
   `867_split_function_at_a_variadic_rest_type_in_a_generic_body.ts`
   (ledger, SUB-1828).
-- Upstream issue: SUB-1828 (Backlog), which names the adapter. Records:
+- Upstream issue: SUB-1828, which names the adapter. Records:
   row `fixed-function-at-rest-type` (§12); parity scripts
   `386_fixed_function_in_a_dispatched_rest_field.ts` and
-  `424_fixed_function_in_a_dispatched_tuple_rest_field.ts`, in the
-  ledger.
+  `424_fixed_function_in_a_dispatched_tuple_rest_field.ts`.
 - Since PRF-018 (2026-12-16, row `rest-and-overrides`, O-35(b), D-918):
   `submilli` mode rejects a function at a function type of a rest
   parameter unless it declares as many parameters, the last a rest too,
@@ -3278,6 +3277,13 @@ INT-030.
   type gets the packed array ("type mismatch: expected (arg0: 1,
   ...arg1: string[]) => number, got function" where JavaScript gives
   `102`), as the one class's form (I-395) does; no parity script runs it.
+- Closed by INT-617 (2027-01-01, D-2188): fixed upstream at `9552962d` (SUB-1828): a
+  function of fixed parameters takes a packed rest's arguments one by one. Right now are
+  the unions' dispatched fields (`386` and `424`, without their ledger entries), the
+  cast with a spread and the union's member through a cast (parity
+  `1507_functions_held_at_types_of_another_rest.ts`). A cast to a tuple's rest longer
+  than the function's parameters still throws: I-4291. The other forms stay rejected by
+  row `rest-and-overrides` (O-35(b)), whose reason of the run time this was: I-4290.
 
 ## I-221 — Upstream note: a call through a function type passes `undefined` for an omitted argument
 
@@ -18596,8 +18602,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `Sequence`'s result, a `Ternary`'s branches, a `??`'s sides and an assignment's
   value, and takes the flag of the part that gave the value.
 - Upstream issue: SUB-2873. Records: row `present-undefined-in-a-generic-local`
-  (§12); parity `tests/lowering/1242_a_local_of_a_type_parameters_type_holds_a_present_undefined.ts`
-  and `conformance/upstream/ledger.tsv`'s `present_flag.ts`.
+  (§12); parity `tests/lowering/1242_a_local_of_a_type_parameters_type_holds_a_present_undefined.ts`.
+- Closed by INT-617 (2027-01-01, D-2188): fixed upstream at `9552962d` (SUB-2873, as
+  proposed): every form above gives `undefined`. Parity `1242_*.ts`, without its
+  ledger entry, and `1505_a_part_of_a_composite_value_says_if_it_is_missing.ts`;
+  upstream's `present_flag.ts` and `present_flag_of_composite_values.ts` pass.
 
 ## I-1615 — A `?.` after a chain's step whose type parameter's constraint holds `undefined` tests nothing
 
@@ -19639,8 +19648,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   type here, and only the implementation's, which the program does not see, do not.
 - Proposed fix: the adapter of SUB-1828, chosen by `RuntimeFunction::has_rest` and the
   implementation's parameters, for a `FunctionRef` of an overloaded function too.
-- Linear: SUB-1828. Parity `packages/modules/overloaded_value_at_a_rest_type`, in the ledger.
-- Owner: none to build here; the re-pin that brings the fix.
+- Linear: SUB-1828. Parity `packages/modules/overloaded_value_at_a_rest_type`.
+- Closed by INT-617 (2027-01-01, D-2188): fixed upstream at `9552962d`: the parity case
+  gives JavaScript's result, with no ledger entry, and so does an implementation whose
+  rest parameter is at another place.
 
 ## I-2037 — A function of a rest parameter counts an optional argument its call leaves out
 
@@ -24135,12 +24146,101 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Owner: INT-386.
 - Status: open.
 
-## I-4288 — Upstream: a package's static method with a rest parameter, read as a value, is called with its arguments unpacked (SUB-2958)
+## I-4288 — Upstream: a package's static method with a rest parameter, read as a value, takes the rest's first argument as the whole array (SUB-2958)
 
-- Program: `export class B { static f(x: number, ...r: number[]): string { return `${x}${r.length}`; } }` in a package, and in a script `const p = B.f; p(2, 0, 0);`.
-- JavaScript: `"22"`. The back end at 0.6.9: `"22"`; at 0.6.10 (since #571), with both front ends: `TypeError: Member is not callable`. Held at a type of three fixed
-  parameters, it throws at both.
+- Programs: `export class B { static f(x: number, ...r: number[]): string { return `${x}${r.length}`; } static count(...r: string[]): number { return r.length; } }` in a
+  package, and in a script `const p = B.f; p(2, 0, 0);` and `const c = B.count; c("hello");`.
+- JavaScript: `"22"` and `1`. The back end at 0.6.9: the same; at 0.6.10 (since #571), with both front ends: `TypeError: Member is not callable` and, in silence, `5`. The
+  rest's first argument is taken as its array, the others are dropped, and a rest of no argument is no array (`null` to `??`): what the body does with that value decides
+  whether it throws or gives a wrong result.
+- Forms: the value called, by a spread too, passed on, held in a member, at a type of a rest parameter, and of an inherited static. Right: `B.f(2, 0, 0)`, the value of a
+  package's function, of an instance's method or of a static field, a static method of no rest parameter, and `B.f` where the package itself reads it as a value.
+- At a type of fixed parameters (`const p: (x: number, y: number) => string = B.f`, `["ab", "c"].map(B.count)`) it is so at 0.6.9 too.
 - Likely cause: an imported class's static methods have no entry in `function_argument_metadata`, so nothing says that the last parameter is a rest.
-- Filed: SUB-2958. Found by `tests/packages/modules/statics_run_on_a_dependents_class`.
-- Owner: INT-617, for the ledger entry and the `runtime` row.
+- Filed: SUB-2958, which is to say that it is silent (this session has no Linear access). Found by `tests/packages/modules/statics_run_on_a_dependents_class`; the silent form
+  by INT-617's behavior review.
+- Recorded by INT-617 (D-2188): row `package-static-rest-value`; the case and `static_rest_value_takes_its_first_argument` are in the ledger of upstream defects.
+- Owner: none to build here; the re-pin that brings the fix.
+- Status: open.
+
+## I-4289 — A class that takes back, at another type, a parameter its base's method dropped over a class of the prelude
+
+- Program: `class Plain extends Temporal.PlainDate { toString(): string { return "plain"; } } class Padded extends Plain { toString(pad?: number): string { return
+  `${typeof pad}`; } } const p: Plain = new Padded(2024, 1, 2); const d: Temporal.PlainDate = p; d.toString({ calendarName: "always" });`.
+- TypeScript: no error (a class is compared with its direct base alone); `pad`, of the type `number`, is an object: `"object"`. Ours the same.
+- Since: the pin 0.6.10 for the `toString` of seven classes of `Temporal`, which took no parameter before (SUB-2952); before it for `Temporal.Duration`'s. The back
+  end's own front end rejects `Padded` since 0.6.10.
+- Found by INT-617 in upstream's `temporal_to_string_override.ts`.
+- Record: row `retaken-override-parameter` (`Proposed`).
+- Owner: the operator's decision; no code before it.
+- Status: open.
+
+## I-4290 — Row `rest-and-overrides` refuses function values that the back end runs since 0.6.10
+
+- Program: `const add = (x: number, y?: number): number => x + (y ?? 0); const h: (x: number, ...ys: number[]) => number = add; h(1, 2, 3);`.
+- TypeScript: no error; JavaScript `3`.
+- Ours: TS2322 naming the row (O-35(b), D-918). It is not unsound: the row's reason is the back end's, which passed the packed array as `y` (SUB-1828), and since
+  `submilli-engine` 0.6.10 it hands a function of fixed parameters the arguments one by one (I-219). The forms of that note that the row rejects were not run at 0.6.10.
+- Part (c), an override of fewer parameters (STC0074), is another matter: the back end's own front end still rejects one, but of `toString` and `toJson` since 0.6.10
+  (two lines of `conformance/upstream/ledger.tsv`: `temporal_to_string_override.ts`, `to_json_optional_parameter.ts`).
+- Found by INT-617.
+- Owner: the operator's decision, as the row is approved: whether part (b) goes back to TypeScript.
+- Status: open.
+
+## I-4291 — Upstream note: a cast of a function to a longer tuple's rest throws (SUB-1828's rest)
+
+- Program: `const o = { f: (a: number): string => `${a}` }; (o.f as (...t: [number, number]) => string)(1, 2);`.
+- TypeScript: no error. JavaScript: `"1"`.
+- The back end at 0.6.10: `TypeError: type mismatch: expected (...arg0: [number, number]) => string, got function`; at 0.6.9 the same. Since SUB-1828's fix a cast to a
+  type of a rest takes a function that requires no more than the parameters before the rest, and the elements that a tuple's rest gives for sure are not counted among them.
+  A function of no required parameter is taken, and so is one of as many parameters as the tuple, or one in a union's dispatched field.
+- Found by INT-617's generated programs (2,400 forms of a function at a type of another rest, against Node: 6 such, and no other difference).
+- Proposed fix (a runtime change): the cast's test counts a tuple rest's required elements.
+- Linear: to say on SUB-1828 (this session has no Linear access). Parity `1508_a_cast_to_a_tuple_rest_past_the_parameters.ts`, in the ledger; row
+  `fixed-function-at-rest-type`.
+- Owner: none to build here; the re-pin that brings the fix.
+- Status: open.
+
+## I-4292 — Upstream note: years of `Temporal` outside 0 to 9999
+
+- Programs: `new Temporal.PlainYearMonth(-5, 6).toString()` and `Temporal.PlainYearMonth.from("-000005-06")`; `new Temporal.PlainDate(12345, 2, 3)`.
+- JavaScript: `-000005-06` for both; `+012345-02-03` (years reach 271821).
+- The back end, at 0.6.9 and 0.6.10: `-005-06`, a text that its own `from` and JavaScript's reject; `RangeError: … expected `YYYY-MM``; `RangeError: … outside the supported
+  range -9999..=9999`. A `PlainDate` of year -5 is right (`-000005-02-03`). The first is silent, the others loud.
+- Found by INT-617's search of `toString`'s options against Node 24 (4,000 calls). Its other differences are Node's: an older `critical`, `Asia/Calcutta`, and the rounding of
+  an instant before 1970.
+- Proposed fix (a runtime change): the sign and six digits of a year outside 0 to 9999 in `PlainYearMonth`'s text and parse; the range is the library's.
+- Linear: to file (this session has no Linear access). Row `temporal-years`; the parity script waits for the issue's id (D-219).
+- Owner: none to build here; the re-pin that brings the fix.
+- Status: open.
+
+## I-4293 — A missing local assigned `h ?? (h ?? x)` in a branch not taken is read as `undefined` past it
+
+- Program (INT-617's behavior review; the review base has it too): `function a(r: Record<string, number>, c: boolean): number { let h = r.q; if (c) { h = h ?? (h ?? 1); }
+  return h; }` with `a({}, false)`. The same of an `h: T` and of `h ?? (h ?? r.z)`.
+- TypeScript: accepted; JavaScript `undefined`, which the type `number` does not have. Row `missing-value`: the use throws `MissingValueError`.
+- Ours: `undefined` in silence. TypeScript types the `h` of the `return` as `never`; the lowering reads it into `#any_n` with its missing value taken, and gives that
+  temporary at `never` with no test (`ruled_out`). `h = h ?? 1`, `h = h ?? r.z ?? 1` and `const k = h ?? (h ?? 1)` in the branch throw as they should.
+- Fix: a read of such a local that TypeScript types `never` throws where it finds the value missing and no check takes it.
+- Owner: INT-451.
+- Status: open.
+
+## I-4294 — A local given a chain's value by a generic key and then assigned a read by it is an internal failure
+
+- Program (INT-617's generated programs; the review base has it too): `function f<K extends "tag">(y: { tag: string } | undefined, k: K, c: boolean): string { let h = y?.[k];
+  if (c) { h ??= y![k]; } return "" + h; }`. The same of `if (c) { h = y[k] && y[k]; }` of an `h: { tag: string }[K] | undefined`. Without the `if` it compiles.
+- TypeScript: accepted.
+- Ours: `internal compiler failure during Infer: lowering: the typed AST is invalid: a cast that is no receiver's view`, and nothing is published.
+- Fix: the view of such a local's use where a check takes a missing value is built over the use's widened type, or is not built.
+- Owner: INT-451.
+- Status: open.
+
+## I-4295 — `g ||= (g &&= v)` of a missing annotated local throws a `TypeError` at a cast of it, not `MissingValueError`
+
+- Program (INT-617's behavior review, fix check 2; the review base has it too): `function a<T>(r: Record<string, T>, v: T): T { let g: T | undefined = r.q; g ||= (g &&= v);
+  return g as T; }` with `a<number>({}, 1)`. The same of `g = (g &&= v); return g as T;` and of `const k = (g &&= v); return k as T;`.
+- TypeScript: accepted; JavaScript gives `undefined`, which `T` does not have. Row `missing-value`: the use throws `MissingValueError`.
+- Ours: `TypeError: type mismatch: expected T, got undefined`, by the cast's own check. `return g!` of it is the non-null assertion's `TypeError`, which is right.
+- Fix: the local holds the read that the value of the assignment inside the other may be missing by.
+- Owner: INT-451.
 - Status: open.

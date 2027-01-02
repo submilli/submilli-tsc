@@ -1,6 +1,7 @@
 # An overloaded function's value held at a function type of a rest parameter,
 # where its one implementation has none there (row
-# `fixed-function-at-rest-type`, SUB-1828).
+# `fixed-function-at-rest-type`; right since `submilli-engine` 0.6.10, SUB-1828).
+# So is one whose implementation's rest parameter starts at another place.
 # name     dir    deps     root
-@t/ov      ov     -        overloads=label
+@t/ov      ov     -        overloads=label,at,every
 main       main   @t/ov   root

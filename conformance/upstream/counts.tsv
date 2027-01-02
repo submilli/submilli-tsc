@@ -1,20 +1,20 @@
 # The counts of upstream's suites through this compiler (INT-156): the cases
 # of each suite by outcome, and the lines of ledger.tsv by reason (a line of
 # two reasons counts at both). Written by the update, as ledger.tsv.
-fixtures	cases	3173
-fixtures	pass	2675
+fixtures	cases	3272
+fixtures	pass	2846
 fixtures	refused	20
-fixtures	rejected	182
+fixtures	rejected	113
 fixtures	accepted	107
-fixtures	differs	184
-fixtures	fails	5
+fixtures	differs	185
+fixtures	fails	1
 snapshots	cases	45
 snapshots	pass	39
 snapshots	accepted	2
 snapshots	differs	4
 test262	cases	716
-test262	pass	707
-test262	rejected	8
+test262	pass	713
+test262	rejected	2
 test262	differs	1
 typescript	cases	995
 typescript	pass	829
@@ -24,8 +24,6 @@ reason	class global-scope	2
 reason	class runner-held-chain	6
 reason	class runner-same-span	3
 reason	class type-rendering	9
-reason	defect SUB-1828	1
-reason	defect SUB-2873	1
 reason	dropped annotations-required	3
 reason	dropped case-clause-early-write	1
 reason	dropped compared-operand-write	1
@@ -36,7 +34,6 @@ reason	dropped front-end-grammar-gaps	3
 reason	dropped front-end-limits	6
 reason	dropped generic-defaults	1
 reason	dropped generic-function-inference	2
-reason	dropped implicit-index-hidden-member	1
 reason	dropped instanceof-unrelated	2
 reason	dropped mapped-built-in	1
 reason	dropped namespace-function-value	1
@@ -51,81 +48,79 @@ reason	dropped type-query-order	2
 reason	dropped unknown-condition	2
 reason	owner EXT-001	33
 reason	owner INT-047	4
+reason	proposed retaken-override-parameter	1
 reason	row absent-globals	3
 reason	row accessor-half-redefinition	4
-reason	row and-falsy-operand	4
+reason	row and-falsy-operand	3
 reason	row any-ban	5
 reason	row array-api	1
-reason	row array-invariance	17
-reason	row assertion-predicates	3
+reason	row array-invariance	9
+reason	row assertion-predicates	1
 reason	row builtin-namespace-write	1
 reason	row cast-call-missing-argument	1
 reason	row cast-erased	2
-reason	row cast-targets	61
+reason	row cast-targets	62
 reason	row catch-binding-error	1
 reason	row checked-as	1
 reason	row class-forms	1
 reason	row curated-prelude	1
 reason	row definite-assignment-field	1
-reason	row empty-object-type	7
+reason	row empty-object-type	4
 reason	row eq-null	2
 reason	row exhaustive-switch	4
-reason	row flat-static-type	2
+reason	row flat-static-type	1
 reason	row folded-literal-member	1
-reason	row function-expando	13
+reason	row function-expando	12
 reason	row generic-function-expressions	1
-reason	row generic-limits	2
+reason	row generic-limits	1
 reason	row generic-spread	1
 reason	row generic-update-write	2
 reason	row generic-value-conversions	1
-reason	row guard-false-branch	8
+reason	row guard-false-branch	3
 reason	row import-cycles	1
-reason	row index-variance	10
+reason	row index-variance	2
 reason	row instance-rest	1
 reason	row interface-function-property-spread	1
-reason	row interface-instance-spread	3
+reason	row interface-instance-spread	1
 reason	row interface-merging	2
-reason	row method-parameter-variance	1
-reason	row method-slot-write	10
+reason	row method-parameter-variance	2
+reason	row method-slot-write	6
 reason	row method-write-by-call	3
-reason	row missing-return	17
-reason	row missing-value	1
+reason	row missing-return	14
 reason	row narrowing-across-calls	49
 reason	row never-type-argument	2
 reason	row no-evolving-any	21
-reason	row no-function-type	3
+reason	row no-function-type	1
 reason	row nominal-classes	1
 reason	row nominal-enums	3
 reason	row nominal-method-interfaces	1
-reason	row object-assign-member-type	7
-reason	row object-assign-primitive-source	1
+reason	row object-assign-member-type	5
 reason	row object-instance-spread	2
 reason	row optional-inherited-member-type	1
-reason	row optional-member-width	23
+reason	row optional-member-width	12
 reason	row path-narrowing-across-calls	1
 reason	row product-intrinsics	3
-reason	row readonly-member-view	34
+reason	row readonly-member-view	19
 reason	row record-spread-over-member	2
 reason	row relational-same-type	1
-reason	row rest-and-overrides	3
+reason	row rest-and-overrides	5
 reason	row routed-primitive-view	2
 reason	row setter-only-read	1
 reason	row setter-over-getter	1
 reason	row spread-built-in-instance	2
 reason	row spread-position-shift	1
-reason	row stable-predicate-reference	11
+reason	row stable-predicate-reference	10
 reason	row suppression-directives	4
 reason	row this-outside-class	9
 reason	row throw-error-only	1
-reason	row to-string-shape	7
+reason	row to-string-shape	8
 reason	row tuple-element-order	2
 reason	row tuple-mutators	1
-reason	row typed-json-slot	1
 reason	row union-member-write	2
-reason	row unreachable-code	17
+reason	row unreachable-code	12
 reason	row update-write-soundness	4
-reason	row user-predicates	3
+reason	row user-predicates	1
 reason	row void-member-narrowing	4
-reason	row void-position	7
-reason	row writable-member-invariance	44
-reason	typescript	204
+reason	row void-position	5
+reason	row writable-member-invariance	17
+reason	typescript	198

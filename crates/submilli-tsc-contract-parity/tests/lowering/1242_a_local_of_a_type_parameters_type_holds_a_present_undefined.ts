@@ -6,8 +6,8 @@
 // So is a chain's `undefined` for an absent optional member read by a generic
 // key, a chain assigned where the assignment's value is used, and a `switch`
 // on such a local by a label that is no literal.
-// The pinned back end sets the local's present flag from the value but for a
-// read's own, so it takes the `undefined` as missing and throws (SUB-2873).
+// The back end takes the local's present flag from the part that gives the
+// value since `submilli-engine` 0.6.10 (SUB-2873, I-1614).
 let failures = 0;
 function check(give: () => unknown, what: string): void {
   try {

@@ -2278,6 +2278,18 @@ impl Pass<'_, '_> {
         // (One whose slot the lowering gives an `undefined`, `ruled_out`'s, is as
         // one annotated with it.)
         let is_stated = self.facts.annotated.contains(&span) || ty.names_undefined();
+        // An assignment's held value of such a type is missing where the
+        // operator of its logical assignment is (`on && (g &&= v)` of a `g: T |
+        // undefined`, D-2189).
+        if assigned && ty.names_undefined() {
+            self.absorb_store(value)?;
+            if self.can_hold(index) && self.ast.widened_missing_reads.contains_key(&value) {
+                self.missable.insert(value);
+                let message = self.message(&name, span, value)?;
+                self.hold(index, value, message)?;
+            }
+            return Ok(());
+        }
         if !assigned && (is_stated || name.starts_with('#')) {
             let absorbed = ty.names_undefined()
                 && (name.starts_with('#') || self.can_hold(index))
@@ -2403,34 +2415,35 @@ impl Pass<'_, '_> {
     /// `undefined`, giving the part it may be missing by: the value, or
     /// the right operand of a logical assignment's `??`, `||` or `&&`
     /// (`n ||= xs[5]`, whose store takes it, D-767), the operator then
-    /// typed with `undefined`.
+    /// widened as its parts are. None where the left one alone may be (`n &&=
+    /// 5` of an `n` that holds a read, D-2189): the local holds it already.
     fn absorb_store(&mut self, value: ExprId) -> Result<Option<ExprId>, CompilerFailure> {
         let logical = match &self.ast.try_expr(value).map_err(arena)?.kind {
             TypedExprKind::NullishCoalesce { rhs, .. }
             | TypedExprKind::Binary {
-                op: BinOp::Or | BinOp::And,
+                op: BinOp::Or, rhs, ..
+            } => Some((None, *rhs)),
+            TypedExprKind::Binary {
+                op: BinOp::And,
+                lhs,
                 rhs,
-                ..
-            } if self.facts.logical_rights.contains(rhs)
-                || self.facts.storage_stores.contains(rhs) =>
-            {
-                Some(*rhs)
-            }
+            } => Some((Some(*lhs), *rhs)),
             _ => None,
         };
-        let Some(rhs) = logical else {
+        let logical = logical.filter(|(_, rhs)| {
+            self.facts.logical_rights.contains(rhs) || self.facts.storage_stores.contains(rhs)
+        });
+        let Some((lhs, rhs)) = logical else {
             return Ok(self.absorb(value)?.then_some(value));
         };
-        if !self.absorb(rhs)? {
+        let part = self.absorb(rhs)?.then_some(rhs);
+        if part.is_none() && !lhs.is_some_and(|lhs| self.may_be_missing(lhs)) {
             return Ok(None);
         }
-        let expr = self.ast.try_expr_mut(value).map_err(arena)?;
-        if !expr.ty.holds_undefined() {
-            expr.ty = Type::union(vec![expr.ty.clone(), Type::Undefined]);
-            self.written.push((expr.ty.clone(), expr.span));
-            self.retyped.insert(value);
-        }
-        Ok(Some(rhs))
+        // (Listed too: a local of a type parameter's type takes its present
+        // flag from the operator's parts.)
+        self.widen(value)?;
+        Ok(part)
     }
 
     /// Whether the value `value` an assignment or a declaration stores is

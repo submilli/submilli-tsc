@@ -3846,3 +3846,7 @@ const y: limit = 5;
 === P-0830
 enum E { A, B }
 E.A = E.B;
+=== P-0831
+class Plain extends Temporal.PlainDate { toString(): string { return "plain"; } }
+class Padded extends Plain { toString(pad?: number): string { return `${pad}`; } }
+console.log(new Padded(2024, 1, 2).toString(3));
