@@ -24079,7 +24079,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `lower_cast_viewed_call`, I-340), which asks for no test; the back end tests the value where it takes a union (`string | undefined`, `string | null`) to
   `void`. A result of one type (`string`), and a function that is no member (`f as F`), run.
 - Proposed fix: a `Cast` with no `check` to `void` drops the value and tests nothing.
-- Upstream issue: to file (this session has no Linear access). Records: row `void-view-of-a-union` (§12). The parity script and its ledger entry wait for the
+- Upstream issue: SUB-2959. Records: row `void-view-of-a-union` (§12). The parity script and its ledger entry wait for the
   issue's id (D-219).
 - Owner: INT-484, which takes the entry once the issue has its id.
 - Status: open.
@@ -24171,9 +24171,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Since: the pin 0.6.10 for the `toString` of seven classes of `Temporal`, which took no parameter before (SUB-2952); before it for `Temporal.Duration`'s. The back
   end's own front end rejects `Padded` since 0.6.10.
 - Found by INT-617 in upstream's `temporal_to_string_override.ts`.
-- Record: row `retaken-override-parameter` (`Proposed`).
-- Owner: the operator's decision; no code before it.
-- Status: open.
+- Record: row `retaken-override-parameter` (`Dropped`, D-2208): TypeScript's behavior is kept.
+- Status: closed.
 
 ## I-4290 — Row `rest-and-overrides` refuses function values that the back end runs since 0.6.10
 
@@ -24184,7 +24183,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Part (c), an override of fewer parameters (STC0074), is another matter: the back end's own front end still rejects one, but of `toString` and `toJson` since 0.6.10
   (two lines of `conformance/upstream/ledger.tsv`: `temporal_to_string_override.ts`, `to_json_optional_parameter.ts`).
 - Found by INT-617.
-- Owner: the operator's decision, as the row is approved: whether part (b) goes back to TypeScript.
+- Decided (O-1208, D-2208): accepted, but where the function requires an argument that a call may leave out.
+- Owner: PRF-512.
 - Status: open.
 
 ## I-4291 — Upstream note: a cast of a function to a longer tuple's rest throws (SUB-1828's rest)
@@ -24196,7 +24196,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   A function of no required parameter is taken, and so is one of as many parameters as the tuple, or one in a union's dispatched field.
 - Found by INT-617's generated programs (2,400 forms of a function at a type of another rest, against Node: 6 such, and no other difference).
 - Proposed fix (a runtime change): the cast's test counts a tuple rest's required elements.
-- Linear: to say on SUB-1828 (this session has no Linear access). Parity `1508_a_cast_to_a_tuple_rest_past_the_parameters.ts`, in the ledger; row
+- Linear: said on SUB-1828 (2027-01-02). Parity `1508_a_cast_to_a_tuple_rest_past_the_parameters.ts`, in the ledger; row
   `fixed-function-at-rest-type`.
 - Owner: none to build here; the re-pin that brings the fix.
 - Status: open.
@@ -24210,7 +24210,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Found by INT-617's search of `toString`'s options against Node 24 (4,000 calls). Its other differences are Node's: an older `critical`, `Asia/Calcutta`, and the rounding of
   an instant before 1970.
 - Proposed fix (a runtime change): the sign and six digits of a year outside 0 to 9999 in `PlainYearMonth`'s text and parse; the range is the library's.
-- Linear: to file (this session has no Linear access). Row `temporal-years`; the parity script waits for the issue's id (D-219).
+- Linear: SUB-2962. Row `temporal-years`; the parity script waits for the issue's id (D-219).
 - Owner: none to build here; the re-pin that brings the fix.
 - Status: open.
 
