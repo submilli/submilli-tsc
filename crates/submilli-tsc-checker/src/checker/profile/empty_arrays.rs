@@ -688,7 +688,8 @@ impl Checker<'_> {
     fn type_that_reads(&mut self, part: &Part, ty: TypeId) -> TypeId {
         match part {
             Part::Member(name) => self.type_of_read_members(&[(name.clone(), ty)]),
-            Part::Element => self.create_array_type_ex(ty, true),
+            // (No `const`'s read is of what a `Map` has.)
+            Part::Element | Part::Value(_) => self.create_array_type_ex(ty, true),
         }
     }
 

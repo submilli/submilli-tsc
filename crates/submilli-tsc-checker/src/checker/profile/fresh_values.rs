@@ -912,6 +912,16 @@ impl Checker<'_> {
             && !(self.strict_check.fresh.files).contains(&get_source_file_of_node(self.ast, value))
     }
 
+    /// Whether the program's check is past the statements of `file`.
+    pub(super) fn is_a_checked_file(&self, file: Node) -> bool {
+        self.strict_check.fresh.files.contains(&file)
+    }
+
+    /// How many files the program's check is past the statements of.
+    pub(super) fn checked_files(&self) -> usize {
+        self.strict_check.fresh.files.len()
+    }
+
     /// The signature that `call` is resolved to: by a check of it, where the program's has not come
     /// to its file.
     pub(super) fn signature_called(&mut self, call: Node) -> Option<SignatureId> {

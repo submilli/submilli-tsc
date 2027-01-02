@@ -595,6 +595,44 @@ fn long_plain_code_is_far_from_the_limits() {
     }
 }
 
+/// A read of a container asks once what its own path is, and whether the elements of its array may be
+/// moved, however many assignments and other names the program has of it (PRF-463, I-4048). (Asked at
+/// each of them, the two programs take 196 and 804 million steps.)
+#[test]
+fn a_read_of_a_container_asks_once_what_it_reads() {
+    let runtime = Runtime::new();
+    let least = runtime.least(Counter::ProgramWork, "");
+    let puts: String = (0..400)
+        .map(|_| r#"m.get("a")!.push((b = [])); { const t: string = m.get("a")![0]![0] ?? "a"; }"#)
+        .collect();
+    let mut names = String::new();
+    for at in 0..400 {
+        let next = at + 1;
+        let _ = write!(
+            names,
+            r#"const c{next} = c{at}; c{at}.at(0)!.push((b = [])); {{ const t: string = c{next}.at(0)!.at(1)!.at(0) ?? "a"; }}"#
+        );
+    }
+    for (program, steps) in [
+        (
+            format!(r#"const m = new Map([["a", [(b = [])]]]); {puts}"#),
+            120_000_000_u64,
+        ),
+        (format!("const c0 = [[(b = [])]]; {names}"), 300_000_000),
+    ] {
+        let source =
+            format!("function main(): string {{ let b: string[] = []; {program} return \"\"; }}");
+        let limits = Limits::default().with_counter(Counter::ProgramWork, least + steps);
+        let found = runtime.check(limits, &source);
+        assert_eq!(
+            found.ok(),
+            Some(Vec::new()),
+            "{}",
+            program.get(..40).unwrap()
+        );
+    }
+}
+
 /// Objects written out beside one another are counted as they are held, and not
 /// more.
 #[test]

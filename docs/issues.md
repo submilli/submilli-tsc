@@ -23884,7 +23884,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: what a parameter is given, by every call of its function and by the type parameter that a call infers; a part of its own for a `Map`'s `get`; the calls named above; and for a bare `[]` a holder for each object that is made, not for each place in the source.
 - Found by PRF-455's probes and its behavior review.
 - Owner: PRF-463.
-- Status: open.
+- Status: closed. PRF-463 (D-2177 to D-2181). Tests: `crates/submilli-tsc/tests/given_containers.rs`. What is left: I-4258.
 
 ## I-4047 — Two arrays of a `Map` under two keys, and two objects of one literal's type, are taken for one
 
@@ -23901,18 +23901,25 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: a part of its own for a key that is a literal, met by a `get` of the same one, or of one that is not known; and the elements that are listed told of a field, a call and past `unshift`.
 - Found by PRF-455's probes, its generated programs and its reviews.
 - Owner: PRF-463.
-- Status: open.
+- Status: closed. PRF-463 (D-2177 to D-2181), with two forms kept: `c[1]` past `c.unshift(…)` (D-2179) and the closure of an object that is made at each call (D-1990, D-2181). Tests: `crates/submilli-tsc/tests/given_containers.rs`. The error of an array read by what its functions return still names the part. What is left: I-4259.
 
 ## I-4048 — Many other names, and many puts in one container, take longer than the source grows
 
 - Programs, each of N statements and its reads: N times `const dI = c; dI.x = (b = []); { const t: string = c.x[0] ?? "a"; }` of one `c`; N `c.push((b = []))`, each with a read of `c[I]`; N `m.set(k, (b = []))`; N `Object.assign`; N objects put in one box; N object literals of different keys in one array, each read by a name that assigns a member (`const a = [{ x: (b = []), k0: 1 }, …]; { const d = a[I]!; d.x = (b = []); … }`).
 - Time and memory (`quick` profile; the base, then PRF-455): other names, at N of 1,000: 2.8 s and 270 MB; `push`, each read at an index of its own, at 600: 1.7 s, and at 1,000: 4.8 s and 570 MB. At N of 700 and 1,400, before the review's fixes made none slower: `push` read at one index 0.5 s and 1.6 s, then 1.5 s and 5.6 s; `set` 0.3 s and 1.2 s, then 0.6 s and 2.4 s; `Object.assign` 0.5 s and 1.7 s, then 1.1 s and 4.0 s; N objects put in one box 2.0 s and 8.2 s, then 3.7 s and 18.2 s. The literals of different keys at N of 300, 600 and 1,000: 0.5 s, 1.2 s and 3.2 s, then 1.5 s, 10.9 s and 40 s: each name's type is asked for each literal's member. N moves of arrays that are pushed to (`reverse`), at 1,000: 1.4 s, then 6.5 s; one array in N objects: 2.3 s, then 7.9 s. The square is the base's: each read asks the flow for each assignment (I-3989). The `push` that is read at an index of its own is steeper, as each read asks of each put whether it is past the elements that the literal lists.
+- Since PRF-463 (`quick` profile; the base, then the row, at N of 250, 500 and 1,000): N `m.set("kI", (b = []))`, each with a `get` of its own key: 0.12, 0.36 and 0.72 s, then 0.3, 1.1 and 4.5 s (275 MB), for a `Map` has a part for each key, as an array has for each index; N `m.get("a")!.push((b = []))`, each read at an index of its own, which the base does not follow: 0.14, 0.6 and 1.4 s, then 1.3, 3.6 and 12.9 s (575 MB), for each `push` within a `Map`'s array is followed to what it puts where; N bare `c.push([])`, each read at an index of its own: 0.18, 0.58 and 2.2 s, then 0.3, 1.0 and 4.4 s (220 MB). N `const cJ = cI; cI.at(0)!.push((b = []))`, each a name of the last and read by `cI.at(0)!.at(1)!.at(0)`, at N of 100, 200 and 400 on a loaded machine: 0.12, 0.25 and 0.46 s, then 0.9, 3.4 and 7.3 s; by `[0]` 0.2, 0.6 and 1.2 s, then 0.45, 1.3 and 3.3 s. `const dI = c` is faster (2.8 s, then 2.2 s), and `push`, `Object.assign` and the early `return`s of a function are as they were.
 - TypeScript: accepted. Ours: accepted.
 - Fix: as I-3989's.
 - Found by PRF-455's timings and its Rust review.
 - HRD-002 (D-2112, D-2120): bounded. 1,000 of the other names take 0.5 s and of the `push`es 0.2 s; 1,000 literals of different keys end at the program's work in 10.9 s (a step of it takes
   some 7 ns). Of 1,700 `push`es into each of two containers, those followed by `const t = c[I];` are accepted; by `const t: string = c[I]?.[0] ?? "a";` they end at the work, and were accepted
   before in 5.3 s.
+- PRF-463 beside HRD-002 (release, CPU seconds; main, then the row, at N of 1,000): a `get` at a key of its own 0.4, then 2.7 s; `m.get("a")!.push(…)`, each read at an index of its
+  own, 0.7, then 5.6 s (570 MB), and read at one index 0.7, then 2.9 s; bare `c.push([])` 1.4, then 2.9 s; `cJ.at(0)!.push(…)` of a name of the last 0.4, then 1.3 s. Each is accepted. The path of a read and whether an array's elements may be moved are asked once (`a_read_of_a_container_asks_once_what_it_reads`): before,
+  the second ended at the work and the last took 22.8 s. Of several such containers in one program, each of 1,000, these end at the work and were accepted before: two of the `get`'s
+  `push` (2.2 s), two of the bare `push` (2.9 s) and four of `set` (3.5 s), as two of the plain `push` do at the base. So do fewer in more containers of one function: of the `get`'s `push`, 2 of
+  800, 8 of 400 and 16 of 200 (1.5, 5.2 and 5.1 s before), where 4 and 8 of 300 are accepted, and 8 of 400 in a function each; and a chain of 4,000 names
+  `const mJ = mI; mI.get("a")!.push((b = []));`, each read by `mJ.get("a")!.at(0)` (4.9 s before; the Rust review of the landing).
 - Owner: PRF-469.
 - Status: open.
 
@@ -24474,4 +24481,47 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Why: `Lowerer::asks` (`lowering/stale_reads.rs`) goes from each read of a variable to every value that is assigned to it anywhere in the file, and keeps the way back of each: the
   square. One node for each variable, between its reads and its values, would do.
 - Owner: PRF-467.
+
+## I-4258 — Some bare `[]`s of one container, and some reads of a parameter, are still of two types at once
+
+- Programs, of an `o: (string | number)[]` and a `b: string[]`, each with a cast to `number[]` that pushes `1` and a read of the same array as a `string[]`:
+  - a bare `[]` that a call gives on in an object: `const c = id({ x: [] }); (c.x as number[]).push(1); const t: string = c.x[0]!;`, and the same of `wrap`, `[{ x: [] }]` and two bare arrays listed by one literal that `id` gives.
+  - a bare `[]` that is put twice at one place by the program's own name: `m.set("a", []); m.set("a", []); (m.get("a") as number[]).push(1); const t: string = m.get("a")![0]!;`, `c.x = []; c.x = [];`, and past a move (`c.unshift([]); (c[1] as number[]).push(1); for (const v of c) …`): nothing tells which of the two a read has (D-2105, D-2177).
+  - a `Set` with a bare `[]` and another array: `const s = new Set([[]]); s.add([]);`, read by `[...s][1]` and by a loop; and a `Set` beside other members (`Object.assign(s, { z: 1 }).add((o = []))`).
+  - a member that a parameter of a written type reads, and that nothing assigns: `const c = { y: (o = []) }; const f = (z: typeof c): void => { const t: string = z.y[0]!; }; f(c);`. The names of a parameter tell what is assigned to them (D-2178), not what the object was made with.
+  - read at one position by `at` in a parameter's function and by an index outside it, of `[[], []]`, which the base refuses, as it takes all that `at` gives for one; and `id(new Map([["a", []], ["b", []]]))`, one key of which has an array of a place later, read by a loop and by `get`. And, found at PRF-463's landing, a bare `[]` put once in an array of a `Map` and read two ways, `const c = new Map([["a", [[]]]]); c.get("a")!.push([]); (c.get("a")!.at(1)! as number[]).push(1); const t: string = c.get("a")![1]![0]!;` (of a plain array the base accepts it too, below), and a held one beside a bare one that two assignments replace, `let c = id([{ x: (b = []) }, { x: [] }]); c[1]!.x = []; c[1]!.x = (b = []); const f = (z: typeof c): void => { (z[0]!.x as number[]).push(1); }; f(c); const t: string = c[0]!.x[0]!;` (the base accepts it without the second assignment). These four are the forms of bare arrays that PRF-463 accepts and its base refuses: 8 of 44,000 generated programs.
+  - what the row's review found, accepted at the base too, of a `const c = [(b = [])]` read at `c[1]` after an `(o = [])` is pushed to another name of it:
+    - a function that is given by its name to a callback's place, `const f = (k: typeof c): void => { k.push((o = [])); }; [c].forEach(f)` and `each([c], f)`; a rest parameter `(...k: (typeof c)[])`; a spread argument, `f(...([c] as [typeof c]))`;
+    - what the library gives on: `[c].map((z) => z)[0]!`, `[[c]].flat()[0]!`, `Object.values({ c })[0]!`, `new Set([c]).forEach(…)`, `new Map([["k", c]]).forEach(…)` and `for (const z of new Map([["k", c]]).values())`;
+    - a call of a member of a namespace import or of an object, or of a generic function, in a file that the program's check has not come to, and one whose argument is of more than names there (`f(pick(c, 1))`; D-2178);
+    - a put through a curried function (`cu(c)((z) => { z.push((o = [])); })`), a thunk that a call returns (`th(c)().push((o = []))`), a function that may be absent (`f?.(c)`), and a `Map`'s `set` by a constant's name (`m[s]("b", (o = []))`);
+    - an `Object.assign` by its own name in a file to come (`const { assign } = Object; assign(c, { x: (o = []) })`; D-2178);
+    - a cast of what is read: `(m.get("b") as readonly string[])[0]!`, and `([...m.values()] as never[][])[1]!` of two written entries; and a move of what a function of a readonly array gives back, `(ap(c) as unknown[]).reverse()` of an `ap = <V,>(x: readonly V[]): readonly V[] => x`.
+  - a function left by an error where a value is not what a cast outside it says (D-2180).
+  - an array within another that moves its elements by a second way to it: `const c = [[(b = []), (o = [])]]; id(c)[0]!.reverse();`, `wrap(c).v[0]!.reverse()`, `for (const z of new Set(c)) z.reverse()`; an element by an index, where one was assigned at another and then moved (`c[0] = (o = []); c.reverse(); … c[1]`, and past an `unshift`; by `at(1)` it is refused); and a move that no method names: `c["length"] = 0`, `Object.assign(c, { length: 0 })`.
+  - two names within what one call returns, where a `let` or an element holds it: `let c = mk(); c.s.xs = (o = []); … c.r.xs[0]`, `const c = [mk()]`.
+  - a bare `[]` that is put once and read two ways: `const d = [[]]; d.push([]); (d[1] as number[]).push(1); const t: string = d.at(1)![0]!;`, and by a loop over `d`; an element by a pattern of a `Map` (`const [, second] = m`) or by `c.values().next().value`; a generic setter (`x[k] = v` of an `x: T`, a `k: keyof T`); and a nested array under a readonly cast (`(c as readonly never[][])[0]![0]`).
+- TypeScript: accepted, as of the `never[]`s that it infers; JavaScript: `TypeError: t.toUpperCase is not a function`. Ours: accepted: unsound acceptances of row `array-invariance` (O-20), before PRF-463 too but for the last.
+- Fix: a holder for a bare `[]` within an argument, as one of a `new Map` there has (`is_within_an_argument`); what a parameter's object was made with, by `given_by_its_calls`; and a `Set`'s elements by their order.
+- Found by PRF-463's generated programs.
+- Owner: PRF-500.
+- Status: open.
+
+## I-4259 — A bare `[]` that is not there yet, or that a second name replaces, shares the type of the one that is read later
+
+- Programs: `const c = [[]]; const s: string = c[1]?.[0] ?? "q"; const d = c; d.push([]); (d[1]! as number[]).push(1);`: the read before the `push` has no array, and is taken for a reader of the one at that position. `const m = id(new Map([["a", [[]]], ["b", [[]]]])); (m.get("a")!.at(0) as number[]).push(1); const s: string = m.get("b")![2]?.[0] ?? "q";`. And a `Map`'s array at a key, cast by its own name, where a function's parameter put another there before the next read (`z.set("a", [])`).
+- TypeScript: accepted; JavaScript: each runs. Ours: TS2352 at the cast, since PRF-463; the typed twin is refused as well, as the program names one element both a `string[]` and a `number[]`. Some 3 of 9,000 generated programs.
+- Cause: what reads a position or a key is one set for each name of the program, whatever the flow says of when (D-1990).
+- Found by PRF-463's generated programs.
+- Owner: PRF-500.
+- Status: open.
+
+## I-4260 — A put whose argument is typed later, in a file that is checked later, is refused as too deep
+
+- Programs, of two files. The first is `let b: string[] = []; export const c = { x: (b = []) }; export const t: string = c.x[0] ?? "q";`, or any that reads an empty array held by a place. The second has a method whose `const d` is of an assignment: `export class C { n = 0; m = new Map<number, string[]>(); run(): number { const d = (this.n += 10); this.m.set(d, ["b"]); return d; } }`; and the same of `this.m.at(0)!.push(String(d))`, `Object.assign(this.m, { k: d })` and `this.m.get(d)!.push("b")`. A key there (`const [k, l = id((w[k] = 2))] = id(["a" as const])`) is typed too early in the same way, which a build with the feature `test-support` reports as STC0001 (`the record of the expression … is of another check than its operand's`); the product compiles it.
+- TypeScript: accepted. Ours: STC0002 (`the type of an expression depends on a chain of more than the compiler's limit`), before PRF-463 too, which keeps its own new forms from it (D-2178).
+- Cause: a site is decided as its own file's check ends, and `find_second_names` then types each put of the files to come, its arguments with it, outside the order in which TypeScript finds the types there.
+- Fix: of a file to come, ask for a put by its names alone (`may_be_asked_for`), and decide a site that such a file's other puts may reach once that is checked.
+- Found by PRF-463's review.
+- Owner: PRF-500.
 - Status: open.

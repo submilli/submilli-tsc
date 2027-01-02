@@ -38,6 +38,7 @@
     clippy::cast_precision_loss
 )]
 
+use super::moved_elements::{Called, Move, Passed};
 use super::only_read_walk::{Argument, Callback, Method, argument_of, callback, method};
 use super::pattern_values::{index_named, is_pattern};
 use super::stability::{is_written, written_target};
@@ -46,7 +47,7 @@ use crate::prelude::*;
 
 /// Most parts, one within the other, that a use is followed to: past them it may write
 /// every part of the value, where any variable that has the value writes one.
-const LEVELS_OF_A_PART: usize = 8;
+pub(super) const LEVELS_OF_A_PART: usize = 8;
 
 /// Most links followed from one use of a variable: past them the same.
 pub(super) const LINKS: usize = 512;
@@ -127,9 +128,9 @@ impl Hold {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Link {
     pub(super) variable: SymbolId,
-    up: Vec<Part>,
-    down: Vec<Part>,
-    copied: bool,
+    pub(super) up: Vec<Part>,
+    pub(super) down: Vec<Part>,
+    pub(super) copied: bool,
     /// Whether the value is put within an object that the variable has (`x.b = v`,
     /// `xs.push(v)`), which whatever gave it that has too.
     placed: bool,
@@ -146,16 +147,25 @@ fn past_a_copy(copied: bool, path: &[Part]) -> Vec<Part> {
 }
 
 /// What uses do with a value.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub(super) struct Found {
-    holds: Vec<Hold>,
+    pub(super) holds: Vec<Hold>,
     pub(super) links: Vec<Link>,
     /// Whether the elements of an array that the value is, has or is within may be at
     /// others' positions since (`reverse`, `shift`, a function that is given one it may
     /// write).
     moves: bool,
-    /// The ways to the arrays whose own elements may be.
-    moved: Vec<Vec<Part>>,
+    /// The arrays whose own elements may be.
+    pub(super) moved: Vec<Move>,
+    /// The ways to those that an element is taken out of at the end.
+    pub(super) shortened: Vec<Vec<Part>>,
+    /// The parameters of the program's functions that are given the value, or a part of it, at a
+    /// type that they state: what these move there.
+    pub(super) taken: Vec<Link>,
+    /// What something that is not known is given.
+    pub(super) passed: Vec<Passed>,
+    /// What a call of a parameter is given.
+    pub(super) called: Vec<Called>,
 }
 
 /// What a variable, or one that its uses give what it holds, may do.
@@ -170,18 +180,18 @@ pub(super) enum Doing {
 /// A value on its way from a use of a variable outwards: the part at `up` of the
 /// expression `held` is the part at `down` of what the variable holds.
 #[derive(Clone)]
-struct Way {
-    held: Node,
-    up: Vec<Part>,
-    down: Vec<Part>,
+pub(super) struct Way {
+    pub(super) held: Node,
+    pub(super) up: Vec<Part>,
+    pub(super) down: Vec<Part>,
     /// Whether it is a copy of it.
-    copied: bool,
+    pub(super) copied: bool,
 }
 
 impl Way {
     /// The way on to the part `part` of what is held; none where that is no part of
     /// the value, nor has one.
-    fn step(mut self, part: Part) -> Option<Self> {
+    pub(super) fn step(mut self, part: Part) -> Option<Self> {
         match self.up.first() {
             Some(first) if first.may_be(&part) => {
                 self.up = self.up.into_iter().skip(1).collect();
@@ -200,7 +210,7 @@ impl Way {
     }
 
     /// The way on to a new value that has what is held as its part `part`.
-    fn around(mut self, literal: Node, part: Part) -> Self {
+    pub(super) fn around(mut self, literal: Node, part: Part) -> Self {
         self.up = std::iter::once(part).chain(self.up).collect();
         self.held = literal;
         self
@@ -221,7 +231,7 @@ impl Way {
         self
     }
 
-    fn at(mut self, held: Node) -> Self {
+    pub(super) fn at(mut self, held: Node) -> Self {
         self.held = held;
         self
     }
@@ -254,6 +264,10 @@ impl Found {
             links: links.collect(),
             moves: self.moves,
             moved: self.moved.clone(),
+            shortened: self.shortened.clone(),
+            taken: self.taken.clone(),
+            passed: self.passed.clone(),
+            called: self.called.clone(),
         }
     }
 }
@@ -428,44 +442,6 @@ impl<'a> Checker<'a> {
         false
     }
 
-    /// Whether a use that is known may move the elements of the array at `way` of what `variable`
-    /// holds: of `variable`, or of one that its uses give the array or what it is within. Those of
-    /// an array that is an element of it are others. Past [`VARIABLES`] none is known.
-    pub(super) fn may_move_the_array(&mut self, variable: SymbolId, way: &[Part]) -> bool {
-        let is_at = |moved: &[Part], way: &[Part]| {
-            moved.len() == way.len() && moved.iter().zip(way).all(|(one, other)| one.may_be(other))
-        };
-        let mut pending = vec![(variable, way.to_vec())];
-        let mut seen = FxHashSet::default();
-        while let Some(at) = pending.pop() {
-            if !seen.insert(at.clone()) {
-                continue;
-            }
-            if seen.len() > VARIABLES {
-                return false;
-            }
-            let (variable, way) = at;
-            let found = self.found_of(variable);
-            if found.moved.iter().any(|moved| is_at(moved, &way)) {
-                return true;
-            }
-            for link in &found.links {
-                let Some((before, beyond)) = way.split_at_checked(link.down.len()) else {
-                    continue;
-                };
-                // (A copy has the same arrays within, and is another itself.)
-                if !is_at(&link.down, before) || link.copied && beyond.is_empty() {
-                    continue;
-                }
-                let within: Vec<Part> = link.up.iter().chain(beyond).cloned().collect();
-                if within.len() <= LEVELS_OF_A_PART {
-                    pending.push((link.variable, within));
-                }
-            }
-        }
-        false
-    }
-
     /// Whether `hold` may write a primitive, or a value that has one where another
     /// has an object.
     fn may_write_a_primitive(&mut self, hold: &Hold) -> bool {
@@ -556,13 +532,16 @@ impl<'a> Checker<'a> {
     }
 
     /// What the uses of `variable` do with what it holds.
-    fn found_of(&mut self, variable: SymbolId) -> Rc<Found> {
+    pub(super) fn found_of(&mut self, variable: SymbolId) -> Rc<Found> {
         if let Some(known) = self.strict_check.objects.found.get(&variable) {
             return Rc::clone(known);
         }
         let mut found = Found::default();
         let uses = self.uses_known(variable);
         for &name in &uses.names {
+            if self.out_of_work() {
+                break;
+            }
             let used = match self.assignment_of(name) {
                 Some(assignment) => self.used_at(assignment),
                 None => self.used_at(name),
@@ -571,13 +550,19 @@ impl<'a> Checker<'a> {
             found.links.extend(used.links);
             found.moves |= used.moves;
             found.moved.extend(used.moved);
+            found.shortened.extend(used.shortened);
+            found.taken.extend(used.taken);
+            found.passed.extend(used.passed);
+            found.called.extend(used.called);
         }
         let mut known = FxHashSet::default();
         found.holds.retain(|hold| known.insert(hold.clone()));
         let mut known = FxHashSet::default();
         found.links.retain(|link| known.insert(link.clone()));
         let mut known = FxHashSet::default();
-        found.moved.retain(|way| known.insert(way.clone()));
+        found.moved.retain(|moved| known.insert(moved.clone()));
+        let mut known = FxHashSet::default();
+        found.passed.retain(|passed| known.insert(passed.clone()));
         let found = Rc::new(found);
         let known = &mut self.strict_check.objects.found;
         known.insert(variable, Rc::clone(&found));
@@ -603,7 +588,7 @@ impl<'a> Checker<'a> {
 
     /// The next step of `way`, outwards from `value`; none where it ends, with what is
     /// done there in `found`.
-    fn used_around(&mut self, way: Way, value: Node, found: &mut Found) -> Option<Way> {
+    pub(super) fn used_around(&mut self, way: Way, value: Node, found: &mut Found) -> Option<Way> {
         let ast = self.ast;
         let held = way.held;
         let around = held.parent(ast);
@@ -709,7 +694,12 @@ impl<'a> Checker<'a> {
             self.get_contextual_type(held, ContextFlags::SKIP_BINDING_PATTERNS)
         };
         if self.is_a_stated_place(place) {
+            let before = found.mark();
             self.hold_at(&way, place, found);
+            // (Which of them a function that is known moves, its own uses say.)
+            if self.taken_in_an_argument(&way, found) {
+                found.back_to(before);
+            }
             return None;
         }
         // (A literal that goes to no written type is what goes on.)
@@ -746,7 +736,11 @@ impl<'a> Checker<'a> {
                         && self.ty(place).flags.intersects(TypeFlags::ANY)
                         && self.method_of_the_library(around).is_some())
                 {
+                    let before = found.mark();
                     self.hold_as_its_own(&way, value, found);
+                    if self.is_given_to_a_parameter(around, &way, found) {
+                        found.back_to(before);
+                    }
                 }
                 None
             }
@@ -777,14 +771,19 @@ impl<'a> Checker<'a> {
                     found.moves |= is_writable && matches!(part, Part::Element(_));
                     ty = part_type;
                 }
-                None => return,
+                None => return found.pass(way, false),
             }
         }
         let element = self.part_type_held(ty, &Part::Element(None));
+        let is_told = element.is_some() && !self.ty(ty).flags.intersects(TypeFlags::ANY_OR_UNKNOWN);
+        found.pass(way, is_told);
         if element.is_some_and(|(_, is_writable)| is_writable) {
             found.moves = true;
             if !way.copied {
-                found.moved.push(way.down.clone());
+                found.moved.push(Move {
+                    path: way.down.clone(),
+                    at: way.held,
+                });
             }
         }
         found.holds.push(Hold {
@@ -803,6 +802,7 @@ impl<'a> Checker<'a> {
             let own = self.get_widened_type(own);
             self.hold_at(way, own, found);
         } else {
+            found.pass(way, false);
             let whole = self.type_of_value(value);
             found
                 .holds
@@ -831,6 +831,12 @@ impl<'a> Checker<'a> {
         }
         let part = self.accessed_part(access);
         let (is_a_container, is_a_copy) = (!way.up.is_empty(), way.copied);
+        // (An array that is made shorter has others at the positions past that.)
+        let is_cut = is_written(ast, access)
+            && matches!(&part, Part::Member(Some(name)) if ast.names.text(name) == "length");
+        if is_cut {
+            found.move_elements(&way);
+        }
         let way = way.step(part)?;
         if is_written(ast, access) {
             // (What has the value within, or a copy, is written, and not the value.)
@@ -960,7 +966,9 @@ impl<'a> Checker<'a> {
         self.type_of_value(call);
         let Some(declaration) = self.method_of_the_library(call) else {
             if self.may_write_its_receiver(call) {
+                let before = found.mark();
                 self.hold_as_its_own(&way, value, found);
+                self.moved_in_brackets((call, &way), before, found);
             }
             return None;
         };
@@ -976,7 +984,9 @@ impl<'a> Checker<'a> {
                 ))
             });
         let Some((method, takes, name, moves)) = known else {
+            let before = found.mark();
             self.hold_as_its_own(&way, value, found);
+            self.moved_in_a_map((call, declaration), way, before, found);
             return None;
         };
         if let Some(takes) = takes {
@@ -985,15 +995,16 @@ impl<'a> Checker<'a> {
         let way = if moves {
             if !self.has_primitives_alone(way.held) {
                 found.moves = true;
-                if way.up.is_empty() && !way.copied {
-                    found.moved.push(way.down.clone());
-                }
+                found.move_elements(&way);
             }
             let list = way.held;
             way.moved(list)
         } else {
             way
         };
+        if let Some((_, name)) = self.names_of_a_librarys(declaration) {
+            found.shorten(&way, name);
+        }
         let of_elements = |way: Way| way.step(Part::Element(None));
         match method {
             Method::Tells => None,
@@ -1357,6 +1368,10 @@ impl<'a> Checker<'a> {
         let ast = self.ast;
         let spread = way.held.parent(ast);
         let into = spread.parent(ast);
+        // (The entries of a `Map` are no parts of it that are told.)
+        if way.up.is_empty() && self.may_be_a_map(way.held) {
+            found.pass(&way, false);
+        }
         if way.up.is_empty() && self.is_flat(way.held) {
             return None;
         }
@@ -1415,7 +1430,7 @@ impl<'a> Checker<'a> {
 
     /// What is held is given to the variable or the pattern `name` that a declaration
     /// of no written type declares.
-    fn given_to(&mut self, name: Node, way: Way, value: Node, found: &mut Found) {
+    pub(super) fn given_to(&mut self, name: Node, way: Way, value: Node, found: &mut Found) {
         let ast = self.ast;
         match name.kind(ast) {
             SyntaxKind::Identifier => {

@@ -66,23 +66,40 @@ pub(super) struct Put {
     is_assigned: bool,
 }
 
+/// What `call` calls a method of, and the name of that, by a dot or as a text in brackets; of a
+/// function that is called by its own name, that alone.
+pub(super) fn method_named(ast: &Ast, call: Node) -> Option<(Node, &str)> {
+    let callee = past_transparent(ast, call.expression(ast));
+    match callee.kind(ast) {
+        SyntaxKind::PropertyAccessExpression => {
+            Some((callee.expression(ast), callee.name(ast).text(ast)))
+        }
+        SyntaxKind::ElementAccessExpression => {
+            let key = past_transparent(ast, callee.argument_expression(ast));
+            is_string_literal_like(ast, key).then(|| (callee.expression(ast), key.text(ast)))
+        }
+        SyntaxKind::Identifier => Some((Node::NIL, callee.text(ast))),
+        _ => None,
+    }
+}
+
 /// The argument that `place` is of a call that may put it in a container; none of any other node.
 pub(super) fn put_of(ast: &Ast, place: Node) -> Option<Put> {
     let call = place.parent(ast);
     if call.is_nil() || call.kind(ast) != SyntaxKind::CallExpression {
         return None;
     }
-    let callee = past_transparent(ast, call.expression(ast));
-    if callee.kind(ast) != SyntaxKind::PropertyAccessExpression || call.expression(ast) == place {
+    if call.expression(ast) == place {
         return None;
     }
+    let (owner, name) = method_named(ast, call)?;
     let first = call.arguments(ast).iter().take(TOLD);
     let position = (first.into_iter().position(|each| each == place)).unwrap_or(TOLD);
-    let (owner, name) = (callee.expression(ast), callee.name(ast).text(ast));
     if name == "assign" {
         let container = call.arguments(ast).iter().next()?;
-        let is_told = owner.kind(ast) == SyntaxKind::Identifier
-            && owner.text(ast) == "Object"
+        // (By a name of its own, `const { assign } = Object`, its signature tells it.)
+        let is_told = (owner.is_nil()
+            || owner.kind(ast) == SyntaxKind::Identifier && owner.text(ast) == "Object")
             && !is_spread_element(ast, container);
         return (is_told && position > 0).then_some(Put {
             call,
@@ -90,6 +107,9 @@ pub(super) fn put_of(ast: &Ast, place: Node) -> Option<Put> {
             position,
             is_assigned: true,
         });
+    }
+    if owner.is_nil() {
+        return None;
     }
     let &(_, from) = PUTS.iter().find(|(known, _)| *known == name)?;
     (position >= from && (name != "fill" || position == from)).then_some(Put {
@@ -102,10 +122,16 @@ pub(super) fn put_of(ast: &Ast, place: Node) -> Option<Put> {
 
 /// Whether the method that the argument `place` is put by leaves each element at its position.
 pub(super) fn is_put_at_the_end(ast: &Ast, place: Node) -> bool {
-    put_of(ast, place).is_some_and(|put| {
-        let callee = past_transparent(ast, put.call.expression(ast));
-        callee.name(ast).text(ast) == "push"
-    })
+    put_of(ast, place)
+        .and_then(|put| method_named(ast, put.call))
+        .is_some_and(|(_, name)| name == "push")
+}
+
+/// Whether the argument `place` of a call is put in a `Map` at a key, in the place of what is there.
+pub(super) fn is_put_at_a_key(ast: &Ast, place: Node) -> bool {
+    put_of(ast, place)
+        .and_then(|put| method_named(ast, put.call))
+        .is_some_and(|(_, name)| name == "set")
 }
 
 /// Whether `call`, of a method that puts its arguments in a container, gives that container.
@@ -130,15 +156,49 @@ impl Checker<'_> {
     /// other to what it is itself, which has all that is put in it. None of a method of the
     /// program's.
     pub(super) fn way_of_a_put(&mut self, put: &Put) -> Option<Way> {
+        // (One of a function by its own name, which may be the program's, or of a method in brackets
+        // is not checked before its file's turn, but where its names tell it all.)
+        let ast = self.ast;
+        let callee = past_transparent(ast, put.call.expression(ast));
+        if callee.kind(ast) != SyntaxKind::PropertyAccessExpression
+            && self.is_in_a_file_to_come(put.call)
+        {
+            let is_by_its_own_name = callee.kind(ast) == SyntaxKind::Identifier;
+            let arguments = put.call.arguments(ast).iter();
+            let mut parts = std::iter::once(put.container).chain(arguments);
+            if is_by_its_own_name || !parts.all(|part| self.may_be_asked_for(part)) {
+                return None;
+            }
+        }
         let signature = self.signature_called(put.call)?;
         if put.is_assigned {
             return self.is_object_assign(signature).then(Way::new);
         }
-        self.method_of_the_library(put.call)?;
+        let declaration = self.declared_as(signature);
+        if declaration.is_nil() || !self.is_prelude_declaration(declaration) {
+            return None;
+        }
         if self.is_put_in_an_array(put) {
             return Some(vec![Some(Part::Element)]);
         }
+        if self.is_put_at_a_key(put) {
+            let key = put.call.arguments(self.ast).iter().next()?;
+            return Some(vec![Some(self.value_at(key))]);
+        }
+        // (A key of no such array says nothing of the values.)
+        if put.position == 0 && self.is_a_map(put.container) {
+            let key = put.call.arguments(self.ast).iter().next()?;
+            let ty = self.type_of_value(key);
+            if ty.is_nil() || !self.has_an_empty_array(ty) {
+                return None;
+            }
+        }
         self.argument_of_a_collection(put).map(|_| Way::new())
+    }
+
+    /// Whether `put` is the value that a `Map` is given at a key ([`super::map_values`]).
+    fn is_put_at_a_key(&mut self, put: &Put) -> bool {
+        put.position == 1 && self.is_a_map(put.container)
     }
 
     /// Whether the container of `put` is an array.
@@ -146,7 +206,14 @@ impl Checker<'_> {
         let ty = self.type_of_value(put.container);
         ty.is_some() && {
             let ty = self.get_non_nullable_type(ty);
-            (self.union_members(ty).into_iter()).any(|member| self.is_array_or_tuple_type(member))
+            (self.union_members(ty).into_iter()).any(|member| {
+                // (`Object.assign(c, { .. })` gives the same array.)
+                if self.ty(member).flags.intersects(TypeFlags::INTERSECTION) {
+                    let parts = self.ty(member).types_list();
+                    return parts.iter().any(|&part| self.is_array_or_tuple_type(part));
+                }
+                self.is_array_or_tuple_type(member)
+            })
         }
     }
 
@@ -194,6 +261,7 @@ impl Checker<'_> {
             return Vec::new();
         }
         if is_spread {
+            self.name_by_its_collection(value, &mut found);
             let elements = found.iter().filter_map(|held| self.element_held(held));
             found = elements.collect();
             whole = self.type_of_a_step(whole);
@@ -211,6 +279,9 @@ impl Checker<'_> {
             if self.is_of_never(container) {
                 found.retain(|held| !held.way.is_empty() || !self.is_never(held.own));
             }
+            return found;
+        }
+        if self.is_put_at_a_key(&put) {
             return found;
         }
         let Some((collection, position)) = self.argument_of_a_collection(&put) else {
@@ -238,7 +309,7 @@ impl Checker<'_> {
         add_puts(ast, call, &mut places);
         for place in places {
             let Some(way) = put_of(ast, place).and_then(|put| self.way_of_a_put(&put)) else {
-                return;
+                continue;
             };
             let held = self.empties_put_within(place, (&mut *steps, depth));
             found.extend(held.into_iter().map(|held| HeldPart {

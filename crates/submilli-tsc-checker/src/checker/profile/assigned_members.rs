@@ -42,12 +42,18 @@
     clippy::cast_precision_loss
 )]
 
+use super::ends_of_calls::{Ends, is_called_unseen};
+use super::given_by_calls::Calls;
 use super::held_empties::{HeldPart, Holder};
 use super::joint_types::Part;
+use super::listed_elements::{ReadByNoName, is_called_by_its_name};
+use super::map_values::{is_an_access, may_be_accessed_within};
 use super::met_values::{
     Given, Leaves, Read, function_around, is_a_field_of_no_type, keeps_the_value_before, past_marks,
 };
+use super::moved_elements::{Moved, Moves};
 use super::object_uses;
+use super::pattern_values::index_named;
 use super::put_values::{Put, add_puts, is_put_at_the_end, put_of};
 use super::second_names::{Known, LiteralsMember};
 use super::shared_parts::{Way, rests};
@@ -55,9 +61,8 @@ use super::written_values::{cast_value, object_ways, past_non_null, past_transpa
 use crate::prelude::*;
 use std::cell::OnceCell;
 
-/// Most names, each of another's value, that the elements of a literal are told through: past them
-/// none is.
-const NAMES_TO_A_LITERAL: usize = 16;
+/// Most names, each of another's value, that a constant is told through.
+const NAMES: usize = 16;
 
 /// Most assignments to the members of one variable, or to one field, that are told apart: of more,
 /// none is told.
@@ -86,6 +91,20 @@ pub(super) struct AssignedMembers {
     given: Vec<Rc<GivenMember>>,
     /// By variable: the ways to what something else names of its values ([`super::other_names`]).
     pub(super) other_names: FxHashMap<Node, Option<Rc<FxHashSet<Way>>>>,
+    /// The calls of each function ([`super::given_by_calls`]).
+    pub(super) calls: Calls,
+    /// By function: the flow at its ends ([`super::ends_of_calls`]).
+    pub(super) ends: FxHashMap<(Node, Ends), Option<Rc<[FlowNodeId]>>>,
+    /// By text: the names of members that the program writes.
+    pub(super) member_names: Option<FxHashMap<Name, Vec<Node>>>,
+    /// The values whose members the program reads by no name that it writes; none where these may be
+    /// any.
+    pub(super) read_by_no_name: Option<ReadByNoName>,
+    /// By class's field: whether the elements of its array stay where they are
+    /// ([`super::listed_elements`]).
+    pub(super) stay_in_fields: FxHashMap<Node, bool>,
+    /// Whether the elements of an array may be moved ([`super::moved_elements`]).
+    pub(super) moves: Moves,
     /// The assignments by other names of what they assign.
     pub(super) second_names: Known,
 }
@@ -110,8 +129,15 @@ struct Of {
 pub(super) struct Targets {
     by_root: FxHashMap<Option<Name>, Vec<Node>>,
     by_member: FxHashMap<Name, Vec<Node>>,
-    /// Each, in the order of the program.
-    pub(super) all: Rc<Vec<Node>>,
+    /// By the text of a name: those of the constants that are declared as no more than its value.
+    by_value: FxHashMap<Name, Vec<Name>>,
+    /// Each, by file, in the order of the program.
+    pub(super) by_file: Rc<Vec<(Node, Vec<Node>)>>,
+    /// Whether the program declares a member that is called where no call is written
+    /// ([`super::ends_of_calls`]).
+    pub(super) calls_unseen: bool,
+    /// The calls of each file, and where it makes an instance of a class.
+    pub(super) calls: Rc<Vec<(Node, Vec<Node>)>>,
 }
 
 /// The value that the name of a member starts from.
@@ -129,14 +155,6 @@ struct Path {
     root: Root,
     way: Way,
     inside: Node,
-}
-
-/// What an array is, by the name of a variable ([`Checker::elements_that_stay`]).
-enum Listed {
-    /// As many elements as its literal lists.
-    Elements(usize),
-    /// The array at this way of another variable.
-    OfAnother(Node, Way),
 }
 
 /// An assignment to a member.
@@ -170,8 +188,8 @@ struct GivenMember {
     /// Those by another name, or by a call: of an array that is made there and that no place holds,
     /// nothing is told.
     by_others: FxHashSet<Node>,
-    /// Whether one of these was left out, as it gives such an array alone.
-    is_any_left_out: bool,
+    /// Those that were left out, as they give such an array alone, and what of the member each gives.
+    left_out: Vec<(Node, Way)>,
 }
 
 /// What an assignment gives a member that is read.
@@ -193,13 +211,14 @@ pub(super) struct MetMembers {
     pub(super) given: Vec<GivenThere>,
     /// Whether it may be what it was where the value that it is a member of was made or given.
     pub(super) is_as_made: bool,
-    /// Whether another name, or a call, may give it an array that no place holds.
-    pub(super) is_any_left_out: bool,
+    /// What may give it, or a part of it, an array that no place holds, by another name or by a call:
+    /// each with that part.
+    pub(super) left_out: Vec<(Node, Way)>,
 }
 
 /// By what an assignment names, what assigns that, and which of it a read there would meet: of the
 /// assignments that one read asks of.
-type Ends = FxHashMap<(Root, Way), Option<(Rc<GivenMember>, FxHashSet<Node>)>>;
+type Ended = FxHashMap<(Root, Way), Option<(Rc<GivenMember>, FxHashSet<Node>)>>;
 
 /// How an assignment's target names the member that is read.
 enum Names {
@@ -212,6 +231,17 @@ enum Names {
     Another,
 }
 
+impl Names {
+    /// What of the member that is read it gives, where it may give any.
+    fn part_given(self) -> Option<Way> {
+        match self {
+            Names::Itself | Names::TheWhole(_) => Some(Way::new()),
+            Names::APart(way) => Some(way),
+            Names::Another => None,
+        }
+    }
+}
+
 impl Checker<'_> {
     /// What `reference`, a name or an access of a member, meets of the assignments to it, to a part
     /// of it, and to what it is a part of; where `field` is the class's field that it reads, of
@@ -220,7 +250,7 @@ impl Checker<'_> {
         let as_made = MetMembers {
             given: Vec::new(),
             is_as_made: true,
-            is_any_left_out: false,
+            left_out: Vec::new(),
         };
         if self.member_targets().is_empty() {
             return as_made;
@@ -230,18 +260,18 @@ impl Checker<'_> {
         };
         let whole = get_source_file_of_node(self.ast, reference);
         let of = self.what_is_read(reference, field);
-        let Some((number, given)) = self.what_assigns((path, whole), of) else {
+        let Some((number, given)) = self.what_assigns((path.clone(), whole), of) else {
             return as_made;
         };
         let met = self.places_met(reference, Read::Member(number), &given.there);
         let is_as_made = given.is_the_whole_given || met.contains(&whole);
-        let mut ends = Ends::default();
+        let mut ends = Ended::default();
         let mut places = Vec::new();
         for &place in met.iter().filter(|&&met| met != whole) {
             // (Of a part, a later assignment to that may have ended it.)
-            if (given.parts.get(&place).filter(|part| !part.is_empty()))
-                .is_none_or(|part| self.is_part_met(reference, (place, part), whole, &mut ends))
-            {
+            if (given.parts.get(&place).filter(|part| !part.is_empty())).is_none_or(|part| {
+                self.is_part_met((reference, &path), (place, part), whole, &mut ends)
+            }) {
                 places.push(place);
             }
         }
@@ -250,9 +280,8 @@ impl Checker<'_> {
         }
         places.extend(given.always.iter().copied());
         places.extend(self.untold_before(reference, &given));
-        let root = self.member_path(reference).map(|path| path.root);
         places.retain(|&place| {
-            !self.is_ended_by_its_own_name((reference, root), place, whole, &mut ends)
+            !self.is_ended_by_its_own_name((reference, path.root), place, whole, &mut ends)
         });
         let met = places
             .into_iter()
@@ -266,22 +295,20 @@ impl Checker<'_> {
         MetMembers {
             given: met,
             is_as_made,
-            is_any_left_out: given.is_any_left_out,
+            left_out: given.left_out.clone(),
         }
     }
 
-    /// Whether the assignment to `place`, of the `part` of what `reference` names, is one that a
-    /// read of that part there would meet.
+    /// Whether the assignment to `place`, of the `part` of what `path` is, which `reference` names, is
+    /// one that a read of that part there would meet.
     fn is_part_met(
         &mut self,
-        reference: Node,
+        (reference, path): (Node, &Path),
         (place, part): (Node, &[Option<Part>]),
         whole: Node,
-        ends: &mut Ends,
+        ends: &mut Ended,
     ) -> bool {
-        let Some(mut path) = self.member_path(reference) else {
-            return true;
-        };
+        let mut path = path.clone();
         path.way.extend(part.iter().cloned());
         // (By another name of the object, which its type alone told, it is none of these.)
         self.is_met_there(reference, (path, place), whole, ends) != Some(false)
@@ -294,7 +321,7 @@ impl Checker<'_> {
         reference: Node,
         (path, place): (Path, Node),
         whole: Node,
-        ends: &mut Ends,
+        ends: &mut Ended,
     ) -> Option<bool> {
         let key = (path.root, path.way.clone());
         if !ends.contains_key(&key) {
@@ -329,18 +356,15 @@ impl Checker<'_> {
         let mut way = Way::new();
         let mut at = access;
         while way.len() < LEVELS
-            && matches!(
-                at.kind(ast),
-                SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-            )
+            && let Some((of, part)) = self.accessed_within(at)
         {
             if let Some(field) = self.field_accessed(at) {
                 way.reverse();
                 within = Some((field, way));
                 break;
             }
-            way.push(self.part_accessed(at));
-            at = past_non_null(ast, at.expression(ast));
+            way.push(part);
+            at = past_non_null(ast, of);
         }
         Of {
             field,
@@ -374,10 +398,10 @@ impl Checker<'_> {
     /// member is its own.
     fn is_ended_by_its_own_name(
         &mut self,
-        (reference, root): (Node, Option<Root>),
+        (reference, root): (Node, Root),
         place: Node,
         whole: Node,
-        ends: &mut Ends,
+        ends: &mut Ended,
     ) -> bool {
         let ast = self.ast;
         if put_of(ast, place).is_some()
@@ -393,7 +417,7 @@ impl Checker<'_> {
             return false;
         };
         // (Nothing of a name that assigns once may have ended it.)
-        if root == Some(path.root)
+        if root == path.root
             || !is_var_const(ast, declaration)
             || self.assigned_to_members_of(declaration).len() < 2
         {
@@ -416,7 +440,7 @@ impl Checker<'_> {
         let reference = past_non_null(ast, value);
         let inside = path.inside;
         let of = self.what_is_read(reference, None);
-        let Some((_, given)) = self.what_assigns((path, whole), of) else {
+        let Some((_, given)) = self.what_assigns((path.clone(), whole), of) else {
             return Vec::new();
         };
         let mut parts: Vec<(Node, Way)> = (given.parts.iter())
@@ -425,12 +449,12 @@ impl Checker<'_> {
         parts.sort_unstable_by_key(|(place, _)| {
             (get_source_file_of_node(ast, *place), place.pos(ast))
         });
-        let mut ends = Ends::default();
+        let mut ends = Ended::default();
         parts.retain(|(place, way)| {
             let is_before = function_around(ast, *place) == inside
                 && place.pos(ast) < reference.pos(ast)
                 && is_told_by_the_flow(ast, *place);
-            !is_before || self.is_part_met(reference, (*place, way), whole, &mut ends)
+            !is_before || self.is_part_met((reference, &path), (*place, way), whole, &mut ends)
         });
         parts
             .into_iter()
@@ -512,7 +536,7 @@ impl Checker<'_> {
         let mut known: FxHashMap<Node, Leaves> = FxHashMap::default();
         let outlives = self.outlives_a_call(path);
         let mut given = GivenMember {
-            there: Given::of_a_member(ast, (whole, Vec::new()), FxHashMap::default()),
+            there: Given::of_a_member(ast, whole, FxHashMap::default()),
             always: Vec::new(),
             around: Vec::new(),
             untold: Vec::new(),
@@ -521,7 +545,7 @@ impl Checker<'_> {
             parts: FxHashMap::default(),
             within: FxHashMap::default(),
             by_others: FxHashSet::default(),
-            is_any_left_out: false,
+            left_out: Vec::new(),
         };
         let mut named: FxHashSet<Node> = FxHashSet::default();
         let mut kept: FxHashMap<(Node, usize), usize> = FxHashMap::default();
@@ -534,7 +558,8 @@ impl Checker<'_> {
             let place = assigned.place;
             let is_put = put_of(ast, place).is_some();
             if is_put && self.gives_what_no_place_holds(place) {
-                given.is_any_left_out = true;
+                let part = names(&path.way, &assigned.path.way).part_given();
+                given.left_out.extend(part.map(|part| (place, part)));
                 continue;
             }
             if is_put {
@@ -613,7 +638,8 @@ impl Checker<'_> {
                 continue;
             }
             if self.gives_what_no_place_holds(place) {
-                given.is_any_left_out = true;
+                let part = names(&read, &assigned).part_given();
+                given.left_out.extend(part.map(|part| (place, part)));
                 continue;
             }
             given.by_others.insert(place);
@@ -647,13 +673,33 @@ impl Checker<'_> {
                 given.always.push(place);
             }
         }
-        let mut before_the_start: Vec<Node> = Vec::new();
+        given.there = Given::of_a_member(ast, whole, known);
         if outlives {
-            before_the_start.extend(known.keys());
-            before_the_start.retain(|&place| !self.gives_what_no_place_holds(place));
+            let before = self.left_by_earlier_calls(path, &given.there);
+            given.there.starts_with(before);
         }
-        given.there = Given::of_a_member(ast, (whole, before_the_start), known);
         Some(given)
+    }
+
+    /// Those of the places of `given`, of what `path` names, that an earlier call of the function
+    /// that reads it may have left there. (Of an array that no place holds, TypeScript has no type
+    /// but by its readers: that is told of a constant's object alone, which is one at each call, and
+    /// by the ends of the function that the program writes.)
+    fn left_by_earlier_calls(&mut self, path: &Path, given: &Given) -> Vec<Node> {
+        let (bare, mut held): (Vec<Node>, Vec<Node>) = (given.places.iter().copied().skip(1))
+            .partition(|&place| self.gives_what_no_place_holds(place));
+        if !held.is_empty() {
+            let left = self.left_at_the_ends(path.inside, given, Ends::Any);
+            held.retain(|place| left.contains(place));
+        }
+        let is_of_one = matches!(path.root, Root::Variable(declaration)
+            if is_var_const(self.ast, declaration));
+        if is_of_one && !bare.is_empty() {
+            let left = self.left_at_the_ends(path.inside, given, Ends::Written);
+            let is_left = |place: &Node| left.contains(place) && put_of(self.ast, *place).is_none();
+            held.extend(bare.into_iter().filter(is_left));
+        }
+        held
     }
 
     /// Whether what `place` gives a member, or a container, has an empty array, and each that it
@@ -715,8 +761,13 @@ impl Checker<'_> {
     }
 
     /// The variable and the way from it that the collection `collection` is told by, where a
-    /// constant names it and nothing that the program gives it may be another array of no place.
-    pub(super) fn collection_named(&mut self, collection: Node) -> Option<(Node, Way)> {
+    /// constant names it and nothing that the program gives it at the key `at`, or at any, may be
+    /// another array of no place.
+    pub(super) fn collection_named(
+        &mut self,
+        collection: Node,
+        at: Option<&Part>,
+    ) -> Option<(Node, Way)> {
         let ast = self.ast;
         let path = self.member_path(collection)?;
         let Root::Variable(declaration) = path.root else {
@@ -725,9 +776,22 @@ impl Checker<'_> {
         if !is_var_const(ast, declaration) {
             return None;
         }
-        let at = past_non_null(ast, collection);
-        let met = self.members_met(at, None);
-        (met.given.is_empty() && !met.is_any_left_out).then_some((declaration, path.way))
+        self.has_as_made(collection, at)
+            .then_some((declaration, path.way))
+    }
+
+    /// Whether nothing that a read of `collection` meets gives it another value at the key `part`, or
+    /// at any, than what it was made with: what is put in one of its values is not one.
+    pub(super) fn has_as_made(&mut self, collection: Node, part: Option<&Part>) -> bool {
+        let met = self.members_met(past_non_null(self.ast, collection), None);
+        let is_at_another = |given: &Way| {
+            part.is_some_and(|part| {
+                rests(given, std::slice::from_ref(&Some(part.clone()))).is_none()
+            })
+        };
+        let is_within_a_value = |part: &Way| part.len() > 1 || is_at_another(part);
+        met.given.iter().all(|given| is_within_a_value(&given.part))
+            && (met.left_out.iter()).all(|(_, part)| is_within_a_value(part))
     }
 
     /// Whether what `place` puts at the end of an array, at the way `put` of the variable
@@ -762,121 +826,6 @@ impl Checker<'_> {
             }
         };
         position < count
-    }
-
-    /// How many elements the literal that the variable `declaration` is given, by its own name or by
-    /// that of another variable, lists of the array at `way` of it, where nothing that is known
-    /// moves the array's own elements, and no assignment to one of the variables or to its members
-    /// gives another in its place; none of any other.
-    fn elements_that_stay(&mut self, declaration: Node, way: &[Option<Part>]) -> usize {
-        let mut named = (declaration, way.to_vec());
-        for _ in 0..NAMES_TO_A_LITERAL {
-            match self.listed_by((named.0, &named.1)) {
-                Some(Listed::Elements(count)) => return count,
-                Some(Listed::OfAnother(declaration, way)) => named = (declaration, way),
-                None => return 0,
-            }
-        }
-        0
-    }
-
-    /// See [`Checker::elements_that_stay`], by the variable's own name.
-    fn listed_by(&mut self, (declaration, way): (Node, &[Option<Part>])) -> Option<Listed> {
-        let ast = self.ast;
-        let all = self.assigned_to_members_of(declaration);
-        let given = self.places_given(declaration)?;
-        let is_kept = given.places == [declaration]
-            && all.iter().all(|other| {
-                put_of(ast, other.place).is_some()
-                    || rests(way, &other.way).is_none_or(|(_, beyond)| !beyond.is_empty())
-            });
-        if !is_kept {
-            return None;
-        }
-        let symbol = self.get_symbol_of_declaration(declaration);
-        let members = way.iter().map(|part| match part {
-            Some(Part::Member(name)) => object_uses::Part::Member(Some(name.clone())),
-            _ => object_uses::Part::Member(None),
-        });
-        if self.may_move_the_array(symbol, &members.collect::<Vec<_>>()) {
-            return None;
-        }
-        let (value, member) = self.value_named_by(declaration)?;
-        let mut at = past_transparent(ast, value);
-        let mut left: Vec<&Option<Part>> = member.iter().chain(way).rev().collect();
-        loop {
-            match at.kind(ast) {
-                SyntaxKind::Identifier
-                | SyntaxKind::PropertyAccessExpression
-                | SyntaxKind::ElementAccessExpression => {
-                    let path = self.member_path(at)?;
-                    let Root::Variable(another) = path.root else {
-                        return None;
-                    };
-                    let rest = left.into_iter().rev().cloned();
-                    let way = path.way.into_iter().chain(rest).collect();
-                    return Some(Listed::OfAnother(another, way));
-                }
-                SyntaxKind::ObjectLiteralExpression => {
-                    let Some(Some(Part::Member(name))) = left.pop() else {
-                        return None;
-                    };
-                    at = past_transparent(ast, self.listed_member(at, name)?);
-                }
-                SyntaxKind::ArrayLiteralExpression if left.is_empty() => {
-                    return Some(Listed::Elements(self.listed_elements(at)));
-                }
-                _ => return None,
-            }
-        }
-    }
-
-    /// The value that the variable `declaration` is given where it is declared, and the member of
-    /// that which it is, where a pattern names one.
-    fn value_named_by(&self, declaration: Node) -> Option<(Node, Option<Option<Part>>)> {
-        let ast = self.ast;
-        let (value, member) = if declaration.kind(ast) == SyntaxKind::BindingElement {
-            let pattern = declaration.parent(ast);
-            if pattern.kind(ast) != SyntaxKind::ObjectBindingPattern
-                || declaration.initializer(ast).is_some()
-                || declaration.dot_dot_dot_token(ast).is_some()
-                || pattern.parent(ast).kind(ast) != SyntaxKind::VariableDeclaration
-            {
-                return None;
-            }
-            let written = declaration.property_name(ast);
-            let name = if written.is_some() {
-                written
-            } else {
-                declaration.name(ast)
-            };
-            if name.kind(ast) != SyntaxKind::Identifier {
-                return None;
-            }
-            let member = Some(Part::Member(name.text_name(ast)));
-            (pattern.parent(ast).initializer(ast), Some(member))
-        } else {
-            (declaration.initializer(ast), None)
-        };
-        value.is_some().then_some((value, member))
-    }
-
-    /// The value of the member `name` that the object literal `literal` lists, where each that it
-    /// has is listed.
-    fn listed_member(&mut self, literal: Node, name: &Name) -> Option<Node> {
-        let ast = self.ast;
-        let mut value = None;
-        for property in literal.properties(ast).iter() {
-            let given = match property.kind(ast) {
-                SyntaxKind::PropertyAssignment => property.initializer(ast),
-                SyntaxKind::ShorthandPropertyAssignment => property.name(ast),
-                _ => return None,
-            };
-            if self.name_it_writes(property).as_ref() == Some(name) {
-                value = Some(given);
-            }
-        }
-        value
     }
 
     /// Whether what `path` starts from is there before a call of the function that names it, and
@@ -965,29 +914,142 @@ impl Checker<'_> {
         let ast = self.ast;
         let mut way: Way = Vec::new();
         let mut at = past_non_null(ast, reference);
-        while matches!(
-            at.kind(ast),
-            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-        ) {
+        let mut by_a_call = Vec::new();
+        while let Some((of, part)) = self.accessed_within(at) {
             if way.len() >= LEVELS {
                 return None;
             }
-            way.push(self.part_accessed(at));
-            at = past_non_null(ast, at.expression(ast));
+            if at.kind(ast) == SyntaxKind::CallExpression && matches!(part, Some(Part::Member(_))) {
+                by_a_call.push((way.len(), is_called_by_its_name(ast, at)));
+            }
+            way.push(part);
+            at = past_non_null(ast, of);
         }
         way.reverse();
         let root = match at.kind(ast) {
             SyntaxKind::ThisKeyword => Root::This,
-            SyntaxKind::Identifier => self
-                .variable_named(at)
-                .map_or(Root::Other(at), Root::Variable),
+            SyntaxKind::Identifier => match self.variable_named(at) {
+                Some(declaration) => Root::Variable(self.variable_behind(declaration)),
+                None => Root::Other(at),
+            },
             _ => Root::Other(at),
         };
+        // (An `at`, and each position past one, is of any element where the program may move those
+        // of its array.)
+        let past = |from_the_end: usize| way.len().saturating_sub(from_the_end.saturating_add(1));
+        let by_a_call: Vec<(usize, bool)> = (by_a_call.iter())
+            .map(|&(from_the_end, by_its_name)| (past(from_the_end), by_its_name))
+            .collect();
+        let first = by_a_call.last().map_or(way.len(), |&(first, _)| first);
+        // (From the root on.)
+        let mut is_past_a_named = false;
+        for position in first..way.len() {
+            let called = by_a_call.iter().find(|(at, _)| *at == position);
+            is_past_a_named |= called.is_some_and(|&(_, by_its_name)| by_its_name);
+            let moved = match called {
+                _ if is_past_a_named => Moved::ToAnotherOrUnknown,
+                Some(_) => Moved::ToAnother,
+                None => continue,
+            };
+            let array = way.get(..position).unwrap_or_default();
+            let is_told = matches!(way.get(position), Some(Some(Part::Member(name)))
+                if index_named(ast.names.text(name)).is_some());
+            if !is_told || !self.may_be_moved_at(root, array, moved) {
+                continue;
+            }
+            if let Some(part) = way.get_mut(position) {
+                *part = Some(Part::Element);
+            }
+        }
         Some(Path {
             root,
             way,
             inside: function_around(ast, reference),
         })
+    }
+
+    /// Whether the program may move the elements of the array at `way` of what `root` has, as `moved` has
+    /// it: of one that no variable names, it may.
+    fn may_be_moved_at(&mut self, root: Root, way: &[Option<Part>], moved: Moved) -> bool {
+        let Root::Variable(declaration) = root else {
+            return true;
+        };
+        // (What is put in a `Map`'s array is there at each of its positions that is not told, and the
+        // base does not follow it there.)
+        if moved == Moved::ToAnother || way.iter().any(|part| matches!(part, Some(Part::Value(_))))
+        {
+            return !self.leaves_its_elements((declaration, way), (Moved::ToAnother, None));
+        }
+        !self.has_its_own_literal((declaration, way))
+            || !self.leaves_its_elements((declaration, way), (moved, None))
+    }
+
+    /// The variable whose value the constant of `declaration` is no more than another name of
+    /// (`const d = c;`), where nothing gives that another: the two are one.
+    fn variable_behind(&mut self, declaration: Node) -> Node {
+        let ast = self.ast;
+        let mut declaration = declaration;
+        for _ in 0..NAMES {
+            let Some(name) = name_it_is_declared_as(ast, declaration) else {
+                break;
+            };
+            let Some(another) = self.variable_named(name) else {
+                break;
+            };
+            let is_given_once = is_var_const(ast, get_root_declaration(ast, another))
+                || (self.places_given(another)).is_some_and(|given| given.places == [another]);
+            if !is_given_once {
+                break;
+            }
+            declaration = another;
+        }
+        declaration
+    }
+
+    /// The names of what the name `of` is of, and of each constant that is declared as no more than
+    /// that.
+    pub(super) fn names_that_may_be(&self, of: &str) -> FxHashSet<Name> {
+        let ast = self.ast;
+        let by_value = &self.member_targets().by_value;
+        let mut met: FxHashSet<Name> = FxHashSet::default();
+        let first = by_value.keys().find(|&key| ast.names.text(key) == of);
+        let mut pending: Vec<&Name> = first.into_iter().collect();
+        while let Some(at) = pending.pop() {
+            if met.insert(at.clone()) {
+                pending.extend(by_value.get(at).into_iter().flatten());
+            }
+        }
+        met
+    }
+
+    /// The targets that start from the name `name`, or from that of a constant which may be another
+    /// of the same value, in the order of the program.
+    fn targets_from(&self, name: Option<&Name>) -> Vec<Node> {
+        let ast = self.ast;
+        let targets = self.member_targets();
+        let own = targets.by_root.get(&name.cloned()).cloned();
+        let mut found = own.unwrap_or_default();
+        let Some(name) = name.filter(|name| targets.by_value.contains_key(name)) else {
+            return found;
+        };
+        let mut met: FxHashSet<&Name> = FxHashSet::from_iter([name]);
+        let mut pending = vec![name];
+        while let Some(name) = pending.pop() {
+            for other in targets.by_value.get(name).into_iter().flatten() {
+                if met.insert(other) {
+                    found.extend(
+                        targets
+                            .by_root
+                            .get(&Some(other.clone()))
+                            .into_iter()
+                            .flatten(),
+                    );
+                    pending.push(other);
+                }
+            }
+        }
+        found.sort_unstable_by_key(|place| (get_source_file_of_node(ast, *place), place.pos(ast)));
+        found
     }
 
     /// See [`Checker::path_assigned`], found once.
@@ -1022,6 +1084,30 @@ impl Checker<'_> {
         path.way.extend(way);
         path.inside = function_around(self.ast, place);
         Some(path)
+    }
+
+    /// What the name of a member starts from, and the way from there to what it names.
+    pub(super) fn name_and_way(&mut self, reference: Node) -> Option<(Root, Way)> {
+        self.member_path(reference)
+            .map(|path| (path.root, path.way))
+    }
+
+    /// The same of what `place` assigns, or of where a call puts it.
+    pub(super) fn name_and_way_assigned(&mut self, place: Node) -> Option<(Root, Way)> {
+        self.path_named(place).map(|path| (path.root, path.way))
+    }
+
+    /// The assignments to a part of the variable, or of the class's field, that `declaration`
+    /// declares, each with the way to that.
+    pub(super) fn ways_assigned(&mut self, declaration: Node) -> Vec<(Node, Way)> {
+        let assigned = if declaration.kind(self.ast) == SyntaxKind::PropertyDeclaration {
+            self.assigned_to_field(declaration)
+        } else {
+            self.assigned_to_members_of(declaration)
+        };
+        let ways = assigned.iter();
+        ways.map(|assigned| (assigned.place, assigned.way.clone()))
+            .collect()
     }
 
     /// What the program gives the parts of the variable of `declaration` by the name of that, each
@@ -1099,10 +1185,9 @@ impl Checker<'_> {
         } else {
             Root::Variable(declaration)
         };
-        let places = self.member_targets().by_root.get(&name).cloned();
         let mut found = Vec::new();
-        for place in places.unwrap_or_default() {
-            if let Some(path) = self.path_assigned(place)
+        for place in self.targets_from(name.as_ref()) {
+            if let Some(path) = self.path_named(place)
                 && path.root == root
             {
                 found.push(Assigned {
@@ -1153,10 +1238,7 @@ impl Checker<'_> {
                 at = past_non_null(ast, container);
                 beyond = way;
             }
-            while matches!(
-                at.kind(ast),
-                SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-            ) {
+            while let Some((of, part)) = self.accessed_within(at) {
                 if self.field_accessed(at) == Some(field) {
                     beyond.reverse();
                     if let Some(mut path) = self.member_path(at) {
@@ -1169,8 +1251,8 @@ impl Checker<'_> {
                     }
                     break;
                 }
-                beyond.push(self.part_accessed(at));
-                at = past_non_null(ast, at.expression(ast));
+                beyond.push(part);
+                at = past_non_null(ast, of);
             }
             // (Past that none of what calls put there is told, and then nothing.)
             if found.len() > PLACES && !is_any_left_out {
@@ -1249,6 +1331,9 @@ impl Checker<'_> {
     /// The class's field of no written type that `access` reads, or writes.
     pub(super) fn field_accessed(&mut self, access: Node) -> Option<Node> {
         let ast = self.ast;
+        if !is_an_access(ast, access) {
+            return None;
+        }
         if let Some(field) = super::held_empties::private_field(ast, access) {
             return Some(field);
         }
@@ -1279,12 +1364,17 @@ impl Checker<'_> {
         let ast = self.ast;
         self.strict_check.assigned_members.targets.get_or_init(|| {
             let mut targets = Targets::default();
+            let mut by_file: Vec<(Node, Vec<Node>)> = Vec::new();
             let mut all: Vec<Node> = Vec::new();
+            let mut calls: Vec<(Node, Vec<Node>)> = Vec::new();
             let is_written =
                 |file: &Node| !with_source_file_info(ast, *file, |info| info.is_declaration_file);
             let mut pending: Vec<Node> = self.files.iter().copied().filter(is_written).collect();
             pending.reverse();
             while let Some(node) = pending.pop() {
+                if let Some((_, known)) = by_file.last_mut() {
+                    known.append(&mut all);
+                }
                 if matches!(
                     node.kind(ast),
                     SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
@@ -1293,6 +1383,16 @@ impl Checker<'_> {
                 {
                     targets.add(ast, node, node);
                     all.push(node);
+                }
+                targets.calls_unseen |= is_called_unseen(ast, node);
+                if node.kind(ast) == SyntaxKind::SourceFile {
+                    calls.push((node, Vec::new()));
+                    by_file.push((node, Vec::new()));
+                }
+                if is_call_or_new_expression(ast, node)
+                    && let Some((_, calls)) = calls.last_mut()
+                {
+                    calls.push(node);
                 }
                 if node.kind(ast) == SyntaxKind::CallExpression {
                     let first = all.len();
@@ -1303,6 +1403,10 @@ impl Checker<'_> {
                         }
                     }
                 }
+                if let Some(value) = name_it_is_declared_as(ast, node) {
+                    let names = targets.by_value.entry(value.text_name(ast)).or_default();
+                    names.push(node.name(ast).text_name(ast));
+                }
                 let from = pending.len();
                 node.for_each_child(ast, |child| {
                     pending.push(child);
@@ -1312,7 +1416,11 @@ impl Checker<'_> {
                     children.reverse();
                 }
             }
-            targets.all = Rc::new(all);
+            if let Some((_, known)) = by_file.last_mut() {
+                known.append(&mut all);
+            }
+            targets.by_file = Rc::new(by_file);
+            targets.calls = Rc::new(calls);
             targets
         })
     }
@@ -1323,14 +1431,11 @@ impl Checker<'_> {
         let ast = self.ast;
         let own = self.type_of_value(target);
         let mut at = target;
-        while matches!(
-            at.kind(ast),
-            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-        ) {
+        while let Some((of, _)) = self.accessed_within(at) {
             if let Some(field) = self.field_accessed(at) {
                 return (field, own);
             }
-            at = past_non_null(ast, at.expression(ast));
+            at = past_non_null(ast, of);
         }
         let declaration = if at.kind(ast) == SyntaxKind::Identifier {
             self.variable_named(at)
@@ -1431,6 +1536,21 @@ impl Checker<'_> {
     }
 }
 
+/// The name that the constant of `declaration`, of no written type, is declared as no more than the
+/// value of.
+pub(super) fn name_it_is_declared_as(ast: &Ast, declaration: Node) -> Option<Node> {
+    if declaration.kind(ast) != SyntaxKind::VariableDeclaration
+        || declaration.type_(ast).is_some()
+        || declaration.initializer(ast).is_nil()
+        || declaration.name(ast).kind(ast) != SyntaxKind::Identifier
+        || !is_var_const(ast, declaration)
+    {
+        return None;
+    }
+    let value = past_non_null(ast, declaration.initializer(ast));
+    (value.kind(ast) == SyntaxKind::Identifier).then_some(value)
+}
+
 /// What the value of `place`, which gives a variable of a written type one, is followed from: of its
 /// declaration, its name.
 pub(super) fn value_of_a_typed(ast: &Ast, place: Node) -> Node {
@@ -1446,15 +1566,14 @@ impl Targets {
     fn add(&mut self, ast: &Ast, target: Node, place: Node) {
         let mut met: Vec<Name> = Vec::new();
         let mut at = target;
-        while matches!(
-            at.kind(ast),
-            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-        ) {
+        while let Some(of) = may_be_accessed_within(ast, at) {
             if met.len() >= LEVELS {
                 return;
             }
             let name = if at.kind(ast) == SyntaxKind::PropertyAccessExpression {
                 Some(at.name(ast).text_name(ast))
+            } else if at.kind(ast) == SyntaxKind::CallExpression {
+                None
             } else {
                 let key = past_transparent(ast, at.argument_expression(ast));
                 is_string_literal_like(ast, key).then(|| key.text_name(ast))
@@ -1465,7 +1584,7 @@ impl Targets {
                 self.by_member.entry(name.clone()).or_default().push(place);
                 met.push(name);
             }
-            at = past_non_null(ast, at.expression(ast));
+            at = past_non_null(ast, of);
         }
         let root = match at.kind(ast) {
             SyntaxKind::Identifier => Some(at.text_name(ast)),

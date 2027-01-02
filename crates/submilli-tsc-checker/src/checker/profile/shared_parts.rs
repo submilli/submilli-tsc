@@ -1293,6 +1293,11 @@ pub(super) fn rests<'a>(
 ) -> Option<(&'a [Option<Part>], &'a [Option<Part>])> {
     let may_be_one = |pair: (&Option<Part>, &Option<Part>)| match pair {
         (Some(Part::Member(one)), Some(Part::Member(other))) => one == other,
+        // (Of a key that is not known, any.)
+        (Some(Part::Value(one)), Some(Part::Value(other))) => {
+            one.is_none() || other.is_none() || one == other
+        }
+        (Some(Part::Value(_)), Some(_)) | (Some(_), Some(Part::Value(_))) => false,
         _ => true,
     };
     let shared = one.len().min(other.len());

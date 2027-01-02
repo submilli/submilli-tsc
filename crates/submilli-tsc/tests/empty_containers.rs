@@ -160,6 +160,11 @@ fn what_another_module_gives_is_met_in_any_order() {
             "c.x[0]!",
             "const f = (e: typeof c): void => { e.x = (o = []); }; f(c);",
         ),
+        (
+            "{ x: [] }",
+            "c.x[0]!",
+            "((e: typeof c): void => { e.x = (o = []); })(c);",
+        ),
         ("[[]]", "c[1]![0]!", "c.push((o = []));"),
         (
             "{ x: [[]] }",

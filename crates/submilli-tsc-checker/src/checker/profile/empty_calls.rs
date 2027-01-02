@@ -32,6 +32,7 @@ use super::fresh_values::Filled;
 use super::held_empties::{HeldPart, Holder};
 use super::joint_types::Part;
 use super::pattern_values::index_named;
+use super::put_values::gives_its_container;
 use super::relations::{Outcome, PairPlace, RunOf};
 use super::written_values::{past_transparent, returns_as_written, values_of_returns};
 use crate::prelude::*;
@@ -130,7 +131,8 @@ impl Checker<'_> {
             self.empties_put_by(call, (&mut *steps, depth), found);
         }
         let filled = method.and_then(|method| self.fills_an_array(method));
-        if filled.is_some_and(Filled::is_receiver) {
+        let is_receiver = method.is_some() && gives_its_container(self.ast, call);
+        if is_receiver || filled.is_some_and(Filled::is_receiver) {
             if let Some(receiver) = self.receiver_of(call) {
                 self.empties_of(receiver, (steps, depth), found);
             }
@@ -443,6 +445,7 @@ impl Checker<'_> {
         let receiver = self.receiver_of(call)?;
         let mut found = Vec::new();
         self.empties_of(receiver, bounds, &mut found);
+        self.name_by_its_collection(receiver, &mut found);
         Some(found)
     }
 
@@ -514,6 +517,7 @@ impl Checker<'_> {
                     // (Each is an argument: one of the rest, where the first is.)
                     let whole = argument.expression(ast);
                     self.empties_of(whole, (&mut *steps, depth), &mut found);
+                    self.name_by_its_collection(whole, &mut found);
                     let elements = found.iter().filter_map(|held| self.element_held(held));
                     found = elements.collect();
                 }
@@ -787,6 +791,7 @@ impl Checker<'_> {
                     self.strict_check.held_empties.made_around.insert(made);
                     made
                 }
+                Part::Value(_) => self.map_of_values(object, around)?,
                 _ => self.create_array_type(around),
             };
         }

@@ -46,11 +46,12 @@ use super::assigned_members::{GivenThere, MetMembers, value_of_a_typed};
 use super::empty_calls::CallHeld;
 use super::empty_reads::Within;
 use super::joint_types::Part;
+use super::listed_elements::is_called_by_its_name;
 use super::member_variance::ValueHold;
 use super::met_values::is_a_field_of_no_type;
 use super::operator_uses::operands_of;
 use super::pattern_values::{Step, Wanted, index_named, is_a_rest, is_pattern, level_of};
-use super::put_values::put_of;
+use super::put_values::{is_put_at_a_key, put_of};
 use super::relations::{Outcome, RunOf};
 use super::shared_parts::{Way, is_a_default, is_checked_there, rests, target_of};
 use super::written_values::{
@@ -1089,14 +1090,19 @@ impl Checker<'_> {
         };
         *steps = left;
         let is_awaiting = self.strict_check.held_empties.awaited.is_some();
-        if value.is_nil() || found.len() >= PLACES || is_awaiting {
+        if value.is_nil() || found.len() >= PLACES || is_awaiting || self.out_of_work() {
             return;
         }
         let mut ways = Vec::new();
         if object_ways(ast, value, &mut ways) {
             for way in ways {
                 let mut inner = Vec::new();
-                self.empties_of(way, (&mut *steps, depth), &mut inner);
+                // (What a part of `m.get("k")!` asks of, it asks of what that reads.)
+                let is_of_a_part = is_of_a_part
+                    && value.kind(ast) == SyntaxKind::NonNullExpression
+                    && self.element_called(past_transparent(ast, way)).is_some();
+                let whole = (past_transparent(ast, way), is_of_a_part);
+                self.empties_of_what(whole, (&mut *steps, depth), &mut inner);
                 match left_by(ast, value, way) {
                     Some(facts) => found.extend(
                         inner
@@ -1158,6 +1164,12 @@ impl Checker<'_> {
                     found.extend(self.empties_of_the_members(&given));
                 }
             }
+            SyntaxKind::CallExpression if self.element_called(value).is_some() => {
+                self.empties_of_an_access((value, is_of_a_part), (steps, depth), found);
+                self.name_by_the_key(value, found);
+            }
+            SyntaxKind::NewExpression
+                if self.empties_of_entries(value, (&mut *steps, depth), found) => {}
             SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
                 if let Some(known) = self.empties_read(value) {
                     found.extend(known.iter().map(read_elsewhere));
@@ -1170,12 +1182,8 @@ impl Checker<'_> {
                 self.name_by_the_key(value, found);
             }
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
-                let whole = past_transparent(ast, value.expression(ast));
-                let mut around = Vec::new();
-                let asks = self.asks_its_assignments(value);
-                self.empties_of_what((whole, asks), (&mut *steps, depth), &mut around);
-                self.empties_of_a_member((value, is_of_a_part), &around, found);
-                self.empties_past_a_question(value, (&mut *steps, depth), found);
+                let bounds = (&mut *steps, depth);
+                self.empties_of_an_access((value, is_of_a_part), bounds, found);
                 if value.kind(ast) == SyntaxKind::ElementAccessExpression {
                     self.empties_of_an_operation(value, (steps, depth), found);
                 }
@@ -1198,6 +1206,24 @@ impl Checker<'_> {
             }
         }
         found.truncate(PLACES);
+    }
+
+    /// See [`Checker::empties_of_what`], of what reads a part of another value.
+    fn empties_of_an_access(
+        &mut self,
+        (value, is_of_a_part): (Node, bool),
+        (steps, depth): (&mut usize, usize),
+        found: &mut Vec<HeldPart>,
+    ) {
+        let Some((whole, _)) = self.accessed_within(value) else {
+            return;
+        };
+        let whole = past_transparent(self.ast, whole);
+        let mut around = Vec::new();
+        let asks = self.asks_its_assignments(value);
+        self.empties_of_what((whole, asks), (&mut *steps, depth), &mut around);
+        self.empties_of_a_member((value, is_of_a_part), &around, found);
+        self.empties_past_a_question(value, (steps, depth), found);
     }
 
     /// Adds to `found` the declared function `function`, as [`Checker::empties_of_a_function`] does:
@@ -1365,13 +1391,59 @@ impl Checker<'_> {
             .then_some(Part::Element)
     }
 
+    /// The type of `key`, at which a `Map` has a value or by which a method is called in brackets. In a
+    /// file that the program's check has not come to it is not checked, for a name there may be of a
+    /// declaration that is typed by what this is a part of: it is that of what is written, of the key
+    /// or of the variable that it names, and none of any other.
+    pub(super) fn type_of_a_key(&mut self, key: Node) -> TypeId {
+        let ast = self.ast;
+        if !self.is_in_a_file_to_come(key) {
+            return self.type_of_value(key);
+        }
+        let mut written = past_transparent(ast, key);
+        if written.kind(ast) == SyntaxKind::Identifier {
+            let mut names = self.written_names();
+            let Some(variable) = self.sure_value(written, &mut names) else {
+                return TypeId::NIL;
+            };
+            let declaration = self.sym(variable).value_declaration;
+            let is_typed = declaration.is_some()
+                && matches!(
+                    declaration.kind(ast),
+                    SyntaxKind::VariableDeclaration | SyntaxKind::Parameter
+                )
+                && declaration.type_(ast).is_some();
+            if is_typed {
+                return self.get_type_of_symbol(variable);
+            }
+            let Some(value) = self.value_of_variable(written) else {
+                return TypeId::NIL;
+            };
+            written = value;
+        }
+        let is_a_literal =
+            is_string_literal_like(ast, written) || written.kind(ast) == SyntaxKind::NumericLiteral;
+        if is_a_literal {
+            self.type_of_value(written)
+        } else {
+            TypeId::NIL
+        }
+    }
+
     /// Whether the places of what `access` reads are asked of the assignments that name it
     /// ([`Checker::empties_of_a_member`]), so that what it is a part of need not tell them.
     fn asks_its_assignments(&mut self, access: Node) -> bool {
-        let Some(part) = self.part_accessed(access) else {
+        let Some((whole, Some(part))) = self.accessed_within(access) else {
             return false;
         };
-        let of = self.type_of_value(past_transparent(self.ast, access.expression(self.ast)));
+        // (Of an `at` of an array that may be moved, what it is a part of tells them too, as at the base.)
+        if matches!(part, Part::Member(_))
+            && is_called_by_its_name(self.ast, access)
+            && !self.is_its_variables_own(whole)
+        {
+            return false;
+        }
+        let of = self.type_of_value(past_transparent(self.ast, whole));
         self.field_accessed(access).is_some()
             || of.is_some()
                 && self
@@ -1388,8 +1460,25 @@ impl Checker<'_> {
         found: &mut Vec<HeldPart>,
     ) {
         let ast = self.ast;
-        let part = [self.part_accessed(access)];
-        let of = self.type_of_value(past_transparent(ast, access.expression(ast)));
+        let Some((whole, part)) = self.accessed_within(access) else {
+            return;
+        };
+        let is_a_call = access.kind(ast) == SyntaxKind::CallExpression;
+        let of = self.type_of_value(past_transparent(ast, whole));
+        let mut bare = Vec::new();
+        let all = around;
+        let around = if matches!(part, Some(Part::Value(_))) {
+            bare.extend_from_slice(around);
+            self.leave_those_of_another(whole, &part, &mut bare);
+            bare.as_slice()
+        } else {
+            around
+        };
+        let mut moved = around.to_vec();
+        let is_by_its_name = is_called_by_its_name(ast, access);
+        self.leave_their_positions((whole, is_by_its_name), &mut moved);
+        let around = moved.as_slice();
+        let part = [part];
         let declared = match &part {
             [Some(part)] if of.is_some() => self.part_type_of_each(of, part),
             _ => None,
@@ -1404,11 +1493,15 @@ impl Checker<'_> {
             }
         };
         if is_of_a_part {
-            // (What a call puts in the whole of it, its part asks for too.)
-            met.given
-                .retain(|given| given.part.is_empty() && put_of(ast, given.place).is_none());
+            // (What a call puts in the whole of it, its part asks for too; not what it puts in the
+            // place of that.)
+            met.given.retain(|given| {
+                given.part.is_empty()
+                    && (put_of(ast, given.place).is_none() || is_put_at_a_key(ast, given.place))
+            });
         }
         let mut held = self.empties_of_the_members(&met.given);
+        let assigned = held.len();
         if met.is_as_made {
             match field {
                 Some(field) => held.extend(self.empties_declared(field).iter().cloned()),
@@ -1429,12 +1522,34 @@ impl Checker<'_> {
                 }
             }
         }
+        if is_a_call && self.is_untold_at_its_key(&held, (whole, &part)) {
+            held.extend(self.empties_at_another(whole, (&part, all)));
+        }
+        if is_by_its_name {
+            // (What is assigned within a `Map`'s array is at the position that is written: the base does
+            // not follow it there.)
+            let is_of_a_map = matches!(part, [Some(Part::Value(_))]);
+            let past = if is_of_a_map { assigned } else { 0 };
+            let held = held.get_mut(past..).unwrap_or_default();
+            self.leave_positions_past_a_call(access, held);
+        }
         let mut known: FxHashSet<HeldPart> = FxHashSet::default();
         for held in held {
             let held = read_elsewhere(&held);
-            if known.insert(held.clone()) {
+            if !known.insert(held.clone()) {
+                continue;
+            }
+            if is_a_call {
+                found.push(self.or_missing(held));
+            } else {
                 found.extend(self.part_after_tests(access, held));
             }
+        }
+        if is_a_call {
+            return;
+        }
+        if let Some(own) = declared {
+            found.extend(self.bare_at_its_position(access, &met, own));
         }
         if let Some(declared) = declared {
             found.extend(self.elements_narrowed_by(access, declared));
@@ -1515,6 +1630,7 @@ impl Checker<'_> {
             let mut inner = Vec::new();
             if element.kind(ast) == SyntaxKind::SpreadElement {
                 self.empties_of(element.expression(ast), (&mut *steps, depth), &mut inner);
+                self.name_by_its_collection(element.expression(ast), &mut inner);
                 found.extend(inner.into_iter().filter_map(|held| self.part_spread(held)));
                 continue;
             }
@@ -1541,6 +1657,9 @@ impl Checker<'_> {
 
     /// What of `held`, of an array or an iterator, an array has that it is spread in.
     pub(super) fn part_spread(&mut self, mut held: HeldPart) -> Option<HeldPart> {
+        if let Some(Some(Part::Value(_))) = held.way.first() {
+            return Some(self.within_an_entry(&held).within(Part::Element));
+        }
         if let Some(first) = held.way.first_mut() {
             *first = Some(Part::Element);
             return Some(held);
@@ -1583,6 +1702,9 @@ impl Checker<'_> {
 
     /// What of `held`, of an array or an iterator, each element is that it gives.
     pub(super) fn element_held(&mut self, held: &HeldPart) -> Option<HeldPart> {
+        if let Some(Some(Part::Value(_))) = held.way.first() {
+            return Some(self.within_an_entry(held));
+        }
         if !held.way.is_empty() {
             return self.part_held(held, &[Some(Part::Element)]);
         }
@@ -1615,7 +1737,11 @@ impl Checker<'_> {
                 let value = property.expression(ast);
                 self.empties_of(value, (&mut *steps, depth), &mut inner);
                 for held in inner {
-                    found.extend(self.members_held(held, &written));
+                    if held.way.is_empty() && self.is_never(held.own) {
+                        found.extend(self.members_of_an_element(literal, &held, &written));
+                    } else {
+                        found.extend(self.members_held(held, &written));
+                    }
                 }
                 // (It writes over those of an earlier spread that its type requires.)
                 let ty = self.type_of_value(value);
@@ -1673,10 +1799,39 @@ impl Checker<'_> {
         vec![name.map(Part::Member)]
     }
 
+    /// What of `held`, of an element that TypeScript has as a `never`, the object literal `literal`
+    /// has that it is spread in: of the members that its type lists, but those of the names `but`.
+    fn members_of_an_element(
+        &mut self,
+        literal: Node,
+        held: &HeldPart,
+        but: &FxHashSet<Name>,
+    ) -> Vec<HeldPart> {
+        let whole = self.type_of_value(literal);
+        let mut found = Vec::new();
+        for object in self.objects_of(whole) {
+            for property in self.get_properties_of_type(object).to_vec() {
+                let name = self.sym(property).name.clone();
+                if but.contains(&name) {
+                    continue;
+                }
+                let part = Part::Member(name);
+                let member = self.part_held(held, &[Some(part.clone())]);
+                found.extend(member.map(|member| member.within(part)));
+            }
+        }
+        found
+    }
+
     /// What of `held`, of an object, a copy of its members but those of the names `but` has.
     pub(super) fn members_held(&mut self, held: HeldPart, but: &FxHashSet<Name>) -> Vec<HeldPart> {
         if let Some(first) = held.way.first() {
-            let is_left = matches!(first, Some(Part::Member(name)) if but.contains(name));
+            let is_left = match first {
+                Some(Part::Member(name)) => but.contains(name),
+                // (What a `Map` has is no member of it.)
+                Some(Part::Value(_)) => true,
+                _ => false,
+            };
             return if is_left { Vec::new() } else { vec![held] };
         }
         let mut found = Vec::new();
@@ -1702,6 +1857,9 @@ impl Checker<'_> {
 
     /// What of `held`, of an array, a new one of its elements from the position `from` on.
     pub(super) fn elements_held(&mut self, mut held: HeldPart, from: usize) -> Vec<HeldPart> {
+        if let Some(Some(Part::Value(_))) = held.way.first() {
+            return vec![self.within_an_entry(&held).within(Part::Element)];
+        }
         if let Some(first) = held.way.first_mut() {
             if let Some(Part::Member(name)) = first
                 && let Some(position) = index_named(self.ast.names.text(name))
@@ -2006,6 +2164,7 @@ impl Checker<'_> {
         {
             let mut iterated = Vec::new();
             self.empties_of(turn.expression(ast), (steps, depth), &mut iterated);
+            self.name_by_its_collection(turn.expression(ast), &mut iterated);
             held.extend(iterated.iter().filter_map(|held| self.element_held(held)));
         }
         held

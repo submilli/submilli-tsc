@@ -1782,11 +1782,23 @@ impl Checker<'_> {
             && self.bound_value(callee, &mut names) == Some(class)
     }
 
+    /// Whether a subclass of the program has a member `name` of its own beside that of its base.
+    pub(super) fn is_overridden(&mut self, name: &Name) -> bool {
+        self.places().overridden.contains(name)
+    }
+
     /// Whether the program may read the member `name` in brackets: it writes the
     /// text as a string, or a key whose type is of the name (``c[`ke${part}` as
     /// const]``).
     pub(super) fn is_quoted(&mut self, name: &Name) -> bool {
         self.places().quoted.contains(name) || self.names_of_keys().contains(name)
+    }
+
+    /// Whether the program has a key in brackets in a file that its check has not come to, whose type
+    /// is not asked for before that.
+    pub(super) fn has_keys_to_come(&mut self) -> bool {
+        let places = self.places();
+        (places.keys.iter()).any(|&key| self.is_in_a_file_to_come(key))
     }
 
     /// The names that the types of the program's keys in brackets are of, but

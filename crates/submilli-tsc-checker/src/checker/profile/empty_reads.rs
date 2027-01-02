@@ -389,6 +389,11 @@ impl Checker<'_> {
     /// `target`: of those of its members too that a class declares with no written type.
     fn empties_cast_to(&mut self, operand: Node, target: TypeId) -> Vec<HeldPart> {
         let mut found = self.empties_at(operand);
+        for held in &mut found {
+            if let Some(whole) = self.within_its_map(operand, held) {
+                *held = whole;
+            }
+        }
         let of = self.type_of_value(operand);
         if of.is_some() && target.is_some() {
             found.extend(self.once_followed(|c| c.empties_of_members_given((of, target))));
@@ -1667,7 +1672,7 @@ impl Checker<'_> {
 
     /// The type parameter that stands for the element of the empty array that is the part `way`
     /// of what `place` gives `declaration`.
-    fn reader_of(&mut self, (place, way): (Node, &Way), declaration: Node) -> TypeId {
+    pub(super) fn reader_of(&mut self, (place, way): (Node, &Way), declaration: Node) -> TypeId {
         let named = (place, way.clone());
         if let Some(&known) = self.readers().named.get(&named) {
             return known;
@@ -1721,17 +1726,10 @@ impl Checker<'_> {
     /// another read at the same key has is the same array. At any other read it is no one's, as the
     /// arrays of two keys, or of two collections that one function makes, are two.
     pub(super) fn name_by_the_key(&mut self, call: Node, found: &mut Vec<HeldPart>) {
-        let is_of_a_collection = |c: &Self, held: &HeldPart| match held.holder {
-            Holder::Readers(reader) => (c.readers().arrays)
-                .get(&c.array_read(reader))
-                .filter(|array| array.declaration.kind(c.ast) == SyntaxKind::NewExpression)
-                .map(|_| reader),
-            _ => None,
-        };
         if call.kind(self.ast) != SyntaxKind::CallExpression
             || found
                 .iter()
-                .all(|held| is_of_a_collection(self, held).is_none())
+                .all(|held| self.reader_of_a_collections(held).is_none())
         {
             return;
         }
@@ -1739,7 +1737,7 @@ impl Checker<'_> {
             return;
         };
         for held in found {
-            let Some(reader) = is_of_a_collection(self, held) else {
+            let Some(reader) = self.reader_of_a_collections(held) else {
                 continue;
             };
             let way = way.iter().chain(&held.way).cloned().collect();
@@ -1748,6 +1746,44 @@ impl Checker<'_> {
             let mapper = self.new_simple_type_mapper(reader, named);
             held.place = self.instantiate_type(held.place, mapper);
             held.holder = Holder::Readers(named);
+        }
+    }
+
+    /// What stands for the element of the empty array `held`, where the `new` that made a collection
+    /// with it is what names it yet.
+    pub(super) fn reader_of_a_collections(&self, held: &HeldPart) -> Option<TypeId> {
+        let Holder::Readers(reader) = held.holder else {
+            return None;
+        };
+        let array = self.readers().arrays.get(&self.array_read(reader))?;
+        (array.declaration.kind(self.ast) == SyntaxKind::NewExpression).then_some(reader)
+    }
+
+    /// The same of a collection that is read at no key, where it was made with one array alone
+    /// (`new Set([[]])`): each read of it has that.
+    pub(super) fn name_by_its_collection(&mut self, collection: Node, found: &mut [HeldPart]) {
+        let ast = self.ast;
+        let is_of_one = |c: &Self, held: &HeldPart| match held.holder {
+            Holder::Readers(reader) => (c.readers().arrays)
+                .get(&c.array_read(reader))
+                .filter(|array| is_made_with_one(ast, array.declaration))
+                .map(|_| reader),
+            _ => None,
+        };
+        if found.iter().all(|held| is_of_one(self, held).is_none()) {
+            return;
+        }
+        let Some((declaration, mut way)) = self.collection_named(collection, None) else {
+            return;
+        };
+        way.push(Some(Part::Element));
+        let named = self.reader_of((declaration, &way), declaration);
+        for held in found {
+            if let Some(reader) = is_of_one(self, held) {
+                let mapper = self.new_simple_type_mapper(reader, named);
+                held.place = self.instantiate_type(held.place, mapper);
+                held.holder = Holder::Readers(named);
+            }
         }
     }
 
@@ -1764,7 +1800,8 @@ impl Checker<'_> {
             return None;
         }
         let receiver = self.receiver_of(call)?;
-        let (declaration, mut way) = self.collection_named(receiver)?;
+        let at = self.value_at(key);
+        let (declaration, mut way) = self.collection_named(receiver, Some(&at))?;
         way.push(Some(Part::Member(key.text_name(ast))));
         Some((declaration, way))
     }
@@ -2081,4 +2118,24 @@ impl Checker<'_> {
         let of = if is_written { Use::Writes } else { Use::Reads };
         Some((element, of))
     }
+}
+
+/// Whether `value` makes a collection with an array literal of one element, an empty array.
+fn is_made_with_one(ast: &Ast, value: Node) -> bool {
+    if value.kind(ast) != SyntaxKind::NewExpression {
+        return false;
+    }
+    let Some(list) = value.arguments(ast).iter().next() else {
+        return false;
+    };
+    let list = past_transparent(ast, list);
+    if list.kind(ast) != SyntaxKind::ArrayLiteralExpression {
+        return false;
+    }
+    let elements = list.elements(ast);
+    let element = elements
+        .iter()
+        .next()
+        .map(|only| past_transparent(ast, only));
+    elements.len() == 1 && element.is_some_and(|only| is_empty_array_literal(ast, only))
 }

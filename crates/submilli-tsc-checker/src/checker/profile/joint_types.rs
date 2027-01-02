@@ -183,6 +183,9 @@ pub(super) struct Kept {
 pub(super) enum Part {
     Member(Name),
     Element,
+    /// What a `Map` has at the key of this literal type, or at any: on the way to an empty array
+    /// alone ([`super::map_values`]).
+    Value(Option<TypeId>),
 }
 
 /// What a place sees of a value that it holds, or holds a part of.
@@ -1032,6 +1035,7 @@ impl Checker<'_> {
                 let number = self.number_type;
                 self.get_index_type_of_type(ty, number)
             }
+            Part::Value(_) => return self.value_of_a_map(ty),
         };
         Some(found).filter(|found| found.is_some())
     }

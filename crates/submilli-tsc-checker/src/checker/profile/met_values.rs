@@ -40,6 +40,7 @@ use super::pattern_values::{Wanted, is_a_rest};
 use super::put_values::put_of;
 use super::shared_parts::is_a_default;
 use super::written_values::{past_transparent, returns_as_written};
+use crate::checker::work::FLOW_STEPS;
 use crate::prelude::*;
 use std::cell::OnceCell;
 
@@ -119,12 +120,7 @@ pub(super) struct Given {
 impl Given {
     /// What gives a member a value in the function that reads it, where `known` says what each
     /// leaves, and nothing else does; its first place, `whole`, is what the member is a part of.
-    /// Those of `before_the_start` may have run in an earlier call of the function.
-    pub(super) fn of_a_member(
-        ast: &Ast,
-        (whole, mut before_the_start): (Node, Vec<Node>),
-        known: FxHashMap<Node, Leaves>,
-    ) -> Self {
+    pub(super) fn of_a_member(ast: &Ast, whole: Node, known: FxHashMap<Node, Leaves>) -> Self {
         let mut places: Vec<Node> = known
             .iter()
             .filter(|&(_, &leaves)| leaves != Leaves::TheWhole)
@@ -133,7 +129,6 @@ impl Given {
         places.sort_unstable_by_key(|place| place.pos(ast));
         let in_a_test = |place: &Node| is_in_the_test_of_a_case(ast, *place);
         let in_tests = places.iter().copied().filter(in_a_test).collect();
-        before_the_start.retain(|place| places.contains(place));
         let mut put: Vec<(i32, i32, Node)> = (places.iter())
             .filter_map(|&place| {
                 let call = put_of(ast, place)?.call;
@@ -146,9 +141,14 @@ impl Given {
             known,
             elsewhere: Vec::new(),
             in_tests,
-            before_the_start,
+            before_the_start: Vec::new(),
             put,
         }
+    }
+
+    /// Takes `places` as those that an earlier call of the function may have left.
+    pub(super) fn starts_with(&mut self, places: Vec<Node>) {
+        self.before_the_start = places;
     }
 
     /// Whether `place` is one that the flow tells of.
@@ -179,6 +179,19 @@ struct LabelLeft {
     ways: Vec<FlowNodeId>,
     /// The one of a `finally` around it, which the walk is to meet after it.
     outer: usize,
+}
+
+/// A walk of the flow back to what gives a value.
+#[derive(Clone, Copy)]
+struct Walk {
+    /// The name or the access that it starts from, and what that reads; none where it starts from
+    /// the ends of a function.
+    read: Option<(Node, Read)>,
+    /// The function that it starts in, and the one that the value is made or given in.
+    inside: Node,
+    home: Node,
+    /// The variable that is read, where one is.
+    symbol: SymbolId,
 }
 
 impl Checker<'_> {
@@ -369,7 +382,7 @@ impl Checker<'_> {
     fn walk_to_the_places(&mut self, read: Node, of: Read, given: &Given) -> Option<Vec<Node>> {
         let ast = self.ast;
         let &whole = given.places.first()?;
-        let mut inside = function_around(ast, read);
+        let inside = function_around(ast, read);
         // (A member is asked for in the function that reads it alone.)
         let (home, symbol) = match of {
             Read::Variable(declaration) => (
@@ -386,20 +399,65 @@ impl Checker<'_> {
         }
         // (What a function gives that is not the one read in, it may give at any time.)
         let mut met: FxHashSet<Node> = given.elsewhere.iter().copied().collect();
+        let walk = Walk {
+            read: Some((read, of)),
+            inside,
+            home,
+            symbol,
+        };
+        self.walk_back(walk, &[get_flow_node_of_node(ast, read)], given, &mut met)?;
+        let mut met: Vec<Node> = met.into_iter().collect();
+        met.sort_unstable_by_key(|place| (get_source_file_of_node(ast, *place), place.pos(ast)));
+        Some(met)
+    }
+
+    /// Those of `given`, which give a member of a value that the function `inside` reads, that the
+    /// flow leads from to one of its nodes `from`; none where it may be each.
+    pub(super) fn walk_from_the_ends(
+        &mut self,
+        inside: Node,
+        from: &[FlowNodeId],
+        given: &Given,
+    ) -> Option<FxHashSet<Node>> {
+        let mut met = FxHashSet::default();
+        let walk = Walk {
+            read: None,
+            inside,
+            home: inside,
+            symbol: SymbolId::NIL,
+        };
+        self.walk_back(walk, from, given, &mut met)?;
+        Some(met)
+    }
+
+    /// Adds to `met` those of `given` that the flow leads from to one of its nodes `from`; none
+    /// where that may be each.
+    fn walk_back(
+        &mut self,
+        walk: Walk,
+        from: &[FlowNodeId],
+        given: &Given,
+        met: &mut FxHashSet<Node>,
+    ) -> Option<()> {
+        let ast = self.ast;
+        let &whole = given.places.first()?;
+        let mut inside = walk.inside;
         // (The first is none.)
         let mut left: Vec<LabelLeft> = Vec::new();
         let mut known_left: FxHashMap<(FlowNodeId, usize), usize> = FxHashMap::default();
         let mut seen: FxHashSet<(FlowNodeId, usize)> = FxHashSet::default();
-        let mut pending = vec![(get_flow_node_of_node(ast, read), 0)];
+        let mut pending: Vec<(FlowNodeId, usize)> = from.iter().map(|&flow| (flow, 0)).collect();
         while let Some((flow, within)) = pending.pop() {
             if flow.is_nil() || !seen.insert((flow, within)) {
                 continue;
             }
-            if seen.len() > STEPS {
+            self.spend(FLOW_STEPS);
+            if seen.len() > STEPS || self.out_of_work() {
                 return None;
             }
             // (A read before this one went on from here.)
             if within == 0
+                && let Some((_, of)) = walk.read
                 && let Some(known) = self.strict_check.met_values.met.get(&(of, flow))
             {
                 met.extend(known.iter().copied());
@@ -414,7 +472,7 @@ impl Checker<'_> {
                 continue;
             }
             if flags.intersects(FlowFlags::START) {
-                if inside == home {
+                if inside == walk.home {
                     // (A parameter has its value where its function starts.)
                     met.insert(whole);
                     met.extend(given.before_the_start.iter().copied());
@@ -426,7 +484,7 @@ impl Checker<'_> {
                     return None;
                 }
                 inside = function_around(ast, data.node);
-                if inside != home && !self.is_past_each_assignment(symbol, inside) {
+                if inside != walk.home && !self.is_past_each_assignment(walk.symbol, inside) {
                     return None;
                 }
                 pending.push((data.node.flow_node(ast), 0));
@@ -457,7 +515,9 @@ impl Checker<'_> {
             }
             if flags.intersects(FlowFlags::SUBMILLI_CASE_WRITES) {
                 // (The tests that the `switch` went through may have assigned it: O-187.)
-                if self.case_test_writes(read, data).is_some() {
+                let writes =
+                    (walk.read).is_none_or(|(read, _)| self.case_test_writes(read, data).is_some());
+                if writes {
                     met.extend(given.in_tests.iter().copied());
                 }
             } else if flags.intersects(FlowFlags::ASSIGNMENT) {
@@ -482,9 +542,7 @@ impl Checker<'_> {
                 pending.extend(data.antecedents.iter().map(|&before| (before, within)));
             }
         }
-        let mut met: Vec<Node> = met.into_iter().collect();
-        met.sort_unstable_by_key(|place| (get_source_file_of_node(ast, *place), place.pos(ast)));
-        Some(met)
+        Some(())
     }
 
     /// Whether the function `inside` runs past each assignment of the variable `symbol`, where
