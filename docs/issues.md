@@ -23459,7 +23459,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: give the receiver in the tree the type that the holder gives it, `null` included.
 - Found by PRF-416's parity script.
 - Owner: INT-574.
-- Status: open.
+- Status: closed. INT-574 (D-2199): the `?.` tests the element for what its holder has, but for the values of I-4319. Tests: parity `1511_empty_array_element_types.ts`, `crates/submilli-tsc/tests/lowering_held_elements.rs`.
 
 ## I-3780 — A read under the test of the assignment that it meets, or beside another, is refused
 
@@ -23789,7 +23789,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: of a template's part that holds an element of an empty array, write the type that the holder gives it, or a conversion; of the result of a call that took one, the type of the holder.
 - Found by PRF-426's parity script and its behavior review.
 - Owner: INT-574.
-- Status: open.
+- Status: closed. INT-574 (D-2198, D-2199), but for the values of I-4319. Tests: parity `1511_empty_array_element_types.ts`, `crates/submilli-tsc/tests/lowering_held_elements.rs`.
 
 ## I-3987 — An array that a member is given by a second name of its object is not met
 
@@ -24548,6 +24548,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   - `const g = <Q extends never[]>(xs: Q): string => String(xs[0] ?? 5); return g(c.x);`: `TypeError: type mismatch: expected Q & never[], got array`; JavaScript gives `"3"`.
   - `return String(c.x[0]?.[0] ?? 5);`: `TypeError: non-null assertion failed: value is null or undefined`; JavaScript gives `"5"`.
 - TypeScript: accepted. At INT-546's review base too.
+- Since INT-574 the template gives `"3"`, and the `throw` a `TypeError` that the `catch` sees (row `throw-error-only`, D-2200); parity `1511_empty_array_element_types.ts`. The other two are as they were.
 - Cause: the first throws a value the tree types `never` or an `Error`; the second and the third are at a `string` and at `Q & never[]`, which the value is not. Not looked into: the fourth's, and whether the back end should throw the first as it is.
 - Fix: as I-3986's: the type that the array's holder gives, or a conversion.
 - Found by INT-546's behavior review.
@@ -24561,4 +24562,42 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Not looked into: which stage takes the time.
 - Found by INT-546's rust review.
 - Owner: PRF-467.
+- Status: open.
+
+## I-4319 — An element of an empty array read by any key, behind a copy of a record, a rest, a parameter's type or a container stops with a `TypeError`
+
+- Programs (INT-574's generated programs and its reviews; the review base has each), of `let o: (string | number)[] = []; const c = (o = []); o.push(1); const h = w ? c[0]! : "a"; const r = Object.fromEntries([["a", h]]);`:
+  - by a key that may name any member: `for (const k in r) s += String(r[k])`, `r[k]` of a `k: string`, `const { [k]: a } = r` of a `k` of a literal type too, and `const { [e[0]!]: x } = m` of an element `e[0]` of an empty array of keys;
+  - `String({ ...r }["a"])`, and `const { ...a } = r; String(a["a"])`;
+  - `const g = (q: typeof r) => String(q["a"]); g(r)`, the same of a pattern `({ a }: typeof r)`, `[r].map((x) => x["a"])` and `[r].map(({ a }) => a)`, `for ({ a: y } of [r])`;
+  - `u.at(0)?.[k]` (by a literal key, and of a `Map`'s `get` at one, it is right since PRF-463);
+  - `const p: Readonly<Record<string, typeof h>> = r; String(p["a"])`.
+- And of an element that is `null` by its holder, `t = w ? d[0] : { v: 1 }` of a `q: ({ v: number } | null)[]`, `Cannot read property of null or undefined` or the same mismatch where JavaScript gives `undefined`:
+  `r[k]?.v` and `const z = r[k]; z?.v`; `const { [k]: z } = r; z?.v`; `Object.entries(r).map(([y, z]) => z?.v)`; `[t].pop()?.v`, and so of `find` and `map`; `(t || null)?.v`, `(z = t)?.v`; and `JSON.stringify({ ...t })`, `{}`.
+- And an `undefined` by its holder, present and told as missing: `const a = r["a"]; String(a)` and `const { a } = r; String(a)` throw `MissingValueError`.
+- TypeScript: accepted; JavaScript: the value. Ours: accepted, and the run throws. None is a wrong value in silence.
+- Cause: `held_empties` does not say that the value read has an element in it, so no place is asked of the holder's type, and the read is at TypeScript's (D-2198). A `delete (t as { v?: number } | undefined)?.v` of a held `null` throws at the cast, which tests it: that is row `checked-as`.
+- Fix: of a read by any key, let the checker ask the places that take it of every member's holder, and then carry it as one of a literal key; follow a spread and a rest of a record as `Object.assign` is followed, and what a parameter of a written `typeof` is given (PRF-463 has the parameters of arrays).
+- Owner: INT-622.
+- Status: open.
+
+## I-4320 — A pattern's key that is an element of an empty array, and a class's member by one, go by the name of the key's type
+
+- Programs (INT-574's reviews; the review base has each), of `let ks: ("a" | "b")[] = []; const c = (ks = []); ks.push("b"); const k = w ? c[0]! : "a";`:
+  - `const { [k]: x } = { a: 1, b: 2 }` (of a variable of it, or a record) gives `1`, JavaScript `2`; the same in an assignment's pattern, a parameter's, a `for…of`'s and a nested one, and of an array, a string or a `Uint8Array` by an index `0 | 1`;
+  - `const { [k]: x, ...rest } = m; Object.keys(rest).join()` of an `m: Record<string, number>` leaves out `a`, JavaScript `b`;
+  - of `class C { f = 2; get g(): number { return 5; } }` and a `k` that holds `"g"` where its type is `"f"`, `const { [k]: x } = new C()` and `new C()[k]` give `2`, JavaScript `5`.
+- TypeScript: accepted, with `k` of the type `"a"`. Ours: the member that the type names, in silence. `m[k]` of a record or an object is right.
+- Cause: `computed_key` and `rest_omitted` take a key of one literal type for its name.
+- Tried in INT-574 and taken back: the read by the key's value (`keyed_element_read`). It refuses a class's instance, an array's `length`, a `Map`'s `size` and a match's `index`, and gives the pattern's default for an array at a `{ length: number }`, each right at the base.
+- Fix: the read by the name, guarded by a test that the key is that name, and where it is not, a read by each name that the holder gives; a rest leaves out the name that the key holds.
+- Owner: INT-622.
+- Status: open.
+
+## I-4321 — The pattern of a `for…of` publishes a tree higher than the contract admits
+
+- Program (INT-574's Rust review; the review base has it too): `!` 1,011 to 1,014 times before `(() => { for (const { a } of [r]) { } return 1; })()`, of an `r: Record<string, string>`.
+- TypeScript: accepted. Ours: the lowering gives a tree, which the back end refuses with the same limit (`lowered expression nesting exceeds the compiler limit of 1024 levels`), where the lowering should (`MAX_TYPED_HEIGHT`, `tests/limits.rs`).
+- Fix: count the levels that the loop's pattern adds to those of its reads.
+- Owner: INT-586.
 - Status: open.

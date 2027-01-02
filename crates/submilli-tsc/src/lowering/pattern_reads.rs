@@ -261,6 +261,9 @@ impl<'l> Lowerer<'l, '_> {
         // the expression enters its own node.)
         let (value, ty) = if rejected {
             self.rejected_placeholder(expression)?
+        } else if self.may_hold_no_string(expression) {
+            // (A string to TypeScript: converted, as `t[k]` converts it.)
+            (self.lower_property_key(expression)?, Type::String)
         } else {
             self.lower_expression(expression)?
         };

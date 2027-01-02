@@ -145,7 +145,11 @@ impl Lowerer<'_, '_> {
         let never = self
             .expression_facts(skip_parentheses(self.ast, node))
             .is_some_and(|facts| self.checker.ty(facts.ty).flags.intersects(TypeFlags::NEVER));
-        if never || !self.is_string_like(node) || self.may_be_stale(node) {
+        if never
+            || !self.is_string_like(node)
+            || self.may_be_stale(node)
+            || self.may_hold_no_string(node)
+        {
             return self.lower_converted_to_string(node);
         }
         let is_held = !self.is_surely_string(node);

@@ -1163,7 +1163,7 @@ impl<'l> Lowerer<'l, '_> {
     /// the tree above the key).
     pub(super) fn lower_property_key(&mut self, key: Node) -> Step<ExprId> {
         let written = super::expressions::skip_parentheses(self.ast, key);
-        if is_string_key(&self.recorded_type(written)?) {
+        if is_string_key(&self.recorded_type(written)?) && !self.may_hold_no_string(written) {
             return Ok(self.lower_expression(key)?.0);
         }
         let span = self.span(key)?;

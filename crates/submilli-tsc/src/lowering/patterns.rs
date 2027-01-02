@@ -689,7 +689,12 @@ impl Lowerer<'_, '_> {
             },
         };
         let defaulted = element.default.is_some();
-        let read = self.named_read(element.node, held, &name, defaulted)?;
+        let is_held = computed.is_none() && self.note_held_pattern(element.node)?;
+        let (read, reached) =
+            self.reach(|lowerer| lowerer.named_read(element.node, held, &name, defaulted))?;
+        if is_held {
+            self.sink_carried(element.node, reached)?;
+        }
         // (A nested pattern's element of a value read off several
         // candidates is typed of TypeScript's type of the value, I-448.)
         let parent = self

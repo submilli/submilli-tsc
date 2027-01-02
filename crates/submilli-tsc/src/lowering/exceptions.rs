@@ -37,11 +37,11 @@
 //! after a `try`, and in its clauses, is the checker's (`narrowing`).
 
 use submilli_front_end::typed_ast::TypedStmtKind;
-use submilli_front_end::{Ident, StmtId, Type, TypedCatchClause};
+use submilli_front_end::{ExprId, Ident, StmtId, Type, TypedCatchClause};
 
 use super::script::{Lowerer, Step, Stop, present};
 use super::statements::sibling;
-use crate::prelude::{Node, SyntaxKind};
+use crate::prelude::{Node, ObjectFlags, SyntaxKind};
 
 /// The role of the temporary a catch clause with no variable binds,
 /// `#catch_<n>`.
@@ -67,9 +67,43 @@ impl Lowerer<'_, '_> {
         let Some(expression) = present(statement.expression(ast)) else {
             return Err(self.refuse_kind(statement));
         };
-        let (value, _) = self.lower_expression(expression)?;
+        let (value, reached) = self.reach(|lowerer| lowerer.lower_expression(expression))?;
+        let value = self.thrown(expression, value, reached)?;
         let span = self.span(statement)?;
         self.push_stmt(TypedStmtKind::Throw { value }, span)
+    }
+
+    /// The value `value` of the thrown `expression`, `reached` levels deep, as the back end
+    /// throws it: one that may be an element of an empty array (`held_elements`) is tested to
+    /// be an `Error`, as the rule of row `throw-error-only` goes by TypeScript's type of it.
+    fn thrown(
+        &mut self,
+        expression: Node,
+        (value, ty): (ExprId, Type),
+        reached: u32,
+    ) -> Step<ExprId> {
+        if self.checker.elements_held_at(expression).types.is_empty() {
+            return Ok(value);
+        }
+        self.checker.begin_query();
+        let error = self.checker.get_global_type("Error", 0, false);
+        let is_class = self
+            .checker
+            .ty(error)
+            .object_flags
+            .intersects(ObjectFlags::CLASS);
+        if !is_class {
+            return Ok(value);
+        }
+        // (The cast of a value to the type that it has already tests nothing.)
+        self.sink(expression, reached, 3)?;
+        let value = if ty == Type::Never {
+            value
+        } else {
+            self.value_of_any_type(expression, value)?
+        };
+        let error = self.lower_type_at(error, expression)?;
+        self.tested_as_type(expression, (value, Type::Never), error)
     }
 
     /// `try` (the module's comment): its block, its catch clauses and its

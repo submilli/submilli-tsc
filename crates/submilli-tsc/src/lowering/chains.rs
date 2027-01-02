@@ -149,6 +149,10 @@ pub(super) struct ChainState {
     /// ones it types as never nullish ([`Lowerer::tests_missing_read`]), and
     /// the ones it types as maybe `null` (I-3569).
     missing: FxHashMap<Node, Node>,
+    /// The values the `?.`s of a chain being lowered test that may be an
+    /// element of an empty array, `null` or `undefined` where the array's
+    /// holder says so and TypeScript does not (`held_elements`).
+    held: FxHashMap<Node, Absent>,
 }
 
 /// The rest of a chain after a dispatched call (`ChainState::links`).
@@ -436,6 +440,10 @@ impl Lowerer<'_, '_> {
         // (Those TypeScript types as ones that may be `null` and not
         // `undefined`, with the same: I-3569.)
         let mut missing_or_null = Vec::new();
+        // (Those an element of an empty array may be, and how many of them
+        // TypeScript types as never nullish.)
+        let mut held = Vec::new();
+        let mut held_alone = 0usize;
         for &step in steps {
             let asserted = asserted_steps.contains(&step);
             if step.question_dot_token(ast).is_nil() {
@@ -525,6 +533,15 @@ impl Lowerer<'_, '_> {
                 // that may find no value (row `missing-value`): its `?.`
                 // tests it (INT-140, D-775).
                 if !self.tests_missing_read(top, end, value, &mut takes_missing)? {
+                    let absent = self.absent_at_a_holder(value);
+                    if absent.is_some() && !self.tests_only_nullish(value)? {
+                        held.extend(absent.map(|absent| (value, absent)));
+                        held_alone = held_alone.saturating_add(1);
+                        tested.push(Tested::Value(value));
+                        if asserted {
+                            marked.push(value);
+                        }
+                    }
                     continue;
                 }
                 // (Of an element beside a class's method, the call's dispatch
@@ -534,6 +551,7 @@ impl Lowerer<'_, '_> {
                 {
                     missing.push((value, step));
                     tested.push(Tested::Value(value));
+                    held.extend(self.absent_at_a_holder(value).map(|absent| (value, absent)));
                     if asserted {
                         marked.push(value);
                     }
@@ -570,14 +588,15 @@ impl Lowerer<'_, '_> {
             if asserted {
                 marked.push(value);
             }
+            held.extend(self.absent_at_a_holder(value).map(|absent| (value, absent)));
             if may_be_nullish && !self.may_hold_undefined(read) && self.tested_value_may_miss(value)
             {
                 missing_or_null.push((value, step));
             }
         }
-        // (Each value of `missing` is one of `tested`, and TypeScript tests
-        // each of `missing_or_null`.)
-        let typescript_tests = tested.len() > missing.len();
+        // (Each value of `missing` and of `held_alone` is one of `tested`, and
+        // TypeScript tests each of `missing_or_null`.)
+        let typescript_tests = tested.len() > missing.len().saturating_add(held_alone);
         if !typescript_tests {
             // No `?.` tests a value TypeScript's type of it says may be
             // nullish, so TypeScript widens no step by the chain's
@@ -597,12 +616,16 @@ impl Lowerer<'_, '_> {
         self.chains.asserted.extend(marked.iter().copied());
         missing.append(&mut missing_or_null);
         self.chains.missing.extend(missing.iter().copied());
+        self.chains.held.extend(held.iter().copied());
         let lowered = self.segments(top, end, &tested);
         for node in &marked {
             self.chains.asserted.remove(node);
         }
         for (value, _) in &missing {
             self.chains.missing.remove(value);
+        }
+        for (value, _) in &held {
+            self.chains.held.remove(value);
         }
         lowered
     }
@@ -700,8 +723,11 @@ impl Lowerer<'_, '_> {
             // Where a `?.` that tests a read that may find no value
             // (`ChainState::missing`) finds none, the rest up to the next
             // `?.` is `undefined`, which that `?.` then tests, though
-            // TypeScript's type of it has none.
-            let ty = if self.chains.missing.contains_key(&tested) {
+            // TypeScript's type of it has none. (So where a `?.` finds an
+            // element that is none to TypeScript.)
+            let ty = if self.chains.missing.contains_key(&tested)
+                || self.chains.held.contains_key(&tested)
+            {
                 with_undefined(ty)
             } else {
                 ty
@@ -866,6 +892,7 @@ impl Lowerer<'_, '_> {
     fn named_value(&mut self, tested: Node) -> Step<Option<NamedValue>> {
         if tested.kind(self.ast) != SyntaxKind::Identifier
             || self.chains.missing.contains_key(&tested)
+            || self.chains.held.contains_key(&tested)
         {
             return Ok(None);
         }
@@ -1465,6 +1492,10 @@ impl Lowerer<'_, '_> {
             with_undefined(value_ty.clone())
         } else {
             value_ty.clone()
+        };
+        let held_ty = match self.chains.held.get(&tested) {
+            Some(absent) => absent.with_kinds(held_ty),
+            None => held_ty,
         };
         let absent = self.absent_kinds(recorded, &held_ty);
         let name = self.temporary(CHAIN_TEMPORARY, span);
@@ -2125,8 +2156,9 @@ impl Lowerer<'_, '_> {
     /// The value of the chain of type `ty` where the `?.` that tests
     /// `tested` found no value, a level below the current one: `undefined`,
     /// or `true` for a `delete` (`end`'s; an inner held form of a
-    /// `delete`'s chain is a value); where the `?.` tests a read that may
-    /// find no value and `ty` has no room for `undefined`, the missing
+    /// `delete`'s chain is a value); where the `?.` tests an element of an
+    /// empty array, `undefined` as a value of any type; where it tests a read
+    /// that may find no value and `ty` has no room for `undefined`, the missing
     /// value held for the row's decision ([`Self::missing_absent`]).
     fn absent_value(
         &mut self,
@@ -2145,6 +2177,13 @@ impl Lowerer<'_, '_> {
             _ if holds_undefined(ty) => {
                 self.push_expr(TypedExprKind::Undefined, span, Type::Undefined)
             }
+            // (An `undefined` that TypeScript's type of the chain rules out, and
+            // that the checker asked of each place of the chain's value.)
+            _ if self.chains.held.contains_key(&tested) => self
+                .below(node, 2, |lowerer| {
+                    lowerer.push_expr(TypedExprKind::Undefined, span, Type::Undefined)
+                })
+                .and_then(|undefined| self.value_of_any_type(node, undefined)),
             _ if let Some(step) = self.chains.missing.get(&tested).copied() => {
                 // (`void` and `unknown` hold the value `undefined`.)
                 if ty.holds_undefined() {
@@ -2437,9 +2476,19 @@ impl Lowerer<'_, '_> {
 
 /// What a held value is tested to be.
 #[derive(Clone, Copy)]
-struct Absent {
-    undefined: bool,
-    null: bool,
+pub(super) struct Absent {
+    pub(super) undefined: bool,
+    pub(super) null: bool,
+}
+
+impl Absent {
+    /// The type `ty` with room for these.
+    fn with_kinds(self, ty: Type) -> Type {
+        let mut members = vec![ty];
+        members.extend(self.undefined.then_some(Type::Undefined));
+        members.extend(self.null.then_some(Type::Null));
+        Type::union(members)
+    }
 }
 
 /// What a held form holds and tests ([`Lowerer::held_parts`]).

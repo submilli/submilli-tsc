@@ -59,7 +59,7 @@ use std::collections::VecDeque;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::typed_ast::{TypedExprKind, TypedStmtKind};
-use submilli_front_end::{ExprId, Ident, StmtId, Type, UnOp};
+use submilli_front_end::{ExprId, Ident, Span, StmtId, Type, UnOp};
 
 use super::dispatch::Temporary;
 use super::expressions::skip_parentheses;
@@ -2070,16 +2070,30 @@ impl Lowerer<'_, '_> {
             Input::Tested => {}
         }
         let target = self.lower_type_at(place, node)?;
-        let tested = super::stale_reads::tested_as(&target);
         self.sink(node, reached, 1)?;
-        let (value, ty) = self.cast_to(node, lowered.clone(), target, Some(tested))?;
-        if value != lowered.0 {
+        let value = self.tested_as_type(node, lowered, target)?;
+        let ty = self.expression_type(value)?;
+        Ok((value, ty))
+    }
+
+    /// The value `lowered` of the expression `node`, a level above it, tested to be of the type
+    /// `target`, which its own is not.
+    pub(super) fn tested_as_type(
+        &mut self,
+        node: Node,
+        lowered: (ExprId, Type),
+        target: Type,
+    ) -> Step<ExprId> {
+        let tested = super::stale_reads::tested_as(&target);
+        let value = lowered.0;
+        let (cast, _) = self.cast_to(node, lowered, target, Some(tested))?;
+        if cast != value {
             // (A missing value is not of its type either: it comes through, as
             // through the operator that gives it.)
-            self.externals.wider_values.insert(lowered.0);
-            self.missing_facts.wider_values.insert(lowered.0);
+            self.externals.wider_values.insert(value);
+            self.missing_facts.wider_values.insert(value);
         }
-        Ok((value, ty))
+        Ok(cast)
     }
 
     /// How the place of the type `place` takes the value of the expression `node`
@@ -2260,31 +2274,35 @@ impl Lowerer<'_, '_> {
     /// temporary of the type `slot` and read at `read`.
     fn held_at(&mut self, node: Node, value: ExprId, (slot, read): (&Type, &Type)) -> Step<ExprId> {
         let span = self.span(node)?;
-        let name = self.temporary(ANY_TEMPORARY, span);
         self.enter(node)?;
-        let built = self
-            .push_stmt(
-                TypedStmtKind::Const {
-                    name: name.clone(),
-                    ty: slot.clone(),
-                    value,
-                    doc: None,
-                },
-                span,
-            )
-            .and_then(|stmt| {
-                let ty = read.clone();
-                let read = self.read_temporary(span, &Temporary { name, ty })?;
-                Ok((stmt, read))
-            });
+        let held = self.held_in_any(value, (span, span), (slot, read));
         self.leave();
-        let (stmt, result) = built?;
-        let stmts = vec![stmt];
-        self.push_expr(
-            TypedExprKind::Sequence { stmts, result },
+        let (_, held) = held?;
+        self.push_expr(held, span, read.clone())
+    }
+
+    /// The value `value` at `span`, held in a temporary of the type `slot` and read at `read`,
+    /// unpushed, with the declaration of the temporary, its name at `named`, and the read of it.
+    pub(super) fn held_in_any(
+        &mut self,
+        value: ExprId,
+        (span, named): (Span, Span),
+        (slot, read): (&Type, &Type),
+    ) -> Step<((StmtId, ExprId), TypedExprKind)> {
+        let name = self.temporary(ANY_TEMPORARY, named);
+        let stmt = self.push_stmt(
+            TypedStmtKind::Const {
+                name: name.clone(),
+                ty: slot.clone(),
+                value,
+                doc: None,
+            },
             span,
-            read.clone(),
-        )
+        )?;
+        let ty = read.clone();
+        let result = self.read_temporary(span, &Temporary { name, ty })?;
+        let stmts = vec![stmt];
+        Ok(((stmt, result), TypedExprKind::Sequence { stmts, result }))
     }
 
     /// The type of the place the value of the expression `node` goes to, where

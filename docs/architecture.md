@@ -404,6 +404,11 @@ type, which is its left operand alone only where that makes its own value),
 `stale_reads` (which values may be of another type than TypeScript's, an
 operand held to its type or to the primitives, or converted, where the
 lowering converts by the static type; PRF-034, D-1021),
+`held_elements` (the elements of an empty array, which TypeScript types `never`
+and the array's holder otherwise: a read of a record that may find one is at a
+type that any value is of and carried to TypeScript's, where the checker asks
+the places that take it; a template's part and a key are converted, a `?.` tests
+it, and so does a `throw`; INT-574, D-2198, D-2199),
 `ruled_out` (the values TypeScript rules out by the truth of a `!` whose
 operand may be missing or stale: a pass over the script before the lowering
 gives the `!`, the operators over it, the locals, and the functions nothing but

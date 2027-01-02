@@ -632,6 +632,8 @@ pub(super) struct Lowerer<'l, 'a> {
     /// What the tree cannot tell of the reads that may find no value
     /// (`missing_reads`, row `missing-value`).
     pub(super) missing_facts: super::missing_reads::MissingFacts,
+    /// The reads that may find an element of an empty array (`held_elements`).
+    pub(super) held_reads: super::held_elements::HeldReads,
     /// Whether a prototype has each class member asked of so far, or may
     /// (`super_fields`).
     pub(super) on_prototypes: FxHashMap<SymbolId, bool>,
@@ -1115,6 +1117,7 @@ impl Lowerer<'_, '_> {
         // (row `missing-value`), before the runtime tests of the types it
         // writes `T | undefined`.
         self.decide_missing_reads()?;
+        self.go_on(Lowerer::carry_held_reads)?;
         // A generic `main`'s entry type arguments, tested as a generic
         // call's (`runtime_entries`).
         self.go_on(Lowerer::record_entry_type_arguments)?;
@@ -1502,6 +1505,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             private_declarations: FxHashMap::default(),
             copy_refusals: Vec::new(),
             missing_facts: super::missing_reads::MissingFacts::default(),
+            held_reads: super::held_elements::HeldReads::default(),
             on_prototypes: FxHashMap::default(),
             stored_reads: super::stored_reads::StoredReads::default(),
             early_reads: FxHashMap::default(),
@@ -3561,10 +3565,14 @@ impl Lowerer<'_, '_> {
                 .and_then(|mangled| self.static_receivers.get(&(span, mangled.into_owned())))
                 .cloned()
         };
+        let carried = self.carrying(&kind, (span, &ty))?;
         let id = self
             .typed_ast
             .try_push_expr(TypedExpr { kind, span, ty })
             .map_err(|error| Stop::Failed(error.into_compiler_failure(CompilerStage::Infer)))?;
+        if let Some(carried) = carried {
+            self.held_reads.carried.push((id, carried));
+        }
         if let Some(subclass) = subclass {
             self.typed_ast
                 .inherited_static_receivers

@@ -522,6 +522,7 @@ impl Lowerer<'_, '_> {
         node: Node,
         read: impl FnOnce(&mut Self, Option<Type>) -> Step<(TypedExprKind, Type)>,
     ) -> Step<(TypedExprKind, Type)> {
+        let read = |lowerer: &mut Self, ty| lowerer.read_noted(node, |lowerer| read(lowerer, ty));
         let Some((declared, narrowed)) = self.access_narrowing(node)? else {
             return read(self, None);
         };

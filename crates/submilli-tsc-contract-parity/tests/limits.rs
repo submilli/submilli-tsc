@@ -5088,6 +5088,69 @@ fn int459s_forms_are_within_the_contracts_height_and_run_at_it() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+/// What an element of an empty array is read through (INT-574), under `k` additions, by `form`.
+fn int574_shape(form: &str, k: usize) -> String {
+    let inner = match form {
+        "member" => "Number(r[\"a\"])",
+        "template" => "`${h}aaaaaa`.length",
+        "declared" => "(() => { const { a } = r; return Number(a); })()",
+        "assigned" => "(() => { let y = h; ({ a: y } = r); return Number(y); })()",
+        "chained" => "(() => { return Number(h?.toString()); })()",
+        _ => "(() => { try { throw h; } catch (e) { return 7; } })()",
+    };
+    let (holder, value, other) = match form {
+        "template" => ("string | number", "1", "\"none\""),
+        "thrown" => ("Error | number", "1", "new Error(\"none\")"),
+        _ => ("string | number", "7", "\"none\""),
+    };
+    let (open, close) = ("0 + (".repeat(k), ")".repeat(k));
+    format!(
+        "// result: 7\nfunction f(w: boolean): number {{\n  let o: ({holder})[] = [];\n  const c = (o = []);\n  o.push({value});\n  const h = w ? c[0]! : {other};\n  const r = Object.fromEntries([[\"a\", h]]);\n  return {open}{inner}{close};\n}}\nfunction main(): number {{\n  return f(true);\n}}\n"
+    )
+}
+
+/// INT-574's forms: the shape of [`int574_shape`] and the most additions our lowering takes (the
+/// contract's measure holds there), each run there.
+const INT574_HEIGHTS: [(&str, usize); 6] = [
+    ("member", 1015),
+    ("template", 1017),
+    ("declared", 1012),
+    ("assigned", 1010),
+    ("chained", 1015),
+    ("thrown", 1012),
+];
+
+#[test]
+fn int574s_forms_are_within_the_contracts_height_and_run_at_it() {
+    let failures = on_big_stack(move || {
+        let runtime = Runtime::new();
+        let stdlib = stdlib();
+        let mut failures = Vec::new();
+        for (form, ours) in INT574_HEIGHTS {
+            if !is_only(&refused(&int574_shape(form, ours)), "Ok([])") {
+                failures.push(format!("{form}: ours refuses {ours}"));
+            }
+            if let Some(measured) = contract_measure(&int574_shape(form, ours)) {
+                failures.push(format!(
+                    "{form}: the contract's measure at {ours}: {measured}"
+                ));
+            }
+            if !is_only(&refused(&int574_shape(form, ours + 1)), TYPED_HEIGHT) {
+                failures.push(format!("{form}: ours takes {}", ours + 1));
+            }
+            match run_ours(&int574_shape(form, ours), "limit.ts", &runtime, &stdlib) {
+                Ok(run @ Run::Ran(_)) if run.value() == Some("7") => {}
+                other => failures.push(format!(
+                    "{form} at {ours}: {}",
+                    format!("{other:?}").chars().take(600).collect::<String>()
+                )),
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
 #[test]
 fn many_casts_by_many_members_run() {
     // (I-711.) A cast tests by member what a string may have alone, so that

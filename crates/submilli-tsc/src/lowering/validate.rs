@@ -6683,7 +6683,19 @@ impl<'t> Validator<'t> {
             // A chain whose `?.` tests a read that may find no value, of a
             // type with no room for `undefined`: its held missing value
             // (`chains`' `missing_absent`, INT-140).
-            TypedExprKind::Sequence { .. } => self.is_missing_absent(*then_, ty)?,
+            // Of an element of an empty array that TypeScript types as never
+            // nullish, `undefined` as a value of any type (`held_elements`).
+            TypedExprKind::Sequence { stmts, result } => {
+                self.is_missing_absent(*then_, ty)?
+                    || match self.held_ruled_out(stmts, *result)? {
+                        Some(held) => {
+                            let held = self.typed_ast.try_expr(held).map_err(arena)?;
+                            absent.ty == Type::Never
+                                && matches!(held.kind, TypedExprKind::Undefined)
+                        }
+                        None => false,
+                    }
+            }
             _ => false,
         };
         let tested = self.chain_test(*cond)?;
