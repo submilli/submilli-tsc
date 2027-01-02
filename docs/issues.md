@@ -24601,3 +24601,15 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: count the levels that the loop's pattern adds to those of its reads.
 - Owner: INT-586.
 - Status: open.
+
+## I-4379 — The rules of `Error` do not find the class once the prelude declares a value beside it
+
+- Programs, with the runtime's `main` at `f03bc722` (SUB-2953) in place of 0.6.10: `try { throw new Error("q"); } catch (e) { return e.message; }` is TS18046; `catch (e: Error)` is TS1196;
+  `throw { name: "a", message: "b" };` is accepted and ends in the back end's `cast failure`; `[new TypeError("t"), new RangeError("r")]` is TS2322; and
+  `class W<T> extends Error { p: T; … } function is(e: Error): e is W<unknown> { return e instanceof W; }` panics (`predicate_rules::check`, `resolve_type_arguments`,
+  `types/model.rs:1215`), which the API reports as an internal failure.
+- At 0.6.10, where `Error` is a class alone: `"q"`, accepted, STC0043, accepted, accepted.
+- Why: a class beside a value of its name is rendered as an interface (D-703), as TypeScript's library writes it, and the rules ask `ObjectFlags::CLASS`.
+- `Error("x")` itself compiles and runs there. Of upstream's suites 916 cases change, nearly all for the annotation of a catch clause.
+- Owner: INT-630.
+- Status: open.
