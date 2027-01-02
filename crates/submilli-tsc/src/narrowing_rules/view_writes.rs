@@ -272,11 +272,7 @@ fn class_instances(checker: &mut Checker<'_>, known: &mut Views, ty: TypeId) -> 
             pending.extend(parts(checker, ty));
         } else if flags.intersects(TypeFlags::OBJECT) {
             let class = checker.get_target_type(ty);
-            if checker
-                .ty(class)
-                .object_flags
-                .intersects(ObjectFlags::CLASS)
-            {
+            if checker.is_class_type(class) {
                 found.push(ty);
             }
         }

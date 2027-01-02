@@ -1241,18 +1241,20 @@ impl<'a> Checker<'a> {
         // This is because you may have a class `A` that defines some set of properties, and another class `B`
         // that defines the same set of properties as class `A`, in that case they are structurally the same
         // type, but when you do something like `instanceOfA.constructor === B` it will return false.
-        let (source_flags, source_object_flags, source_symbol) = {
+        let (source_flags, source_symbol) = {
             let s = self.ty(source);
-            (s.flags, s.object_flags, s.symbol)
+            (s.flags, s.symbol)
         };
-        let (target_flags, target_object_flags, target_symbol) = {
+        let (target_flags, target_symbol) = {
             let t = self.ty(target);
-            (t.flags, t.object_flags, t.symbol)
+            (t.flags, t.symbol)
         };
-        if source_flags.intersects(TypeFlags::OBJECT)
-            && source_object_flags.intersects(ObjectFlags::CLASS)
-            || target_flags.intersects(TypeFlags::OBJECT)
-                && target_object_flags.intersects(ObjectFlags::CLASS)
+        // SUBMILLI INTERVENTION (O-30): in `submilli` mode a class that the
+        // global scope renders as an interface beside a value of its name is
+        // a class here too (`is_class_type`); Go:
+        // checker/flow.go:isConstructedBy
+        if source_flags.intersects(TypeFlags::OBJECT) && self.is_class_type(source)
+            || target_flags.intersects(TypeFlags::OBJECT) && self.is_class_type(target)
         {
             return source_symbol == target_symbol;
         }
@@ -1496,6 +1498,14 @@ impl<'a> Checker<'a> {
         }
         let construct_signatures =
             self.get_signatures_of_type(constructor_type, SignatureKind::CONSTRUCT);
+        // SUBMILLI INTERVENTION (O-30): in `submilli` mode the value beside a
+        // class that the global scope renders as an interface constructs that
+        // class, whatever else its interface inherits
+        // (`hook_constructed_class`); Go: checker/flow.go:getInstanceType
+        if let Some(instance) = self.hook_constructed_class(constructor_type, &construct_signatures)
+        {
+            return instance;
+        }
         if !construct_signatures.is_empty() {
             let mut types = Vec::with_capacity(construct_signatures.len());
             for signature in construct_signatures {

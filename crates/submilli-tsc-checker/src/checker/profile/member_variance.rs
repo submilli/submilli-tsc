@@ -2060,20 +2060,7 @@ impl Checker<'_> {
             && has_abstract_modifier(self.ast, declaration)
             && !is_auto_accessor_property_declaration(self.ast, declaration);
         if !abstract_property {
-            let source_class = self.get_declaring_class(source_prop);
-            // (A class's accessor that the global scope renders as an
-            // interface's property, `RegExp`'s `source`, is a class's.)
-            let target_class = if self.class_interface_accessor(target_prop).is_some() {
-                let class = self.get_parent_of_symbol(target_prop);
-                self.get_declared_type_of_symbol(class)
-            } else {
-                self.get_declaring_class(target_prop)
-            };
-            if source_class.is_some()
-                && target_class.is_some()
-                && source_class != target_class
-                && self.has_base_type(source_class, target_class)
-            {
+            if self.is_redeclaration(source_prop, target_prop) {
                 return false;
             }
         }
@@ -2290,10 +2277,25 @@ impl Checker<'_> {
         if !field && !static_method {
             return false;
         }
+        self.is_redeclaration(source_prop, target_prop)
+    }
+
+    /// Whether a class redeclares in `source_prop` the member `target_prop`
+    /// of a class it derives from: one of the program, or one of the global
+    /// scope, which may be rendered as an interface beside the value of its
+    /// name (`Error`'s `message`, `RegExp`'s `source`).
+    fn is_redeclaration(&mut self, source_prop: SymbolId, target_prop: SymbolId) -> bool {
         let source_class = self.get_declaring_class(source_prop);
-        let target_class = self.get_declaring_class(target_prop);
-        source_class.is_some()
-            && target_class.is_some()
+        if source_class.is_nil() {
+            return false;
+        }
+        let holder = self.get_parent_of_symbol(target_prop);
+        let target_class = if self.is_class_symbol(holder) {
+            self.get_declared_type_of_symbol(holder)
+        } else {
+            self.get_declaring_class(target_prop)
+        };
+        target_class.is_some()
             && source_class != target_class
             && self.has_base_type(source_class, target_class)
     }

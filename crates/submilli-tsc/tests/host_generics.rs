@@ -185,8 +185,10 @@ fn a_type_of_no_schema_is_rejected_with_the_part_that_has_none() {
     ] {
         assert_eq!(reason(declarations, ty), why, "{ty}");
     }
-    for ty in ["RegExp", "Iterable<number>"] {
-        assert_eq!(reason("", ty), format!("it is {runtime}"), "{ty}");
+    assert_eq!(reason("", "Iterable<number>"), format!("it is {runtime}"));
+    // (A class of the global scope is one beside a value of its name too.)
+    for ty in ["RegExp", "Error", "TextEncoder"] {
+        assert_eq!(reason("", ty), class, "{ty}");
     }
     assert_eq!(reason("", "{ b: Uint8Array }"), format!("`b` is {runtime}"));
 }

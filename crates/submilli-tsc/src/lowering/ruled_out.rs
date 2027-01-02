@@ -1811,14 +1811,9 @@ impl Lowerer<'_, '_> {
 
     /// Whether `ty` is of a class's instances, whose fields the back end finds by
     /// their class.
-    fn is_instance(&self, ty: TypeId) -> bool {
+    fn is_instance(&mut self, ty: TypeId) -> bool {
         let symbol = self.checker.ty(ty).symbol;
-        symbol.is_some()
-            && self
-                .checker
-                .sym(symbol)
-                .flags
-                .intersects(SymbolFlags::CLASS)
+        self.checker.is_class_symbol(symbol)
     }
 
     /// Whether every type of `types` is an object's or a function's, that no

@@ -466,9 +466,8 @@ impl<'a> Checker<'a> {
     /// classes extend alone (row `nominal-classes`, O-30): each a primitive's or
     /// a class, none generic; `None` where that does not tell.
     fn is_of_a_class_in(&mut self, held: TypeId, stays: &[TypeId]) -> Option<bool> {
-        let is_class = |c: &mut Checker, t: TypeId| {
-            c.ty(t).object_flags.intersects(ObjectFlags::CLASS) && c.type_arguments_of(t).is_empty()
-        };
+        let is_class =
+            |c: &mut Checker, t: TypeId| c.is_class_type(t) && c.type_arguments_of(t).is_empty();
         if !is_class(self, held) {
             return None;
         }
@@ -608,11 +607,7 @@ impl<'a> Checker<'a> {
         }
         let mut view = View::of_no_members(true);
         let target = self.get_target_type(t);
-        view.class = self
-            .ty(target)
-            .object_flags
-            .intersects(ObjectFlags::CLASS)
-            .then_some(target);
+        view.class = self.is_class_type(target).then_some(target);
         for property in self.get_properties_of_type(t).to_vec() {
             let flags = self.sym(property).flags;
             if flags.intersects(SymbolFlags::OPTIONAL | SymbolFlags::METHOD)

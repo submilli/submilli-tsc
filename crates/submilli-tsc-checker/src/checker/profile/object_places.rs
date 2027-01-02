@@ -2222,11 +2222,7 @@ impl<'a> Checker<'a> {
             return false;
         }
         let declared = self.get_target_type(ty);
-        !self
-            .ty(declared)
-            .object_flags
-            .intersects(ObjectFlags::CLASS)
-            && self.is_empty_object_type(ty)
+        !self.is_class_type(declared) && self.is_empty_object_type(ty)
     }
 
     /// Whether `ty` is the own type of an object literal of no member.

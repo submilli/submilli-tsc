@@ -409,12 +409,7 @@ impl Rules<'_, '_, '_> {
             return false;
         }
         let symbol = self.checker.get_resolved_symbol(class);
-        symbol.is_some()
-            && self
-                .checker
-                .sym(symbol)
-                .flags
-                .intersects(SymbolFlags::CLASS)
+        self.checker.is_class_symbol(symbol)
     }
 
     /// Those of `names` that `owner`, a class's type, has a setter alone of in

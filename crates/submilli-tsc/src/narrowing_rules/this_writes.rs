@@ -426,8 +426,7 @@ fn narrowed_to_no_subclass(checker: &mut Checker<'_>, narrowed: TypeId, class: T
         let mut of_subclass = false;
         for part in parts(checker, member) {
             let symbol = checker.ty(part).symbol;
-            if symbol.is_nil()
-                || !checker.sym(symbol).flags.intersects(SymbolFlags::CLASS)
+            if !checker.is_class_symbol(symbol)
                 || checker.ty(part).flags.intersects(TypeFlags::TYPE_PARAMETER)
             {
                 continue;

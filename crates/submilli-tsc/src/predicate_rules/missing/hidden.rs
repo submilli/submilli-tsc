@@ -418,7 +418,7 @@ impl Rules<'_, '_, '_> {
         }
         let flags = self.checker.sym(of).flags;
         flags.intersects(SymbolFlags::INTERFACE | SymbolFlags::TYPE_LITERAL)
-            && !flags.intersects(SymbolFlags::CLASS)
+            && !self.checker.is_class_symbol(of)
             && !self.is_prelude_symbol(of)
     }
 

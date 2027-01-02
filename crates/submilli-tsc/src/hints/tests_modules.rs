@@ -497,7 +497,7 @@ fn a_namespaces_member_named_in_a_type_lists_its_types() {
     );
     assert!(has(&helps, "candidates", "Now"), "{helps:?}");
     assert!(
-        has(&helps, "declaration", "interface Temporal.Instant {"),
+        has(&helps, "declaration", "class Temporal.Instant {"),
         "{helps:?}"
     );
     let helps = one("type X = Temporal.Zzzzzzzz;\n", "TS2694");

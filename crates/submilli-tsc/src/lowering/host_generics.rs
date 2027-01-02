@@ -508,13 +508,7 @@ impl Lowerer<'_, '_> {
             return Err(walk.of_a_type_parameter());
         }
         let symbol = self.checker.ty(t).symbol;
-        if !symbol.is_nil()
-            && self
-                .checker
-                .sym(symbol)
-                .flags
-                .intersects(SymbolFlags::CLASS)
-        {
+        if self.checker.is_class_symbol(symbol) {
             return Err(walk.none(
                 "a class, whose instances JSON has no form of",
                 "write an interface of its fields",

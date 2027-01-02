@@ -173,12 +173,7 @@ impl Rules<'_, '_, '_> {
         // (An instance of a generic class is a reference to it.)
         let symbol = self.checker.ty(ty).symbol;
         let is_one = self.checker.ty(ty).flags.intersects(TypeFlags::OBJECT)
-            && symbol != SymbolId::NIL
-            && self
-                .checker
-                .sym(symbol)
-                .flags
-                .intersects(SymbolFlags::CLASS)
+            && self.checker.is_class_symbol(symbol)
             && !self
                 .checker
                 .ty(ty)

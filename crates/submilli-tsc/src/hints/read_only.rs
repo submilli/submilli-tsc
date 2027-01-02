@@ -455,11 +455,7 @@ impl Hinter<'_, '_, '_, '_> {
         // (The type of the class itself is of its symbol too.)
         if symbol.is_nil()
             || data.object_flags.intersects(ObjectFlags::ANONYMOUS)
-            || !self
-                .checker
-                .sym(symbol)
-                .flags
-                .intersects(SymbolFlags::CLASS)
+            || !self.checker.is_class_symbol(symbol)
             || self.nameless_class(symbol)
         {
             return None;

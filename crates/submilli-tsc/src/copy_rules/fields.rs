@@ -290,10 +290,9 @@ impl Writes {
             while let Some(class) = pending.pop() {
                 for base in checker.get_base_types(class) {
                     let base = checker.get_target_type(base);
-                    let data = checker.ty(base);
-                    if !data.object_flags.intersects(ObjectFlags::CLASS) {
+                    if !checker.is_class_type(base) {
                         extended.any = true;
-                    } else if extended.classes.insert(data.symbol) {
+                    } else if extended.classes.insert(checker.ty(base).symbol) {
                         // (Of one that is there its own are there too.)
                         pending.push(base);
                     }

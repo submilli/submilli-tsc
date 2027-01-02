@@ -76,32 +76,38 @@ impl HostClass<'_> {
 }
 
 impl<'l> Lowerer<'l, '_> {
-    /// The built-in class at the root of the `extends` chain of `class`,
-    /// where a value of its name is its constructor.
+    /// The nearest built-in class of the `extends` chain of `class` that has
+    /// a value of its name, its constructor: the one whose statics the class
+    /// inherits (`TypeError` of a `class E extends TypeError`, whose value
+    /// declares each of them, `Error`'s too; `Error` of one that extends
+    /// `TimeoutError`, a class alone).
     fn host_class_of(&mut self, class: &'l TypeSymbol) -> Option<HostClass<'l>> {
-        let mut root = class;
+        let mut host = class;
         let mut seen = rustc_hash::FxHashSet::default();
-        while let TypeKind::Class {
-            extends: Some(extends),
-            ..
-        } = &root.kind
-        {
-            if !seen.insert(&root.mangled_name) {
+        loop {
+            if submilli_front_end::mangle::is_builtin(&host.mangled_name)
+                && let Some(constructor) = self.library.value_by_mangled(&host.mangled_name)
+            {
+                return match &constructor.kind {
+                    ValueKind::Let { ty, .. } | ValueKind::Const { ty, .. } => Some(HostClass {
+                        class: host,
+                        constructor,
+                        ty,
+                    }),
+                    ValueKind::Function { .. } => None,
+                };
+            }
+            let TypeKind::Class {
+                extends: Some(extends),
+                ..
+            } = &host.kind
+            else {
+                return None;
+            };
+            if !seen.insert(&host.mangled_name) {
                 return None;
             }
-            root = self.library.type_by_mangled(&extends.parent)?.0;
-        }
-        if !submilli_front_end::mangle::is_builtin(&root.mangled_name) {
-            return None;
-        }
-        let constructor = self.library.value_by_mangled(&root.mangled_name)?;
-        match &constructor.kind {
-            ValueKind::Let { ty, .. } | ValueKind::Const { ty, .. } => Some(HostClass {
-                class: root,
-                constructor,
-                ty,
-            }),
-            ValueKind::Function { .. } => None,
+            host = self.library.type_by_mangled(&extends.parent)?.0;
         }
     }
 
@@ -178,7 +184,7 @@ impl<'l> Lowerer<'l, '_> {
     /// from a built-in's constructor, as a member of the interface its value
     /// is declared at, with the checker's symbol: what the class reads until
     /// a static field of the name of its own is initialized
-    /// (`static_shadows`). `None` where the chain's root has none, or one
+    /// (`static_shadows`). `None` where the built-in has none, or one
     /// that reads its receiver.
     pub(super) fn host_static_method_above(
         &mut self,

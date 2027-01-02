@@ -1041,28 +1041,29 @@ impl Rules<'_, '_, '_> {
     /// Whether `property`, a member of the type `member`, is a field that a
     /// class of `member` declares: every instance has it, `undefined` where
     /// nothing was assigned.
-    fn is_own_field(&self, member: TypeId, property: SymbolId) -> bool {
+    fn is_own_field(&mut self, member: TypeId, property: SymbolId) -> bool {
         let ast = self.ast;
         let ty = self.checker.ty(member);
-        let class = ty.object_flags.intersects(ObjectFlags::CLASS)
-            || (ty.object_flags.intersects(ObjectFlags::REFERENCE)
-                && self
-                    .checker
-                    .ty(ty.target())
-                    .object_flags
-                    .intersects(ObjectFlags::CLASS));
-        class
-            && self
-                .checker
-                .sym(property)
-                .declarations
-                .iter()
-                .any(|declaration| {
-                    matches!(
-                        declaration.kind(ast),
-                        SyntaxKind::PropertyDeclaration | SyntaxKind::Parameter
-                    )
-                })
+        let declared = if ty.object_flags.intersects(ObjectFlags::REFERENCE) {
+            ty.target()
+        } else {
+            member
+        };
+        if !self.checker.is_class_type(declared) {
+            return false;
+        }
+        let of_class = self
+            .checker
+            .sym(property)
+            .declarations
+            .iter()
+            .any(|declaration| {
+                matches!(
+                    declaration.kind(ast),
+                    SyntaxKind::PropertyDeclaration | SyntaxKind::Parameter
+                )
+            });
+        of_class || self.checker.is_class_interface_field(property)
     }
 
     /// Adds the errors of the binding pattern of `declaration`, a

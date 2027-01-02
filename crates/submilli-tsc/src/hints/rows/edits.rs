@@ -259,16 +259,11 @@ impl Hinter<'_, '_, '_, '_> {
     /// Whether a copy `{ ...value }` of a value of the type `source` is
     /// taken at `target`: each of its members by its type.
     fn copy_relates(&mut self, source: TypeId, target: TypeId) -> bool {
-        let is_plain = |hinter: &Self, ty: TypeId| {
+        let is_plain = |hinter: &mut Self, ty: TypeId| {
             // (A copy is no instance; a generic class's is a reference to it.)
             let ty = hinter.checker.ty(ty);
-            ty.flags.intersects(TypeFlags::OBJECT)
-                && (ty.symbol.is_nil()
-                    || !hinter
-                        .checker
-                        .sym(ty.symbol)
-                        .flags
-                        .intersects(SymbolFlags::CLASS))
+            let symbol = ty.symbol;
+            ty.flags.intersects(TypeFlags::OBJECT) && !hinter.checker.is_class_symbol(symbol)
         };
         if !is_plain(self, source) || !is_plain(self, target) {
             return false;

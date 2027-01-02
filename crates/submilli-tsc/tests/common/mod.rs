@@ -13,6 +13,7 @@ use submilli_tsc::{Feature, FeaturedFrontEnd, Features};
 /// (PRF-366): the rules that read a `delete` run where it is on.
 pub const WITH_DELETE: Features = Features::BUILT.with(Feature::Delete);
 
+pub mod constructor_values;
 pub mod empties;
 pub mod rows;
 #[path = "../../src/time_limits.rs"]
@@ -20,8 +21,17 @@ pub mod time_limits;
 
 /// The runtime's prelude, host and standard-library declarations at the
 /// contract pin (`declarations/`, kept equal to upstream's by the parity
-/// harness), which upstream's callers pass to inference with their own.
+/// harness), which upstream's callers pass to inference with their own. In
+/// the test target `callable_errors`, which runs the tests of other targets
+/// too, the prelude's `Error` classes are values as well
+/// ([`constructor_values`]).
 pub fn runtime() -> Vec<PackageDeclaration> {
+    runtime_of(env!("CARGO_CRATE_NAME") == "callable_errors")
+}
+
+/// [`runtime`], where `are_errors_values` with the constructors of the
+/// prelude's `Error` classes as values.
+pub fn runtime_of(are_errors_values: bool) -> Vec<PackageDeclaration> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("declarations");
     let mut declarations = Vec::new();
     for group in ["prelude", "host", "stdlib"] {
@@ -32,7 +42,11 @@ pub fn runtime() -> Vec<PackageDeclaration> {
         files.sort();
         for file in files {
             let json = std::fs::read_to_string(file).unwrap();
-            declarations.push(serde_json::from_str(&json).unwrap());
+            let mut declaration = serde_json::from_str(&json).unwrap();
+            if are_errors_values && group == "prelude" {
+                declaration = constructor_values::with_constructor_values(declaration);
+            }
+            declarations.push(serde_json::from_value(declaration).unwrap());
         }
     }
     declarations

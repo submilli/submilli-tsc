@@ -24612,4 +24612,88 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Why: a class beside a value of its name is rendered as an interface (D-703), as TypeScript's library writes it, and the rules ask `ObjectFlags::CLASS`.
 - `Error("x")` itself compiles and runs there. Of upstream's suites 916 cases change, nearly all for the annotation of a catch clause.
 - Owner: INT-630.
+- Status: fixed by INT-630 (2027-01-02, D-2242 to D-2245): each of these asks `is_class_type`, which answers for both forms of the prelude. `tests/callable_errors.rs` holds both forms to the same answers.
+
+## I-4440 — Two errors of different classes in the tuples or the objects of one array literal are refused
+
+- Programs: `const m = new Map<string, Error>([["r", new RangeError("a")], ["t", new TypeError("b")]]);` and
+  `const all = [{ e: new RangeError("a") }, { e: new TypeError("b") }];` are TS2322 at the second element, at both forms of the prelude; `class A { a = 1; } class B { a = 1; }` in their place too.
+- TypeScript: accepted. `[new RangeError("a"), new TypeError("b")]` itself is accepted here.
+- Why: the subtype reduction of the literal's elements drops `[string, TypeError]` for `[string, RangeError]`, whose members are the same, and row `nominal-classes` (O-30) then checks the dropped element against the kept one
+  (D-924), not against the type of the place. The pin keeps two classes beside each other, but not two types that hold them.
+- Fix: keep a member that only the strict relation tells from the one it would be dropped for, or check it against the contextual type first.
+- Owner: INT-640.
+- Status: open.
+
+## I-4441 — Upstream: `isError` is another function on each error class (SUB-2969)
+
+- Program: `class A extends RangeError { } console.log(A.isError === Error.isError, RangeError.isError === Error.isError);`.
+- JavaScript: `true true`. The back end at 0.6.11, with the value of each constructor (SUB-2953): `false false`, in silence. A call through any of them is right.
+- Why: each of the six constructor interfaces declares `isError` itself, with a host function of its own, and our tree names the one of the class's own value.
+- Proposed fix: `isError` declared on `ErrorConstructor` alone, or one host function for the six.
+- Filed: SUB-2969 (2027-01-02). Records: row `error-constructor-statics`. Found by INT-630's behavior review.
+- Owner: none to build here; the parity script and its ledger entry come with INT-635.
+- Status: open.
+
+## I-4442 — Upstream: the `name` of an error, once assigned, stays out of `Object.keys` and JSON (SUB-2970)
+
+- Program: `const e = new Error("m"); e.name = "N"; console.log(JSON.stringify(e), Object.keys(e).join());`.
+- JavaScript: `{"name":"N"} name`: an error has no `name` of its own, and the assignment adds an enumerable one. The back end at 0.6.11: `JSON.stringify(e)` is `{}`, in silence.
+- SUB-2112 is the same of `cause`; one fix may serve both.
+- Filed: SUB-2970 (2027-01-02). Records: row `error-name-assigned`. Found by INT-630's behavior review, outside the row.
+- Owner: none to build here; the parity script and its ledger entry come with INT-635.
+- Status: open.
+
+## I-4443 — A class over one of two error classes has no member of theirs
+
+- Program: `class X extends (Math.random() > 1 ? RangeError : TypeError) {} console.log(new X("a").message);`, and the same of a `const B` of that conditional.
+- TypeScript: accepted; its subtype reduction leaves one of the two constructors, whose members are the same.
+- Ours: TS2322 at the conditional with the classes alone (0.6.10); with the values beside them (0.6.11), where the two constructors are kept apart (D-2244), a false TS2339 at `message`
+  beside the refusal of the base (STC0025, "which names no class"). Refused at both forms.
+- Fix: the base of the class read from the constructors as TypeScript reduces them, or from each of the union's.
+- Owner: INT-640.
+- Status: open.
+
+## I-4444 — An accessor over a field of `Error`, and a field of `Error` read through `super`
+
+- Programs: `class E extends Error { get message(): string { return "x"; } set message(v: string) { } }` and `class A extends Error { f(): string { return super.message; } }`.
+- TypeScript: accepted, as its `Error` is an interface. In JavaScript the accessor is the prototype's, and `new E("a").message` is `"a"`, as the constructor defines the instance's own property;
+  `super.message` reads `Error.prototype.message`, `""`.
+- Ours: with the classes alone (0.6.10) TS2611 and TS2855; with the values beside them (0.6.11) TypeScript's answer, and then STC0025, "the accessor `message` of the class `E` over the field `message` of `Error`" and "the member
+  `super.message` of a base read through `super`".
+- Owner: INT-641.
+- Status: open.
+
+## I-4445 — A value of an interface over `RegExp` or a `Temporal` type is taken for an instance of the class
+
+- Program: `interface I extends RegExp { code: number } function f(i: I): RegExp { return i; }`; of `TextEncoder`, `TextDecoder` and each `Temporal` type too. Accepted, where row `nominal-classes`
+  (O-30) refuses it of every class: `I` may be a plain object, and the run traps then. With the function written before the interface it is refused (TS2322).
+- Why: such a class is rendered as an interface with no `this` (D-703), so the pair of the interface's heritage, which O-30 leaves alone, is the pair of the assignment, and the strict relation keeps its
+  answer. INT-630 gave the pair a cache of its own for the error classes (D-2246), whose interfaces came with 0.6.11; for these classes the base has it.
+- An interface that adds no member to one of them (`interface J extends TextEncoder {}`) relates by its members too, where one over a class is that class.
+- And of a program's classes: `class A { a = 1; } class B extends A { } interface I extends B { } function f(i: I): B { return i; }` is TS2322, where TypeScript accepts it: the pin's normalization takes `I`
+  for `A`, past `B`, which adds no member.
+- Care: parity script `1245_temporal_values_at_interfaces.ts` and `lowering_host_classes.rs` give such values to the class and run right, as the values are the class's own.
+- Fix: the cache and `error_class_extended_alone` for every class, and the nearest class of the chain; the two tests then state the refusal.
+- Found by INT-630's behavior review. Owner: PRF-525.
+- Status: open.
+
+## I-4446 — The heritage of each interface over an error class compares its members' types anew
+
+- Program (INT-630's Rust review, fix check): `m` interfaces that each extend one class over `Error` and redeclare a member of a type of `w` parts. The `w` parts are compared `m` times, where the
+  base did it once: 0.81 s for `w = m = 2,000`, the base 0.60 s. Without `extends Error` there is no difference.
+- TypeScript: accepted, as here. It ends, and grows with the product of the two.
+- Why: the heritage pair over an error class relates in a cache of its own (D-2246), which is dropped with the pair.
+- Fix: keep in the strict relation's cache what the heritage relates without its exempt pair.
+- Owner: PRF-525, which takes that cache to the other classes.
+- Status: open.
+
+## I-4447 — A long chain of empty interfaces is walked once more for each of its interfaces
+
+- Program (INT-630's Rust review, second fix check): `interface I0 {}`, `interface I1 extends I0 {}` and so on. 3,000 of them check in 0.75 s (the base 0.17 s), 10,000 in 7.9 s (1.3 s), 20,000 in
+  44 s (5.0 s). The memory and the answer are the base's.
+- TypeScript: accepted, as here. It ends, and grows with the square of the chain, as the base does at a smaller factor.
+- Why: `error_class_extended_alone` walks from each interface to the end of its chain, for each side of its heritage pair (D-2246).
+- Fix: its answer kept for each interface, so that each asks its base's alone.
+- Owner: PRF-525.
 - Status: open.

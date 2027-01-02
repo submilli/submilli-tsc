@@ -565,7 +565,8 @@ pub(crate) fn takes_base_arguments(
         return ThisArguments::Not(NotTaken::Unresolved);
     };
     // (A generic class's at its decided type arguments, I-421.)
-    let Some(found) = constructor_signature(checker, ast, instances, symbol, decided) else {
+    let run = checker.sig(expected).declaration;
+    let Some(found) = constructor_signature(checker, ast, instances, symbol, run, decided) else {
         return ThisArguments::Not(NotTaken::Unresolved);
     };
     let required = checker.get_min_argument_count(expected);
@@ -606,14 +607,18 @@ pub(crate) fn takes_base_arguments(
 /// constructor of overloads (one or more), the implementation's, the
 /// constructor of a body beside them. `None` where there is none such
 /// (overloads of no implementation, an ambient class's, keep their one
-/// signature where there is one). Of a generic class, at the type
-/// arguments `decided`. The overloads' instantiations are recorded in
-/// `instances`, where given.
+/// signature where there is one). A class that inherits the constructor of a
+/// built-in whose value is an interface's (`RangeError`, whose interface has
+/// `Error`'s signature too) has each of its signatures: the one declared at
+/// `run`, which the `new` was checked against, as both run that constructor.
+/// Of a generic class, at the type arguments `decided`. The overloads'
+/// instantiations are recorded in `instances`, where given.
 fn constructor_signature(
     checker: &mut Checker<'_>,
     ast: &Ast,
     instances: Option<&mut Instances>,
     symbol: SymbolId,
+    run: Node,
     decided: Option<&[TypeId]>,
 ) -> Option<SignatureId> {
     let class_type = checker.get_type_of_symbol(symbol);
@@ -645,17 +650,23 @@ fn constructor_signature(
     } else {
         None
     };
-    match (implementation, count) {
-        (Some(implementation), _) => {
-            let declared = checker.get_signature_from_declaration(implementation);
-            instantiated_as(checker, instances, declared, first, decided)
-        }
-        (None, 1) => Some(match decided {
-            Some(decided) => checker.get_signature_instantiation(first, decided, &[], 0),
-            None => first,
-        }),
-        (None, _) => None,
+    if let Some(implementation) = implementation {
+        let declared = checker.get_signature_from_declaration(implementation);
+        return instantiated_as(checker, instances, declared, first, decided);
     }
+    let one = if count == 1 {
+        first
+    } else if run.is_some() && run.kind(ast) == SyntaxKind::ConstructSignature {
+        *found
+            .iter()
+            .find(|&&signature| checker.sig(signature).declaration == run)?
+    } else {
+        return None;
+    };
+    Some(match decided {
+        Some(decided) => checker.get_signature_instantiation(one, decided, &[], 0),
+        None => one,
+    })
 }
 
 /// The signature `declared` (an implementation, in its class's type

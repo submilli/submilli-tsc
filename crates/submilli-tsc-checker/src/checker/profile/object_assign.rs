@@ -702,15 +702,14 @@ impl Checker<'_> {
                 .is_empty()
     }
 
-    /// Whether `t` is the type of a class's instances, the prelude's or the
-    /// program's.
-    pub fn is_class_instance(&self, t: TypeId) -> bool {
+    /// Whether `t` is the type of a class's instances, the prelude's (also
+    /// beside a value of its name) or the program's.
+    pub fn is_class_instance(&mut self, t: TypeId) -> bool {
         let symbol = self.ty(t).symbol;
         self.ty(t)
             .object_flags
             .intersects(ObjectFlags::CLASS_OR_INTERFACE | ObjectFlags::REFERENCE)
-            && symbol.is_some()
-            && self.sym(symbol).flags.intersects(SymbolFlags::CLASS)
+            && self.is_class_symbol(symbol)
     }
 
     /// The type that TypeScript made the object type `t` from, where it

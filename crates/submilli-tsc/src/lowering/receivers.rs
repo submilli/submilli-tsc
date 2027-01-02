@@ -1553,13 +1553,7 @@ impl<'l> Lowerer<'l, '_> {
                 continue;
             }
             let symbol = self.checker.ty(member).symbol;
-            if !symbol.is_nil()
-                && self
-                    .checker
-                    .sym(symbol)
-                    .flags
-                    .intersects(crate::prelude::SymbolFlags::CLASS)
-            {
+            if self.checker.is_class_symbol(symbol) {
                 classes = classes.saturating_add(1);
             }
         }

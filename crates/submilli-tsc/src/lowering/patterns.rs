@@ -1929,12 +1929,7 @@ impl Lowerer<'_, '_> {
             _ => ty,
         };
         data.flags.intersects(TypeFlags::TYPE_PARAMETER)
-            || (!class.is_nil()
-                && self
-                    .checker
-                    .ty(class)
-                    .object_flags
-                    .intersects(ObjectFlags::CLASS))
+            || (!class.is_nil() && self.checker.is_class_type(class))
     }
 
     /// [`Self::report_unlowered_in_pattern`] of the elements `elements`, in

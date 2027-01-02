@@ -346,10 +346,12 @@ impl Lowerer<'_, '_> {
             // The name of a class or a function, which nothing assigns.
             SyntaxKind::Identifier => {
                 let symbol = self.symbol_at(value);
-                self.checker
-                    .sym(symbol)
-                    .flags
-                    .intersects(SymbolFlags::CLASS | SymbolFlags::FUNCTION)
+                self.checker.is_class_symbol(symbol)
+                    || self
+                        .checker
+                        .sym(symbol)
+                        .flags
+                        .intersects(SymbolFlags::FUNCTION)
             }
             // `x!` is checked at run time (row `non-null`).
             SyntaxKind::NonNullExpression => may_take_right == TypeFacts::EQ_UNDEFINED_OR_NULL,

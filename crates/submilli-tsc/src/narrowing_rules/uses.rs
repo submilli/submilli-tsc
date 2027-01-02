@@ -721,7 +721,7 @@ fn holds_instance(checker: &mut Checker<'_>, ty: TypeId) -> bool {
             continue;
         }
         let symbol = checker.ty(ty).symbol;
-        if symbol.is_some() && checker.sym(symbol).flags.intersects(SymbolFlags::CLASS) {
+        if checker.is_class_symbol(symbol) {
             return true;
         }
         pending.extend(super::parts(checker, ty));

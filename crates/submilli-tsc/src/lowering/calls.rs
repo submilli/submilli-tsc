@@ -722,6 +722,14 @@ impl<'l> Lowerer<'l, '_> {
             .expression_facts(super::expressions::skip_parentheses(ast, callee))
             .and_then(|facts| facts.symbol)
             .filter(|&symbol| self.is_refused(symbol));
+        // `new this(…)` in a static member: the class it runs on
+        // (`static_copies`, I-353), also where it inherits the constructor of
+        // a built-in whose value is an interface's (`Error`).
+        if refused.is_none()
+            && let Some(class) = self.static_this_class(callee)
+        {
+            return self.lower_this_new(node, class);
+        }
         let member = declaration
             .filter(|_| refused.is_none())
             .and_then(|declaration| self.declared_member(declaration));
@@ -761,11 +769,6 @@ impl<'l> Lowerer<'l, '_> {
                     return Err(self.refuse_rooted(node));
                 }
                 return Err(super::script::Stop::Refused);
-            }
-            // `new this(…)` in a static member: the class it runs on
-            // (`static_copies`, I-353).
-            if let Some(class) = self.static_this_class(callee) {
-                return self.lower_this_new(node, class);
             }
             let construct = format!(
                 "a `new` of a value of type `{}`",

@@ -2717,13 +2717,7 @@ impl Lowerer<'_, '_> {
             if !flags.intersects(TypeFlags::OBJECT) {
                 continue;
             }
-            if !symbol.is_nil()
-                && self
-                    .checker
-                    .sym(symbol)
-                    .flags
-                    .intersects(crate::prelude::SymbolFlags::CLASS)
-            {
+            if self.checker.is_class_symbol(symbol) {
                 return true;
             }
             // An instantiation's bases are its declaration's.
@@ -5544,9 +5538,17 @@ impl<'l> Lowerer<'l, '_> {
         {
             return None;
         }
-        let (_, holder) = self.class_member_declaration(symbol)?;
-        let class = self.checker.get_symbol_of_declaration(holder);
-        if class.is_nil() {
+        // (Of a class the global scope renders as an interface beside a
+        // value of its name, `Error`, that interface.)
+        let class = match self.class_member_declaration(symbol) {
+            Some((_, holder)) => self.checker.get_symbol_of_declaration(holder),
+            None => {
+                let declaration = self.checker.sym(symbol).declarations.first().copied()?;
+                self.checker
+                    .get_symbol_of_declaration(declaration.parent(self.ast))
+            }
+        };
+        if !self.checker.is_class_symbol(class) {
             return None;
         }
         let view = self.class_view_of_parts(parts, class)?;
@@ -5789,13 +5791,7 @@ impl<'l> Lowerer<'l, '_> {
         let (mut instances, mut others) = (false, false);
         for part in parts {
             let symbol = self.checker.ty(part).symbol;
-            let instance = symbol.is_some()
-                && self
-                    .checker
-                    .sym(symbol)
-                    .flags
-                    .intersects(crate::prelude::SymbolFlags::CLASS);
-            if instance {
+            if self.checker.is_class_symbol(symbol) {
                 instances = true;
             } else {
                 others = true;

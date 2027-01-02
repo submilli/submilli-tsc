@@ -91,6 +91,14 @@ impl<'a> Checker<'a> {
 
     // Go: checker/checker.go:22390 getTypeArguments
     pub fn get_type_arguments(&mut self, t: TypeId) -> SharedList<TypeId> {
+        // SUBMILLI INTERVENTION (D-2242): a type that is no reference has no
+        // type arguments, where Go panics: an interface of no type parameter
+        // and no `this`, as the global scope renders a class beside a value
+        // of its name, is none, where a class of no type parameter is a
+        // reference to itself; Go: checker/checker.go:getTypeArguments
+        if !self.is_type_reference(t) {
+            return SharedList::default();
+        }
         if let Some(count) = self.resolve_type_arguments(t) {
             return vec![self.error_type; count].into();
         }
@@ -103,10 +111,26 @@ impl<'a> Checker<'a> {
     /// `get_type_arguments` without a copy of the resolved list. Use it when
     /// the caller only reads the list before its next checker call.
     pub fn type_arguments_of(&mut self, t: TypeId) -> std::borrow::Cow<'_, [TypeId]> {
+        // SUBMILLI INTERVENTION (D-2242): as in `get_type_arguments`; Go:
+        // checker/checker.go:getTypeArguments
+        if !self.is_type_reference(t) {
+            return std::borrow::Cow::Borrowed(&[]);
+        }
         if let Some(count) = self.resolve_type_arguments(t) {
             return std::borrow::Cow::Owned(vec![self.error_type; count]);
         }
         std::borrow::Cow::Borrowed(&self.ty(t).as_type_reference().resolved_type_arguments[..])
+    }
+
+    /// Whether `t` refers to a type at type arguments: the declared type of an
+    /// interface of no type parameter and no `this` has the data of a
+    /// reference, and no target. (Data of another kind stays the readers'
+    /// own invariant.)
+    fn is_type_reference(&self, t: TypeId) -> bool {
+        self.ty(t)
+            .data
+            .as_type_reference()
+            .is_none_or(|reference| reference.object.target.is_some())
     }
 
     /// The body of Go `getTypeArguments`. It stores the resolved list on `t`.

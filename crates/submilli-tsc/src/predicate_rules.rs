@@ -1311,13 +1311,7 @@ impl Rules<'_, '_, '_> {
         let name = self.checker.sym(function.symbol(ast)).name;
         self.parts_of(ty, TypeFlags::UNION).into_iter().all(|part| {
             let symbol = self.checker.ty(part).symbol;
-            if symbol == SymbolId::NIL
-                || !self
-                    .checker
-                    .sym(symbol)
-                    .flags
-                    .intersects(SymbolFlags::CLASS)
-            {
+            if !self.checker.is_class_symbol(symbol) {
                 return false;
             }
             let own = self.checker.get_symbol_of_declaration(class);
@@ -1549,16 +1543,8 @@ impl Rules<'_, '_, '_> {
                     // the prelude's by what the runtime has for it. The
                     // value of a class, `typeof C`, has the class's symbol
                     // and is no instance of it.)
-                    let is_class = self
-                        .checker
-                        .sym(symbol)
-                        .flags
-                        .intersects(SymbolFlags::CLASS)
-                        && self
-                            .checker
-                            .ty(ty)
-                            .object_flags
-                            .intersects(ObjectFlags::CLASS | ObjectFlags::REFERENCE);
+                    let declared = self.checker.get_target_type(ty);
+                    let is_class = self.checker.is_class_type(declared);
                     if is_class && self.checker.type_arguments_of(ty).is_empty() {
                         continue;
                     }

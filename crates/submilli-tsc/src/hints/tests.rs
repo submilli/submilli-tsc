@@ -1481,7 +1481,7 @@ fn a_namespaces_type_is_lifted_by_its_qualified_name() {
         "TS2551",
     );
     assert!(
-        has(&helps, "declaration", "interface Temporal.ZonedDateTime {"),
+        has(&helps, "declaration", "class Temporal.ZonedDateTime {"),
         "{helps:?}"
     );
     // An alias of a mapped type declares no members: not lifted.

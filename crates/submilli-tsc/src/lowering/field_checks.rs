@@ -190,7 +190,9 @@ impl Lowerer<'_, '_> {
             }
             last = Some(property);
             if !declaration.is_some()
-                || !(self.is_data_field(declaration) || self.is_abstract_accessor(property))
+                || !(self.is_data_field(declaration)
+                    || self.checker.is_class_interface_field(property)
+                    || self.is_abstract_accessor(property))
             {
                 continue;
             }

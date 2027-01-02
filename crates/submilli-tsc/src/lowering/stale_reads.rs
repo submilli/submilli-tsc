@@ -200,7 +200,8 @@ impl Lowerer<'_, '_> {
                 let symbol = self.symbol_at(node);
                 let flags = self.checker.sym(symbol).flags;
                 !self.is_undefined(node)
-                    && !flags.intersects(SymbolFlags::CLASS | SymbolFlags::FUNCTION)
+                    && !self.checker.is_class_symbol(symbol)
+                    && !flags.intersects(SymbolFlags::FUNCTION)
                     && (self.checker.is_symbol_assigned(symbol)
                         || self.initial_value(node).is_none())
             }

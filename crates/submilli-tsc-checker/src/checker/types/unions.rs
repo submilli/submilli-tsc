@@ -786,15 +786,16 @@ impl<'a> Checker<'a> {
                             continue;
                         }
                         let relation = self.strict_subtype_relation.clone();
+                        // SUBMILLI INTERVENTION (O-30): in `submilli` mode a
+                        // class that the global scope renders as an interface
+                        // beside a value of its name is a class here too
+                        // (`is_kept_beside_classes`), and so is the value's
+                        // constructor, so the reduction keeps `TypeError`
+                        // beside `RangeError`; Go:
+                        // checker/checker.go:removeSubtypes
                         if self.is_type_related_to(source, target, &relation)
-                            && (!self
-                                .ty(self.get_target_type(source))
-                                .object_flags
-                                .intersects(ObjectFlags::CLASS)
-                                || !self
-                                    .ty(self.get_target_type(target))
-                                    .object_flags
-                                    .intersects(ObjectFlags::CLASS)
+                            && (!self.is_kept_beside_classes(source)
+                                || !self.is_kept_beside_classes(target)
                                 || self.is_type_derived_from(source, target))
                         {
                             types.remove(i);

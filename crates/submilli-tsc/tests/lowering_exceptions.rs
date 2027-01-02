@@ -212,6 +212,19 @@ fn expression(typed_ast: &TypedAst, id: ExprId) -> String {
                 .join(", "),
             typed.ty
         ),
+        // (A class's constructor called through the value of its name, as
+        // the prelude of `callable_errors` declares `Error`.)
+        TypedExprKind::GenericMethodCall {
+            member: submilli_front_end::Member::ConstructSignature(_),
+            args,
+            ..
+        } => format!(
+            "call({})",
+            args.iter()
+                .map(|arg| child(arg.expr))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         TypedExprKind::GenericMethodCall {
             receiver,
             iface,

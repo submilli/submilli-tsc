@@ -939,7 +939,7 @@ impl Hinter<'_, '_, '_, '_> {
             if symbol.is_nil() {
                 return None;
             }
-            let class = target_flags.intersects(ObjectFlags::CLASS);
+            let class = self.checker.is_class_type(target);
             // A class of no name has no header to write.
             if class && self.nameless_class(symbol) {
                 return None;

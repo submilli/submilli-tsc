@@ -1991,6 +1991,32 @@ impl<'d> Renderer<'d> {
         result
     }
 
+    /// The name, in `globalThis`, of the base `extends` of a class that
+    /// [`Self::class_interface`] writes: the base's own where it is a class of
+    /// no type parameter in the global scope (`Error`, `RangeError`'s), as
+    /// TypeScript's library names it, else its alias ([`Self::base_alias`]).
+    /// Over an alias TypeScript gives an interface a `this` type, and with it
+    /// other messages than its library's.
+    fn class_interface_base(
+        &mut self,
+        extends: &submilli_front_end::ClassExtends,
+    ) -> Result<Option<String>, CompilerFailure> {
+        if extends.args.is_empty()
+            && let Some(place) = self
+                .places
+                .get(extends.parent.as_str())
+                .and_then(Places::shared)
+            && place.export.is_none()
+            && matches!(place.target.kind, TypeKind::Class { .. })
+            && arity(place.target) == Some(0)
+        {
+            let mut name = String::new();
+            push_path(&mut name, &place.path);
+            return Ok(Some(name));
+        }
+        self.base_alias(&extends.parent, extends.args.len())
+    }
+
     /// A class beside a value of its name (the prelude's `RegExp` beside
     /// its `RegExpConstructor` binding, SUB-2580) as TypeScript's library
     /// declares it, an interface of the instance's public members beside
@@ -2026,10 +2052,10 @@ impl<'d> Renderer<'d> {
         out.push_str(name);
         self.type_parameters(out, generics, ctx, 0)?;
         if let Some(extends) = extends
-            && let Some(alias) = self.base_alias(&extends.parent, extends.args.len())?
+            && let Some(base) = self.class_interface_base(extends)?
         {
             out.push_str(" extends globalThis.");
-            out.push_str(&alias);
+            out.push_str(&base);
             self.type_arguments(out, &extends.args, ctx, 0)?;
         }
         out.push_str(" {\n");

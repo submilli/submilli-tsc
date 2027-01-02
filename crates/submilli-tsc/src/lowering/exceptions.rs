@@ -86,15 +86,9 @@ impl Lowerer<'_, '_> {
             return Ok(value);
         }
         self.checker.begin_query();
-        let error = self.checker.get_global_type("Error", 0, false);
-        let is_class = self
-            .checker
-            .ty(error)
-            .object_flags
-            .intersects(ObjectFlags::CLASS);
-        if !is_class {
+        let Some(error) = self.checker.global_error_class() else {
             return Ok(value);
-        }
+        };
         // (The cast of a value to the type that it has already tests nothing.)
         self.sink(expression, reached, 3)?;
         let value = if ty == Type::Never {

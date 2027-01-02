@@ -99,18 +99,13 @@ pub(crate) fn check(
     let ast = program.ast();
     let checker = pool.checker();
     checker.begin_query();
-    let error = checker.get_global_type("Error", 0, false);
     // A global scope of no `Error` class (a caller's prelude of none): the
     // checker's hooks keep the pin's catch variables and annotations
-    // there (`global_error_class`), so no value is an `Error` the rules
-    // could ask for, and they report nothing.
-    if !checker
-        .ty(error)
-        .object_flags
-        .intersects(ObjectFlags::CLASS)
-    {
+    // there, so no value is an `Error` the rules could ask for, and they
+    // report nothing.
+    let Some(error) = checker.global_error_class() else {
         return Ok(Vec::new());
-    }
+    };
     let mut memo = Memo::default();
     let mut diagnostics = Vec::new();
     for root in files.roots() {
@@ -323,15 +318,11 @@ fn decide_instance(
     if !object_flags.intersects(ObjectFlags::CLASS_OR_INTERFACE | ObjectFlags::REFERENCE) {
         return false;
     }
-    // An instance of a class: an interface's value may be any object of
-    // its members (TypeScript's structural assignability), which no class
-    // made.
+    // An instance of a class (of the prelude's beside a value of its name
+    // too): an interface's value may be any object of its members
+    // (TypeScript's structural assignability), which no class made.
     let target = checker.get_target_type(ty);
-    if !checker
-        .ty(target)
-        .object_flags
-        .intersects(ObjectFlags::CLASS)
-    {
+    if !checker.is_class_type(target) {
         return false;
     }
     derives_from(checker, target, error, memo)

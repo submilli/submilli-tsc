@@ -965,26 +965,27 @@ fn a_state_machine_with_a_long_loop_body_meets_no_limit() {
 // gather), 2,697,920 for the expressions checked, 505,468 for the
 // members of unions its checks test, 770,717 for the types read and 18
 // for the shared nodes scanned at the ends; a state machine of 20 states
-// (a walk of weight 2) 7,480 of its 59,761 for the reductions of its
+// (a walk of weight 2) 7,480 of its 59,812 for the reductions of its
 // assignments, 3,480 for the members of unions its checks map and
-// filter, 566 for those they test, 13,101 for the types read, and the
+// filter, 566 for those they test, 13,152 for the types read, and the
 // rest for the types, symbols and mappers made, the pairs related and
 // the inferences of its call's checks, the unions its walk builds, the
 // relation queries, the members its unions gather and the overloads its
 // call tries; a rotation through a call returning an intersection with a
 // fresh literal at each check adds 8,730 members to intersections within
-// its charged analyses, of its 1,933,314 (293,852 for the types read,
+// its charged analyses, of its 1,933,686 (294,224 for the types read,
 // 2,982 of them to find whether a member of the held literal may keep it,
 // asked of the type that each check makes of the literal, D-1230,
-// 376 to find whether its target has an index signature, D-1330, and 373
+// 376 to find whether its target has an index signature, D-1330, 373
 // to find whether `Object.values` lists the values of its target, a read
-// for each relation of two object types, D-2126);
+// for each relation of two object types, D-2126, and 372 to find whether
+// one of them is an interface over an error class, D-2246);
 // and a 20-state machine stepped through a method of 16 type parameters
 // defaulted to its first, in a function generic in the interface's
 // parameter, spends 648 units for the sources its mappers of 17 compare
 // without finding the type (324 maps, traced), 180 for those its
 // defaults' mappers to one type compare (288 maps), and 4,896 for those
-// mappers made (18 of each length from 1 to 16), of its 113,986 (33,360
+// mappers made (18 of each length from 1 to 16), of its 114,037 (33,411
 // for the types read).
 #[test]
 fn the_flow_loop_work_of_a_charged_analysis_is_its_priced_work() {
@@ -998,7 +999,7 @@ fn the_flow_loop_work_of_a_charged_analysis_is_its_priced_work() {
     let defaults = source(&defaulted_parameters_machine(20, 16));
     assert_eq!(
         [rotating, states, intersections, defaults].map(|source| flow_loop_work_of(&source)),
-        [7_137_941, 59_761, 1_933_314, 113_986]
+        [7_137_941, 59_812, 1_933_686, 114_037]
     );
 }
 

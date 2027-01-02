@@ -745,10 +745,10 @@ pub struct StrictCheck {
     /// declared type) has a method, own or inherited (O-32,
     /// [`Checker::hook_nominal_relation`]).
     method_interfaces: FxHashMap<TypeId, bool>,
-    /// Whether each declared type of an interface met by the nominal hooks
-    /// is a class the global scope renders as an interface beside a value
-    /// of its name (O-30, [`Checker::is_class_type`]).
-    class_interfaces: FxHashMap<TypeId, bool>,
+    /// Whether each interface asked of is a class the global scope renders
+    /// as an interface beside a value of its name (O-30,
+    /// [`Checker::is_class_symbol`]).
+    class_interfaces: FxHashMap<SymbolId, bool>,
     /// The pair of an interface's relation to a type it extends, while its
     /// heritage is checked (`checkInterfaceDeclaration`, D-924): an
     /// interface that extends a class declares a type, no value of the
@@ -2715,9 +2715,27 @@ impl Checker<'_> {
                 std::ptr::eq(head, diag::Interface_0_incorrectly_extends_interface_1)
             })
             .then_some((source, target));
-        let saved = std::mem::replace(&mut self.strict_check.interface_heritage, heritage);
+        let Some(heritage) = heritage else {
+            return self.strict_check_runs(source, target, kind, of, place, output);
+        };
+        // (A class with no `this` in its members, as the global scope renders
+        // `Error` beside its value, is the same type in its heritage pair as
+        // anywhere else. What the pair left alone relates is no answer for
+        // the values, and what they failed at is none for it: a cache of its
+        // own. The other classes beside a value share one: I-4445.)
+        let apart = self.is_global_error(target).then(|| {
+            (
+                std::mem::take(&mut self.strict_check.assignable),
+                std::mem::take(&mut self.strict_check.failed_rows),
+            )
+        });
+        let saved = self.strict_check.interface_heritage.replace(heritage);
         let outcome = self.strict_check_runs(source, target, kind, of, place, output);
         self.strict_check.interface_heritage = saved;
+        if let Some((assignable, failed_rows)) = apart {
+            self.strict_check.assignable = assignable;
+            self.strict_check.failed_rows = failed_rows;
+        }
         outcome
     }
 
@@ -4468,12 +4486,7 @@ impl Checker<'_> {
             // (An empty class's instance holds no primitive: a class's
             // instance type relates only from an instance, O-30, D-924.)
             let declared = self.get_target_type(source);
-            if self
-                .ty(declared)
-                .object_flags
-                .intersects(ObjectFlags::CLASS)
-                || !self.is_empty_object_type(source)
-            {
+            if self.is_class_type(declared) || !self.is_empty_object_type(source) {
                 return false;
             }
             EMPTY_OBJECT_TYPE
@@ -4552,7 +4565,10 @@ impl Checker<'_> {
     /// relation may go on to a target's member that is the class (a union,
     /// a type argument) and the base is no instance of it. The class has
     /// its base's members, so the pin's structural answer is the same.
-    /// Else the normalized pair.
+    /// Else the normalized pair, an interface that adds no member to an error
+    /// class as that class ([`Checker::error_class_extended_alone`]). The
+    /// pair of an interface's heritage is kept as it is declared where the two
+    /// differ, so that O-30 leaves it alone.
     pub(crate) fn hook_normalized_classes(
         &mut self,
         strictness: Strictness,
@@ -4563,23 +4579,71 @@ impl Checker<'_> {
         if strictness != Strictness::Strict || kind != RelationKind::Assignable {
             return (source, target);
         }
-        (
+        let kept = (
             self.kept_normalized_class(original_source, source),
             self.kept_normalized_class(original_target, target),
-        )
+        );
+        // (Equal ones hold at once, as the pin has them.)
+        let declared = (original_source, original_target);
+        if kept.0 != kept.1 && self.strict_check.interface_heritage == Some(declared) {
+            return declared;
+        }
+        kept
     }
 
     /// `original` where `normalized`, its normalized type, took its class's
-    /// instance type for a base class's; else `normalized`.
+    /// instance type for a base class's; else `normalized`, or the error
+    /// class it adds nothing to ([`Checker::error_class_extended_alone`]).
     fn kept_normalized_class(&mut self, original: TypeId, normalized: TypeId) -> TypeId {
-        if normalized == original || !self.ty(original).flags.intersects(TypeFlags::OBJECT) {
-            return normalized;
+        if normalized != original && self.ty(original).flags.intersects(TypeFlags::OBJECT) {
+            let declared = self.get_target_type(original);
+            if declared != self.get_target_type(normalized) && self.is_class_type(declared) {
+                return original;
+            }
         }
-        let declared = self.get_target_type(original);
-        if declared == self.get_target_type(normalized) || !self.is_class_type(declared) {
-            return normalized;
+        self.error_class_extended_alone(normalized)
+            .unwrap_or(normalized)
+    }
+
+    /// The class of the global scope's errors that the interface `t` extends
+    /// and adds no member to: `TypeError`, of `interface NetError extends
+    /// TypeError {}`. Where those classes stand alone the pin's normalization
+    /// finds it, and ends there, as each declares its constructor. It does not
+    /// where the class is rendered as an interface beside its value: it walks
+    /// no interface of no type parameter whose bases have no `this`. `None`
+    /// for any other type: an interface over `RegExp` or a `Temporal` type
+    /// relates by its members (I-4445).
+    fn error_class_extended_alone(&mut self, t: TypeId) -> Option<TypeId> {
+        let mut current = t;
+        let mut seen: FxHashSet<TypeId> = FxHashSet::default();
+        loop {
+            let data = self.ty(current);
+            let symbol = data.symbol;
+            if !data.object_flags.intersects(ObjectFlags::INTERFACE)
+                || data.object_flags.intersects(ObjectFlags::REFERENCE)
+                || !seen.insert(current)
+                || self.is_class_type(current)
+            {
+                break;
+            }
+            let members = self.get_members_of_symbol(symbol);
+            if self.symbols.len(members) != 0 {
+                break;
+            }
+            let bases = self.get_base_types_shared(current);
+            let [base] = bases.iter().as_slice() else {
+                break;
+            };
+            current = self.get_normalized_type(*base, false);
         }
-        original
+        (current != t && self.is_global_error(current)).then_some(current)
+    }
+
+    /// Whether `t` is an instance of the global scope's `Error` or of a class
+    /// over it.
+    fn is_global_error(&mut self, t: TypeId) -> bool {
+        self.global_error_class()
+            .is_some_and(|error| self.is_instance_of_class(t, error))
     }
 
     /// Rows `nominal-classes` (O-30) and `nominal-method-interfaces`
@@ -4688,33 +4752,122 @@ impl Checker<'_> {
     /// scope renders as an interface beside a value of its name (D-703:
     /// `RegExp`, `TextEncoder`, the `Temporal` types, a package's class
     /// beside a value of its name), which `SubmilliScope::class_interfaces`
-    /// names by its file and its path of names. Kept per type.
-    pub(super) fn is_class_type(&mut self, declared: TypeId) -> bool {
+    /// names by its file and its path of names. No interface is one in
+    /// `pin` mode.
+    pub fn is_class_type(&mut self, declared: TypeId) -> bool {
         let data = self.ty(declared);
         if data.object_flags.intersects(ObjectFlags::CLASS) {
             return true;
         }
-        if !data.object_flags.intersects(ObjectFlags::INTERFACE) {
+        let symbol = data.symbol;
+        data.object_flags.intersects(ObjectFlags::INTERFACE) && self.is_class_symbol(symbol)
+    }
+
+    /// Whether `symbol` is a class: one declared as a class, or one that the
+    /// global scope renders as an interface beside a value of its name
+    /// ([`Checker::is_class_type`]), whose value constructs it. Kept per
+    /// symbol.
+    pub fn is_class_symbol(&mut self, symbol: SymbolId) -> bool {
+        if symbol.is_nil() {
             return false;
         }
-        if let Some(&known) = self.strict_check.class_interfaces.get(&declared) {
+        let data = self.sym(symbol);
+        if data.flags.intersects(SymbolFlags::CLASS) {
+            return true;
+        }
+        if !data.flags.intersects(SymbolFlags::INTERFACE) {
+            return false;
+        }
+        if let Some(&known) = self.strict_check.class_interfaces.get(&symbol) {
             return known;
         }
-        let symbol = data.symbol;
-        let known = self.is_class_interface(symbol);
-        self.strict_check.class_interfaces.insert(declared, known);
+        let known = data
+            .declarations
+            .iter()
+            .any(|&declaration| self.class_interface(declaration).is_some());
+        self.strict_check.class_interfaces.insert(symbol, known);
         known
     }
 
-    /// Whether an interface declaration of `symbol` is one the global
-    /// scope renders for a class ([`Checker::is_class_type`]).
-    fn is_class_interface(&self, symbol: SymbolId) -> bool {
-        symbol.is_some()
-            && self
-                .sym(symbol)
-                .declarations
-                .iter()
-                .any(|&declaration| self.class_interface(declaration).is_some())
+    /// The instance that `constructor_type`, of the construct signatures
+    /// `signatures`, constructs where it is the type of the value beside a
+    /// class that the global scope renders as an interface
+    /// ([`Checker::is_class_type`]). `RangeErrorConstructor` extends
+    /// `ErrorConstructor`, so by its signatures alone `x instanceof
+    /// RangeError` would narrow to `RangeError | Error`. TypeScript's library
+    /// declares a `prototype: RangeError` there, which the contract's
+    /// interface has not (D-2244). `None` for any other type.
+    pub(crate) fn hook_constructed_class(
+        &mut self,
+        constructor_type: TypeId,
+        signatures: &[SignatureId],
+    ) -> Option<TypeId> {
+        // (One signature constructs one class, as the pin reads it.)
+        if signatures.len() < 2 {
+            return None;
+        }
+        self.constructed_class(constructor_type, signatures)
+    }
+
+    /// [`Checker::hook_constructed_class`] of any number of signatures.
+    fn constructed_class(
+        &mut self,
+        constructor_type: TypeId,
+        signatures: &[SignatureId],
+    ) -> Option<TypeId> {
+        self.compiler_options.submilli_scope()?;
+        signatures.iter().find_map(|&signature| {
+            let erased = self.get_erased_signature(signature);
+            let instance = self.get_return_type_of_signature(erased);
+            let class = self.ty(instance).symbol;
+            (self.is_class_symbol(class)
+                && self.sym(class).flags.intersects(SymbolFlags::VARIABLE)
+                && self.get_type_of_symbol(class) == constructor_type)
+                .then_some(instance)
+        })
+    }
+
+    /// Whether the subtype reduction keeps `t` beside another such type that
+    /// it does not derive from, whatever their members: a class's instance
+    /// ([`Checker::is_class_type`]), or the constructor of a class that the
+    /// global scope renders as an interface beside it, whose instances differ
+    /// by that class alone (`[RangeError, TypeError]`, whose interfaces have
+    /// the same members).
+    pub(crate) fn is_kept_beside_classes(&mut self, t: TypeId) -> bool {
+        let declared = self.get_target_type(t);
+        if self.is_class_type(declared) {
+            return true;
+        }
+        if self.compiler_options.submilli_scope().is_none()
+            || !self.ty(t).object_flags.intersects(ObjectFlags::INTERFACE)
+        {
+            return false;
+        }
+        // (Such a constructor is the library's. A program's own interface is
+        // told by its declaration, with no signature of it resolved: one may
+        // be of the type of the value whose union is being reduced.)
+        let symbol = self.ty(t).symbol;
+        let declaration = self.sym(symbol).declarations.iter().next().copied();
+        if !declaration.is_some_and(|declaration| self.is_library_declaration(declaration)) {
+            return false;
+        }
+        let signatures = self.get_signatures_of_type(t, SignatureKind::CONSTRUCT);
+        self.constructed_class(t, &signatures).is_some()
+    }
+
+    /// Whether `property` is a data field of a class that the global scope
+    /// renders as an interface beside a value of its name (`Error`'s
+    /// `message`): a property signature there, as a class's accessor is
+    /// ([`Checker::class_interface_accessor`]).
+    pub fn is_class_interface_field(&mut self, property: SymbolId) -> bool {
+        let ast = self.ast;
+        let data = self.sym(property);
+        let holder = data.parent;
+        data.declarations
+            .iter()
+            .any(|declaration| declaration.kind(ast) == SyntaxKind::PropertySignature)
+            && self.is_class_symbol(holder)
+            && self.class_interface_accessor(property).is_none()
     }
 
     /// The class that the interface declaration `declaration` is rendered
@@ -4934,29 +5087,33 @@ impl Checker<'_> {
         })
     }
 
+    /// Whether the declaration `node` is in a library file: the prelude's, or
+    /// a package's. Each file's answer is kept.
+    fn is_library_declaration(&mut self, node: Node) -> bool {
+        if node.is_nil() {
+            return false;
+        }
+        let file = get_source_file_of_node(self.ast, node);
+        if let Some(&library) = self.strict_check.library_files.get(&file) {
+            return library;
+        }
+        let path = &source_file_info(self.ast, file).path;
+        let library = is_source_file_default_library(self.program, path);
+        self.strict_check.library_files.insert(file, library);
+        library
+    }
+
     /// Whether the declaration `node` is the prelude's: a library file's
     /// (the runtime's declarations, or the harness's `lib.*.d.ts`) at its
     /// global scope, outside a package's ambient module (`declare module
-    /// "name"`, the packages' files are library files too). Each file's
-    /// answer is kept; the walk up is bounded by the declaration's depth.
+    /// "name"`, the packages' files are library files too). The walk up is
+    /// bounded by the declaration's depth.
     pub fn is_prelude_declaration(&mut self, node: Node) -> bool {
-        if node.is_nil() {
+        if !self.is_library_declaration(node) {
             return false;
         }
         let ast = self.ast;
         let file = get_source_file_of_node(ast, node);
-        let library = match self.strict_check.library_files.get(&file) {
-            Some(&library) => library,
-            None => {
-                let library =
-                    is_source_file_default_library(self.program, &source_file_info(ast, file).path);
-                self.strict_check.library_files.insert(file, library);
-                library
-            }
-        };
-        if !library {
-            return false;
-        }
         let mut current = node.parent(ast);
         while current.is_some() && current != file {
             if current.kind(ast) == SyntaxKind::ModuleDeclaration

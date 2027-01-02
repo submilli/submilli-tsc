@@ -458,9 +458,9 @@ impl Checker<'_> {
         let Some(error) = self.global_error_class() else {
             return false;
         };
-        let ty = self.ty(t);
-        if !ty.object_flags.intersects(ObjectFlags::CLASS)
-            || !ty
+        if !self.is_class_type(t)
+            || !self
+                .ty(t)
                 .data
                 .as_interface_type()
                 .is_some_and(|class| class.type_parameters().is_empty())
@@ -497,14 +497,12 @@ impl Checker<'_> {
     }
 
     /// The instance type of the global `Error` class, which `submilli`
-    /// mode's prelude declares; `None` where the global scope has no such
-    /// class (a caller's prelude of none, a defence).
-    fn global_error_class(&mut self) -> Option<TypeId> {
+    /// mode's prelude declares, alone or beside a value of its name
+    /// ([`Checker::is_class_type`]); `None` where the global scope has no
+    /// such class (a caller's prelude of none, a defence).
+    pub fn global_error_class(&mut self) -> Option<TypeId> {
         let error = self.get_global_type("Error", 0, false);
-        self.ty(error)
-            .object_flags
-            .intersects(ObjectFlags::CLASS)
-            .then_some(error)
+        self.is_class_type(error).then_some(error)
     }
 
     /// Row `named-iterator-protocol` (O-95): the iteration types of a

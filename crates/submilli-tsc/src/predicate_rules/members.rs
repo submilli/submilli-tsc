@@ -2522,10 +2522,10 @@ impl Rules<'_, '_, '_> {
 
     /// Whether `symbol` is a class, or an interface the prelude declares.
     pub(super) fn is_declared_apart(&mut self, symbol: SymbolId) -> bool {
-        let data = self.checker.sym(symbol);
-        if data.flags.intersects(SymbolFlags::CLASS) {
+        if self.checker.is_class_symbol(symbol) {
             return true;
         }
+        let data = self.checker.sym(symbol);
         if !data.flags.intersects(SymbolFlags::INTERFACE) {
             return false;
         }
