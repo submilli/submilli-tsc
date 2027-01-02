@@ -180,7 +180,8 @@ taken into another such place is a store in turn (INT-145, D-810). Where
 TypeScript infers a type from such a read, the lowering stops before it lowers
 anything and `front_end::check` checks the same loaded program again, by a new
 checker that types those reads `T | undefined` (`lowering/retyped`, INT-147,
-D-1238; four checks at most), keeps the first check's TypeScript errors, and
+D-1238; four checks, and more while they take no more
+together than one may, D-2114), keeps the first check's TypeScript errors, and
 makes a later check's new ones the rule's. A program that compiles, whose
 locals or arrays declared empty hold such reads, is tried so too (`lowering/trials`,
 INT-148, D-1278), and only the reads that give an error, or change what a package
@@ -651,8 +652,8 @@ known; and the values other than objects that satisfy it
 (a string, a number, an array, a `Map`) decided by TypeScript's
 assignability, `Checker::is_type_assignable_to`, asked only of the
 families whose declarations have every member name the interface needs,
-and for a map each pair of candidates; what the lowering copies and asks
-is not bounded beyond the type limits until HRD-002 (D-204);
+and for a map each pair of candidates; what the lowering copies and asks is
+charged to the program's work and memory (`kept_memory`, D-2112);
 `Checker::begin_query`
 (`typed_facts.rs`) starts the instantiation count of each such question
 afresh, as each expression's check does. `runtime_tests` records the
@@ -1127,6 +1128,40 @@ A program's fatal failures and its limits are SAF-002's (D-069):
   latched failure gives one `ProgramFailure` and nothing else. The command line
   checks through it.
 
+The program's work and memory are one meter's (HRD-002, D-2112), in both modes:
+
+- Every read of a node or a symbol adds a step to a cell of the `Ast`
+  (`Ast::count_read`), as most work of a compile reads what it visits; the types
+  read count as half a step. What no read counts (a list compared or sorted, a far
+  read, bytes copied) is counted where it is done: `Checker::spend`,
+  `Checker::spend_memory`, `Ast::count_steps`.
+- Every recursion of the checker and every loop that is long by the source asks
+  `Checker::out_of_work` (`checker/work.rs`): once for each 4,096 steps that looks
+  at the counts, charges them to `Counter::ProgramWork`, and charges what the
+  checker made since (types, symbols, signatures, mappers, table entries) to
+  `Counter::ProgramMemory`. Past an allowance it answers true from then on, and the
+  caller gives the neutral value of its result. `Ast::out_of_work` is the same for
+  a walk without a checker, which every `for_each_child` asks.
+- The lowering charges each type where it enters the tree or is kept, with the
+  names that stand in it, and each copy of a declaration's name, which its
+  package's stands in (`lowering/kept_memory.rs`: `charge_kept`, `charge_bytes`,
+  `add_function`, `add_global`), and stops with `Stop::Failed` (`check_budget`). A
+  package's surfaces hold each value and type at every module that exports it
+  (`charge_surface`). The rules, the hints and the validator walk through the same
+  checker and the same tree. An error's texts are charged where the checker adds it
+  (`Checker::spend_diagnostic`).
+- The bounds in time and on the stack hold for optimized builds, which the tests of
+  the gate are too: a debug build takes more stack a frame and many times as long.
+- The parser charges each token by what its scan reads and each literal's node by
+  its text (`Parser::charge_token`, `charge_text`), and `Names` each long name as
+  it is made.
+- Each allowance grows with the program's own text (`Budget::grow_by`), so what is
+  linear in the source meets none, up to the most that a program of any length may
+  take (`Counter::most`).
+- Values made after a stop are neutral ones, not results: an error type may stand
+  where a mapped type or a reference was asked for, so what reads its parts asks
+  first. `tests/budgets.rs` stops compiles anywhere (`SUBMILLI_TSC_STOPS`).
+
 The scanner and the parser are bounded and free of panics (SAF-003, D-070):
 
 - Every cycle of the parser's recursion passes `Parser::nested`, which counts a
@@ -1223,7 +1258,9 @@ panics (SAF-006, D-075):
   `Counter::LineWalk` 64 units a line beside its blanks.
 - The include reasons that the loader copies to check a file name's casing,
   and that a diagnostic explaining a file renders, count against
-  `Counter::IncludeReasonCopies` (2^16 a program, D-077).
+  `Counter::IncludeReasonCopies` (2^16 a program, D-077). The files of a
+  program count against `Counter::LoadedFiles` (2^16, D-2112), past which the loader's
+  queue ends.
 - The position conversion of `scanner_util` charges the bytes it walks from a
   line start to `Counter::LineWalk` (2^30 a program); past the allowance and once
   the budget holds a failure it walks nothing, so the boundary locates a failure

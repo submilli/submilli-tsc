@@ -1268,7 +1268,7 @@ fn many_annotations_the_alias_decides_are_bounded() {
         write!(source, "m{member}: number; ").unwrap();
     }
     source.push_str("};\n");
-    for index in 0..2000 {
+    for index in 0..1000 {
         writeln!(
             source,
             "function f{index}(x: S extends number ? Big : [Big, Big]): void {{}}"

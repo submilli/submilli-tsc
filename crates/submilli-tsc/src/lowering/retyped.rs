@@ -19,10 +19,11 @@
 //! such a read (`id(G) + 1`): the rule's error, STC0041
 //! ([`Retyping::name_errors`]).
 //!
-//! A check may find further such reads, so a program is checked at most
-//! [`MAX_CHECKS`] times; the last answers the reads it finds by the rule
-//! alone (its error, or a planned refusal). A program with no such read is
-//! checked once.
+//! A check may find further such reads, so a program is checked again for
+//! each round of them: [`CHECKS_OF_ANY_PROGRAM`] times whatever a check takes, and
+//! further while the checks together take no more than one may (`Counter::ProgramWork`,
+//! D-2114). The last answers the reads it finds by the rule alone (its error, or a
+//! planned refusal). A program with no such read is checked once.
 
 #![deny(
     clippy::unwrap_used,
@@ -46,6 +47,7 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::Span;
+use submilli_tsc_core::budget::{Budget, Counter, Spent};
 
 use super::script::Lowerer;
 use super::stored_reads::{is_storing_operator, skip_outer};
@@ -54,10 +56,15 @@ use crate::diagnostic::{Code, Diagnostic, Help, Related, Stc};
 use crate::prelude::{ContextFlags, Node, SyntaxKind};
 use crate::typescripts_errors::TypeScriptsErrors;
 
-/// The checks of one program, at most: the first, and one for each round of
+/// The checks that every program may have: the first, and one for each round of
 /// reads found where TypeScript infers a type from them. One more is enough
-/// where the types the second check infers reach no further such read.
-const MAX_CHECKS: usize = 4;
+/// where the types the second check infers reach no further such read; a chain of
+/// locals, each typed by the one before it, takes one for each.
+const CHECKS_OF_ANY_PROGRAM: usize = 4;
+
+/// How many times the work that one check may take all the checks of a program
+/// take before the last trial begins.
+const ALLOWANCES_BEFORE_A_TRIAL: u64 = 4;
 
 /// The checks of one program that are given what the one before told of the values
 /// of `Object.assign` (`Checker::values_for_another_check`), at most: the
@@ -155,6 +162,8 @@ pub(crate) enum CheckAgain {
 pub(crate) struct Retyping {
     reads: UndefinedReads,
     checks: usize,
+    /// The work of the checks that ended, those before a trial's among them.
+    work: u64,
     /// Whether these are the checks of a trial (`trials`).
     is_trial: bool,
     /// TypeScript's diagnostics of the first check, which types every read
@@ -201,13 +210,34 @@ impl Retyping {
         self.reads.nodes()
     }
 
-    /// Whether the check that ended may be followed by another.
-    pub(crate) fn check_again(&self) -> CheckAgain {
-        if self.checks < MAX_CHECKS {
+    /// Whether the check that ends, whose work `budget` holds, may be followed by
+    /// another.
+    pub(crate) fn check_again(&self, budget: &Budget) -> CheckAgain {
+        if self.checks < CHECKS_OF_ANY_PROGRAM || self.work < budget.remaining(Counter::ProgramWork)
+        {
             CheckAgain::Allowed
         } else {
             CheckAgain::Spent
         }
+    }
+
+    /// Gives the next check of the program the allowances `loaded`, and counts
+    /// what the one that ended took of them.
+    pub(crate) fn begin_check(&mut self, budget: &Budget, loaded: &Spent) {
+        let spent = budget.spent(Counter::ProgramWork);
+        budget.return_to(loaded);
+        let taken = spent.saturating_sub(budget.spent(Counter::ProgramWork));
+        self.work = self.work.saturating_add(taken);
+    }
+
+    /// Whether a trial may begin, with the allowances that `budget` holds.
+    pub(crate) fn may_try(&self, budget: &Budget) -> bool {
+        self.work / ALLOWANCES_BEFORE_A_TRIAL < budget.remaining(Counter::ProgramWork)
+    }
+
+    /// Counts the work of the checks of `trial`, which went on from these.
+    pub(crate) fn count_trial(&mut self, trial: &Self) {
+        self.work = trial.work;
     }
 
     /// A check ended with TypeScript's diagnostics `reported` (its own, each
@@ -682,23 +712,40 @@ fn typing_initializer(ast: &crate::ast::Ast, declaration: Node) -> Option<Node> 
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 mod tests {
-    use super::{CheckAgain, MAX_CHECKS, Retyping, UndefinedReads};
+    use submilli_tsc_core::budget::{Budget, Counter, Limits};
 
-    /// A program is checked [`MAX_CHECKS`] times at most, whatever reads the
-    /// last finds.
-    #[test]
-    fn a_program_is_checked_a_bounded_number_of_times() {
+    use super::{CHECKS_OF_ANY_PROGRAM, CheckAgain, Retyping};
+
+    /// The checks of a program of which each takes `work` of the allowance 100, and
+    /// whether a trial may begin after them.
+    fn checks_of(work: u64) -> (usize, bool) {
+        let limits = Limits::PRODUCT.with_counter(Counter::ProgramWork, 100);
+        let budget = Budget::with_limits(limits);
+        let loaded = budget.spent_so_far();
         let mut retyping = Retyping::default();
         let mut checks = 0;
         loop {
+            budget.charge(Counter::ProgramWork, work).unwrap();
             retyping.keep_first_errors(&mut Vec::new());
             checks += 1;
-            if retyping.check_again() == CheckAgain::Spent {
-                break;
+            let again = retyping.check_again(&budget);
+            retyping.begin_check(&budget, &loaded);
+            if again == CheckAgain::Spent {
+                return (checks, retyping.may_try(&budget));
             }
-            retyping.add(UndefinedReads::default());
         }
-        assert_eq!(checks, MAX_CHECKS);
+    }
+
+    /// A program is checked [`CHECKS_OF_ANY_PROGRAM`] times whatever a check takes,
+    /// and further only while its checks take no more together than one may.
+    #[test]
+    fn a_program_is_checked_again_within_the_work_of_one_check() {
+        assert_eq!(checks_of(100), (CHECKS_OF_ANY_PROGRAM, false));
+        assert_eq!(checks_of(99), (CHECKS_OF_ANY_PROGRAM, true));
+        assert_eq!(checks_of(26), (CHECKS_OF_ANY_PROGRAM, true));
+        assert_eq!(checks_of(10), (10, true));
+        assert_eq!(checks_of(1), (100, true));
     }
 }

@@ -62,6 +62,9 @@ const TURNS_OF_ANY: usize = 8;
 /// may be missing.
 const COPIES: usize = 16;
 
+/// What asking of one object that is put on the way costs of the program's work.
+const STEPS_PER_PUT: usize = 8;
+
 /// The methods of a list that give a new one with its elements.
 pub(super) const NEW_COPIES: &[&str] = &[
     "concat",
@@ -737,6 +740,7 @@ impl Rules<'_, '_, '_> {
             if lacks == Lacks::EITHER {
                 break;
             }
+            self.checker.spend(STEPS_PER_PUT);
             if !put.place.may_be(place) || !self.may_reach(put, &reading) {
                 continue;
             }

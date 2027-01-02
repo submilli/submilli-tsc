@@ -787,6 +787,8 @@ impl<'a> Checker<'a> {
         if is_array_literal_expression(self.ast, parent)
             || is_array_binding_pattern(self.ast, parent)
         {
+            // PORT: the search is work of the program's (D-2112).
+            self.spend(parent.elements(self.ast).len());
             let index = parent
                 .elements(self.ast)
                 .to_vec()

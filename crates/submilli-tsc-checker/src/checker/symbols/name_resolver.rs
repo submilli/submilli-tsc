@@ -656,6 +656,11 @@ impl<'a> NameResolver<'a> {
             if is_self_reference_location(self.ast, location, kind, last_location) {
                 last_self_reference_location = location;
             }
+            // PORT: nothing is declared in a binary expression, so the chain of them
+            // that this one is in is passed at once (D-2113).
+            if kind == SyntaxKind::BinaryExpression {
+                location = self.ast.outermost_operator(location);
+            }
             last_location = location;
             // !!! In Strada, JSDocTemplateTag/JSDocParameterTag/JSDocReturnTag locations skip to
             // getEffectiveContainerForJSDocTemplateTag/getHostSignatureFromJSDoc instead of location.parent.

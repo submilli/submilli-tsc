@@ -38,6 +38,7 @@ use submilli_front_end::{
 };
 
 use super::calls::Method;
+use super::kept_memory::bytes_of_layout;
 use super::patterns::{
     Declared, Held, PATTERN_TEMPORARY, PatternElement, Read, pattern_elements, slot_read,
 };
@@ -243,11 +244,16 @@ impl<'l> Lowerer<'l, '_> {
         let span = self.span(at)?;
         // The fields are found by name in the value (upstream's
         // `object_rest`), of the rest's type.
+        // (Collected at once, so the nodes of the map, and of each copy of it
+        // below, are full: one grown a field at a time takes twice the room.)
         let source_ty = Type::Object {
-            fields: layout.fields.clone(),
+            fields: layout.fields.clone().into_iter().collect(),
             index: None,
             more_indexes: Vec::new(),
         };
+        // (Each field holds the whole type it is read of.)
+        self.charge_bytes(bytes_of_layout(&source_ty).saturating_mul(layout.fields.len()));
+        self.check_budget()?;
         // (A view's literal is a level below it.)
         let levels = if layout.viewed_as.is_some() { 3 } else { 2 };
         let source = self.below(at, levels, |lowerer| lowerer.read_pattern_value(at, held))?;

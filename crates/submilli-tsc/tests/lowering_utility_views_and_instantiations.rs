@@ -498,7 +498,7 @@ fn the_members_view_asks_the_checker_in_bounded_time() {
     // parameter, read by its members: one question per member. (The view
     // writes each member's type as the application's indexed access, the
     // application written out at each, D-204: past about a hundred
-    // members the tree's type limit, a `Limit`, HRD-002's.)
+    // members the tree's type limit, a `Limit`.)
     let timed = |count: usize| {
         let mut members = String::new();
         for index in 0..count {

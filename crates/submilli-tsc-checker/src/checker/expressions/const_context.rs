@@ -16,6 +16,10 @@ impl<'a> Checker<'a> {
         // `loop-incomplete-narrowing`): the walk up to a const context asks
         // again at each parent; Go: checker/checker.go:isConstContext
         self.charge_context_step();
+        // PORT: the program is out of work (`checker::work`, D-2112).
+        if self.out_of_work() {
+            return false;
+        }
         let view = NodeRef::new(self.ast, node);
         let parent = view.parent(self.ast);
         let parent_kind = parent.kind(self.ast);

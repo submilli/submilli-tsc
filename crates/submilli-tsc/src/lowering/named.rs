@@ -1887,7 +1887,7 @@ impl<'l> Lowerer<'l, '_> {
         let note = if self.expanded_size(recorded, 0, &mut sizes) > MAX_VIEW_EXPANSION {
             "the lowering reads a member of such a value through a view the type checker \
              relates it to, and does not ask for one of a type this large written out (an alias \
-             applied twice in each of many nested aliases: I-498, owner HRD-002); name the \
+             applied twice in each of many nested aliases: I-498, owner INT-586); name the \
              member's type, or the utility of the bound's type"
         } else {
             "the lowering reads a member of such a value through a view the type checker \

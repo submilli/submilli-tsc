@@ -479,7 +479,7 @@ fn override_error(kind: &str, member: &str, count: &str, base: &str, base_count:
 fn a_parameter_dropped_over_the_prelude_and_taken_back_is_typescripts() {
     // The prelude declares no class's method, so the rule does not ask an
     // instance's method that overrides it. (A class below that takes the parameter back at another type
-    // is TypeScript's: row `retaken-override-parameter`, `Proposed`.)
+    // is TypeScript's: row `retaken-override-parameter`, `Dropped` (D-2208).)
     for member in [
         "  toString(): string {\n    return \"plain\";\n  }\n",
         "  toString(options?: Temporal.PlainDateToStringOptions): string {\n    return super.toString(options);\n  }\n",

@@ -66,6 +66,7 @@ use submilli_front_end::{
 };
 
 use super::exports::{Exported, Exports, Namespace};
+use super::kept_memory::{bytes_of_type, bytes_of_value, failure_of_budget};
 use super::script::{Binding, Lowerer, Step, present};
 use crate::prelude::{ModifierFlags, Node, SymbolId, SyntaxKind};
 use crate::sources::literal_text;
@@ -362,7 +363,21 @@ impl Lowerer<'_, '_> {
                 }
             }
         }
+        self.charge_surface(&surface);
         surface
+    }
+
+    /// The copies of its values and types that `surface` holds, and those that
+    /// the package's declaration and the tree are given of them.
+    fn charge_surface(&self, surface: &ModuleSurface) {
+        for (is_exported, value) in surface.values.values() {
+            let copies = usize::from(*is_exported).saturating_add(1);
+            self.charge_bytes(bytes_of_value(value).saturating_mul(copies));
+        }
+        for (is_exported, symbol) in surface.types.values() {
+            let copies = usize::from(*is_exported).saturating_add(1);
+            self.charge_bytes(bytes_of_type(symbol).saturating_mul(copies));
+        }
     }
 
     /// The mangled name that a consumer imports each value of `exported`, the
@@ -564,6 +579,12 @@ impl Lowerer<'_, '_> {
                 self.document(symbol, &documented);
                 widen_optional_parameters(symbol);
                 self.list_inherited_statics(symbol, &owners, &exported);
+                if self.is_listing(symbol) {
+                    self.charge_bytes(bytes_of_type(symbol).saturating_mul(2));
+                }
+                if self.checker.out_of_work() {
+                    return Err(failure_of_budget(self.ast));
+                }
             }
         }
         for surface in &surfaces {
@@ -589,6 +610,7 @@ impl Lowerer<'_, '_> {
             for script_type in script.types() {
                 if let Some(built) = script_type.built() {
                     let mut symbol = runtime_type(built);
+                    self.charge_bytes(bytes_of_type(&symbol));
                     self.document(&mut symbol, &documented);
                     widen_optional_parameters(&mut symbol);
                     declaration

@@ -659,6 +659,7 @@ impl<'a> Parser<'a> {
         let mut suggestion = get_spelling_suggestion_for_strings(
             expression_text,
             viable_keyword_suggestions().map(str::to_string),
+            |_| true,
         );
         if suggestion.is_empty() {
             suggestion = get_space_suggestion(expression_text);

@@ -265,7 +265,7 @@ impl Lowerer<'_, '_> {
             mangled: mangle::package_module_symbol(self.package_name(), module.as_str(), segment),
             ty,
         };
-        self.typed_ast.globals.push(TypedGlobal {
+        self.add_global(TypedGlobal {
             name: global.name.clone(),
             mangled_name: global.mangled.clone(),
             ty: global.ty.clone(),

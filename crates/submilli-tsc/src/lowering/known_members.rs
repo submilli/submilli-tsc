@@ -89,7 +89,7 @@ impl Lowerer<'_, '_> {
         let around = std::mem::replace(&mut self.members_only, true);
         let lowered = lower(self);
         self.members_only = around;
-        self.lowered_types = types;
+        self.take_types_back(types);
         self.lowered_labels = labels;
         self.synthesized_by_type = synthesized;
         lowered

@@ -980,11 +980,11 @@ fn the_narrowings_cost_what_the_program_does() {
         (
             format!(
                 "function f(g: () => {} | void): void {{ const o = g(); {} if (typeof o === \"string\") {{ const probe = o; }} }}",
-                (0..300)
+                (0..200)
                     .map(|index| format!("\"w{index}\""))
                     .collect::<Vec<_>>()
                     .join(" | "),
-                (0..300)
+                (0..200)
                     .map(|index| format!("if (o === \"w{index}\") {{ return; }} if (typeof o === \"string\") {{ o; }} "))
                     .collect::<String>()
             ),

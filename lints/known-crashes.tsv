@@ -3,7 +3,3 @@
 # list may only shrink: a fixed shape leaves it in the change that fixes it.
 # The digest pins the shape's input (scripts/crash-corpus.py digest).
 # shape	outcome	digest	evidence
-class-chain	memory	8f34696f8f5f6db8	resident memory above 2048 MiB
-logical-chain-20000	slow	f658480d4ac83ba2	above the slow line
-narrowing-chain	slow	e39c430a62fc11eb	above the slow line
-plus-chain	slow	4bcbdf416d0f0e7b	above the slow line

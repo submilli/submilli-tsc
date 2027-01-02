@@ -883,7 +883,7 @@ impl Lowerer<'_, '_> {
         }
         let ident = self.ident(tested)?;
         let (read, ty, root) = match binding {
-            Binding::Local(ty, scope) => local_read(ident, ty, scope),
+            Binding::Local(ty, scope) => local_read(ident, Type::clone(&ty), scope),
             Binding::Global(mangled, ty) => global_read(ident, mangled, ty),
             Binding::Function(_) => return Ok(None),
         };

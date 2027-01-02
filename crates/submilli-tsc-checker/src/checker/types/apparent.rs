@@ -1,5 +1,6 @@
 //! Apparent and reduced types.
 
+use crate::checker::work::FAR_STEPS;
 use crate::prelude::*;
 
 impl<'a> Checker<'a> {
@@ -301,6 +302,8 @@ impl<'a> Checker<'a> {
         for i in 0..self.ty(t).types().len() {
             let u = self.type_at(t, i);
             let props = self.get_properties_of_type(u);
+            // PORT: each is found in a table (D-2112).
+            self.spend(props.len().saturating_mul(FAR_STEPS));
             for &prop in props.iter() {
                 *counts.entry(self.sym(prop).name.id()).or_insert(0) += 1;
             }
@@ -308,6 +311,10 @@ impl<'a> Checker<'a> {
         // Check if any property appears in more than one constituent type and reduces to 'never'.
         // Go in the order the properties were found so the combined properties are created in the same order every time.
         for (&id, &count) in counts.iter() {
+            // PORT: the program is out of work (`checker::work`, D-2112).
+            if self.out_of_work() {
+                return false;
+            }
             if count > 1 {
                 let prop_name = Name::from_id(id);
                 let prop = self.get_property_of_union_or_intersection_type(

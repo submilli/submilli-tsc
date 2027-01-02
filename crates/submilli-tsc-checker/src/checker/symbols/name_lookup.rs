@@ -867,6 +867,10 @@ impl<'a> Checker<'a> {
             |a: &(SymbolId, &'a str), b: &(SymbolId, &'a str)| {
                 self.compare_symbols_worker(a.0, b.0)
             },
+            |steps| {
+                self.spend(steps);
+                !self.out_of_work()
+            },
         );
         best
     }

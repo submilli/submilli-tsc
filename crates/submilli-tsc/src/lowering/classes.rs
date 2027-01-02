@@ -1843,16 +1843,14 @@ impl Lowerer<'_, '_> {
                 .rebindable_globals
                 .insert(mangled.clone(), ident.name.clone());
         }
-        self.typed_ast
-            .globals
-            .push(submilli_front_end::typed_ast::TypedGlobal {
-                name: ident,
-                mangled_name: mangled,
-                ty,
-                kind: submilli_front_end::typed_ast::GlobalKind::Const,
-                doc,
-                span,
-            });
+        self.add_global(submilli_front_end::typed_ast::TypedGlobal {
+            name: ident,
+            mangled_name: mangled,
+            ty,
+            kind: submilli_front_end::typed_ast::GlobalKind::Const,
+            doc,
+            span,
+        });
         self.typed_ast.top_level_statements.push(assignment);
         // A field its class's code may read before this initializer has
         // run, where it redeclares an inherited static: present from here
@@ -3310,7 +3308,7 @@ impl Lowerer<'_, '_> {
                     let mangled = accessor.function(is_getter).clone();
                     let function =
                         self.auto_accessor_function(script_type, member, is_getter, mangled)?;
-                    self.typed_ast.functions.push(function);
+                    self.add_function(function);
                 }
             }
             SyntaxKind::PropertyDeclaration if is_static => {}
@@ -3489,7 +3487,7 @@ impl Lowerer<'_, '_> {
                     doc: self.doc_of(member)?,
                     ..self.lower_static_function(script_type, member, mangled)?
                 };
-                self.typed_ast.functions.push(function);
+                self.add_function(function);
             }
             SyntaxKind::MethodDeclaration => {
                 let name = self.member_ident(member)?;
@@ -3528,7 +3526,7 @@ impl Lowerer<'_, '_> {
                 };
                 let mangled = accessor.function(is_getter).clone();
                 let function = self.lower_static_function(script_type, member, mangled)?;
-                self.typed_ast.functions.push(function);
+                self.add_function(function);
             }
             SyntaxKind::GetAccessor | SyntaxKind::SetAccessor => {
                 let name = self.member_ident(member)?;
@@ -4283,11 +4281,43 @@ impl<'l> Lowerer<'l, '_> {
         };
         // Up the `extends` chain of the global scope's classes, each class
         // once.
+        self.entry_extends_asked(class, owner, &mut rustc_hash::FxHashMap::default())
+    }
+
+    /// [`Self::entry_extends`], each class that the walk passes kept in `asked`
+    /// with the answer, which holds for `owner` alone.
+    pub(super) fn entry_extends_asked(
+        &mut self,
+        class: &'l TypeSymbol,
+        owner: &TypeSymbol,
+        asked: &mut rustc_hash::FxHashMap<&'l MangledName, bool>,
+    ) -> bool {
+        let mut passed = Vec::new();
+        let answer = self.walk_extends(class, owner, asked, &mut passed);
+        for class in passed {
+            asked.insert(class, answer);
+        }
+        answer
+    }
+
+    /// Whether the walk from `class` up its chain meets `owner`; the classes
+    /// `passed` on the way.
+    fn walk_extends(
+        &mut self,
+        mut class: &'l TypeSymbol,
+        owner: &TypeSymbol,
+        asked: &rustc_hash::FxHashMap<&'l MangledName, bool>,
+        passed: &mut Vec<&'l MangledName>,
+    ) -> bool {
         let mut seen = rustc_hash::FxHashSet::default();
         loop {
             if class.mangled_name == owner.mangled_name {
                 return true;
             }
+            if let Some(answer) = asked.get(&class.mangled_name) {
+                return *answer;
+            }
+            passed.push(&class.mangled_name);
             let TypeKind::Class {
                 extends: Some(extends),
                 ..

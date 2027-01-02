@@ -74,9 +74,11 @@ use submilli_front_end::{
 
 use super::elements::unlabeled;
 use super::held_generics::{HeldGenerics, held_generics};
+use super::kept_memory::{BYTES_PER_STEP, bytes_of, failure_of_budget};
 use super::module_set::ModuleSet;
 use super::overload_sets::{function_types, is_generic_overload_set};
 use super::script::MAX_TYPED_HEIGHT;
+use crate::ast::Ast;
 
 /// The member an interface call goes through, owned: upstream's
 /// `MemberKey`, by which a method named `@call` and the call signature are
@@ -354,6 +356,7 @@ pub(super) fn validate(
     externals: &Externals,
     modules: &ModuleSet,
     with_errors: bool,
+    ast: &Ast,
 ) -> Result<(), CompilerFailure> {
     let globals: BTreeSet<&MangledName> = typed_ast
         .globals
@@ -387,6 +390,7 @@ pub(super) fn validate(
         })
         .collect();
     let mut validator = Validator {
+        ast,
         typed_ast,
         enums: declared_enums(typed_ast, modules),
         type_parameters: BTreeSet::new(),
@@ -1333,7 +1337,7 @@ fn names_only(types: Vec<&Type>, allowed: &BTreeSet<&str>) -> Result<(), Compile
 /// and the names one type binds, and a walk carries the scope of each type
 /// it has yet to visit; scope `0` binds none.
 #[derive(Default)]
-pub(super) struct Binders<'t> {
+pub(crate) struct Binders<'t> {
     /// Each scope past `0`: its parent and the names it binds, a set so
     /// that a lookup costs one read per scope around it (as deep as the
     /// type, which its limits bound).
@@ -1343,7 +1347,7 @@ pub(super) struct Binders<'t> {
 impl<'t> Binders<'t> {
     /// Whether `scope` (or a scope around it) binds `name`. A chain of
     /// scopes is as deep as the type, which its limits bound.
-    pub(super) fn binds(&self, mut scope: usize, name: &str) -> bool {
+    pub(crate) fn binds(&self, mut scope: usize, name: &str) -> bool {
         while let Some((parent, names)) = scope.checked_sub(1).and_then(|at| self.scopes.get(at)) {
             if names.contains(name) {
                 return true;
@@ -1362,7 +1366,7 @@ impl<'t> Binders<'t> {
 
     /// Pushes the children of `ty`, which is in `scope`, each with the
     /// scope it is in.
-    pub(super) fn push_children(
+    pub(crate) fn push_children(
         &mut self,
         ty: &'t Type,
         scope: usize,
@@ -1418,6 +1422,8 @@ impl<'t> Binders<'t> {
 }
 
 struct Validator<'t> {
+    /// The program whose work the walk is charged to.
+    ast: &'t Ast,
     typed_ast: &'t TypedAst,
     /// The members of each enum the tree declares, by its mangled name.
     enums: BTreeMap<MangledName, BTreeMap<&'t str, EnumValue>>,
@@ -1589,6 +1595,9 @@ impl<'t> Validator<'t> {
             return Err(invalid("the tree is taller than the lowering allows"));
         }
         self.depth = self.depth.saturating_add(1);
+        if self.ast.out_of_work() {
+            return Err(failure_of_budget(self.ast));
+        }
         Ok(())
     }
 
@@ -1870,6 +1879,8 @@ impl<'t> Validator<'t> {
                     .map_err(arena)?
                     .ty
                     .clone();
+                // (Kept with the field's name where it is looked up.)
+                self.ast.count_steps(bytes_of(&receiver_ty));
                 // A property of a class of the tree is one the class
                 // declares (`classes`); any other receiver's is admitted
                 // by name where the lowering wrote it so.
@@ -2434,6 +2445,9 @@ impl<'t> Validator<'t> {
     ) -> Result<(), CompilerFailure> {
         self.enter()?;
         let expression = self.node(id, parent)?;
+        // (Its type is compared with those of what it holds.)
+        self.ast
+            .count_steps(bytes_of(&expression.ty) / BYTES_PER_STEP);
         if matches!(
             expression.kind,
             TypedExprKind::Call { .. }

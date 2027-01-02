@@ -319,7 +319,7 @@ pub const CHARACTERS: [char; 16] = [
 const NESTS: [[&str; 5]; 34] = [
     ["const a = ", "(", "1", ")", ";"],
     ["const a = ", "[", "1", "]", ";"],
-    ["const a = ", OBJECT, "1", " }", ";"],
+    ["const a = ", "{ a: ", "1", " }", ";"],
     ["const a = ", "() => ", "1", "", ";"],
     ["const a = ", "(x => ", "1", ")", ";"],
     ["const a = ", "f(", "1", ")", ";"],
@@ -345,23 +345,13 @@ const NESTS: [[&str; 5]; 34] = [
     ["", "function f() {", "", "}", ""],
     ["", "class A { static {", "", "}}", ""],
     ["const ", "[", "a", "]", " = b;"],
-    ["const ", OBJECT, "a", " }", " = b;"],
+    ["const ", "{ a: ", "a", " }", " = b;"],
     ["type A = ", "(", "B", ")", ";"],
-    ["type A = ", OBJECT, "B", " }", ";"],
+    ["type A = ", "{ a: ", "B", " }", ";"],
     ["type A = B", "", "", "[]", ";"],
     ["type A = ", "C<", "B", ">", ";"],
     ["type A = ", "B extends C ? D : ", "B", "", ";"],
 ];
-
-/// What opens a level of a nest of object literals.
-const OBJECT: &str = "{ a: ";
-
-/// The most levels of a nest of object literals. Each level's type is
-/// written out in those around it, which takes memory by the cube of the
-/// levels: past the worker's bound from some 450 levels to the height the
-/// compiler refuses (I-3896, HRD-002's, which lifts this cap). The crash
-/// corpus nests deeper.
-const OBJECT_LEVELS: usize = 250;
 
 /// A nest of up to some thousand levels.
 pub fn nest(random: &mut Random) -> String {
@@ -370,10 +360,6 @@ pub fn nest(random: &mut Random) -> String {
         0 => random.below(40),
         1 => random.below(400),
         _ => random.below(4_000),
-    };
-    let depth = match open {
-        OBJECT => depth.min(OBJECT_LEVELS),
-        _ => depth,
     };
     // (A nest may go unclosed.)
     let closed = if random.has_chance(85) {

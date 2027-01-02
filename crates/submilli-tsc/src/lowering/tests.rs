@@ -928,7 +928,13 @@ fn defect_in(typed_ast: &TypedAst, externals: &Externals, with_errors: bool) -> 
         crate::prelude::Node::NIL,
         FileId(0),
     );
-    match super::validate::validate(typed_ast, externals, &modules, with_errors) {
+    match super::validate::validate(
+        typed_ast,
+        externals,
+        &modules,
+        with_errors,
+        &crate::ast::Ast::for_tests(),
+    ) {
         Ok(()) => "valid".to_string(),
         Err(submilli_front_end::compiler_error::CompilerFailure::Internal { message, .. }) => {
             message

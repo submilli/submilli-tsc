@@ -490,6 +490,10 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 let mapped_type = self.get_type_from_type_node(parent);
+                // PORT: (`checker::work`, D-2112).
+                if self.out_of_work() {
+                    return;
+                }
                 let mapped_type_parameter = self.get_type_parameter_from_mapped_type(mapped_type);
                 if mapped_type_parameter == self.get_actual_type_variable(t) {
                     let type_parameter = self.get_homomorphic_type_variable(mapped_type);

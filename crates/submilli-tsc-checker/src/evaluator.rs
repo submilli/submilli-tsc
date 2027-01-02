@@ -3,6 +3,7 @@
 
 use crate::jsnum::{Number, PseudoBigInt};
 use crate::prelude::*;
+use std::borrow::Cow;
 
 // PORT: Go `evaluator.Result` is named `EvaluatorResult` here. A type named
 // `Result` would be glob-exported through the prelude and shadow
@@ -74,6 +75,11 @@ fn evaluate_expression(
     let mut is_syntactically_string = false;
     let mut resolved_other_files = false;
     let mut has_external_references = false;
+    // (A constant variable is evaluated again at each use of it, and each text that
+    // is made of others may be as long as all of them.)
+    if checker.out_of_work() {
+        return new_result(None, false, false, false);
+    }
     // It's unclear when/whether we should consider skipping other kinds of outer expressions.
     // Type assertions intentionally break evaluation when evaluating literal types, such as:
     //     type T = `one ${"two" as any} three`; // string
@@ -137,8 +143,8 @@ fn evaluate_expression(
             }
         }
         SyntaxKind::BinaryExpression => {
-            let left = evaluate(checker, expr.left(ast), location);
-            let right = evaluate(checker, expr.right(ast), location);
+            let mut left = evaluate(checker, expr.left(ast), location);
+            let mut right = evaluate(checker, expr.right(ast), location);
             let operator = expr.operator_token(ast).kind(ast);
             is_syntactically_string = (left.is_syntactically_string
                 || right.is_syntactically_string)
@@ -182,12 +188,14 @@ fn evaluate_expression(
                     );
                 }
             }
-            let (mut left_str, left_is_str) = match &left.value {
-                Some(LiteralValue::String(s)) => (s.clone(), true),
+            checker.free_value(left.value.as_ref());
+            checker.free_value(right.value.as_ref());
+            let (mut left_str, left_is_str) = match left.value.take() {
+                Some(LiteralValue::String(s)) => (s, true),
                 _ => (String::new(), false),
             };
-            let (mut right_str, right_is_str) = match &right.value {
-                Some(LiteralValue::String(s)) => (s.clone(), true),
+            let (mut right_str, right_is_str) = match right.value.take() {
+                Some(LiteralValue::String(s)) => (s, true),
                 _ => (String::new(), false),
             };
             if (left_is_str || left_is_num)
@@ -200,13 +208,22 @@ fn evaluate_expression(
                 if right_is_num {
                     right_str = right_num.to_string();
                 }
+                // (The operands are held until the joined text is made.)
+                let length = left_str.len().saturating_add(right_str.len());
+                checker.spend_memory(length.saturating_mul(2));
+                if checker.out_of_work() {
+                    return new_result(None, is_syntactically_string, false, false);
+                }
+                checker.free_memory(length);
                 // PORT: Go joins the bytes; `value_form_owned` gives the port
                 // form of the joined Go string (see
                 // `scanner_util::UNIT_MARKER`).
+                // (Of the joined length: the value is kept.)
+                let mut joined = String::with_capacity(length);
+                joined.push_str(&left_str);
+                joined.push_str(&right_str);
                 return new_result(
-                    Some(LiteralValue::String(value_form_owned(
-                        left_str + &right_str,
-                    ))),
+                    Some(LiteralValue::String(value_form_owned(joined))),
                     is_syntactically_string,
                     resolved_other_files,
                     has_external_references,
@@ -214,8 +231,10 @@ fn evaluate_expression(
             }
         }
         SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral => {
+            let text = expr.text(ast);
+            checker.spend_memory(text.len());
             return new_result(
-                Some(LiteralValue::String(expr.text(ast).to_string())),
+                Some(LiteralValue::String(text.to_string())),
                 true, /*isSyntacticallyString*/
                 false,
                 false,
@@ -261,7 +280,9 @@ fn evaluate_template_expression(
     evaluate: &mut dyn FnMut(&mut Checker, Node, Node) -> EvaluatorResult,
 ) -> EvaluatorResult {
     let mut sb = String::new();
-    sb.push_str(expr.head(ast).text(ast));
+    let head = expr.head(ast).text(ast);
+    checker.spend_memory(head.len());
+    sb.push_str(head);
     let mut resolved_other_files = false;
     let mut has_external_references = false;
     for span in expr.template_spans(ast).nodes(ast).iter() {
@@ -269,11 +290,22 @@ fn evaluate_template_expression(
         let Some(value) = &span_result.value else {
             return new_result(None, true, /*isSyntacticallyString*/ false, false);
         };
-        sb.push_str(&any_to_string(value));
-        sb.push_str(span.literal(ast).text(ast));
+        let literal = span.literal(ast).text(ast);
+        let text = match value {
+            LiteralValue::String(text) => Cow::Borrowed(text.as_str()),
+            _ => Cow::Owned(any_to_string(value)),
+        };
+        checker.spend_memory(text.len().saturating_add(literal.len()));
+        if checker.out_of_work() {
+            return new_result(None, true, /*isSyntacticallyString*/ false, false);
+        }
+        sb.push_str(&text);
+        sb.push_str(literal);
+        checker.free_value(Some(value));
         resolved_other_files = resolved_other_files || span_result.resolved_other_files;
         has_external_references = has_external_references || span_result.has_external_references;
     }
+    sb.shrink_to_fit();
     // PORT: see the `+` case in `evaluate`.
     new_result(
         Some(LiteralValue::String(value_form_owned(sb))),

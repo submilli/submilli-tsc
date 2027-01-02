@@ -22,20 +22,20 @@
 //! panic.
 //!
 //! The limits: `NameCount` is the interner's id space (the pin has no such
-//! limit; the port's ids are 31 bits, D-058). `SyntaxHeight`, `TypeNodes`,
-//! `TypeDepth` and `TypeWork` are the runtime's front-end limits under the
-//! runtime's names, values and messages (`compiler_limits.rs`,
-//! `tree_height.rs` and `type_size.rs` of the interpreter crate of
-//! `submilli-public`); they are the product's, and the issues that record
-//! the typed AST and check `submilli` mode charge them (D-069). Each area
-//! issue adds the depth and work limits of its own recursions, with
-//! maxima measured at its sites: SAF-003 the parser's nesting
-//! (`ParserNesting`), the regular-expression scanner's (`RegExpNesting`) and
-//! the size of a scanned text (`SourceTextBytes`), which `pin` mode charges
-//! too (D-070); SAF-004 the syntax tree's walks (`SyntaxVisitDepth`,
-//! `DynamicImportWalk`, D-071); SAF-005 the binder's (`BindDepth`, `BindWork`,
-//! D-072); HRD-001 the checks of an expression within each other
-//! (`CheckDepth`, D-2055).
+//! limit; the port's ids are 31 bits, D-058). Each area issue added the depth
+//! and work limits of its own recursions, with maxima measured at its sites:
+//! SAF-003 the parser's nesting (`ParserNesting`), the regular-expression
+//! scanner's (`RegExpNesting`) and the size of a scanned text
+//! (`SourceTextBytes`), which `pin` mode charges too (D-070); SAF-004 the syntax
+//! tree's walks (`SyntaxVisitDepth`, `DynamicImportWalk`, D-071); SAF-005 the
+//! binder's (`BindDepth`, `BindWork`, D-072); HRD-001 the checks of an
+//! expression within each other (`CheckDepth`, D-2055). `ProgramWork` and
+//! `ProgramMemory` are of everything after the bind together, the checks, the
+//! rules, the hints and the lowering (HRD-002, D-2112): what ends each walk
+//! that has no bound of its own. These two have their limit again for each so
+//! many bytes of the program's own text, so that no long program meets them
+//! for its length. The sizes of a type and of the typed tree are the contract's
+//! limits, which the lowering holds itself (`lowering::types`).
 
 #![deny(
     clippy::unwrap_used,
@@ -62,18 +62,6 @@ use crate::failure::{Fatal, InternalError, LimitExceeded, LimitReason, Span};
 /// The limit constants. A value may be tightened, never loosened, relative
 /// to the runtime's.
 pub mod limits {
-    /// Height of parsed syntax, counting expressions, statements and type
-    /// annotations (the runtime's `tree_height::MAX_SYNTAX_HEIGHT`).
-    pub const MAX_SYNTAX_HEIGHT: u64 = 256;
-    /// Nodes in one type (the runtime's `MAX_TYPE_NODES`).
-    pub const MAX_TYPE_NODES: u64 = 1 << 16;
-    /// Nesting depth of one type (the runtime's `MAX_TYPE_DEPTH`).
-    pub const MAX_TYPE_DEPTH: u64 = 512;
-    /// Steps of type work, building and comparing types, that one compiler
-    /// phase may spend (the runtime's `MAX_TYPE_WORK`). A `Budget` holds one
-    /// allowance; the issue that charges it (INT-005) gives each phase the
-    /// runtime gives one its own.
-    pub const MAX_TYPE_WORK: u64 = 1 << 24;
     /// Distinct names of one program: the sequence numbers of
     /// `core::names` are 31 bits, and 0 is the empty name.
     pub const MAX_NAMES: u64 = (1 << 31) - 1;
@@ -150,6 +138,11 @@ pub mod limits {
     /// file's name copies and explains every reason the file has, so n
     /// casings made n diagnostics of n reasons each (SAF-006, D-076).
     pub const MAX_INCLUDE_REASON_COPIES: u64 = 1 << 16;
+    /// The files of a program (`Counter::LoadedFiles`), each of which adds its text
+    /// to the allowances that grow with it: a reference through a directory's
+    /// link to itself names a file more at each step, without an end (I-050). Of
+    /// no text they take 1.3 GB.
+    pub const MAX_LOADED_FILES: u64 = 1 << 16;
     /// Units of work of the flow walk's charged loop analyses in one flow
     /// container, a function or a module: the most of a program's
     /// containers (`Counter::FlowLoopWork`, row `loop-incomplete-narrowing`,
@@ -206,14 +199,32 @@ pub mod limits {
     /// (D-980, D-981, D-983). A program's charged work may hold about four times
     /// a function's memory before it.
     pub const MAX_FLOW_LOOP_PROGRAM_WORK: u64 = 1 << 29;
+    /// Steps of the work on one program after its bind: its checks, the
+    /// rules, the hints and the lowering (`Counter::ProgramWork`, D-2112).
+    pub const MAX_PROGRAM_WORK: u64 = 6 << 27;
+    /// Bytes that one check of a program and what follows it make and keep
+    /// (`Counter::ProgramMemory`, D-2112).
+    pub const MAX_PROGRAM_MEMORY: u64 = 3 << 29;
+
+    /// The most steps that the work on a program of any length takes: what 1.6 MB of
+    /// text, comments too, allow. The largest program measured, a file of 3 MB,
+    /// takes a sixtieth.
+    pub const MOST_PROGRAM_WORK: u64 = MAX_PROGRAM_WORK << 4;
+    /// The most bytes that the memory of a program of any length takes: a host has
+    /// so much, however long the text.
+    pub const MOST_PROGRAM_MEMORY: u64 = 1 << 32;
+
+    /// The bytes of a program's own text that its work has its allowance again
+    /// for.
+    pub const TEXT_OF_A_WORK_ALLOWANCE: u64 = 112 << 10;
+    /// The bytes of a program's own text that its memory has its allowance
+    /// again for: a host that compiles has less room for memory than for time.
+    pub const TEXT_OF_A_MEMORY_ALLOWANCE: u64 = 384 << 10;
 }
 
 /// A cap on a measured size or depth.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Bound {
-    SyntaxHeight,
-    TypeNodes,
-    TypeDepth,
     NameCount,
     ParserNesting,
     RegExpNesting,
@@ -228,10 +239,7 @@ pub enum Bound {
 }
 
 impl Bound {
-    pub const ALL: [Bound; 14] = [
-        Bound::SyntaxHeight,
-        Bound::TypeNodes,
-        Bound::TypeDepth,
+    pub const ALL: [Bound; 11] = [
         Bound::NameCount,
         Bound::ParserNesting,
         Bound::RegExpNesting,
@@ -245,14 +253,10 @@ impl Bound {
         Bound::ResolutionNameBytes,
     ];
 
-    /// The constant's name: the runtime's, or this compiler's for
-    /// `NameCount` and the scanner and parser bounds.
+    /// The constant's name.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Bound::SyntaxHeight => "MAX_SYNTAX_HEIGHT",
-            Bound::TypeNodes => "MAX_TYPE_NODES",
-            Bound::TypeDepth => "MAX_TYPE_DEPTH",
             Bound::NameCount => "MAX_NAMES",
             Bound::ParserNesting => "MAX_PARSER_NESTING",
             Bound::RegExpNesting => "MAX_REGEXP_NESTING",
@@ -271,9 +275,6 @@ impl Bound {
     #[must_use]
     pub const fn maximum(self) -> u64 {
         match self {
-            Bound::SyntaxHeight => limits::MAX_SYNTAX_HEIGHT,
-            Bound::TypeNodes => limits::MAX_TYPE_NODES,
-            Bound::TypeDepth => limits::MAX_TYPE_DEPTH,
             Bound::NameCount => limits::MAX_NAMES,
             Bound::ParserNesting => limits::MAX_PARSER_NESTING,
             Bound::RegExpNesting => limits::MAX_REGEXP_NESTING,
@@ -292,11 +293,6 @@ impl Bound {
     #[must_use]
     pub fn message(self, max: u64) -> String {
         match self {
-            Bound::SyntaxHeight => {
-                format!("syntax nesting exceeds the compiler limit of {max} levels")
-            }
-            Bound::TypeNodes => format!("type is larger than the compiler limit of {max} parts"),
-            Bound::TypeDepth => format!("type nesting exceeds the compiler limit of {max} levels"),
             Bound::NameCount => {
                 format!("the program has more than the compiler limit of {max} distinct names")
             }
@@ -343,21 +339,6 @@ impl Bound {
     #[must_use]
     pub fn help(self) -> Vec<String> {
         let help: &[&str] = match self {
-            Bound::SyntaxHeight => {
-                &["split long operator chains or deeply nested code into intermediate declarations"]
-            }
-            Bound::TypeNodes => &[
-                "every place a type mentions another copies it: a value or type parameter used \
-                 twice in an object, or an alias or generic that uses its parameter twice, \
-                 doubles the type at each level of nesting",
-                "declare repeated shapes as an `interface` (interface references are not \
-                 copied), or nest fewer levels",
-            ],
-            Bound::TypeDepth => &[
-                "each object, array, union or alias wrapped around a type adds a level, \
-                 including types inferred from nested values",
-                "declare intermediate shapes as an `interface`, or nest fewer levels",
-            ],
             Bound::NameCount => &[
                 "every identifier, property name, string literal type and computed type text \
                  is a name; split the program into smaller ones, or compute fewer distinct \
@@ -422,36 +403,40 @@ impl Bound {
 /// An allowance spent over the whole program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Counter {
-    TypeWork,
     BindWork,
     LineWalk,
     IncludeReasonCopies,
+    LoadedFiles,
     FlowLoopWork,
     FlowLoopProgramWork,
+    ProgramWork,
+    ProgramMemory,
 }
 
 impl Counter {
-    pub const ALL: [Counter; 6] = [
-        Counter::TypeWork,
+    pub const ALL: [Counter; 8] = [
         Counter::BindWork,
         Counter::LineWalk,
         Counter::IncludeReasonCopies,
+        Counter::LoadedFiles,
         Counter::FlowLoopWork,
         Counter::FlowLoopProgramWork,
+        Counter::ProgramWork,
+        Counter::ProgramMemory,
     ];
 
-    /// The constant's name: the runtime's, or this compiler's for
-    /// `BindWork`, `LineWalk`, `IncludeReasonCopies`, `FlowLoopWork` and
-    /// `FlowLoopProgramWork`.
+    /// The constant's name.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Counter::TypeWork => "MAX_TYPE_WORK",
             Counter::BindWork => "MAX_BIND_WORK",
             Counter::LineWalk => "MAX_LINE_WALK",
             Counter::IncludeReasonCopies => "MAX_INCLUDE_REASON_COPIES",
+            Counter::LoadedFiles => "MAX_LOADED_FILES",
             Counter::FlowLoopWork => "MAX_FLOW_LOOP_WORK",
             Counter::FlowLoopProgramWork => "MAX_FLOW_LOOP_PROGRAM_WORK",
+            Counter::ProgramWork => "MAX_PROGRAM_WORK",
+            Counter::ProgramMemory => "MAX_PROGRAM_MEMORY",
         }
     }
 
@@ -459,12 +444,33 @@ impl Counter {
     #[must_use]
     pub const fn maximum(self) -> u64 {
         match self {
-            Counter::TypeWork => limits::MAX_TYPE_WORK,
             Counter::BindWork => limits::MAX_BIND_WORK,
             Counter::LineWalk => limits::MAX_LINE_WALK,
             Counter::IncludeReasonCopies => limits::MAX_INCLUDE_REASON_COPIES,
+            Counter::LoadedFiles => limits::MAX_LOADED_FILES,
             Counter::FlowLoopWork => limits::MAX_FLOW_LOOP_WORK,
             Counter::FlowLoopProgramWork => limits::MAX_FLOW_LOOP_PROGRAM_WORK,
+            Counter::ProgramWork => limits::MAX_PROGRAM_WORK,
+            Counter::ProgramMemory => limits::MAX_PROGRAM_MEMORY,
+        }
+    }
+
+    /// The bytes of the program's text ([`Budget::grow_by`]) that the
+    /// allowance has the limit again for, where it grows with the text.
+    const fn text_of_an_allowance(self) -> Option<u64> {
+        match self {
+            Counter::ProgramWork => Some(limits::TEXT_OF_A_WORK_ALLOWANCE),
+            Counter::ProgramMemory => Some(limits::TEXT_OF_A_MEMORY_ALLOWANCE),
+            _ => None,
+        }
+    }
+
+    /// The most that the allowance grows to with the program's text.
+    const fn most(self) -> u64 {
+        match self {
+            Counter::ProgramWork => limits::MOST_PROGRAM_WORK,
+            Counter::ProgramMemory => limits::MOST_PROGRAM_MEMORY,
+            _ => 0,
         }
     }
 
@@ -472,9 +478,6 @@ impl Counter {
     #[must_use]
     pub fn message(self, max: u64) -> String {
         match self {
-            Counter::TypeWork => format!(
-                "building and comparing types takes more than the compiler limit of {max} steps"
-            ),
             Counter::BindWork => {
                 format!("declaring names takes more than the compiler limit of {max} steps")
             }
@@ -482,6 +485,9 @@ impl Counter {
                 "explaining why files are in the program copies more than the compiler limit of \
                  {max} reasons a file is included"
             ),
+            Counter::LoadedFiles => {
+                format!("the program loads more files than the compiler limit of {max}")
+            }
             Counter::LineWalk => format!(
                 "locating diagnostics reads more than the compiler limit of {max} bytes of their \
                  lines"
@@ -494,6 +500,14 @@ impl Counter {
                 "typing the variables of loops in the whole program takes more than the compiler \
                  limit of {max} units of work"
             ),
+            Counter::ProgramWork => format!(
+                "checking and lowering the program takes more than the compiler limit of {max} \
+                 steps"
+            ),
+            Counter::ProgramMemory => format!(
+                "the types and the typed tree of the program take more than the compiler limit of \
+                 {max} bytes"
+            ),
         }
     }
 
@@ -501,15 +515,6 @@ impl Counter {
     #[must_use]
     pub fn help(self) -> Vec<String> {
         match self {
-            Counter::TypeWork => vec![
-                "building types by instantiating generics and inherited members, and comparing \
-                 them, has a total budget per compilation; a runtime type check of an interface \
-                 also compares each collection type built from the literals in its fields"
-                    .into(),
-                "instantiate or compare large types fewer times, shorten long `extends` chains, \
-                 or name large literal unions in fewer runtime-checked interfaces"
-                    .into(),
-            ],
             Counter::BindWork => vec![
                 "each link of a member, element or optional chain is tested over the rest of the \
                  chain; each branch of a long `&&`, `||` or `??` condition, each `case` of a \
@@ -527,6 +532,12 @@ impl Counter {
                  each other many times"
                     .into(),
                 "write each file name with one casing".into(),
+            ],
+            Counter::LoadedFiles => vec![
+                "each file that an import or a `/// <reference path>` names is loaded, and a \
+                 path through a directory's symbolic link to one around it names another file at \
+                 each step: name each file by one path, without the link"
+                    .into(),
             ],
             Counter::LineWalk => vec![
                 "the column of each diagnostic is counted from the start of its line, so many \
@@ -555,6 +566,26 @@ impl Counter {
                  bodies into functions, or give the variables narrower declared types"
                     .into(),
             ],
+            Counter::ProgramWork => vec![
+                "the work is counted for the whole program, and a place named here is where it ran \
+                 out: what stands there, or before it, takes far more steps than its length, as a \
+                 type that is built again at each of many levels or uses does, a long chain of \
+                 operators, calls or classes, or very many reads of one variable in one function"
+                    .into(),
+                "write the types of the variables and the results here, declare repeated shapes as \
+                 an `interface`, and split long chains and long functions"
+                    .into(),
+            ],
+            Counter::ProgramMemory => vec![
+                "the memory is counted for the whole program, and a place named here is where it \
+                 ran out: every use of a value whose type has no name writes that type out, so a \
+                 large object or union type used many times, or nested within others, takes its \
+                 size at each use"
+                    .into(),
+                "declare large or repeated shapes as an `interface` (interface references are not \
+                 copied), and use a dictionary in place of very many members"
+                    .into(),
+            ],
         }
     }
 }
@@ -563,9 +594,6 @@ impl Counter {
 /// test that needs a limit to run out on a small program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    syntax_height: u64,
-    type_nodes: u64,
-    type_depth: u64,
     names: u64,
     parser_nesting: u64,
     regexp_nesting: u64,
@@ -577,12 +605,14 @@ pub struct Limits {
     module_resolution_depth: u64,
     nested_module_resolutions: u64,
     resolution_name_bytes: u64,
-    type_work: u64,
     bind_work: u64,
     line_walk: u64,
     include_reason_copies: u64,
+    loaded_files: u64,
     flow_loop_work: u64,
     flow_loop_program_work: u64,
+    program_work: u64,
+    program_memory: u64,
 }
 
 impl Default for Limits {
@@ -594,9 +624,6 @@ impl Default for Limits {
 impl Limits {
     /// The product's maxima.
     pub const PRODUCT: Limits = Limits {
-        syntax_height: Bound::SyntaxHeight.maximum(),
-        type_nodes: Bound::TypeNodes.maximum(),
-        type_depth: Bound::TypeDepth.maximum(),
         names: Bound::NameCount.maximum(),
         parser_nesting: Bound::ParserNesting.maximum(),
         regexp_nesting: Bound::RegExpNesting.maximum(),
@@ -608,12 +635,14 @@ impl Limits {
         module_resolution_depth: Bound::ModuleResolutionDepth.maximum(),
         nested_module_resolutions: Bound::NestedModuleResolutions.maximum(),
         resolution_name_bytes: Bound::ResolutionNameBytes.maximum(),
-        type_work: Counter::TypeWork.maximum(),
         bind_work: Counter::BindWork.maximum(),
         line_walk: Counter::LineWalk.maximum(),
         include_reason_copies: Counter::IncludeReasonCopies.maximum(),
+        loaded_files: Counter::LoadedFiles.maximum(),
         flow_loop_work: Counter::FlowLoopWork.maximum(),
         flow_loop_program_work: Counter::FlowLoopProgramWork.maximum(),
+        program_work: Counter::ProgramWork.maximum(),
+        program_memory: Counter::ProgramMemory.maximum(),
     };
 
     /// These limits with `bound` at most `max`. A limit is only ever
@@ -636,9 +665,6 @@ impl Limits {
     #[must_use]
     pub const fn bound(&self, bound: Bound) -> u64 {
         match bound {
-            Bound::SyntaxHeight => self.syntax_height,
-            Bound::TypeNodes => self.type_nodes,
-            Bound::TypeDepth => self.type_depth,
             Bound::NameCount => self.names,
             Bound::ParserNesting => self.parser_nesting,
             Bound::RegExpNesting => self.regexp_nesting,
@@ -656,20 +682,19 @@ impl Limits {
     #[must_use]
     pub const fn counter(&self, counter: Counter) -> u64 {
         match counter {
-            Counter::TypeWork => self.type_work,
             Counter::BindWork => self.bind_work,
             Counter::LineWalk => self.line_walk,
             Counter::IncludeReasonCopies => self.include_reason_copies,
+            Counter::LoadedFiles => self.loaded_files,
             Counter::FlowLoopWork => self.flow_loop_work,
             Counter::FlowLoopProgramWork => self.flow_loop_program_work,
+            Counter::ProgramWork => self.program_work,
+            Counter::ProgramMemory => self.program_memory,
         }
     }
 
     const fn bound_mut(&mut self, bound: Bound) -> &mut u64 {
         match bound {
-            Bound::SyntaxHeight => &mut self.syntax_height,
-            Bound::TypeNodes => &mut self.type_nodes,
-            Bound::TypeDepth => &mut self.type_depth,
             Bound::NameCount => &mut self.names,
             Bound::ParserNesting => &mut self.parser_nesting,
             Bound::RegExpNesting => &mut self.regexp_nesting,
@@ -686,12 +711,14 @@ impl Limits {
 
     const fn counter_mut(&mut self, counter: Counter) -> &mut u64 {
         match counter {
-            Counter::TypeWork => &mut self.type_work,
             Counter::BindWork => &mut self.bind_work,
             Counter::LineWalk => &mut self.line_walk,
             Counter::IncludeReasonCopies => &mut self.include_reason_copies,
+            Counter::LoadedFiles => &mut self.loaded_files,
             Counter::FlowLoopWork => &mut self.flow_loop_work,
             Counter::FlowLoopProgramWork => &mut self.flow_loop_program_work,
+            Counter::ProgramWork => &mut self.program_work,
+            Counter::ProgramMemory => &mut self.program_memory,
         }
     }
 }
@@ -706,12 +733,16 @@ pub struct Spent([u64; Counter::ALL.len()]);
 #[derive(Debug, Default)]
 pub struct Budget {
     limits: Limits,
-    type_work_spent: Cell<u64>,
     bind_work_spent: Cell<u64>,
     line_walk_spent: Cell<u64>,
     include_reason_copies_spent: Cell<u64>,
+    loaded_files_spent: Cell<u64>,
     flow_loop_work_spent: Cell<u64>,
     flow_loop_program_work_spent: Cell<u64>,
+    program_work_spent: Cell<u64>,
+    program_memory_spent: Cell<u64>,
+    /// The bytes of the program's own text ([`Budget::grow_by`]).
+    text: Cell<u64>,
     failure: OnceCell<Fatal>,
     /// Where the first located check met a latched limit of the binder's
     /// work (`Counter::BindWork`), which a charge latches with no span: the
@@ -825,9 +856,31 @@ impl Budget {
     /// it has spent it, before it can charge.
     #[must_use]
     pub fn remaining(&self, counter: Counter) -> u64 {
-        self.limits
-            .counter(counter)
-            .saturating_sub(self.spent(counter))
+        self.allowance(counter).saturating_sub(self.spent(counter))
+    }
+
+    /// Lets the allowances that grow with the program's text
+    /// ([`Counter::text_of_an_allowance`]) grow by `bytes` of it: one of the
+    /// caller's files, as its parse starts.
+    pub fn grow_by(&self, bytes: usize) {
+        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+        self.text.set(self.text.get().saturating_add(bytes));
+    }
+
+    /// The allowance of `counter`: its limit, and where it grows with the
+    /// program's text, its share of that as well.
+    fn allowance(&self, counter: Counter) -> u64 {
+        let limit = self.limits.counter(counter);
+        let Some(text) = counter.text_of_an_allowance() else {
+            return limit;
+        };
+        let share = u128::from(limit)
+            .saturating_mul(u128::from(self.text.get()))
+            .checked_div(u128::from(text))
+            .unwrap_or(0);
+        limit
+            .saturating_add(u64::try_from(share).unwrap_or(u64::MAX))
+            .min(counter.most().max(limit))
     }
 
     /// The first failure, if any, as it was latched: the binder's work
@@ -920,7 +973,7 @@ impl Budget {
     /// Spends `units` of `counter`'s allowance, or nothing and gives the
     /// counter's limit where they would pass it.
     fn spend(&self, counter: Counter, units: u64) -> Result<(), LimitExceeded> {
-        let max = self.limits.counter(counter);
+        let max = self.allowance(counter);
         let spent = self.spent_cell(counter);
         let total = spent
             .get()
@@ -933,12 +986,14 @@ impl Budget {
 
     const fn spent_cell(&self, counter: Counter) -> &Cell<u64> {
         match counter {
-            Counter::TypeWork => &self.type_work_spent,
             Counter::BindWork => &self.bind_work_spent,
             Counter::LineWalk => &self.line_walk_spent,
             Counter::IncludeReasonCopies => &self.include_reason_copies_spent,
+            Counter::LoadedFiles => &self.loaded_files_spent,
             Counter::FlowLoopWork => &self.flow_loop_work_spent,
             Counter::FlowLoopProgramWork => &self.flow_loop_program_work_spent,
+            Counter::ProgramWork => &self.program_work_spent,
+            Counter::ProgramMemory => &self.program_memory_spent,
         }
     }
 
@@ -968,31 +1023,31 @@ mod tests {
     // Work that is tried out has allowances and a failure of its own.
     #[test]
     fn work_tried_out_leaves_the_program_s_state_as_it_was() {
-        let budget = Budget::with_limits(Limits::PRODUCT.with_counter(Counter::TypeWork, 10));
-        assert_eq!(budget.charge(Counter::TypeWork, 8), Ok(()));
+        let budget = Budget::with_limits(Limits::PRODUCT.with_counter(Counter::BindWork, 10));
+        assert_eq!(budget.charge(Counter::BindWork, 8), Ok(()));
         let tried = budget.try_out(|| {
             assert_eq!(budget.try_out(|| 1), None);
             (
-                budget.charge(Counter::TypeWork, 9),
-                budget.spent(Counter::TypeWork),
+                budget.charge(Counter::BindWork, 9),
+                budget.spent(Counter::BindWork),
             )
         });
         assert_eq!(tried, Some((Ok(()), 9)));
-        assert_eq!(budget.spent(Counter::TypeWork), 8);
+        assert_eq!(budget.spent(Counter::BindWork), 8);
         let failed = budget.try_out(|| {
-            assert!(budget.charge(Counter::TypeWork, 11).is_err());
+            assert!(budget.charge(Counter::BindWork, 11).is_err());
             assert!(budget.failure().is_some());
             assert!(budget.checkpoint().is_err());
         });
         assert_eq!(failed, None);
         assert_eq!(budget.failure(), None);
         assert_eq!(budget.checkpoint(), Ok(()));
-        assert_eq!(budget.spent(Counter::TypeWork), 8);
-        assert_eq!(budget.charge(Counter::TypeWork, 2), Ok(()));
+        assert_eq!(budget.spent(Counter::BindWork), 8);
+        assert_eq!(budget.charge(Counter::BindWork, 2), Ok(()));
         assert_eq!(budget.try_out(|| 1), None);
         // Nor is any tried once the program failed.
-        let budget = Budget::with_limits(Limits::PRODUCT.with_counter(Counter::TypeWork, 10));
-        assert!(budget.charge(Counter::TypeWork, 11).is_err());
+        let budget = Budget::with_limits(Limits::PRODUCT.with_counter(Counter::BindWork, 10));
+        assert!(budget.charge(Counter::BindWork, 11).is_err());
         assert_eq!(budget.try_out(|| 1), None);
         assert!(budget.failure().is_some());
     }
@@ -1001,18 +1056,18 @@ mod tests {
     #[test]
     fn a_budget_returns_to_what_it_had_spent() {
         let limits = Limits::PRODUCT
-            .with_counter(Counter::TypeWork, 10)
+            .with_counter(Counter::BindWork, 10)
             .with_counter(Counter::LineWalk, 10);
         let budget = Budget::with_limits(limits);
-        assert_eq!(budget.charge(Counter::TypeWork, 3), Ok(()));
+        assert_eq!(budget.charge(Counter::BindWork, 3), Ok(()));
         let before = budget.spent_so_far();
-        assert_eq!(budget.charge(Counter::TypeWork, 7), Ok(()));
+        assert_eq!(budget.charge(Counter::BindWork, 7), Ok(()));
         assert_eq!(budget.charge(Counter::LineWalk, 2), Ok(()));
         budget.return_to(&before);
-        assert_eq!(budget.spent(Counter::TypeWork), 3);
+        assert_eq!(budget.spent(Counter::BindWork), 3);
         assert_eq!(budget.spent(Counter::LineWalk), 0);
-        assert_eq!(budget.charge(Counter::TypeWork, 7), Ok(()));
-        assert!(budget.charge(Counter::TypeWork, 1).is_err());
+        assert_eq!(budget.charge(Counter::BindWork, 7), Ok(()));
+        assert!(budget.charge(Counter::BindWork, 1).is_err());
         budget.return_to(&before);
         assert!(budget.failure().is_some());
     }
@@ -1020,12 +1075,12 @@ mod tests {
     // A measure at the maximum passes, and one more fails.
     #[test]
     fn a_bound_admits_its_maximum() {
-        let budget = Budget::with_limits(Limits::PRODUCT.with_bound(Bound::TypeDepth, 4));
-        assert_eq!(budget.check(Bound::TypeDepth, 4), Ok(()));
+        let budget = Budget::with_limits(Limits::PRODUCT.with_bound(Bound::CheckDepth, 4));
+        assert_eq!(budget.check(Bound::CheckDepth, 4), Ok(()));
         assert_eq!(budget.failure(), None);
         assert_eq!(
-            budget.check(Bound::TypeDepth, 5),
-            Err(bound_limit(Bound::TypeDepth, 4))
+            budget.check(Bound::CheckDepth, 5),
+            Err(bound_limit(Bound::CheckDepth, 4))
         );
     }
 
@@ -1033,23 +1088,57 @@ mod tests {
     // nothing and fails.
     #[test]
     fn a_counter_spends_up_to_its_allowance() {
-        let budget = Budget::with_limits(Limits::PRODUCT.with_counter(Counter::TypeWork, 10));
-        assert_eq!(budget.charge(Counter::TypeWork, 7), Ok(()));
-        assert_eq!(budget.remaining(Counter::TypeWork), 3);
-        assert_eq!(budget.charge(Counter::TypeWork, 3), Ok(()));
-        assert_eq!(budget.spent(Counter::TypeWork), 10);
-        assert_eq!(budget.remaining(Counter::TypeWork), 0);
+        let budget = Budget::with_limits(Limits::PRODUCT.with_counter(Counter::BindWork, 10));
+        assert_eq!(budget.charge(Counter::BindWork, 7), Ok(()));
+        assert_eq!(budget.remaining(Counter::BindWork), 3);
+        assert_eq!(budget.charge(Counter::BindWork, 3), Ok(()));
+        assert_eq!(budget.spent(Counter::BindWork), 10);
+        assert_eq!(budget.remaining(Counter::BindWork), 0);
         let limit: Fatal = LimitExceeded::new(LimitReason::Counter {
-            counter: Counter::TypeWork,
+            counter: Counter::BindWork,
             max: 10,
         })
         .into();
-        assert_eq!(budget.charge(Counter::TypeWork, 1), Err(limit));
-        assert_eq!(budget.spent(Counter::TypeWork), 10);
+        assert_eq!(budget.charge(Counter::BindWork, 1), Err(limit));
+        assert_eq!(budget.spent(Counter::BindWork), 10);
         // An overflowing charge fails too.
         let budget = Budget::new();
-        assert!(budget.charge(Counter::TypeWork, u64::MAX).is_err());
-        assert_eq!(budget.spent(Counter::TypeWork), 0);
+        assert!(budget.charge(Counter::BindWork, u64::MAX).is_err());
+        assert_eq!(budget.spent(Counter::BindWork), 0);
+    }
+
+    // The program's work and memory have their limit again for each so many
+    // bytes of its text, a part of them for a part.
+    #[test]
+    fn an_allowance_grows_with_the_programs_text() {
+        for (counter, text) in [
+            (Counter::ProgramWork, limits::TEXT_OF_A_WORK_ALLOWANCE),
+            (Counter::ProgramMemory, limits::TEXT_OF_A_MEMORY_ALLOWANCE),
+        ] {
+            let budget = Budget::with_limits(Limits::PRODUCT.with_counter(counter, 100));
+            let text = usize::try_from(text).unwrap();
+            assert_eq!(budget.remaining(counter), 100);
+            budget.grow_by(text / 4);
+            assert_eq!(budget.remaining(counter), 125);
+            budget.grow_by(text - text / 4);
+            assert_eq!(budget.charge(counter, 200), Ok(()));
+            let limit = LimitExceeded::new(LimitReason::Counter { counter, max: 200 });
+            assert_eq!(budget.charge(counter, 1), Err(limit.into()));
+        }
+        let budget = Budget::with_limits(Limits::PRODUCT.with_counter(Counter::LineWalk, 100));
+        budget.grow_by(usize::MAX);
+        assert_eq!(budget.remaining(Counter::LineWalk), 100);
+        // However long its text, a program has the most that one may take.
+        let budget = Budget::with_limits(Limits::PRODUCT);
+        for length in [1_usize << 26, usize::MAX] {
+            budget.grow_by(length);
+            for (counter, most) in [
+                (Counter::ProgramWork, limits::MOST_PROGRAM_WORK),
+                (Counter::ProgramMemory, limits::MOST_PROGRAM_MEMORY),
+            ] {
+                assert_eq!(budget.remaining(counter), most);
+            }
+        }
     }
 
     // A located charge spends as `charge` does; one that would pass the
@@ -1084,8 +1173,8 @@ mod tests {
         let first = budget.check(Bound::NameCount, 3).unwrap_err();
         assert_eq!(first, bound_limit(Bound::NameCount, 2));
         assert_eq!(budget.check(Bound::NameCount, 1), Err(first.clone()));
-        assert_eq!(budget.check(Bound::TypeDepth, 0), Err(first.clone()));
-        assert_eq!(budget.charge(Counter::TypeWork, 0), Err(first.clone()));
+        assert_eq!(budget.check(Bound::CheckDepth, 0), Err(first.clone()));
+        assert_eq!(budget.charge(Counter::BindWork, 0), Err(first.clone()));
         assert_eq!(budget.fail(InternalError::new("later")), first);
         assert_eq!(budget.checkpoint(), Err(first.clone()));
         assert_eq!(budget.failure(), Some(&first));
@@ -1121,7 +1210,7 @@ mod tests {
     fn limits_are_only_lowered() {
         let limits = Limits::PRODUCT
             .with_bound(Bound::NameCount, u64::MAX)
-            .with_counter(Counter::TypeWork, u64::MAX);
+            .with_counter(Counter::BindWork, u64::MAX);
         assert_eq!(limits, Limits::PRODUCT);
         for bound in Bound::ALL {
             assert_eq!(
@@ -1139,8 +1228,8 @@ mod tests {
         }
         assert_eq!(
             Limits::PRODUCT
-                .with_bound(Bound::TypeNodes, 3)
-                .bound(Bound::TypeNodes),
+                .with_bound(Bound::BindDepth, 3)
+                .bound(Bound::BindDepth),
             3
         );
     }
@@ -1181,8 +1270,8 @@ mod tests {
 
         // Another counter's limit, or a bound's latched with no span
         // (`check`), is not located by a later check.
-        let budget = Budget::with_limits(Limits::PRODUCT.with_counter(Counter::TypeWork, 1));
-        assert!(budget.charge(Counter::TypeWork, 2).is_err());
+        let budget = Budget::with_limits(Limits::PRODUCT.with_counter(Counter::LineWalk, 1));
+        assert!(budget.charge(Counter::LineWalk, 2).is_err());
         let _ = budget.check_at(Bound::BindDepth, 1, || at(5));
         let Err(Fatal::Limit(limit)) = budget.checkpoint() else {
             panic!("a limit");

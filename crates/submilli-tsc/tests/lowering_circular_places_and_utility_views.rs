@@ -1432,7 +1432,7 @@ fn an_element_the_check_typed_any_is_a_place_of_any() {
 fn a_utility_of_aliases_applied_twice_at_each_level_is_decided_in_bounded_time() {
     // (Round 1) An alias applied twice in each of many nested aliases: the
     // views' questions cost as the application written out as a tree, so
-    // past a bound there is no view (I-498, owner HRD-002), in bounded
+    // past a bound there is no view (I-498, owner INT-586), in bounded
     // time; below it the member is read.
     let chain = |levels: usize| {
         let mut source = String::from("type L0<T> = Readonly<T> & Partial<T>;\n");
@@ -1461,7 +1461,7 @@ fn a_utility_of_aliases_applied_twice_at_each_level_is_decided_in_bounded_time()
     );
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
     assert!(
-        diagnostics[0].notes[0].1.contains("I-498, owner HRD-002"),
+        diagnostics[0].notes[0].1.contains("I-498, owner INT-586"),
         "{diagnostics:#?}"
     );
 }

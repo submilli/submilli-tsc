@@ -3,8 +3,8 @@
 //! names it is a few bytes. What the lowering builds of one stays within
 //! the contract's type limits and the recursion bounds, and what it
 //! means does not depend on the order of the script's statements. (What
-//! the copies of a declaration's types cost the lowering's memory is
-//! HRD-002's, D-204.)
+//! the copies of a declaration's types cost is the program's memory,
+//! `tests/budgets.rs`, D-2112.)
 
 #![allow(
     clippy::unwrap_used,

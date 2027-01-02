@@ -468,6 +468,10 @@ impl<'a> Checker<'a> {
                         // no module, so its specifier is not resolved; its
                         // names alias the globals of their names.
                         for binding in named_bindings.elements(self.ast) {
+                            // PORT: the program is out of work (`checker::work`, D-2112).
+                            if self.out_of_work() {
+                                return;
+                            }
                             self.check_import_binding(binding);
                         }
                     } else {
@@ -481,6 +485,10 @@ impl<'a> Checker<'a> {
                         );
                         if resolved_module.is_some() {
                             for binding in named_bindings.elements(self.ast) {
+                                // PORT: the program is out of work (`checker::work`, D-2112).
+                                if self.out_of_work() {
+                                    return;
+                                }
                                 self.check_import_binding(binding);
                             }
                         }
@@ -806,6 +814,10 @@ impl<'a> Checker<'a> {
                 // export { x, y }
                 // export { x, y } from "foo"
                 for binding in export_clause.elements(self.ast) {
+                    // PORT: the program is out of work (`checker::work`, D-2112).
+                    if self.out_of_work() {
+                        return;
+                    }
                     self.check_export_specifier(binding);
                 }
                 let in_ambient_external_module = is_module_block(self.ast, node.parent(self.ast))

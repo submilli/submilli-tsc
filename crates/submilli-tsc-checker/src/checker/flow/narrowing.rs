@@ -812,7 +812,12 @@ impl<'a> Checker<'a> {
             return self.get_adjusted_type_with_facts(t, facts);
         }
         if assume_true {
+            // PORT: perf. A union is compared with itself: what the scan looks for
+            // decides nothing where the value is a union, and each member stays
+            // (D-2113).
+            let is_same_union = t == value_type && self.ty(t).flags.intersects(TypeFlags::UNION);
             if !double_equals
+                && !is_same_union
                 && (self.ty(t).flags.intersects(TypeFlags::UNKNOWN)
                     || self.some_type(t, &mut |c, t| c.is_empty_anonymous_object_type(t)))
             {
@@ -834,10 +839,23 @@ impl<'a> Checker<'a> {
                     return regular_type;
                 }
             }
-            let filtered_type = self.filter_type(t, &mut |c, t| {
-                c.are_types_comparable(t, value_type)
-                    || double_equals && c.is_coercible_under_double_equals(t, value_type)
-            });
+            // PORT: perf. A member of a union is comparable to the union, which the
+            // relation finds at the end of its walk (D-2113): a chain of
+            // `if (a === b)` asks it of each member at each `if`, through those
+            // before it.
+            let filtered_type = if is_same_union {
+                t
+            } else {
+                self.filter_type(t, &mut |c, t| {
+                    c.is_union_member(t, value_type)
+                        || c.are_types_comparable(t, value_type)
+                        || double_equals && c.is_coercible_under_double_equals(t, value_type)
+                })
+            };
+            // PORT: perf. (A union of objects has no primitive to replace.)
+            if self.holds_only(filtered_type, TypeFlags::OBJECT) {
+                return filtered_type;
+            }
             return self.replace_primitives_with_literals(filtered_type, value_type);
         }
         if self.is_unit_type(value_type) {
@@ -847,12 +865,41 @@ impl<'a> Checker<'a> {
                 if filtered_type != t {
                     return filtered_type;
                 }
+                // PORT: perf. A string literal that is none of a union of them
+                // is comparable to none (D-2113): a chain of tests of N
+                // discriminants asks it of N unions at each.
+                if value_flags == TypeFlags::STRING_LITERAL
+                    && self.holds_only(t, TypeFlags::STRING_LITERAL)
+                {
+                    return t;
+                }
             }
             return self.filter_type(t, &mut |c, t| {
                 !(c.is_unit_like_type(t) && c.are_types_comparable(t, value_type))
             });
         }
         t
+    }
+
+    /// Whether the type `t` is a member of `of`, a union.
+    fn is_union_member(&self, t: TypeId, of: TypeId) -> bool {
+        let of = self.ty(of);
+        of.flags.intersects(TypeFlags::UNION) && self.contains_type(of.types(), t)
+    }
+
+    /// Whether `t` is a union each of whose members has the flags `flags` and no
+    /// others (a string literal that is no enum member, an object). The members are
+    /// sorted by their flags first (`compare_types`), so the first and the last say
+    /// it of them all.
+    fn holds_only(&self, t: TypeId, flags: TypeFlags) -> bool {
+        let t = self.ty(t);
+        if !t.flags.intersects(TypeFlags::UNION) {
+            return false;
+        }
+        let members = t.types_list();
+        [members.first(), members.last()]
+            .into_iter()
+            .all(|member| member.is_some_and(|&member| self.ty(member).flags == flags))
     }
 
     // Go: checker/flow.go:614 narrowTypeByTypeof

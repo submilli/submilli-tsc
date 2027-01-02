@@ -18,7 +18,7 @@
 //! of a name that many declarations merge into cost its declarations once,
 //! however many symbols the checker makes of it (a list the checker
 //! builds anew for each use, as a property of a union type lists the
-//! declarations of each member's, is walked at each: HRD-002, D-204).
+//! declarations of each member's, is walked at each, charged to the program's work).
 //! A declaration's parameters are kept so too: what a call binds its arguments by ([`ParameterFacts`]) is
 //! kept by parameter list, so a call costs its own arguments, not the
 //! declaration's parameters and their types.
@@ -35,6 +35,7 @@ use submilli_front_end::{
 };
 
 use super::declarations::ScriptTypes;
+use super::kept_memory::LOOKUP_STEPS;
 use super::script::Lowerer;
 use super::validate::Arity;
 use crate::ast::get_source_file_of_node;
@@ -55,6 +56,9 @@ pub(super) struct Library<'l> {
     /// it, each as long as its author made it, so it is looked up once
     /// per declaration, not once per use and not once per symbol.
     entries: FxHashMap<Node, Option<Entry<'l>>>,
+    /// The steps of the lookups by a mangled name since they were charged
+    /// (`kept_memory`): every walk up a chain of classes takes one a class.
+    steps: usize,
     /// How many entries were looked up by their path.
     entry_lookups: usize,
     /// The member each declaration asked for renders.
@@ -144,6 +148,7 @@ impl<'l> Library<'l> {
             scope,
             files,
             entries: FxHashMap::default(),
+            steps: 0,
             entry_lookups: 0,
             declared_members: FxHashMap::default(),
             values: FxHashMap::default(),
@@ -186,6 +191,11 @@ impl<'l> Library<'l> {
             .collect();
         files.sort_by_key(|(_, index)| *index);
         files
+    }
+
+    /// The steps since the last such call, to charge.
+    pub(super) fn take_steps(&mut self) -> usize {
+        std::mem::take(&mut self.steps)
     }
 
     /// How many times a declaration's entry was looked up by its path
@@ -265,6 +275,7 @@ impl<'l> Library<'l> {
         &mut self,
         mangled: &MangledName,
     ) -> Option<(&'l TypeSymbol, &'l str)> {
+        self.steps = self.steps.saturating_add(LOOKUP_STEPS);
         if let Some(script) = self.script
             && let Some(script_type) = script.of_mangled(mangled)
         {
@@ -1023,7 +1034,7 @@ impl<'l> Lowerer<'l, '_> {
     /// kept in `kept`, whatever number of symbols share it: the lists
     /// that symbols share are the program's own declarations, walked once
     /// each (a list the checker builds anew for each use, a property of a
-    /// union type, is walked at each: HRD-002).
+    /// union type, is walked at each).
     fn rendered_by<T: Copy>(
         &mut self,
         symbol: SymbolId,

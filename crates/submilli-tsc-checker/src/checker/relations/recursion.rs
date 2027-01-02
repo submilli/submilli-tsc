@@ -1,6 +1,15 @@
 //! Deeply nested types and recursion identities, which end recursive relations.
 
+use crate::checker::work::MEMBER_STEPS;
 use crate::prelude::*;
+use smallvec::SmallVec;
+
+/// The types that [`Checker::get_recursion_identity_target`] goes through before
+/// it looks for a kept answer: nearly every walk is shorter.
+const NEAR_TARGET: usize = 8;
+
+/// The identities of an intersection that are gone through again each time.
+const FEW_IDENTITIES: usize = 16;
 
 impl<'a> Checker<'a> {
     // Go: checker/relater.go:766 isDeeplyNestedType
@@ -16,20 +25,12 @@ impl<'a> Checker<'a> {
     // instantiations is not infinitely expanding. Effectively, we will generate a false positive when two types are
     // structurally equal to at least maxDepth levels, but unequal at some level beyond that.
     pub fn is_deeply_nested_type(&mut self, t: TypeId, stack: &[TypeId], max_depth: i32) -> bool {
-        if stack.len() as i32 >= max_depth {
-            let target = self.get_recursion_identity_target(t);
-            if self.ty(target).flags.intersects(TypeFlags::INTERSECTION) {
-                for i in 0..self.ty(target).types().len() {
-                    if self.is_deeply_nested_type(self.type_at(target, i), stack, max_depth) {
-                        return true;
-                    }
-                }
-            } else {
-                let identity = self.get_recursion_identity_from_target(target);
+        stack.len() as i32 >= max_depth
+            && self.some_recursion_identity(t, &mut |checker, identity| {
                 let mut count: i32 = 0;
                 let mut last_type_id = TypeId(0);
                 for &t in stack {
-                    if self.has_matching_recursion_identity(t, identity) {
+                    if checker.has_matching_recursion_identity(t, identity) {
                         // We only count occurrences with a higher type id than the previous occurrence, since higher
                         // type ids are an indicator of newer instantiations caused by recursion.
                         let id = t;
@@ -42,9 +43,8 @@ impl<'a> Checker<'a> {
                         last_type_id = id;
                     }
                 }
-            }
-        }
-        false
+                false
+            })
     }
 
     // PORT: perf. The recursion id kept for each entry of the relater stacks
@@ -92,51 +92,49 @@ impl<'a> Checker<'a> {
     ) -> bool {
         debug_assert_eq!(stack.len(), ids.len());
         debug_assert!(probe_key == RecursionKey::NONE || probe_key == self.stack_recursion_key(t));
-        if stack.len() as i32 >= max_depth {
-            let (identity, key) = if probe_key != RecursionKey::NONE {
-                let identity: Option<RecursionId> = probe_key.into();
-                (identity.unwrap_or_default(), probe_key)
+        if (stack.len() as i32) < max_depth {
+            return false;
+        }
+        if probe_key != RecursionKey::NONE {
+            let identity: Option<RecursionId> = probe_key.into();
+            let identity = identity.unwrap_or_default();
+            return self.is_nested_by_ids((identity, probe_key), stack, ids, max_depth);
+        }
+        self.some_recursion_identity(t, &mut |checker, identity| {
+            // `NONE` when the identity has no key. Then no entry key
+            // matches it, and only the `NONE` entries can.
+            let key = RecursionKey::new(Some(identity));
+            checker.is_nested_by_ids((identity, key), stack, ids, max_depth)
+        })
+    }
+
+    /// `is_deeply_nested_type_with_ids` of one identity and its key.
+    fn is_nested_by_ids(
+        &mut self,
+        (identity, key): (RecursionId, RecursionKey),
+        stack: &[TypeId],
+        ids: &[RecursionKey],
+        max_depth: i32,
+    ) -> bool {
+        let mut count: i32 = 0;
+        let mut last_type_id = TypeId(0);
+        for (&t, &entry_key) in stack.iter().zip(ids) {
+            let matching = if entry_key != RecursionKey::NONE {
+                entry_key == key
             } else {
-                let target = self.get_recursion_identity_target(t);
-                if self.ty(target).flags.intersects(TypeFlags::INTERSECTION) {
-                    for i in 0..self.ty(target).types().len() {
-                        if self.is_deeply_nested_type_with_ids(
-                            self.type_at(target, i),
-                            RecursionKey::NONE,
-                            stack,
-                            ids,
-                            max_depth,
-                        ) {
-                            return true;
-                        }
-                    }
-                    return false;
-                }
-                let identity = self.get_recursion_identity_from_target(target);
-                // `NONE` when the identity has no key. Then no entry key
-                // matches it, and only the `NONE` entries can.
-                (identity, RecursionKey::new(Some(identity)))
+                self.has_matching_recursion_identity(t, identity)
             };
-            let mut count: i32 = 0;
-            let mut last_type_id = TypeId(0);
-            for (&t, &entry_key) in stack.iter().zip(ids) {
-                let matching = if entry_key != RecursionKey::NONE {
-                    entry_key == key
-                } else {
-                    self.has_matching_recursion_identity(t, identity)
-                };
-                if matching {
-                    // We only count occurrences with a higher type id than the previous occurrence, since higher
-                    // type ids are an indicator of newer instantiations caused by recursion.
-                    let id = t;
-                    if id >= last_type_id {
-                        count += 1;
-                        if count >= max_depth {
-                            return true;
-                        }
+            if matching {
+                // We only count occurrences with a higher type id than the previous occurrence, since higher
+                // type ids are an indicator of newer instantiations caused by recursion.
+                let id = t;
+                if id >= last_type_id {
+                    count += 1;
+                    if count >= max_depth {
+                        return true;
                     }
-                    last_type_id = id;
                 }
+                last_type_id = id;
             }
         }
         false
@@ -185,21 +183,74 @@ impl<'a> Checker<'a> {
         self.is_deeply_nested_type_with_ids(t, probe_key, stack, ids, max_depth)
     }
 
+    /// The members of `t` where it is an intersection: the list as it is, which
+    /// reads the type once for them all.
+    #[inline]
+    fn parts_of_intersection(&self, t: TypeId) -> Option<SharedList<TypeId>> {
+        let ty = self.ty(t);
+        ty.flags
+            .intersects(TypeFlags::INTERSECTION)
+            .then(|| ty.types_list())
+    }
+
     // Go: checker/relater.go:797 hasMatchingRecursionIdentity
     // PORT: Go package functions `hasMatchingRecursionIdentity`,
     // `getRecursionIdentity` and `getRecursionIdentityTarget` reach the
     // checker through `t.checker`, so they are Checker methods here.
+    // PORT: the identities of an intersection that held none of those asked
+    // about are kept, as each is asked about for every type of a stack (D-2113).
     pub fn has_matching_recursion_identity(&mut self, t: TypeId, identity: RecursionId) -> bool {
-        let target = self.get_recursion_identity_target(t);
-        if self.ty(target).flags.intersects(TypeFlags::INTERSECTION) {
-            for i in 0..self.ty(target).types().len() {
-                if self.has_matching_recursion_identity(self.type_at(target, i), identity) {
+        if let Some(known) = self.recursion_identities.get(&t) {
+            return known.contains(&identity);
+        }
+        let mut met: SmallVec<[RecursionId; FEW_IDENTITIES]> = SmallVec::new();
+        let is_found = self.some_recursion_identity(t, &mut |_, found| {
+            met.push(found);
+            found == identity
+        });
+        if !is_found && met.len() > FEW_IDENTITIES && !self.out_of_work() {
+            let all: FxHashSet<RecursionId> = met.into_iter().collect();
+            self.spend_memory(all.len().saturating_mul(size_of::<RecursionId>()));
+            self.recursion_identities.insert(t, all);
+        }
+        is_found
+    }
+
+    /// Whether `test` holds of a recursion identity of `t`: its own, or of an
+    /// intersection those of its members, in order.
+    // PORT: Go recurses on each member. Members that are intersections of the
+    // same ones, as mapped types over each other have them, are gone through
+    // once: `test` gave false of theirs (D-2113).
+    fn some_recursion_identity(
+        &mut self,
+        t: TypeId,
+        test: &mut dyn FnMut(&mut Self, RecursionId) -> bool,
+    ) -> bool {
+        let root = self.get_recursion_identity_target(t);
+        let Some(parts) = self.parts_of_intersection(root) else {
+            let identity = self.get_recursion_identity_from_target(root);
+            return test(self, identity);
+        };
+        let mut pending: SmallVec<[TypeId; 8]> = parts.iter().rev().copied().collect();
+        let mut walked: FxHashSet<TypeId> = FxHashSet::default();
+        while let Some(part) = pending.pop() {
+            // PORT: the program is out of work (`checker::work`, D-2112).
+            if self.out_of_work() {
+                return false;
+            }
+            let target = self.get_recursion_identity_target(part);
+            if let Some(parts) = self.parts_of_intersection(target) {
+                if target != root && walked.insert(target) {
+                    pending.extend(parts.iter().rev().copied());
+                }
+            } else {
+                let identity = self.get_recursion_identity_from_target(target);
+                if test(self, identity) {
                     return true;
                 }
             }
-            return false;
         }
-        self.get_recursion_identity_from_target(target) == identity
+        false
     }
 
     // Go: checker/relater.go:810 getRecursionIdentity
@@ -215,30 +266,59 @@ impl<'a> Checker<'a> {
     // to explicitly written object literals. For example in `Mapped<{ x: Mapped<{ x: Mapped<{ x: string }>}>}>`,
     // each of the mapped type applications will have a unique recursion identity (that of their target object type
     // literal) and thus avoid appearing deeply nested.
+    // PORT: Go recurses on the object type or the modifiers type, each of which
+    // never changes once it is known: here the walk is a loop, and a long one
+    // keeps where it ends (D-2113).
     pub fn get_recursion_identity_target(&mut self, t: TypeId) -> TypeId {
-        if self.ty(t).flags.intersects(TypeFlags::INDEXED_ACCESS) {
-            let object_type = self.ty(t).as_indexed_access_type().object_type;
-            return self.get_recursion_identity_target(object_type);
-        }
-        if self
-            .ty(t)
-            .object_flags
-            .contains(ObjectFlags::INSTANTIATED_MAPPED)
-        {
-            let target = self.get_modifiers_type_from_mapped_type(t);
-            if target.is_some()
-                && (self.ty(target).symbol.is_some()
-                    || self.ty(target).flags.intersects(TypeFlags::INTERSECTION)
-                        && self
-                            .ty(target)
-                            .types()
-                            .iter()
-                            .any(|&t| self.ty(t).symbol.is_some()))
-            {
-                return self.get_recursion_identity_target(target);
+        let mut at = t;
+        for _ in 0..NEAR_TARGET {
+            match self.next_recursion_identity_target(at) {
+                Some(next) => at = next,
+                None => return at,
             }
         }
-        t
+        let far = at;
+        if let Some(&target) = self.recursion_identity_targets.get(&far) {
+            return target;
+        }
+        // (A mapped type over its own keys leads back to itself: the program's
+        // work ends the walk, `checker::work`, D-2112.)
+        while !self.out_of_work() {
+            match self.next_recursion_identity_target(at) {
+                Some(next) => at = next,
+                None => {
+                    self.recursion_identity_targets.insert(far, at);
+                    break;
+                }
+            }
+        }
+        at
+    }
+
+    /// The type that the recursion identity of `t` is that of, where it is not
+    /// `t`'s own.
+    fn next_recursion_identity_target(&mut self, t: TypeId) -> Option<TypeId> {
+        // PORT: each of a long chain stands apart (`checker::work`, D-2112).
+        self.spend(MEMBER_STEPS);
+        let ty = self.ty(t);
+        if ty.flags.intersects(TypeFlags::INDEXED_ACCESS) {
+            return Some(ty.as_indexed_access_type().object_type);
+        }
+        if !ty.object_flags.contains(ObjectFlags::INSTANTIATED_MAPPED) {
+            return None;
+        }
+        let known = ty.as_mapped_type().modifiers_type;
+        let target = if known.is_some() {
+            known
+        } else {
+            self.get_modifiers_type_from_mapped_type(t)
+        };
+        (target.is_some()
+            && (self.ty(target).symbol.is_some()
+                || self
+                    .parts_of_intersection(target)
+                    .is_some_and(|parts| parts.iter().any(|&t| self.ty(t).symbol.is_some()))))
+        .then_some(target)
     }
 
     // Go: checker/relater.go:840 getRecursionIdentityFromTarget
@@ -249,11 +329,12 @@ impl<'a> Checker<'a> {
     // identity of the type, meaning that every type is unique. Generally, types with constituents that could circularly
     // reference the type have a recursion identity that differs from the object identity.
     pub fn get_recursion_identity_from_target(&self, t: TypeId) -> RecursionId {
-        let flags = self.ty(t).flags;
-        let object_flags = self.ty(t).object_flags;
-        let symbol = self.ty(t).symbol;
+        let ty = self.ty(t);
+        let (flags, object_flags, symbol) = (ty.flags, ty.object_flags, ty.symbol);
         // Object and array literals are known not to contain recursive references and don't need a recursion identity.
-        if flags.intersects(TypeFlags::OBJECT) && !self.is_object_or_array_literal_type(t) {
+        if flags.intersects(TypeFlags::OBJECT)
+            && !object_flags.intersects(ObjectFlags::OBJECT_LITERAL | ObjectFlags::ARRAY_LITERAL)
+        {
             if object_flags.intersects(ObjectFlags::REFERENCE)
                 && self.ty(t).as_type_reference().node.is_some()
             {

@@ -66,6 +66,10 @@ impl<'a> Checker<'a> {
 
     // Go: checker/checker.go:2308 checkSourceElement
     pub fn check_source_element(&mut self, node: Node) -> bool {
+        // PORT: the program is out of work (`checker::work`, D-2112).
+        if self.out_of_work() {
+            return false;
+        }
         if node.is_some() {
             let save_current_node = self.current_node;
             let save_within_unreachable_code = self.within_unreachable_code;
@@ -433,6 +437,10 @@ impl<'a> Checker<'a> {
 
     // Go: checker/checker.go:2570 checkDeferredNode
     pub fn check_deferred_node(&mut self, node: Node) {
+        // PORT: the program is out of work (`checker::work`, D-2112).
+        if self.out_of_work() {
+            return;
+        }
         let save_current_node = self.current_node;
         self.current_node = node;
         self.instantiation_count = 0;

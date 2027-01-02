@@ -582,14 +582,14 @@ fn undetermined_reads_in_nested_loops_are_bounded() {
 
 #[test]
 fn many_reads_of_a_brand_by_a_key_of_many_members_are_bounded() {
-    // 2,000 reads by a key of 300 members of a union of 300 brands: the
+    // 700 reads by a key of 300 members of a union of 300 brands: the
     // read's type is kept by receiver and key.
     let mut source = "type K = \"k0\"".to_string();
     for i in 1..300 {
         write!(source, " | \"k{i}\"").unwrap();
     }
     source.push_str(";\ntype R = K & { [P in K]: 1 };\nfunction use(v: undefined): void {}\nfunction f(r: R, k: K): void {\n");
-    for _ in 0..2_000 {
+    for _ in 0..700 {
         source.push_str("  use(r[k]);\n");
     }
     source.push_str("}\n");

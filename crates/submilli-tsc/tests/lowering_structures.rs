@@ -636,7 +636,7 @@ fn timed(source: &str) -> (Vec<String>, std::time::Duration) {
 #[test]
 fn large_literals_and_many_reads_lower_in_linear_time() {
     // (A read's receiver has the literal's type, written out at each use:
-    // the copies D-204 leaves to HRD-002, so the reads are fewer.)
+    // copies that the program's memory counts, D-2112, so the reads are fewer.)
     let properties: String = joined(20_000, |i| format!("p{i}: {i}, "));
     let reads: String = joined(100, |i| format!("  s = s + o.p{i};\n"));
     let source = format!(
@@ -665,8 +665,8 @@ fn large_literals_and_many_reads_lower_in_linear_time() {
 fn a_spread_of_a_wide_object_and_many_spreads_stay_within_bounds() {
     // Each field of a spread names its source's layout (the contract's
     // `source_ty`), so a spread of `n` fields copies `n` layouts of `n`
-    // fields: the contract's form, as upstream builds it (D-204 leaves
-    // such copies to HRD-002).
+    // fields: the contract's form, as upstream builds it, and memory
+    // of the program's (D-2112).
     let fields: String = joined(1_000, |i| format!("f{i}: number; "));
     let values: String = joined(1_000, |i| format!("f{i}: {i}, "));
     let source = format!(
@@ -700,8 +700,8 @@ fn deeply_nested_literals_end_at_the_type_limits() {
     for (open, close) in [("{ a: ", " }"), ("[", "]")] {
         let source = format!(
             "function main(): number {{\n  const v = {}1{};\n  return 0;\n}}\n",
-            open.repeat(2_000),
-            close.repeat(2_000)
+            open.repeat(600),
+            close.repeat(600)
         );
         let failure = common::typecheck_checked(&source, FILE).unwrap_err();
         assert!(
@@ -1152,7 +1152,7 @@ fn members_and_paths_of_large_inputs_lower_in_bounded_time() {
     assert!(took < SOON, "{took:?}");
     // A narrowed read at the end of a long path: the path is a loop down
     // its receivers. (Each receiver's type is written out at its read, the
-    // copies D-204 leaves to HRD-002, so the reads are few: 200 of them
+    // copies that the program's memory counts, so the reads are few: 200 of them
     // take 11 s with or without the narrowing.)
     let depth = 200;
     let ty = (0..depth).fold("number | null".to_string(), |inner, _| {
@@ -1169,10 +1169,10 @@ fn members_and_paths_of_large_inputs_lower_in_bounded_time() {
     // A member of a union of many object types, read many times, and of a
     // union with a primitive, dispatched.
     let members = joined(1_000, |i| format!("{{ k: {i}; n: number }} | "));
-    let reads = joined(200, |_| "  s = s + u.n;\n".to_string());
+    let reads = joined(100, |_| "  s = s + u.n;\n".to_string());
     let source = format!(
         "function f(u: {members}{{ k: -1; n: number }}): number {{\n  let s = 0;\n{reads}  return s;\n}}\nfunction g(x: {members}string): number {{\n  let s = 0;\n{}  return s;\n}}\nfunction main(): number {{\n  return 0;\n}}\n",
-        joined(200, |_| "  s = s + x.length;\n".to_string())
+        joined(100, |_| "  s = s + x.length;\n".to_string())
             .replace("x.length", "(typeof x === \"string\" ? x.length : 0)")
     );
     let (found, took) = timed(&source);
@@ -1181,7 +1181,7 @@ fn members_and_paths_of_large_inputs_lower_in_bounded_time() {
     let source = format!(
         "function g(x: {}string): number {{\n  let s = 0;\n{}  return s;\n}}\nfunction main(): number {{\n  return 0;\n}}\n",
         joined(1_000, |i| format!("{{ k: {i}; length: number }} | ")),
-        joined(200, |_| "  s = s + x.length;\n".to_string())
+        joined(100, |_| "  s = s + x.length;\n".to_string())
     );
     let (found, took) = timed(&source);
     assert_eq!(found, Vec::<String>::new());

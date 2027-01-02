@@ -109,6 +109,7 @@ impl<'a> Checker<'a> {
         value: Option<LiteralValue>,
         regular_type: TypeId,
     ) -> TypeId {
+        self.spend_value(value.as_ref());
         let t = self.new_type_with(flags, ObjectFlags::NONE, move || {
             TypeData::Literal(LiteralType {
                 value,
@@ -445,6 +446,8 @@ impl<'a> Checker<'a> {
     pub fn new_template_literal_type(&mut self, texts: &[String], types: &[TypeId]) -> TypeId {
         // PERF: the lists are made first, so the `new_type_with` closure
         // makes no call.
+        let bytes = texts.iter().map(String::len);
+        self.spend_memory(bytes.fold(std::mem::size_of_val(texts), usize::saturating_add));
         let texts: Rc<[String]> = texts.into();
         let types = SharedList::from(types);
         let go_plain = !texts

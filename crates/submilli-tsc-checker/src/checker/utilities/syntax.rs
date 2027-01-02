@@ -808,8 +808,11 @@ pub fn is_valid_big_int_string(ast: &Ast, s: &str, round_trip_only: bool) -> boo
         && result == SyntaxKind::BigIntLiteral
         && scanner.token_end() == s.len() as i32 + 1
         && !flags.intersects(TokenFlags::CONTAINS_SEPARATOR)
+        // (A value is written in decimal, whatever the radix of `s`: one of another
+        // is not read, which takes the square of its length.)
         && (!round_trip_only
-            || s == pseudo_big_int_to_string(&PseudoBigInt::new(
+            || !flags.intersects(TokenFlags::WITH_SPECIFIER)
+                && s == pseudo_big_int_to_string(&PseudoBigInt::new(
                 &crate::jsnum::parse_pseudo_big_int(scanner.token_value()),
                 negative,
             )))

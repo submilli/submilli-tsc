@@ -2186,7 +2186,9 @@ fn a_generic_or_guard_call_costs_its_arguments_and_its_type_arguments() {
         (
             "function isNum(x: number | string): x is number {\n  return typeof x === \"number\";\n}\nconst v: number | string = 1;\n",
             "isNum(v);\n",
-            20_000,
+            // (The pin's walk of a guarded reference passes every call before
+            // it: twice as many meet the program's limit of work, D-2112.)
+            10_000,
         ),
         (
             "interface Shape {\n  area?(): number;\n}\nconst s: Shape = {};\n",

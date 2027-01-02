@@ -64,6 +64,11 @@ impl Work {
         self.charge(items.saturating_mul(each))
     }
 
+    /// The units that are left.
+    pub(super) const fn left(&self) -> u64 {
+        self.remaining
+    }
+
     pub(super) const fn spent(&self) -> bool {
         self.remaining == 0
     }

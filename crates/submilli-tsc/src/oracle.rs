@@ -41,6 +41,7 @@ use submilli_front_end::source::SourceError;
 use submilli_front_end::{
     Diagnostic, FileId, ModulePath, PackageDeclaration, PackageRequest, ScriptRequest,
 };
+use submilli_tsc_core::budget::{Budget, Limits};
 use submilli_tsc_core::options::Profile;
 
 use crate::front_end::{Library, SCRIPT_PATH, SourceModule, program_options_with};
@@ -259,6 +260,47 @@ fn check_submilli_here(
         features,
     )?;
     Ok(Some(diagnostics))
+}
+
+/// The whole check and lowering of `source`, a script of `request` (of no test
+/// owner), with `limits`, which are lower than the product's: what the tests
+/// of a budget's edge, and of what a stopped compile leaves, ask. The
+/// diagnostics, structured.
+///
+/// # Errors
+///
+/// An internal failure for a request of a test owner, and the program's
+/// failure: an internal failure or a limit.
+pub fn check_submilli_within(
+    limits: Limits,
+    features: crate::features::Features,
+    source: &str,
+    request: &ScriptRequest<'_>,
+) -> Result<Vec<crate::diagnostic::Diagnostic>, CompileError> {
+    let check = || {
+        let file = FileId(0);
+        let (tree, _) = SyntaxTree::parse(source, file)?;
+        let options = crate::front_end::submilli_options();
+        with_script_program(&tree, file, request, options, |modules, script, options| {
+            let budget = Budget::with_limits(limits);
+            let program = crate::boundary::load_program_with_budget(options, budget)
+                .map_err(|failure| crate::front_end::located(failure, modules))?;
+            let compile = crate::front_end::LoadedCompile {
+                package_name: submilli_front_end::mangle::USER_PACKAGE,
+                modules,
+                located_in: modules,
+                scope: script.scope,
+                resolution: script.resolution,
+                unit: crate::lowering::Unit::Script,
+                is_lowered: true,
+                features,
+            };
+            let (_, _, diagnostics) = compile.check(&program)?;
+            Ok(diagnostics)
+        })
+    };
+    crate::compile_thread::run("submilli-tsc-oracle", check)
+        .unwrap_or_else(|failure| Err(failure.into()))
 }
 
 /// The checker's own diagnostics of `source`, a script of `request` (of no test

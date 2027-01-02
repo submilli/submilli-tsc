@@ -3,6 +3,10 @@
 use crate::prelude::*;
 use smallvec::SmallVec;
 
+/// The bases that [`Checker::has_base_type`] goes through before it keeps those
+/// it has met.
+const FEW_BASES: usize = 64;
+
 impl<'a> Checker<'a> {
     // Go: checker/checker.go:19603 getBaseTypes
     pub fn get_base_types(&mut self, t: TypeId) -> Vec<TypeId> {
@@ -358,11 +362,21 @@ impl<'a> Checker<'a> {
         // PORT: the Go recursive closure `check` is a nested fn.
         // PERF: Go has no memo here, so a chain of classes that each list
         // all the classes before it makes an exponential walk (corpus case
-        // intersectionConstructorReductionCrash.ts). Each step reads the
+        // intersectionConstructorReductionCrash.ts): a long walk goes through
+        // each target once (D-2113), `walked` of them so far. Each step reads the
         // arena once for `t` (once more for a reference to another type),
         // inlines `getTargetType`, and reads resolved base types in place
         // with no list copy.
-        fn check(c: &mut Checker, t: TypeId, check_base: TypeId) -> bool {
+        fn check(
+            c: &mut Checker,
+            t: TypeId,
+            check_base: TypeId,
+            walked: &mut (usize, FxHashSet<TypeId>),
+        ) -> bool {
+            // PORT: the program is out of work (`checker::work`, D-2112).
+            if c.out_of_work() {
+                return false;
+            }
             let ty = c.ty(t);
             let object_flags = ty.object_flags;
             if object_flags.intersects(ObjectFlags::CLASS_OR_INTERFACE | ObjectFlags::REFERENCE) {
@@ -384,23 +398,27 @@ impl<'a> Checker<'a> {
                 if target == check_base {
                     return true;
                 }
+                walked.0 = walked.0.saturating_add(1);
+                if walked.0 > FEW_BASES && !walked.1.insert(target) {
+                    return false;
+                }
                 let mut buf: SharedListBuf<TypeId> = Default::default();
                 if let Some(base_types) = target_ty
                     .resolved_base_types()
                     .and_then(|base_types| base_types.detach(&mut buf))
                 {
-                    return base_types.iter().any(|&b| check(c, b, check_base));
+                    return base_types.iter().any(|&b| check(c, b, check_base, walked));
                 }
                 let base_types = c.get_base_types_shared(target);
-                return base_types.iter().any(|&b| check(c, b, check_base));
+                return base_types.iter().any(|&b| check(c, b, check_base, walked));
             }
             if ty.flags.intersects(TypeFlags::INTERSECTION) {
                 let types = ty.types_list();
-                return types.iter().any(|&t| check(c, t, check_base));
+                return types.iter().any(|&t| check(c, t, check_base, walked));
             }
             false
         }
-        check(self, t, check_base)
+        check(self, t, check_base, &mut Default::default())
     }
 
     // Go: checker/checker.go:20002 getTargetType

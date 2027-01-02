@@ -282,7 +282,7 @@ impl Lowerer<'_, '_> {
         for (parameter, name) in aside.names {
             self.renamed_type_parameters.insert(parameter, name);
         }
-        self.lowered_types = aside.lowered_types;
+        self.take_types_back(aside.lowered_types);
         self.lowered_labels = aside.lowered_labels;
         self.synthesized_by_type = aside.synthesized_by_type;
         result

@@ -627,7 +627,8 @@ impl<'a> Checker<'a> {
             if is_conditional_expression(self.ast, unwrapped_expr) {
                 let when_true = unwrapped_expr.when_true(self.ast);
                 let when_false = unwrapped_expr.when_false(self.ast);
-                let when_true_type = self.check_expression(when_true);
+                let when_true_type =
+                    self.check_returned_branch(when_true, in_conditional_expression);
                 self.check_return_expression(
                     container,
                     unwrapped_return_type,
@@ -636,7 +637,8 @@ impl<'a> Checker<'a> {
                     when_true_type,
                     true, /*inConditionalExpression*/
                 );
-                let when_false_type = self.check_expression(when_false);
+                let when_false_type =
+                    self.check_returned_branch(when_false, in_conditional_expression);
                 self.check_return_expression(
                     container,
                     unwrapped_return_type,
@@ -645,6 +647,9 @@ impl<'a> Checker<'a> {
                     when_false_type,
                     true, /*inConditionalExpression*/
                 );
+                if !in_conditional_expression {
+                    self.returned_branches = None;
+                }
                 return;
             }
         }
@@ -674,6 +679,28 @@ impl<'a> Checker<'a> {
             None,
             None,
         );
+    }
+
+    /// The type of `branch` of a returned conditional expression. Go checks it
+    /// (`checkReturnExpression`), and with it each conditional expression within
+    /// it, whose branches it then checks in the same way: the square of a chain's
+    /// length, and each of its tests reads a variable through those before it.
+    /// Here the types of the `inner` ones are those that the check of the
+    /// outermost one's branch has just found (HRD-002, D-2113).
+    fn check_returned_branch(&mut self, branch: Node, inner: bool) -> TypeId {
+        if inner {
+            let found = self
+                .returned_branches
+                .as_ref()
+                .and_then(|found| found.get(&branch));
+            return match found {
+                Some(&t) => t,
+                None => self.check_expression(branch),
+            };
+        }
+        // (Left in place for the inner ones, which are checked next.)
+        self.returned_branches = Some(FxHashMap::default());
+        self.check_expression(branch)
     }
 
     // Go: checker/checker.go:4209 checkWithStatement

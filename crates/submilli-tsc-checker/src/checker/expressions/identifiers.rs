@@ -410,9 +410,11 @@ impl<'a> Checker<'a> {
     // Go: checker/checker.go:11471 isInAmbientOrTypeNode
     // PERF: U4 (CH7). `AMBIENT` is a parser bit (`Node::parser_flags`), and
     // the walk tests kinds from the store tables (`find_ancestor_with_kind`).
+    // PORT: no operator is a type node, so the walk starts above the chain of
+    // them that `node` is in (D-2113).
     pub fn is_in_ambient_or_type_node(&mut self, node: Node) -> bool {
         !node.parser_flags(self.ast, NodeFlags::AMBIENT).is_empty()
-            || find_ancestor_with_kind(self.ast, node, |_, kind| {
+            || find_ancestor_with_kind(self.ast, self.ast.outermost_operator(node), |_, kind| {
                 matches!(
                     kind,
                     SyntaxKind::InterfaceDeclaration

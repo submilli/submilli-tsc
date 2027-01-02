@@ -564,7 +564,7 @@ impl<'l> Lowerer<'l, '_> {
         let values = std::mem::take(&mut self.intrinsic_values);
         let declared = values.iter().try_for_each(|value| {
             let function = self.intrinsic_function(value)?;
-            self.typed_ast.functions.push(function);
+            self.add_function(function);
             Ok(())
         });
         self.intrinsic_values = values;
@@ -740,7 +740,7 @@ impl<'l> Lowerer<'l, '_> {
         let values = std::mem::take(&mut self.virtual_values);
         let declared = values.iter().try_for_each(|value| {
             let function = self.virtual_function_of(value)?;
-            self.typed_ast.functions.push(function);
+            self.add_function(function);
             Ok(())
         });
         self.virtual_values = values;

@@ -415,8 +415,13 @@ impl Checker<'_> {
             }
         }
         let parts = self.parts_apart(dropped, &values, depth)?;
+        // (A literal's type is the error type once the program is out of work.)
+        let is_tuple = self.is_tuple_type(ty);
+        if !is_tuple && !self.is_array_type(ty) {
+            return None;
+        }
         let stated = self.get_type_arguments(ty).to_vec();
-        let types = if self.is_tuple_type(ty) {
+        let types = if is_tuple {
             // (Each element at its position, but beside a spread.)
             if values.len() != elements.len() {
                 return None;
@@ -430,7 +435,7 @@ impl Checker<'_> {
                 return None;
             }
             types
-        } else if self.is_array_type(ty) {
+        } else {
             let mut types = Vec::with_capacity(parts.len());
             for (&(value, _), part) in values.iter().zip(parts) {
                 if !is_spread_element(ast, value.parent(ast)) {
@@ -453,8 +458,6 @@ impl Checker<'_> {
                 Some(&stated) if self.is_as_stated(element, stated, telling) => vec![stated],
                 _ => vec![element],
             }
-        } else {
-            return None;
         };
         if types.iter().any(|ty| ty.is_nil()) {
             return None;

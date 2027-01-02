@@ -45,6 +45,7 @@ use submilli_front_end::{
     MethodSig, Param, PropertySig, Span, StaticAccessorSig, Type, TypeKind, TypeSymbol, mangle,
 };
 
+use super::kept_memory::{bytes_of_declared, bytes_of_type, failure_of_budget};
 use super::module_set::ModuleSet;
 use super::parameters::PastStop;
 use super::script::{Lowerer, Step, Stop, present};
@@ -1389,9 +1390,9 @@ fn type_declarations(ast: &Ast, root: Node) -> Vec<(Node, Option<Node>)> {
                     }
                 }
             }
-            // An object literal's method (a class's are its class's, above):
-            // a closure, after its computed name.
-            SyntaxKind::MethodDeclaration => {
+            // An object literal's method or accessor (a class's are its
+            // class's, above): a closure, after its computed name.
+            SyntaxKind::MethodDeclaration | SyntaxKind::GetAccessor | SyntaxKind::SetAccessor => {
                 push_block(&mut pending, node.body(ast));
                 push_parameters(&mut pending, node, scope);
                 pending.push((node.name(ast), scope));
@@ -1400,8 +1401,6 @@ fn type_declarations(ast: &Ast, root: Node) -> Vec<(Node, Option<Node>)> {
             // holds no statement.
             SyntaxKind::ClassDeclaration
             | SyntaxKind::ClassExpression
-            | SyntaxKind::GetAccessor
-            | SyntaxKind::SetAccessor
             | SyntaxKind::ModuleDeclaration => {}
             _ if crate::prelude::is_type_node(ast, node) => {}
             // Any other statement or expression: what it holds, in the
@@ -2052,6 +2051,15 @@ impl Lowerer<'_, '_> {
         let refusals_before = self.refusal_mark();
         match self.build_type(script_type) {
             Ok((entry, declaration)) => {
+                // (The entry and the tree's declaration.)
+                self.charge_bytes(
+                    bytes_of_type(&entry)
+                        .saturating_mul(2)
+                        .saturating_add(bytes_of_declared(&entry.mangled_name)),
+                );
+                if self.checker.out_of_work() {
+                    return Err(failure_of_budget(self.ast));
+                }
                 // A defence: each declaration is built once.
                 if script_type.built.set(entry).is_err() {
                     return Err(internal("a type of the script was built twice"));
@@ -2407,6 +2415,7 @@ impl Lowerer<'_, '_> {
         for index in dropped {
             if let Some(alias) = self.synthesized.get_mut(index) {
                 alias.body = None;
+                alias.holds_no_generic = false;
                 dropped_names.push(alias.mangled.clone());
             }
         }
@@ -2636,7 +2645,7 @@ impl Lowerer<'_, '_> {
         let synthesized = std::mem::take(&mut self.synthesized_by_type);
         let renamed = std::mem::replace(&mut self.renamed_type_parameters, renames);
         let built = self.build_type_in_order(script_type);
-        self.lowered_types = types;
+        self.take_types_back(types);
         self.lowered_labels = labels;
         self.synthesized_by_type = synthesized;
         self.renamed_type_parameters = renamed;
@@ -3610,7 +3619,7 @@ impl Lowerer<'_, '_> {
             self.renamed_type_parameters.remove(parameter);
         }
         if let Some((types, labels, synthesized)) = memos {
-            self.lowered_types = types;
+            self.take_types_back(types);
             self.lowered_labels = labels;
             self.synthesized_by_type = synthesized;
         }
@@ -4328,6 +4337,9 @@ pub(super) struct Synthesized {
     /// its body names, in the order it first names them.
     generics: Option<Vec<String>>,
     body: Option<Type>,
+    /// Whether its body, as it stands, was found to hold no generic function
+    /// type (`may_hold_generic`).
+    holds_no_generic: bool,
     /// What its body names that was not complete with it.
     open: Open,
 }
@@ -4523,10 +4535,28 @@ impl Lowerer<'_, '_> {
             .ok_or(NotLowered::Outside(Outside::Unexpressed(Cause::Unnamed)))
     }
 
-    /// The body of the synthesized alias `mangled`, where it is known.
-    pub(super) fn synthesized_body(&self, mangled: &MangledName) -> Option<&Type> {
-        let index = self.synthesized_names.get(mangled)?;
-        self.synthesized.get(*index)?.body.as_ref()
+    /// The body of the synthesized alias `mangled`, where it is known, and
+    /// whether it was found to hold no generic function type.
+    pub(super) fn synthesized_part(&self, mangled: &MangledName) -> Option<(&Type, bool)> {
+        let alias = self
+            .synthesized
+            .get(*self.synthesized_names.get(mangled)?)?;
+        alias
+            .body
+            .as_ref()
+            .map(|body| (body, alias.holds_no_generic))
+    }
+
+    /// The synthesized aliases `all`, whose bodies name no others, were found to
+    /// hold no generic function type.
+    pub(super) fn note_no_generic(&mut self, all: &[MangledName]) {
+        for mangled in all {
+            if let Some(index) = self.synthesized_names.get(mangled)
+                && let Some(alias) = self.synthesized.get_mut(*index)
+            {
+                alias.holds_no_generic = true;
+            }
+        }
     }
 
     /// Whether `ty` names an alias the lowering synthesized.
@@ -4570,6 +4600,7 @@ impl Lowerer<'_, '_> {
                     mangled,
                     generics: None,
                     body: None,
+                    holds_no_generic: false,
                     open: Open::Elsewhere,
                 });
                 self.synthesized_by_type.insert(t, index);
@@ -4706,6 +4737,7 @@ impl Lowerer<'_, '_> {
         }
         synthesized.generics = Some(type_variables(&body, &|_| None));
         synthesized.body = Some(body.clone());
+        synthesized.holds_no_generic = false;
         self.settle_synthesized(body, args)
     }
 
@@ -4795,6 +4827,7 @@ impl Lowerer<'_, '_> {
                 && let Some(stored) = alias.body.take()
             {
                 alias.body = Some(with_arguments(&stored, &arguments, 0)?);
+                alias.holds_no_generic = false;
             }
         }
         // (Each complete: none changes again.)

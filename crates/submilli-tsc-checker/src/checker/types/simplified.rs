@@ -1,5 +1,6 @@
 //! Simplified and normalized types, substitution types.
 
+use crate::checker::work::FAR_STEPS;
 use crate::prelude::*;
 
 impl<'a> Checker<'a> {
@@ -140,6 +141,8 @@ impl<'a> Checker<'a> {
             },
             type_id: t,
         };
+        // PORT: it is found in a table of them all (D-2112).
+        self.spend(FAR_STEPS);
         if let Some(&cached) = self.cached_types.get(&key) {
             if cached.is_some() {
                 return if cached == self.circular_constraint_type {

@@ -331,6 +331,10 @@ impl<'a> Checker<'a> {
         // charged loop analysis (`charge_relation_step`, row
         // `loop-incomplete-narrowing`); Go: checker/relater.go:isRelatedToEx
         self.charge_relation_step();
+        // PORT: the program is out of work (`checker::work`, D-2112).
+        if self.out_of_work() {
+            return Ternary::TRUE;
+        }
         let scope = self.enter_fired_scope();
         // SUBMILLI INTERVENTION (I-809): in a strict run whose value has an
         // assignment's value below a literal, an object literal written

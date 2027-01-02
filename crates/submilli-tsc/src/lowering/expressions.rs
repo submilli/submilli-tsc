@@ -1884,10 +1884,10 @@ impl Lowerer<'_, '_> {
                         decl_scope: scope,
                     };
                     let narrowed = lowerer.narrowed_to(node)?;
-                    lowerer.narrowed_read(node, read, ty, narrowed, root)
+                    lowerer.narrowed_read(node, read, Type::clone(&ty), narrowed, root)
                 });
             }
-            Binding::Local(ty, scope) => local_read(ident, ty, scope),
+            Binding::Local(ty, scope) => local_read(ident, Type::clone(&ty), scope),
             Binding::Global(mangled, ty) => global_read(ident, mangled, ty),
         };
         // Where the checker narrowed the read, the `Narrowed` around it
@@ -2778,7 +2778,8 @@ impl Lowerer<'_, '_> {
             .expression_facts(callee)
             .and_then(|facts| facts.symbol)
             .and_then(|symbol| match self.bound(symbol) {
-                Some(Binding::Local(ty, _) | Binding::Global(_, ty)) => Some(ty),
+                Some(Binding::Local(ty, _)) => Some(Type::clone(&ty)),
+                Some(Binding::Global(_, ty)) => Some(ty),
                 Some(Binding::Function(_)) | None => None,
             });
         // A variable that holds a placeholder (its declaration's value
@@ -2959,9 +2960,9 @@ impl Lowerer<'_, '_> {
             // tested (`guarded`).
             Binding::Local(ty, _) if let Some(test) = self.use_guard(node) => {
                 let ident = test.slot_ident(ident);
-                (Assigned::Guarded(ty, test), ident)
+                (Assigned::Guarded(Type::clone(&ty), test), ident)
             }
-            Binding::Local(ty, _) => (Assigned::Local(ty), ident),
+            Binding::Local(ty, _) => (Assigned::Local(Type::clone(&ty)), ident),
             Binding::Global(mangled, ty) => (Assigned::Global(mangled, ty), ident),
             // A defence: an assignment to a function is the pin's error
             // (TS2630).

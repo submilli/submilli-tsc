@@ -27,7 +27,7 @@ use std::collections::hash_map::Entry;
 use std::hash::{BuildHasher, BuildHasherDefault, Hasher};
 use std::rc::Rc;
 
-use submilli_tsc_core::budget::{Bound, Budget};
+use submilli_tsc_core::budget::{Bound, Budget, Counter};
 use submilli_tsc_core::failure::InternalError;
 use submilli_tsc_core::hashing::{KeyedHashMap, KeyedState};
 
@@ -140,6 +140,10 @@ const FIRST_CHUNK_SHIFT: u32 = 10;
 const FIRST_CHUNK: usize = 1 << FIRST_CHUNK_SHIFT;
 /// With `FIRST_CHUNK`, this many chunks hold `SEQ_LIMIT` texts.
 const CHUNKS: usize = 22;
+/// The bytes of a text that what reads it counts with its own: a longer one is
+/// charged to the program's memory as it is made (HRD-002, D-2112), which a
+/// program can make of short ones without an end.
+const SHORT_TEXT: usize = 64;
 /// Every sequence number is below this, so `seq << 1 | 1` fits in a `u32`.
 const SEQ_LIMIT: u32 = 1 << 31;
 /// The id bit that `Name::is_internal` reads.
@@ -477,6 +481,10 @@ impl Names {
             return Name::default();
         };
         self.next.set(next);
+        if text.len() > SHORT_TEXT {
+            let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
+            let _ = self.budget.charge(Counter::ProgramMemory, bytes);
+        }
         let internal = text.starts_with(crate::ast::INTERNAL_SYMBOL_NAME_PREFIX);
         let name = Name(id_of(seq, internal));
         let (chunk, index) = slot(seq);

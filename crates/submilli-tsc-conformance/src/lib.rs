@@ -25,4 +25,16 @@ pub fn assert_no_failure(program: &submilli_tsc::program::Program, what: &str) {
     }
 }
 
+/// The text whose share of a program's work and memory the harness's own questions
+/// of it may take (`Counter::text_of_an_allowance`): twice what the largest
+/// takes.
+const TEXT_OF_THE_QUESTIONS: usize = 256 << 10;
+
+/// What a harness asks of the program of `ast` from here on, once it is checked
+/// within the product's limits, is no compile's work: the type and the symbol of
+/// each node, for its baselines. It has an allowance of its own (D-2112).
+pub fn allow_questions(ast: &submilli_tsc::ast::Ast) {
+    ast.budget().grow_by(TEXT_OF_THE_QUESTIONS);
+}
+
 use submilli_tsc::{frontend, prelude};

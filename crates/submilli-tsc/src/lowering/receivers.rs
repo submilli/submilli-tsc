@@ -31,6 +31,7 @@
 //! end binds at a call of a property (`o.m()`), as JavaScript passes it, and
 //! which nothing reads.
 
+use rustc_hash::FxHashMap;
 use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{Type, TypeKind, TypeSymbol};
 
@@ -2593,12 +2594,26 @@ impl<'l> Lowerer<'l, '_> {
             return Vec::new();
         };
         let mut subclasses = Vec::new();
-        for script_type in script.classes() {
-            let Some(entry) = script_type.built() else {
-                continue;
-            };
-            if entry.mangled_name != class.mangled_name && self.entry_extends(entry, class) {
-                subclasses.push(entry);
+        let parent = |entry: &'l TypeSymbol| match &entry.kind {
+            TypeKind::Class { extends, .. } => extends.as_ref().map(|extends| &extends.parent),
+            _ => None,
+        };
+        let entries = || {
+            script
+                .classes()
+                .filter_map(super::declarations::ScriptType::built)
+        };
+        // (Most classes are no class's parent, and have none below them.)
+        if entries().any(|entry| parent(entry) == Some(&class.mangled_name)) {
+            // (Each class is asked once: a chain is walked up to one that was.)
+            let mut asked = FxHashMap::default();
+            for entry in entries() {
+                if entry.mangled_name != class.mangled_name
+                    && parent(entry).is_some()
+                    && self.entry_extends_asked(entry, class, &mut asked)
+                {
+                    subclasses.push(entry);
+                }
             }
         }
         self.script_subclasses

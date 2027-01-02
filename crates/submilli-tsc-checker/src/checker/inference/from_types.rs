@@ -35,6 +35,10 @@ impl<'a> Checker<'a> {
         // charged loop analysis (`charge_relation_step`, row
         // `loop-incomplete-narrowing`); Go: checker/inference.go:inferFromTypes
         self.charge_relation_step();
+        // PORT: the program is out of work (`checker::work`, D-2112).
+        if self.out_of_work() {
+            return;
+        }
         let mut source = source;
         let mut target = target;
         if !self.could_contain_type_variables(target) || self.is_no_infer_type(target) {

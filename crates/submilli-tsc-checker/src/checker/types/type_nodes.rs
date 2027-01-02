@@ -1,6 +1,7 @@
 //! Resolves a type node to a type (`get_type_from_type_node`) with type aliases and
 //! references. Checks of type nodes are `checker/declarations/type_nodes.rs`.
 
+use crate::checker::work::SCANNED_PER_STEP;
 use crate::prelude::*;
 use smallvec::SmallVec;
 
@@ -16,6 +17,10 @@ impl<'a> Checker<'a> {
 
     // Go: checker/checker.go:23333 getTypeFromTypeNode
     pub fn get_type_from_type_node(&mut self, node: Node) -> TypeId {
+        // PORT: the program is out of work (`checker::work`, D-2112).
+        if self.out_of_work() {
+            return self.error_type;
+        }
         let t = self.get_type_from_type_node_worker(node);
         self.get_conditional_flow_type_of_type(t, node)
     }
@@ -488,11 +493,14 @@ impl<'a> Checker<'a> {
     pub fn get_symbol_path(&self, symbol: SymbolId) -> String {
         let parent = self.sym(symbol).parent;
         if parent.is_some() {
-            return format!(
+            let path = format!(
                 "{}.{}",
                 self.get_symbol_path(parent),
                 self.ast.names.text(&self.sym(symbol).name)
             );
+            // PORT: each level copies the text of those before it (D-2112).
+            self.spend(path.len() / SCANNED_PER_STEP);
+            return path;
         }
         self.ast.names.text(&self.sym(symbol).name).to_string()
     }

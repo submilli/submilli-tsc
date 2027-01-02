@@ -1,6 +1,7 @@
 //! The entry points (`is_type_assignable_to`, `is_type_related_to`, ...), simple and
 //! enum relations, and derived types.
 
+use crate::checker::work::{QUERY_STEPS, STRUCTURE_STEPS};
 use crate::diagnostics::Message;
 use crate::prelude::*;
 
@@ -128,6 +129,11 @@ impl<'a> Checker<'a> {
         // `loop-incomplete-narrowing`), its fast paths too; Go:
         // checker/relater.go:isTypeRelatedTo
         self.charge_light_step();
+        // PORT: the program is out of work (`checker::work`, D-2112).
+        self.spend(QUERY_STEPS);
+        if self.out_of_work() {
+            return true;
+        }
         let mut source = source;
         let mut target = target;
         if self.is_fresh_literal_type(source) {
@@ -181,6 +187,8 @@ impl<'a> Checker<'a> {
                 .flags
                 .intersects(TypeFlags::STRUCTURED_OR_INSTANTIABLE)
         {
+            // PORT: (`checker::work`, D-2112).
+            self.spend(STRUCTURE_STEPS);
             let relation = self.relation_of(kind).clone();
             return self.check_type_related_to(
                 source,
@@ -216,6 +224,11 @@ impl<'a> Checker<'a> {
     ) -> bool {
         let s = self.ty(source).flags;
         let t = self.ty(target).flags;
+        // PORT: perf. No rule below relates two string literals that are no enum
+        // members: a test of a union of N literals asks of each (D-2113).
+        if s == TypeFlags::STRING_LITERAL && t == TypeFlags::STRING_LITERAL {
+            return false;
+        }
         if t.intersects(TypeFlags::ANY)
             || s.intersects(TypeFlags::NEVER)
             || source == self.wildcard_type

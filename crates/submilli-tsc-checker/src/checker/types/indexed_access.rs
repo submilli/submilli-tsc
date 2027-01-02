@@ -1,5 +1,6 @@
 //! `keyof`, indexed access types, and the property a key selects.
 
+use crate::checker::work::FAR_STEPS;
 use crate::jsnum::Number;
 use crate::prelude::*;
 
@@ -515,6 +516,8 @@ impl<'a> Checker<'a> {
                 access_flags,
                 alias.as_deref(),
             );
+            // PORT: it is found in a table of them all (D-2112).
+            self.spend(FAR_STEPS);
             let mut t = self
                 .indexed_access_types
                 .get(&key)
@@ -1177,6 +1180,10 @@ impl<'a> Checker<'a> {
             |t: &TypeId| string_literal_value(this, *t),
             |a: &TypeId, b: &TypeId| this.compare_types(*a, *b),
             1000,
+            |steps| {
+                this.spend(steps);
+                !this.out_of_work()
+            },
         )
     }
 }

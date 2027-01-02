@@ -32,6 +32,10 @@ impl<'a> Checker<'a> {
         // `loop-incomplete-narrowing`): the walk up to a contextual type
         // asks again at each parent; Go: checker/checker.go:getContextualType
         self.charge_context_step();
+        // PORT: the program is out of work (`checker::work`, D-2112).
+        if self.out_of_work() {
+            return TypeId::NIL;
+        }
         let view = NodeRef::new(self.ast, node);
         if view
             .flags(self.ast)
@@ -42,12 +46,12 @@ impl<'a> Checker<'a> {
         }
         // Cached contextual types are obtained with no ContextFlags, so we can only consult them for
         // requests with no ContextFlags.
-        let index = self.find_contextual_node(
+        let known = self.find_contextual_node(
             node,
             context_flags == ContextFlags::NONE, /*includeCaches*/
         );
-        if index >= 0 {
-            return self.contextual_infos[index as usize].t;
+        if let Some(info) = known {
+            return info.t;
         }
         let parent_view = view.parent(self.ast);
         let parent = parent_view.node();
@@ -796,8 +800,14 @@ impl<'a> Checker<'a> {
     // Go: checker/checker.go:30406 getContextualTypeForArgument
     // In a typed function call, an argument or substitution expression is contextually typed by the type of the corresponding parameter.
     pub fn get_contextual_type_for_argument(&mut self, call_target: Node, arg: Node) -> TypeId {
-        let args = self.get_effective_call_arguments(call_target);
-        let arg_index = args.iter().position(|a| a == arg).map_or(-1, |i| i as i32);
+        // PORT: perf. A call of many arguments is asked for each (D-2113).
+        let arg_index = match self.argument_of_many(call_target, arg) {
+            Some(index) => index,
+            None => {
+                let args = self.get_effective_call_arguments(call_target);
+                args.iter().position(|a| a == arg).map_or(-1, |i| i as i32)
+            }
+        };
         // -1 for e.g. the expression of a CallExpression, or the tag of a TaggedTemplateExpression
         if arg_index == -1 {
             return TypeId::NIL;
@@ -1788,8 +1798,7 @@ impl<'a> Checker<'a> {
 
     // Go: checker/checker.go:31520 pushContextualType
     pub fn push_contextual_type(&mut self, node: Node, t: TypeId, is_cache: bool) {
-        self.contextual_infos
-            .push(ContextualInfo { node, t, is_cache });
+        self.contextual_infos.push(node, t, is_cache);
     }
 
     // Go: checker/checker.go:31524 popContextualType
@@ -1798,13 +1807,8 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/checker.go:31530 findContextualNode
-    pub fn find_contextual_node(&self, node: Node, include_caches: bool) -> i32 {
-        for (i, info) in self.contextual_infos.iter().enumerate() {
-            if node == info.node && (include_caches || !info.is_cache) {
-                return i as i32;
-            }
-        }
-        -1
+    pub fn find_contextual_node(&self, node: Node, include_caches: bool) -> Option<ContextualInfo> {
+        self.contextual_infos.find(node, include_caches)
     }
 
     // Go: checker/checker.go:31541 isContextSensitive

@@ -1375,6 +1375,9 @@ pub struct SymbolArena<'a> {
     /// The program's table hash key (`Names::table_key`), which every arena
     /// of the program has, so a table indexes alike in each.
     table_key: TableKey,
+    /// The entries that were written into tables, a copied table's among them
+    /// (`table_entries_made`).
+    table_entries: u64,
 }
 
 /// Whether symbol or table index `index` of a checker arena is one that the
@@ -1502,6 +1505,7 @@ impl<'a> SymbolArena<'a> {
             tables,
             ids: SymbolIds::shared(),
             table_key,
+            table_entries: 0,
         }
     }
 
@@ -1529,6 +1533,7 @@ impl<'a> SymbolArena<'a> {
             tables: self.tables.for_checker(),
             ids: SymbolIds::own(own_base, self.symbols.len(), Rc::clone(&self.ids.program)),
             table_key: self.table_key,
+            table_entries: 0,
         }
     }
 
@@ -1679,6 +1684,7 @@ impl<'a> SymbolArena<'a> {
     }
 
     fn push_table(&mut self, table: Table) -> SymbolTable {
+        self.count_entries(table.entries.capacity());
         self.tables.push(table);
         SymbolTable(u32::try_from(self.tables.len() - 1).expect("table overflow"))
     }
@@ -1689,6 +1695,21 @@ impl<'a> SymbolArena<'a> {
     pub fn reserve_arena(&mut self, symbols: usize, tables: usize) {
         self.symbols.reserve(symbols);
         self.tables.reserve(tables);
+    }
+
+    /// Counts `entries` of a table as made.
+    #[inline]
+    fn count_entries(&mut self, entries: usize) {
+        self.table_entries = self
+            .table_entries
+            .saturating_add(u64::try_from(entries).unwrap_or(u64::MAX));
+    }
+
+    /// The table entries made so far, what the tables' memory is counted by
+    /// (HRD-002, D-2112): written, or given room.
+    #[must_use]
+    pub const fn table_entries_made(&self) -> u64 {
+        self.table_entries
     }
 
     /// Go `make(ast.SymbolTable)`.
@@ -1709,6 +1730,7 @@ impl<'a> SymbolArena<'a> {
         if table.is_nil() || self.tables.get(table.index()).has_room(additional) {
             return;
         }
+        self.count_entries(additional);
         self.tables
             .get_mut(table.index())
             .reserve(additional, self.table_key);
@@ -1755,6 +1777,7 @@ impl<'a> SymbolArena<'a> {
                     "table changed after get_slot"
                 );
                 current.push(slot.hash, slot.name, symbol, key);
+                self.count_entries(1);
             }
         }
     }
@@ -1799,6 +1822,7 @@ impl<'a> SymbolArena<'a> {
             symbols,
             tables,
             ids: _,
+            table_entries: _,
             table_key,
         } = self;
         // apisym1c: ids move with offset 0 too, from the second chunk on.
@@ -1888,6 +1912,7 @@ impl<'a> SymbolArena<'a> {
     /// Go `table[name] = symbol`. Panics on a nil table, like Go.
     pub fn set(&mut self, table: SymbolTable, name: &Name, symbol: SymbolId) {
         assert!(table.is_some(), "assignment to entry in nil map");
+        self.count_entries(1);
         let key = self.table_key;
         self.tables.get_mut(table.index()).insert(name, symbol, key);
     }
@@ -1922,6 +1947,7 @@ impl<'a> SymbolArena<'a> {
                 return false;
             }
         }
+        self.count_entries(1);
         // Only a write takes a shared table chunk back, like `set`.
         let key = self.table_key;
         let current = self.tables.get_mut(table.index());

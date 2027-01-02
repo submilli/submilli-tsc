@@ -50,6 +50,7 @@ use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{ExprId, GenericParameters, Type};
 
 use super::held_generics::{HeldGenerics, held_generics};
+use super::kept_memory::{LOOKUP_STEPS, STEPS_PER_PART};
 use super::overload_sets::function_types;
 use super::script::{Lowerer, Step, Stop};
 use super::types::{Lowered, Outside, Walk};
@@ -322,7 +323,7 @@ impl Lowerer<'_, '_> {
                 }
             }
         }
-        self.lowered_types = aside.lowered_types;
+        self.take_types_back(aside.lowered_types);
         self.lowered_labels = aside.lowered_labels;
         self.take_synthesized_back(written, aside.synthesized_by_type);
         result
@@ -711,8 +712,11 @@ impl Lowerer<'_, '_> {
         let mut named: Vec<Type> = Vec::new();
         let mut aliases: FxHashSet<&submilli_front_end::MangledName> = FxHashSet::default();
         let mut back_edges: Vec<&submilli_front_end::MangledName> = Vec::new();
+        // The synthesized aliases walked, each asked about once (D-2113).
+        let mut synthesized: Vec<&submilli_front_end::MangledName> = Vec::new();
         let mut pending = vec![ty];
         while let Some(part) = pending.pop() {
+            self.checker.spend(STEPS_PER_PART);
             let undecided = match part {
                 Type::Function { generics, .. } => !generics.is_empty(),
                 // An interface or a class of the script or of a caller's
@@ -727,6 +731,7 @@ impl Lowerer<'_, '_> {
                 Type::InterfaceRef { mangled, .. } | Type::ClassRef { mangled, .. }
                     if !submilli_front_end::mangle::is_builtin(mangled) =>
                 {
+                    self.checker.spend(LOOKUP_STEPS);
                     named.push(part.clone());
                     false
                 }
@@ -737,13 +742,22 @@ impl Lowerer<'_, '_> {
                 // (A synthesized alias, D-1857, is what its body is, walked
                 // once.)
                 Type::AliasRef { mangled, .. } => {
-                    if !aliases.contains(mangled)
-                        && let Some(body) = self.synthesized_body(mangled)
-                    {
-                        aliases.insert(mangled);
-                        pending.push(body);
+                    self.checker.spend(LOOKUP_STEPS);
+                    let found = if aliases.contains(mangled) {
+                        None
+                    } else {
+                        self.synthesized_part(mangled)
+                    };
+                    match found {
+                        Some((_, true)) => {}
+                        Some((body, false)) => {
+                            aliases.insert(mangled);
+                            synthesized.push(mangled);
+                            pending.push(body);
+                            back_edges.push(mangled);
+                        }
+                        None => back_edges.push(mangled),
                     }
-                    back_edges.push(mangled);
                     false
                 }
                 Type::Number
@@ -787,6 +801,8 @@ impl Lowerer<'_, '_> {
         if back_edges.iter().any(|edge| !aliases.contains(edge)) {
             return true;
         }
+        let synthesized: Vec<submilli_front_end::MangledName> =
+            synthesized.into_iter().cloned().collect();
         for reference in named {
             let Some(instance) = self.instance_of(&reference) else {
                 return true;
@@ -800,6 +816,7 @@ impl Lowerer<'_, '_> {
                 return true;
             }
         }
+        self.note_no_generic(&synthesized);
         false
     }
 
@@ -1547,8 +1564,13 @@ impl Lowerer<'_, '_> {
         if names.is_empty() {
             return true;
         }
+        // (Sorted.)
         let in_scope = self.enclosing_type_parameters();
-        names.iter().all(|name| in_scope.contains(name))
+        let read = in_scope.len().saturating_add(names.len());
+        self.checker.spend(read.saturating_mul(LOOKUP_STEPS));
+        names
+            .iter()
+            .all(|name| in_scope.binary_search(name).is_ok())
     }
 
     /// The type arguments of the call `node` of a value of a function type

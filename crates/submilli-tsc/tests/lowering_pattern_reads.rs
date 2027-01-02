@@ -612,7 +612,7 @@ fn wide_patterns_of_keys_and_decided_reads_lower_in_bounded_work() {
     // Many computed keys of a record and many reads decided by the value:
     // the lowering's work grows with the pattern. (A type parameter's
     // value is viewed through its bound at each read, the bound written
-    // out there, as a plain read of it is: D-204's copies, HRD-002.)
+    // out there, as a plain read of it is: D-204's copies, D-2112.)
     let wide = |count: usize| {
         let keys: Vec<String> = (0..count).map(|i| format!("[k{i}]: a{i}")).collect();
         let parameters: Vec<String> = (0..count).map(|i| format!("k{i}: string")).collect();

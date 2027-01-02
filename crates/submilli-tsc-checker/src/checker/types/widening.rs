@@ -237,6 +237,10 @@ impl<'a> Checker<'a> {
         t: TypeId,
         context: Option<Rc<RefCell<WideningContext>>>,
     ) -> TypeId {
+        // PORT: the program is out of work (`checker::work`, D-2112).
+        if self.out_of_work() {
+            return self.error_type;
+        }
         if self
             .ty(t)
             .object_flags
@@ -442,6 +446,10 @@ impl<'a> Checker<'a> {
         &mut self,
         context: &Rc<RefCell<WideningContext>>,
     ) -> Vec<SymbolId> {
+        // PORT: the program is out of work (`checker::work`, D-2112).
+        if self.out_of_work() {
+            return Vec::new();
+        }
         if context.borrow().resolved_properties.is_empty() {
             let mut names: IndexMap<String, SymbolId> = IndexMap::new();
             for t in self.get_siblings_of_context(context) {
@@ -459,7 +467,10 @@ impl<'a> Checker<'a> {
             }
             context.borrow_mut().resolved_properties = names.values().copied().collect();
         }
-        context.borrow().resolved_properties.clone()
+        let properties = context.borrow().resolved_properties.clone();
+        // PORT: the copy is work of the program's (D-2112).
+        self.spend(properties.len());
+        properties
     }
 
     // Go: checker/checker.go:18913 getSiblingsOfContext
@@ -494,7 +505,10 @@ impl<'a> Checker<'a> {
             }
             context.borrow_mut().siblings = siblings;
         }
-        context.borrow().siblings.clone()
+        let siblings = context.borrow().siblings.clone();
+        // PORT: the copy is work of the program's (D-2112).
+        self.spend(siblings.len());
+        siblings
     }
 
     // Go: checker/checker.go:18929 getUndefinedProperty

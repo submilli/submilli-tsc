@@ -1,8 +1,68 @@
 //! Whether a flow node is reachable, and `super` calls before `this`.
 
 use crate::prelude::*;
+use smallvec::SmallVec;
+
+/// Of how many nodes of a straight flow one is marked with its end
+/// ([`Checker::past_straight_flow`]).
+const MARKED_FLOW_NODES: usize = 16;
+
+/// What waits, in a walk of this module, for the answer of a node inside it. Go
+/// calls itself there, a frame for each join of a body that was not asked about
+/// before (I-2667): here they are a list, and every step and its order is Go's.
+enum Waiting {
+    /// The shared node whose answer is kept.
+    Kept(FlowNodeId),
+    /// The branch label of which the ways before `next` are walked; its ways are
+    /// `reduced` where a reduce label around it says so.
+    Ways {
+        label: FlowNodeId,
+        reduced: Option<Box<[FlowNodeId]>>,
+        next: usize,
+    },
+    /// The reduce label whose antecedents hold within it.
+    Reduced,
+}
+
+/// Where a step of a walk leads: on to a node (with Go's `noCacheCheck`), or to
+/// an answer for what waits.
+enum FlowStep {
+    On(FlowNodeId, bool),
+    Answer(bool),
+}
 
 impl<'a> Checker<'a> {
+    /// The ways of the branch label `flow`, none of them walked yet.
+    fn ways_of(flow: FlowNodeId, flow_data: &FlowNode, f: &FlowState<'a>) -> Waiting {
+        let reduced = match get_branch_label_antecedents(flow, flow_data, &f.reduce_labels) {
+            std::borrow::Cow::Owned(ways) => Some(ways.into_boxed_slice()),
+            std::borrow::Cow::Borrowed(_) => None,
+        };
+        Waiting::Ways {
+            label: flow,
+            reduced,
+            next: 0,
+        }
+    }
+
+    /// The way `next` of the branch label `label` ([`Waiting::Ways`]).
+    fn way_of(
+        &self,
+        f: &mut FlowState<'a>,
+        label: FlowNodeId,
+        reduced: Option<&[FlowNodeId]>,
+        next: usize,
+    ) -> Option<FlowNodeId> {
+        if let Some(ways) = reduced {
+            return ways.get(next).copied();
+        }
+        let mut guard = None;
+        self.flow_data(f, label, &mut guard)
+            .antecedents
+            .get(next)
+            .copied()
+    }
+
     // Go: checker/flow.go:2513 isReachableFlowNode
     pub fn is_reachable_flow_node(&mut self, flow: FlowNodeId) -> bool {
         let result = self.is_reachable_flow_node_worker(
@@ -16,17 +76,70 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/flow.go:2522 isReachableFlowNodeWorker
-    pub fn is_reachable_flow_node_worker(
+    fn is_reachable_flow_node_worker(
         &mut self,
         f: &mut FlowState<'a>,
-        flow: FlowNodeId,
-        no_cache_check: bool,
+        mut flow: FlowNodeId,
+        mut no_cache_check: bool,
     ) -> bool {
-        let mut flow = flow;
-        let mut no_cache_check = no_cache_check;
+        let mut waiting: SmallVec<[Waiting; 8]> = SmallVec::new();
+        'walk: loop {
+            let answer = match self.reachable_step(f, &mut waiting, flow, no_cache_check) {
+                FlowStep::On(next, unkept) => {
+                    (flow, no_cache_check) = (next, unkept);
+                    continue;
+                }
+                FlowStep::Answer(answer) => answer,
+            };
+            while let Some(around) = waiting.pop() {
+                match around {
+                    Waiting::Kept(shared) => {
+                        self.flow_node_reachable.insert(shared, answer);
+                    }
+                    Waiting::Reduced => {
+                        f.reduce_labels.pop();
+                    }
+                    // A branching point is reachable if any branch is reachable.
+                    Waiting::Ways {
+                        label,
+                        reduced,
+                        next,
+                    } => {
+                        if !answer
+                            && let Some(way) = self.way_of(f, label, reduced.as_deref(), next)
+                        {
+                            waiting.push(Waiting::Ways {
+                                label,
+                                reduced,
+                                next: next.saturating_add(1),
+                            });
+                            (flow, no_cache_check) = (way, false);
+                            continue 'walk;
+                        }
+                    }
+                }
+            }
+            return answer;
+        }
+    }
+
+    /// A step of [`Self::is_reachable_flow_node_worker`], up to a node that waits
+    /// for one inside it, or to an answer.
+    fn reachable_step(
+        &mut self,
+        f: &mut FlowState<'a>,
+        waiting: &mut SmallVec<[Waiting; 8]>,
+        mut flow: FlowNodeId,
+        mut no_cache_check: bool,
+    ) -> FlowStep {
         loop {
+            // PORT: the program is out of work (`checker::work`, D-2112).
+            self.spend(1);
+            if self.out_of_work() {
+                return FlowStep::Answer(true);
+            }
             if flow == self.last_flow_node {
-                return self.last_flow_node_reachable;
+                return FlowStep::Answer(self.last_flow_node_reachable);
             }
             // The guard holds a flow node of this checker.
             // flowcost1: the walk's cached flow nodes (`Checker::flow_data`).
@@ -36,19 +149,17 @@ impl<'a> Checker<'a> {
             if flags.intersects(FlowFlags::SHARED) {
                 if !no_cache_check && f.reduce_labels.is_empty() {
                     if let Some(&reachable) = self.flow_node_reachable.get(&flow) {
-                        return reachable;
+                        return FlowStep::Answer(reachable);
                     }
-                    let reachable =
-                        self.is_reachable_flow_node_worker(f, flow, true /*noCacheCheck*/);
-                    self.flow_node_reachable.insert(flow, reachable);
-                    return reachable;
+                    waiting.push(Waiting::Kept(flow));
+                    return FlowStep::On(flow, true /*noCacheCheck*/);
                 }
                 no_cache_check = false;
             }
             if flags.intersects(
                 FlowFlags::ASSIGNMENT | FlowFlags::CONDITION | FlowFlags::ARRAY_MUTATION,
             ) {
-                flow = flow_data.antecedent;
+                flow = self.past_straight_flow(f, flow_data.antecedent);
             } else if flags.intersects(FlowFlags::CALL) {
                 let signature = self.get_effects_signature(flow_data.node);
                 if signature.is_some() {
@@ -63,12 +174,12 @@ impl<'a> Checker<'a> {
                             && (parameter_index as usize) < arguments.len()
                             && self.is_false_expression(arguments.get(parameter_index as usize))
                         {
-                            return false;
+                            return FlowStep::Answer(false);
                         }
                     }
                     let return_type = self.get_return_type_of_signature(signature);
                     if self.ty(return_type).flags.intersects(TypeFlags::NEVER) {
-                        return false;
+                        return FlowStep::Answer(false);
                     }
                 }
                 flow = flow_data.antecedent;
@@ -80,19 +191,11 @@ impl<'a> Checker<'a> {
                 flow = self.past_call_nodes(f, antecedent);
                 no_cache_check = false;
             } else if flags.intersects(FlowFlags::BRANCH_LABEL) {
-                // A branching point is reachable if any branch is reachable.
-                let antecedents = get_branch_label_antecedents(flow, flow_data, &f.reduce_labels);
-                for &antecedent in antecedents.iter() {
-                    if self
-                        .is_reachable_flow_node_worker(f, antecedent, false /*noCacheCheck*/)
-                    {
-                        return true;
-                    }
-                }
-                return false;
+                waiting.push(Self::ways_of(flow, flow_data, f));
+                return FlowStep::Answer(false);
             } else if flags.intersects(FlowFlags::LOOP_LABEL) {
                 if flow_data.antecedents.is_empty() {
-                    return false;
+                    return FlowStep::Answer(false);
                 }
                 // A loop is reachable if the control flow path that leads to the top is reachable.
                 flow = flow_data.antecedents[0];
@@ -103,24 +206,71 @@ impl<'a> Checker<'a> {
                 if data.clause_start == data.clause_end
                     && self.is_exhaustive_switch_statement(data.switch_statement)
                 {
-                    return false;
+                    return FlowStep::Answer(false);
                 }
                 flow = flow_data.antecedent;
             } else if flags.intersects(FlowFlags::REDUCE_LABEL) {
                 // Cache is unreliable once we start adjusting labels
                 self.last_flow_node = FlowNodeId::NIL;
                 f.reduce_labels.push(ReduceLabel::of(flow_data));
-                let result = self.is_reachable_flow_node_worker(
-                    f,
-                    flow_data.antecedent,
-                    false, /*noCacheCheck*/
-                );
-                f.reduce_labels.pop();
-                return result;
+                waiting.push(Waiting::Reduced);
+                return FlowStep::On(flow_data.antecedent, false /*noCacheCheck*/);
             } else {
-                return !flags.intersects(FlowFlags::UNREACHABLE);
+                return FlowStep::Answer(!flags.intersects(FlowFlags::UNREACHABLE));
             }
         }
+    }
+
+    /// The first node from `flow` up that says something of whether what follows
+    /// it is reached: past assignments, conditions, and calls with no effect on the
+    /// flow, which are as reachable as what is before them, up to a shared node or
+    /// the last one that was asked about. Go walks them at each question, and the
+    /// walk of a variable that `n` statements in a row write asks one at each: the
+    /// cube of their number. Here every [`MARKED_FLOW_NODES`]th node walked is
+    /// marked with the node that the run led to, which never changes: a call's
+    /// effects are kept as well, once asked (`get_effects_signature`) (HRD-002,
+    /// D-2113).
+    fn past_straight_flow(&mut self, f: &mut FlowState<'a>, mut flow: FlowNodeId) -> FlowNodeId {
+        let mut marked: SmallVec<[FlowNodeId; 8]> = SmallVec::new();
+        for walked in 1_usize.. {
+            if flow == self.last_flow_node || self.out_of_work() {
+                break;
+            }
+            if let Some(&past) = self.straight_flows.get(&flow) {
+                flow = past;
+                break;
+            }
+            self.spend(1);
+            let mut guard = None;
+            let data = self.flow_data(f, flow, &mut guard);
+            let (flags, node, antecedent) = (data.flags, data.node, data.antecedent);
+            if flags.intersects(FlowFlags::SHARED) {
+                break;
+            }
+            // SUBMILLI INTERVENTION (O-132): a call node of the binder (`submilli`
+            // mode only) is as reachable as its antecedent; Go:
+            // checker/flow.go:isReachableFlowNodeWorker
+            let call_node = call_node_antecedent(data);
+            let next = if flags.intersects(
+                FlowFlags::ASSIGNMENT | FlowFlags::CONDITION | FlowFlags::ARRAY_MUTATION,
+            ) || flags.intersects(FlowFlags::CALL)
+                && self.get_effects_signature(node).is_nil()
+            {
+                antecedent
+            } else if let Some(next) = call_node {
+                next
+            } else {
+                break;
+            };
+            if walked.is_multiple_of(MARKED_FLOW_NODES) {
+                marked.push(flow);
+            }
+            flow = next;
+        }
+        for node in marked {
+            self.straight_flows.insert(node, flow);
+        }
+        flow
     }
 
     // Go: checker/flow.go:2589 isFalseExpression
@@ -149,15 +299,70 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/flow.go:2611 isPostSuperFlowNodeWorker
-    pub fn is_post_super_flow_node_worker(
+    fn is_post_super_flow_node_worker(
         &mut self,
         f: &mut FlowState<'a>,
-        flow: FlowNodeId,
-        no_cache_check: bool,
+        mut flow: FlowNodeId,
+        mut no_cache_check: bool,
     ) -> bool {
-        let mut flow = flow;
-        let mut no_cache_check = no_cache_check;
+        let mut waiting: SmallVec<[Waiting; 8]> = SmallVec::new();
+        'walk: loop {
+            let answer = match self.post_super_step(f, &mut waiting, flow, no_cache_check) {
+                FlowStep::On(next, unkept) => {
+                    (flow, no_cache_check) = (next, unkept);
+                    continue;
+                }
+                FlowStep::Answer(answer) => answer,
+            };
+            while let Some(around) = waiting.pop() {
+                match around {
+                    // PORT: Go computes and caches the result here, then falls
+                    // through and walks the node again; kept as is.
+                    Waiting::Kept(shared) => {
+                        self.flow_node_post_super.insert(shared, answer);
+                        (flow, no_cache_check) = (shared, true);
+                        continue 'walk;
+                    }
+                    Waiting::Reduced => {
+                        f.reduce_labels.pop();
+                    }
+                    Waiting::Ways {
+                        label,
+                        reduced,
+                        next,
+                    } => {
+                        if answer && let Some(way) = self.way_of(f, label, reduced.as_deref(), next)
+                        {
+                            waiting.push(Waiting::Ways {
+                                label,
+                                reduced,
+                                next: next.saturating_add(1),
+                            });
+                            (flow, no_cache_check) = (way, false);
+                            continue 'walk;
+                        }
+                    }
+                }
+            }
+            return answer;
+        }
+    }
+
+    /// A step of [`Self::is_post_super_flow_node_worker`], up to a node that waits
+    /// for one inside it, or to an answer.
+    fn post_super_step(
+        &mut self,
+        f: &mut FlowState<'a>,
+        waiting: &mut SmallVec<[Waiting; 8]>,
+        mut flow: FlowNodeId,
+        mut no_cache_check: bool,
+    ) -> FlowStep {
         loop {
+            // PORT: the program is out of work (`checker::work`, D-2112).
+            self.spend(1);
+            if self.out_of_work() {
+                return FlowStep::Answer(true);
+            }
             // The guard holds a flow node of this checker.
             // flowcost1: the walk's cached flow nodes (`Checker::flow_data`).
             let mut flow_data_guard = None;
@@ -166,13 +371,10 @@ impl<'a> Checker<'a> {
             if flags.intersects(FlowFlags::SHARED) {
                 if !no_cache_check {
                     if let Some(&post_super) = self.flow_node_post_super.get(&flow) {
-                        return post_super;
+                        return FlowStep::Answer(post_super);
                     }
-                    // PORT: Go computes and caches the result here, then falls
-                    // through and walks the node again; kept as is.
-                    let post_super =
-                        self.is_post_super_flow_node_worker(f, flow, true /*noCacheCheck*/);
-                    self.flow_node_post_super.insert(flow, post_super);
+                    waiting.push(Waiting::Kept(flow));
+                    return FlowStep::On(flow, true /*noCacheCheck*/);
                 }
                 no_cache_check = false;
             }
@@ -181,7 +383,7 @@ impl<'a> Checker<'a> {
             // is as an unreachable node is; Go:
             // checker/flow.go:isPostSuperFlowNodeWorker
             if flags.intersects(FlowFlags::SUBMILLI_LEFT_WAY) && !self.has_left_way(flow_data) {
-                return true;
+                return FlowStep::Answer(true);
             }
             if flags.intersects(
                 FlowFlags::ASSIGNMENT
@@ -192,7 +394,7 @@ impl<'a> Checker<'a> {
                 flow = flow_data.antecedent;
             } else if flags.intersects(FlowFlags::CALL) {
                 if flow_data.node.expression(self.ast).kind(self.ast) == SyntaxKind::SuperKeyword {
-                    return true;
+                    return FlowStep::Answer(true);
                 }
                 flow = flow_data.antecedent;
             } else if let Some(antecedent) = call_node_antecedent(flow_data) {
@@ -203,30 +405,18 @@ impl<'a> Checker<'a> {
                 flow = self.past_call_nodes(f, antecedent);
                 no_cache_check = false;
             } else if flags.intersects(FlowFlags::BRANCH_LABEL) {
-                let antecedents = get_branch_label_antecedents(flow, flow_data, &f.reduce_labels);
-                for &antecedent in antecedents.iter() {
-                    if !self
-                        .is_post_super_flow_node_worker(f, antecedent, false /*noCacheCheck*/)
-                    {
-                        return false;
-                    }
-                }
-                return true;
+                waiting.push(Self::ways_of(flow, flow_data, f));
+                return FlowStep::Answer(true);
             } else if flags.intersects(FlowFlags::LOOP_LABEL) {
                 // A loop is post-super if the control flow path that leads to the top is post-super.
                 flow = flow_data.antecedents[0];
             } else if flags.intersects(FlowFlags::REDUCE_LABEL) {
                 f.reduce_labels.push(ReduceLabel::of(flow_data));
-                let result = self.is_post_super_flow_node_worker(
-                    f,
-                    flow_data.antecedent,
-                    false, /*noCacheCheck*/
-                );
-                f.reduce_labels.pop();
-                return result;
+                waiting.push(Waiting::Reduced);
+                return FlowStep::On(flow_data.antecedent, false /*noCacheCheck*/);
             } else {
                 // Unreachable nodes are considered post-super to silence errors
-                return flags.intersects(FlowFlags::UNREACHABLE);
+                return FlowStep::Answer(flags.intersects(FlowFlags::UNREACHABLE));
             }
         }
     }

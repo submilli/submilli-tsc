@@ -1131,12 +1131,14 @@ fn many_keys_of_unions_are_checked_in_bounded_time() {
         write!(names, "| \"m{at}\" ").unwrap();
         write!(members, "m{at}: {{ a{at}: number }}; ").unwrap();
     }
-    for (parameter, key, value) in [
-        ("", "N", "s[k]"),
-        ("", "N", "s[k] ?? s[k]"),
-        ("<K extends N>", "K", "v"),
+    // (Each use writes its type of 300 members out: 500 of the second form take
+    // more than a program's memory, I-4079.)
+    for (parameter, key, value, count) in [
+        ("", "N", "s[k]", 500),
+        ("", "N", "s[k] ?? s[k]", 300),
+        ("<K extends N>", "K", "v", 500),
     ] {
-        let keys = vec![format!("[k]: {value}"); 500].join(", ");
+        let keys = vec![format!("[k]: {value}"); count].join(", ");
         let source = format!(
             "type N = {names};\ntype Many = {{ {members} }};\nexport const f = {parameter}(s: Many, k: {key}, v: Many[{key}]) => ({{ ...s, {keys} }});\n"
         );

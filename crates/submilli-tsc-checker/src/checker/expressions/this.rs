@@ -274,6 +274,8 @@ impl<'a> Checker<'a> {
                 panic!("No parent in getThisContainer");
             }
             match node.kind(self.ast) {
+                // PORT: a chain of binary expressions is passed at once (D-2113).
+                SyntaxKind::BinaryExpression => node = self.ast.outermost_operator(node),
                 SyntaxKind::ComputedPropertyName => {
                     // If the grandparent node is an object literal (as opposed to a class),
                     // then the computed property is not a 'this' container.

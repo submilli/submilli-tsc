@@ -51,6 +51,7 @@ use submilli_front_end::typed_ast::{
 };
 use submilli_front_end::{ExprId, Ident, ObjectField, Span, Type};
 
+use super::kept_memory::{LOOKUP_STEPS, SPREAD_COPIES, bytes_of, bytes_of_layout};
 use super::script::{Lowerer, Step, Stop};
 use super::statements::sibling;
 use crate::prelude::{Node, SyntaxKind, TypeData, TypeId};
@@ -163,10 +164,13 @@ impl Lowerer<'_, '_> {
             });
         }
         let levels = value_levels(&written, &sources, has_spread);
+        let last_whole = self.last_whole_writes(&written, &sources);
         let mut members = Vec::with_capacity(written.len());
         let mut origins: BTreeMap<String, Origin> = BTreeMap::new();
         let mut spreads = 0usize;
-        for ((member, source), levels) in written.into_iter().zip(sources).zip(levels) {
+        for (at, ((member, source), levels)) in
+            written.into_iter().zip(sources).zip(levels).enumerate()
+        {
             match member {
                 Written::Property { name, value } => {
                     let lowered = if has_spread {
@@ -203,7 +207,16 @@ impl Lowerer<'_, '_> {
                         continue;
                     };
                     let span = self.span(spread)?;
+                    let layout = bytes_of_layout(&source.layout);
                     for (name, field) in source.fields.iter() {
+                        // (One that a later member writes whatever it holds is
+                        // no field of the literal.)
+                        if last_whole.get(name).is_some_and(|last| *last > at) {
+                            continue;
+                        }
+                        // (Each field holds the whole layout it is read of.)
+                        self.charge_bytes(layout);
+                        self.check_budget()?;
                         let earlier = origins.remove(name);
                         let source_field = TypedObjectFieldSource::Spread {
                             source_index: spreads,
@@ -658,6 +671,34 @@ impl Lowerer<'_, '_> {
         )
     }
 
+    /// The last of the members `written` of an object literal that writes each
+    /// name whatever an earlier one wrote, where a spread comes before it: a
+    /// property, or a spread of a source that never lacks the field. So a literal
+    /// of many spreads of many fields makes an origin for its own fields alone.
+    fn last_whole_writes(
+        &self,
+        written: &[Written],
+        sources: &[Option<SpreadSource>],
+    ) -> BTreeMap<String, usize> {
+        let mut last = BTreeMap::new();
+        for (at, (member, source)) in written.iter().zip(sources).enumerate() {
+            match (member, source) {
+                (Written::Property { name, .. }, _) => {
+                    last.insert(name.name.clone(), at);
+                }
+                (Written::Spread(_), Some(source)) => {
+                    self.checker
+                        .spend(source.fields.len().saturating_mul(LOOKUP_STEPS));
+                    for (name, _) in source.fields.iter().filter(|(_, field)| !field.optional) {
+                        last.insert(name.clone(), at);
+                    }
+                }
+                (Written::Spread(_) | Written::Computed { .. }, _) => {}
+            }
+        }
+        last
+    }
+
     /// The origin of a field that a spread of `spread` writes from its
     /// source's `field`, over the `earlier` origin of its name: the
     /// spread's, which keeps the earlier one as its fallback where the
@@ -711,6 +752,10 @@ impl Lowerer<'_, '_> {
             }
             _ => (self.spread_contribution(node)?, false),
         };
+        // (Copied from the value's type, and into the layout, and then into the
+        // literal's.)
+        self.charge_bytes(bytes_of(&ty).saturating_mul(SPREAD_COPIES));
+        self.check_budget()?;
         let fields: BTreeMap<String, ObjectField> = fields
             .into_iter()
             .map(|(name, field)| {

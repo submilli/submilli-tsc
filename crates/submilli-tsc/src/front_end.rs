@@ -298,10 +298,10 @@ impl LoadedCompile<'_> {
         let mut retyping = Retyping::default();
         let mut ended = self.check_retyped(program, &loaded, &mut retyping)?;
         if ended.reads_more {
-            budget.return_to(&loaded);
+            retyping.begin_check(budget, &loaded);
             let errors = self.typescripts_errors(program)?;
             if !errors.is_empty() {
-                budget.return_to(&loaded);
+                retyping.begin_check(budget, &loaded);
                 retyping.ask_beside(errors);
                 ended = self.check_retyped(program, &loaded, &mut retyping)?;
             }
@@ -316,10 +316,18 @@ impl LoadedCompile<'_> {
         }
         // The program compiles: what may be typed better is tried.
         let mut trials = Trials::new(tried);
-        while let Some(reads) = trials.next_reads() {
-            budget.return_to(&loaded);
-            let mut retyping = retyping.trying(reads);
-            let ended = match self.check_retyped(program, &loaded, &mut retyping) {
+        loop {
+            retyping.begin_check(budget, &loaded);
+            if !retyping.may_try(budget) {
+                return Ok(kept);
+            }
+            let Some(reads) = trials.next_reads() else {
+                return Ok(kept);
+            };
+            let mut trial = retyping.trying(reads);
+            let ended = self.check_retyped(program, &loaded, &mut trial);
+            retyping.count_trial(&trial);
+            let ended = match ended {
                 Ok(ended) => ended,
                 // (A limit the wider types meet is no error of the program's.)
                 Err(Stopped {
@@ -339,7 +347,6 @@ impl LoadedCompile<'_> {
                 Verdict::AsItWas => {}
             }
         }
-        Ok(kept)
     }
 
     /// Checks and lowers the program, with one check, and another for each
@@ -371,15 +378,10 @@ impl LoadedCompile<'_> {
                 })?;
             match checked?? {
                 Round::Done(ended) => return Ok(ended),
-                Round::CheckAgain(reads) => {
-                    retyping.add(reads);
-                    program.ast().budget().return_to(loaded);
-                }
-                Round::TellAgain(told) => {
-                    retyping.told_values.tell(told);
-                    program.ast().budget().return_to(loaded);
-                }
+                Round::CheckAgain(reads) => retyping.add(reads),
+                Round::TellAgain(told) => retyping.told_values.tell(told),
             }
+            retyping.begin_check(program.ast().budget(), loaded);
         }
     }
 
@@ -502,7 +504,7 @@ impl LoadedCompile<'_> {
             self.unit,
             &covering,
             made,
-            retyping.check_again(),
+            retyping.check_again(program.ast().budget()),
         );
         drop(covering);
         Ok(match lowered {

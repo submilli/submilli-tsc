@@ -48,6 +48,10 @@ use super::expressions::skip_parentheses;
 use super::script::{Lowerer, Step};
 use crate::prelude::{Ast, ContextFlags, Node, SymbolFlags, SyntaxKind, TypeFlags, TypeId};
 
+/// What a part of an asked expression takes while it is asked of: its place among
+/// those of its value, which a list that grows has twice.
+const BYTES_PER_PART: usize = std::mem::size_of::<Node>() * 2;
+
 /// What is asked of the value of an expression (`Lowerer::asks`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Question {
@@ -105,13 +109,24 @@ impl Lowerer<'_, '_> {
         let mut asked = FxHashSet::from_iter([root]);
         let mut parents: FxHashMap<Node, Vec<Node>> = FxHashMap::default();
         let mut found = Vec::new();
+        let mut held = 0_usize;
         while let Some(node) = pending.pop() {
+            if self.checker.out_of_work() {
+                break;
+            }
             self.narrowing.stale_steps = self.narrowing.stale_steps.saturating_add(1);
             let known = self.narrowing.answers.get(&(question, node)).copied();
             if known.unwrap_or_else(|| self.holds_itself(question, node)) {
                 found.push(node);
             } else if known.is_none() {
-                for part in self.asked_parts(question, node) {
+                let parts = self.asked_parts(question, node);
+                // (Each read of a variable has every value that is assigned to
+                // it, anywhere in the file.)
+                let bytes = parts.len().saturating_mul(BYTES_PER_PART);
+                self.checker.spend(parts.len());
+                self.checker.spend_memory(bytes);
+                held = held.saturating_add(bytes);
+                for part in parts {
                     let part = skip_parentheses(self.ast, part);
                     parents.entry(part).or_default().push(node);
                     if asked.insert(part) {
@@ -120,6 +135,7 @@ impl Lowerer<'_, '_> {
                 }
             }
         }
+        self.checker.free_memory(held);
         // Those that lead to one of which it holds; then the rest.
         let answers = &mut self.narrowing.answers;
         while let Some(node) = found.pop() {

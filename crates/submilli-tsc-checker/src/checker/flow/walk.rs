@@ -1,6 +1,7 @@
 //! `FlowState` and the walk: the type at a flow node, branch and loop labels, and
 //! flow types in constructors and static blocks.
 
+use crate::checker::work::{FAR_STEPS, FLOW_STEPS};
 use crate::prelude::*;
 use std::borrow::Cow;
 
@@ -20,6 +21,10 @@ impl FlowType {
         self.t.is_nil()
     }
 }
+
+/// The cached types of shared nodes that a walk compares one by one
+/// ([`Checker::first_shared_flow`]).
+const COMPARED_SHARED_FLOWS: usize = 64;
 
 impl<'a> Checker<'a> {
     // Go: checker/flow.go:28 newFlowType
@@ -97,6 +102,10 @@ pub struct FlowState<'a> {
     pub ref_key: CacheHashKey,
     pub depth: i32,
     pub shared_flow_start: i32,
+    /// The places of the nodes of a long list of the walk's shared flows, up to
+    /// `shared_index_end` ([`Checker::first_shared_flow`]).
+    pub shared_index: FxHashMap<FlowNodeId, usize>,
+    pub shared_index_end: usize,
     pub reduce_labels: Vec<ReduceLabel>,
     /// PERF: flowcost1. Not in Go. The flow nodes of the file of the last
     /// step (`flow_data`, `file_flow_nodes`) and that file's index + 1 (0:
@@ -165,6 +174,8 @@ impl Default for FlowState<'_> {
             ref_key: CacheHashKey::default(),
             depth: 0,
             shared_flow_start: 0,
+            shared_index: FxHashMap::default(),
+            shared_index_end: 0,
             reduce_labels: Vec::new(),
             flow_nodes: &[],
             flow_nodes_file: 0,
@@ -386,6 +397,24 @@ impl<'a> Checker<'a> {
         evolved_type
     }
 
+    /// Where the walk's cached types of shared nodes, `shared_flows` from `start`
+    /// on, hold the first of the node `flow`; their end where they hold none. Go
+    /// compares each (`getTypeAtFlowNode`), which takes the square of the cases of
+    /// a long `switch` at each read after it; the entries are only added to, and a
+    /// place keeps its node (HRD-002, D-2113).
+    fn first_shared_flow(&self, f: &mut FlowState<'a>, flow: FlowNodeId, start: usize) -> usize {
+        let end = self.shared_flows.len();
+        if end.saturating_sub(start) <= COMPARED_SHARED_FLOWS {
+            return start;
+        }
+        let indexed = f.shared_index_end.max(start);
+        for (at, entry) in self.shared_flows.iter().enumerate().skip(indexed) {
+            f.shared_index.entry(entry.flow).or_insert(at);
+        }
+        f.shared_index_end = end;
+        f.shared_index.get(&flow).copied().unwrap_or(end)
+    }
+
     // SUBMILLI INTERVENTION (O-132): from `flow`, past the binder's call
     // nodes (`submilli` mode only), the first node that is not one or is
     // one that ends the walk `f` (a call that may run the reading function
@@ -555,6 +584,14 @@ impl<'a> Checker<'a> {
                 incomplete: true,
             };
         }
+        // PORT: nor does a walk go on once the program is out of work, in this
+        // loop's steps neither (`checker::work`, D-2112).
+        if self.out_of_work() {
+            return FlowType {
+                t: self.error_type,
+                incomplete: false,
+            };
+        }
         f.depth += 1;
         let mut shared_flow = FlowNodeId::NIL;
         // SUBMILLI INTERVENTION (O-130): the first entry of this node that
@@ -581,12 +618,24 @@ impl<'a> Checker<'a> {
             // (`charge_loop_step`, row `loop-incomplete-narrowing`); Go:
             // checker/flow.go:getTypeAtFlowNode
             self.charge_loop_step(flags, flow_data.antecedents.len());
+            // PORT: a step that reads no node is counted too, and the walk ends
+            // once the program is out of work (`checker::work`, D-2112).
+            self.spend(FLOW_STEPS);
+            if self.out_of_work() {
+                f.depth = f.depth.saturating_sub(1);
+                return FlowType {
+                    t: self.error_type,
+                    incomplete: false,
+                };
+            }
             if flags.intersects(FlowFlags::SHARED) {
                 // We cache results of flow type resolution for shared nodes that were previously visited in
                 // the same getFlowTypeOfReference invocation. A node is considered shared when it is the
                 // antecedent of more than one node.
                 let start = f.shared_flow_start as usize;
-                for i in start..self.shared_flows.len() {
+                // PORT: a long list is asked by the node (`first_shared_flow`).
+                let first = self.first_shared_flow(f, flow, start);
+                for i in first..self.shared_flows.len() {
                     let Some(&entry) = self.shared_flows.get(i) else {
                         break;
                     };
@@ -613,6 +662,8 @@ impl<'a> Checker<'a> {
                     }
                 }
                 self.charge_loop_lookup(self.shared_flows.len().saturating_sub(start));
+                // PORT: (`checker::work`, D-2112).
+                self.spend(self.shared_flows.len().saturating_sub(first) / 2);
                 shared_flow = flow;
             }
             // SUBMILLI INTERVENTION (O-132): a test, a `case` or an
@@ -1386,6 +1437,9 @@ impl<'a> Checker<'a> {
             // checker/flow.go:getTypeAtFlowLoopLabel
             walk: f.walk,
         };
+        // PORT: the loop is found in a table, or among those that are analysed
+        // (`checker::work`, D-2112).
+        self.spend(FAR_STEPS.saturating_add(self.flow_loop_stack.len()));
         // If we have previously computed the control flow type for the reference at
         // this flow loop junction, return the cached type.
         // SUBMILLI INTERVENTION (O-130): in a walk for a note, the type the

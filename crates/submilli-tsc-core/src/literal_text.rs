@@ -23,7 +23,7 @@
     clippy::cast_precision_loss
 )]
 
-use crate::byte_text::{decode_js_string_rune_with_byte_len, push_js_string_rune};
+use crate::byte_text::{UNIT_MARKER, decode_js_string_rune_with_byte_len, push_js_string_rune};
 
 /// Upstream's escape of a lone surrogate in literal text (its
 /// `literal_units`): the marker, then the code point naming the surrogate.
@@ -41,6 +41,9 @@ const LOW_SURROGATES: std::ops::RangeInclusive<u32> = 0xDC00..=0xDFFF;
 /// `push_lone_surrogate` and `push_literal_char`). An import specifier is
 /// this text, so the facade classifies imports as upstream does.
 pub fn literal_text(port: &str) -> String {
+    if is_plain(port) {
+        return port.to_string();
+    }
     let mut out = String::with_capacity(port.len());
     let mut rest = port;
     while !rest.is_empty() {
@@ -72,6 +75,9 @@ pub fn literal_text(port: &str) -> String {
 /// computed key `` `${"\ud83d"}${"\ude00"}` ``) holds the halves apart, and
 /// the joined char's port form finds no such name (I-709).
 pub fn port_text(literal: &str) -> String {
+    if is_plain(literal) {
+        return literal.to_string();
+    }
     let mut out = String::with_capacity(literal.len());
     let mut chars = literal.chars();
     while let Some(c) = chars.next() {
@@ -93,6 +99,13 @@ pub fn port_text(literal: &str) -> String {
         }
     }
     out
+}
+
+/// Whether `text` holds no marker, of the port's units or of upstream's, so that
+/// both forms of it are its own text. The lowering asks at each use of a
+/// key, which may be a long one (HRD-002).
+fn is_plain(text: &str) -> bool {
+    !text.contains(UNIT_MARKER) && !text.contains(LITERAL_MARKER)
 }
 
 /// Upstream's literal text `literal` as a message shows it (I-712,

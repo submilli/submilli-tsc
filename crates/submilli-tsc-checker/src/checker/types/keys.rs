@@ -917,6 +917,8 @@ pub fn get_node_list_key(ast: &Ast, nodes: &[Node]) -> CacheHashKey {
 impl<'a> Checker<'a> {
     // Go: checker/checker.go:17928 getTypeListKey
     pub fn get_type_list_key(&self, types: &[TypeId]) -> CacheHashKey {
+        // PORT: (`checker::work`, D-2112).
+        self.spend(types.len());
         get_type_list_key(types)
     }
 
@@ -932,6 +934,8 @@ impl<'a> Checker<'a> {
         origin: TypeId,
         alias: Option<&TypeAlias>,
     ) -> CacheHashKey {
+        // PORT: (`checker::work`, D-2112).
+        self.spend(types.len().saturating_mul(2));
         let mut b = KeyBuilder::default();
         if origin.is_nil() {
             b.write_types(types);
@@ -964,6 +968,8 @@ impl<'a> Checker<'a> {
         flags: IntersectionFlags,
         alias: Option<&TypeAlias>,
     ) -> CacheHashKey {
+        // PORT: (`checker::work`, D-2112).
+        self.spend(types.len());
         get_intersection_key(&self.symbols, types, flags, alias)
     }
 

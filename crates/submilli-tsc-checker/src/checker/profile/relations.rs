@@ -2425,6 +2425,9 @@ impl Checker<'_> {
         mut output: Option<&mut Vec<Diagnostic>>,
         values: &[Node],
     ) -> Outcome {
+        if self.out_of_work() {
+            return Outcome::Held;
+        }
         let (error_node, expr, head_message) = place;
         // (The pin relates a pattern's target as its own value, and a loop's
         // variable by the value looped over. A target's default is an

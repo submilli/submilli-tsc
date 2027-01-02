@@ -102,6 +102,9 @@ impl Checker<'_> {
         (steps, depth): (&mut usize, usize),
         found: &mut Vec<HeldPart>,
     ) {
+        if self.out_of_work() {
+            return;
+        }
         let own = self.type_of_value(call);
         if own.is_nil() {
             return;

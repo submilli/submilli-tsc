@@ -636,7 +636,10 @@ impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
             params.push((name, ty, optional, rest));
         }
         let return_node = declaration.type_(self.ast);
-        let (ret, predicate) = if return_node.kind(self.ast) == SyntaxKind::TypePredicate {
+        // (A constructor has none.)
+        let is_predicate =
+            return_node.is_some() && return_node.kind(self.ast) == SyntaxKind::TypePredicate;
+        let (ret, predicate) = if is_predicate {
             // (`this is S[]`, `Array#every`'s.)
             let named = return_node.parameter_name(self.ast);
             let (subject, index) = if named.kind(self.ast) == SyntaxKind::ThisType {

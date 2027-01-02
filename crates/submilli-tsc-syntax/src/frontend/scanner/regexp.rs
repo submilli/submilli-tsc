@@ -1577,6 +1577,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
             NON_BINARY_UNICODE_PROPERTIES
                 .iter()
                 .map(|(alias, _)| alias.to_string()),
+            |_| true,
         )
     }
 
@@ -1589,7 +1590,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
         let Some(values) = values_of_non_binary_unicode_properties(property_name) else {
             return String::new();
         };
-        get_spelling_suggestion_for_strings(value, values.iter().map(|v| v.to_string()))
+        get_spelling_suggestion_for_strings(value, values.iter().map(|v| v.to_string()), |_| true)
     }
 
     // Go: scanner/regexp.go:996 getSpellingSuggestionForUnicodePropertyNameOrValue
@@ -1601,6 +1602,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                 .chain(BINARY_UNICODE_PROPERTIES.iter())
                 .chain(BINARY_UNICODE_PROPERTIES_OF_STRINGS.iter())
                 .map(|v| v.to_string()),
+            |_| true,
         )
     }
 
@@ -1710,6 +1712,11 @@ impl<'a, 't> RegExpParser<'a, 't> {
 
         self.scan_disjunction(false /*isInGroup*/);
 
+        // PORT: Go iterates the map keys in random order. The result does not
+        // depend on order: ties are broken by `strings.Compare`. The names go in
+        // sorted, so no output can depend on the map's keys.
+        let mut names: Vec<String> = self.group_specifiers.keys().cloned().collect();
+        names.sort_unstable();
         let references = self.group_name_references.clone();
         for reference in &references {
             if !self
@@ -1725,13 +1732,11 @@ impl<'a, 't> RegExpParser<'a, 't> {
                     args![reference.name],
                 );
                 if !self.group_specifiers.is_empty() {
-                    // PORT: Go iterates the map keys in random order. The
-                    // result does not depend on order: ties are broken by
-                    // `strings.Compare`. The names go in sorted, so no output
-                    // can depend on the map's keys.
-                    let mut names: Vec<String> = self.group_specifiers.keys().cloned().collect();
-                    names.sort_unstable();
-                    let suggestion = get_spelling_suggestion_for_strings(&reference.name, names);
+                    let suggestion = get_spelling_suggestion_for_strings(
+                        &reference.name,
+                        names.iter().cloned(),
+                        |steps| self.scanner.charge(steps),
+                    );
                     if !suggestion.is_empty() {
                         self.error(
                             diag::Did_you_mean_0,

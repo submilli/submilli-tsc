@@ -254,6 +254,12 @@ impl<'a> Checker<'a> {
 
     // Go: checker/nodebuilderimpl.go:3371 typeToTypeNode
     pub fn type_to_type_node(&mut self, b: &Rc<RefCell<NodeBuilderImpl<'a>>>, t: TypeId) -> Node {
+        // PORT: the program is out of work (`checker::work`, D-2112).
+        if self.out_of_work() {
+            return nb_e(b)
+                .factory()
+                .new_keyword_type_node(SyntaxKind::AnyKeyword);
+        }
         // PORT: Go uses two defers (typeStack pop after the push in the body,
         // and depth-- in the alias branch). The body reports whether it pushed
         // and whether it took the depth++ path, and the deferred work runs
@@ -824,6 +830,9 @@ impl<'a> Checker<'a> {
         {
             flags |= TokenFlags::SINGLE_QUOTE;
         }
+        // (Its text is written, in the quotes of a literal, and joined to others.)
+        self.spend_printed(text.len());
+        let text = if self.out_of_work() { "" } else { text };
         let e = nb_e(b);
         e.factory().new_string_literal(text, flags)
     }

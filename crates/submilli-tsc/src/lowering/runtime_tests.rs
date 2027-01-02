@@ -26,6 +26,7 @@
 //! recorded around it; it is bounded by [`MAX_TEST_DEPTH`].
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_front_end::compiler_limits::MAX_TYPE_DEPTH;
@@ -37,6 +38,7 @@ use submilli_front_end::types::LiteralF64;
 use submilli_front_end::{FieldSig, MangledName, ObjectField, Span, Type, TypeKind, TypeSymbol};
 
 use super::declared::TypeEntry;
+use super::kept_memory::bytes_of;
 use super::script::{Lowerer, Step, Stop};
 use super::structures::without_undefined;
 use super::types::TypeLimit;
@@ -79,7 +81,14 @@ impl<'l> Lowerer<'l, '_> {
         if self.tested_types.contains_key(key) {
             return Ok(());
         }
-        self.tested_types.insert(key.clone(), span);
+        let shared = match self.shaped.get(key) {
+            Some(shaped) => Rc::clone(shaped),
+            None => {
+                self.charge_bytes(bytes_of(key));
+                Rc::new(key.clone())
+            }
+        };
+        self.tested_types.insert(shared, span);
         Ok(())
     }
 
@@ -160,6 +169,9 @@ impl<'l> Lowerer<'l, '_> {
             }
             return Ok(());
         }
+        // (Its key: a test that reads the type's parts holds them again.)
+        self.charge_bytes(bytes_of(key));
+        self.check_budget()?;
         // Upstream's placeholder, which ends the recursion of a type that
         // holds itself; it is replaced below.
         self.typed_ast
@@ -174,11 +186,17 @@ impl<'l> Lowerer<'l, '_> {
             self.record_interface_members(key, &interface, active, below)?;
             FieldNarrowingTest::Interface(interface)
         } else if is_testable(key, mode) {
+            self.charge_bytes(bytes_of(key));
             FieldNarrowingTest::Shape(key.clone())
         } else {
             FieldNarrowingTest::Representation
         };
-        self.typed_ast.runtime_type_tests.insert(key.clone(), test);
+        match self.typed_ast.runtime_type_tests.get_mut(key) {
+            Some(placeholder) => *placeholder = test,
+            None => {
+                self.typed_ast.runtime_type_tests.insert(key.clone(), test);
+            }
+        }
         Ok(())
     }
 

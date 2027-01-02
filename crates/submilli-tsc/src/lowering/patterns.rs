@@ -1639,7 +1639,7 @@ impl Lowerer<'_, '_> {
                     && self.is_hoisted(symbol) =>
             {
                 let slot = match self.binding(symbol) {
-                    Some(super::script::Binding::Local(slot, _)) => slot.clone(),
+                    Some(super::script::Binding::Local(slot, _)) => Type::clone(slot),
                     // A defence: a hoisted name is bound where its
                     // `switch` starts.
                     _ => return Err(self.refuse_kind(node)),

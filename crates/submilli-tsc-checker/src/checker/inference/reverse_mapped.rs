@@ -186,6 +186,11 @@ impl<'a> Checker<'a> {
         target: TypeId,
         constraint: TypeId,
     ) -> TypeId {
+        // PORT: what an instantiation gave may be no mapped type and no `keyof`
+        // once the program is out of work (`checker::work`, D-2112).
+        if self.out_of_work() {
+            return self.error_type;
+        }
         let constraint_target = self.ty(constraint).as_index_type().target;
         let type_parameter_from_mapped = self.get_type_parameter_from_mapped_type(target);
         let type_parameter =

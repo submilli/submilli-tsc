@@ -26,6 +26,10 @@ use super::alias_roots::{Application, Rooting};
 use super::covering::Covering;
 use super::declarations::ScriptTypes;
 use super::declared::Library;
+use super::kept_memory::{
+    bytes_of, bytes_of_declared, bytes_of_names, bytes_of_statement_names,
+    bytes_of_statement_types, bytes_of_texts, bytes_of_types,
+};
 use super::module_set::ModuleSet;
 use super::parameters::{HeaderParameters, PastStop};
 use super::structures::SignaturePredicate;
@@ -100,8 +104,9 @@ pub(super) type Step<T> = Result<T, Stop>;
 #[derive(Clone, Debug)]
 pub(super) enum Binding {
     /// A parameter or a function-local `let` or `const`, with its declared
-    /// type and the scope that declares it.
-    Local(Type, ScopeId),
+    /// type, which it shares with the tree's shapes where it is one of them, and
+    /// the scope that declares it.
+    Local(Rc<Type>, ScopeId),
     /// A top-level `let` or `const`, with its mangled name and declared
     /// type.
     Global(MangledName, Type),
@@ -173,7 +178,7 @@ enum Kept {
     /// `shaped`, and the tree's shapes are again those before it, so a
     /// type met only in a walk a placeholder replaces brings no shape
     /// (I-531), and one met again after it brings its own.
-    Shaped(Type, usize),
+    Shaped(Rc<Type>, usize),
 }
 
 /// The state of the walk of one script.
@@ -275,8 +280,11 @@ pub(super) struct Lowerer<'l, 'a> {
     /// each key held before: a placeholder takes back what the walk it
     /// replaces gave them (`discard_since`).
     kept: Vec<Kept>,
-    /// The structural types whose shapes are in `typed_ast.shapes`.
-    shaped: BTreeSet<Type>,
+    /// The structural types whose shapes are the tree's (`typed_ast.shapes`).
+    pub(super) shaped: BTreeSet<Rc<Type>>,
+    /// Those of `shaped`, in the order they were first met: the tree has its own
+    /// copies once the walks, which share these, are done (`write_shapes`).
+    shape_types: Vec<Rc<Type>>,
     /// The runtime tests of the interfaces of the global scope asked for
     /// (`interfaces`).
     pub(super) interfaces: super::interfaces::InterfaceTests<'l>,
@@ -417,7 +425,7 @@ pub(super) struct Lowerer<'l, 'a> {
     /// The types of the tree's expressions, each with the span of its
     /// first expression: what the runtime tests are built for
     /// (`runtime_tests`).
-    pub(super) tested_types: std::collections::BTreeMap<Type, Span>,
+    pub(super) tested_types: std::collections::BTreeMap<Rc<Type>, Span>,
     /// The references whose test was recorded inside a test of their own
     /// interface or class, so that what they hold was not followed
     /// (`runtime_tests`).
@@ -1074,7 +1082,7 @@ impl Lowerer<'_, '_> {
         for (_, function) in functions {
             let mark = self.kept_mark();
             match self.lower_function(function) {
-                Ok(lowered) => self.typed_ast.functions.push(lowered),
+                Ok(lowered) => self.add_function(lowered),
                 Err(Stop::Refused) => self.leave_out_function(function, mark)?,
                 Err(Stop::Covered) => {
                     self.report_in_left_out_function(function)?;
@@ -1121,7 +1129,23 @@ impl Lowerer<'_, '_> {
         // The types a refused alias decides that were met where no answer
         // was kept (I-536).
         self.go_on(Lowerer::report_undecided_types)?;
-        self.refuse_unvisited_class_expressions()
+        self.refuse_unvisited_class_expressions()?;
+        self.go_on(Lowerer::write_shapes)
+    }
+
+    /// Writes the shapes of the types met to the tree, once nothing takes one
+    /// back any more: each copy takes the place of the lowering's own.
+    fn write_shapes(&mut self) -> Step<()> {
+        self.kept.clear();
+        self.shaped.clear();
+        for ty in std::mem::take(&mut self.shape_types) {
+            self.check_budget()?;
+            let bytes = bytes_of(&ty);
+            self.checker.free_memory(bytes);
+            self.charge_bytes(bytes);
+            self.typed_ast.shapes.extend(Shape::from_type(&ty));
+        }
+        Ok(())
     }
 
     /// Refuses each class expression, and each class declared below the
@@ -1376,6 +1400,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             left_out_main: false,
             kept: Vec::new(),
             shaped: BTreeSet::new(),
+            shape_types: Vec::new(),
             interfaces: super::interfaces::InterfaceTests::default(),
             depth: 0,
             deepest: 0,
@@ -1564,6 +1589,10 @@ impl Lowerer<'_, '_> {
             let symbol = self.checker.get_symbol_of_declaration(statement);
             let text = literal_text(name.text(ast));
             let mangled = self.modules.top_symbol(root, &text);
+            self.charge_bytes(bytes_of_declared(&mangled));
+            if self.checker.out_of_work() {
+                return Err(super::kept_memory::failure_of_budget(ast));
+            }
             self.bindings.insert(symbol, Binding::Function(mangled));
             // A function whose name a variable or a function of another
             // symbol takes is left out (`lower_function`): its calls are
@@ -2192,7 +2221,7 @@ impl Lowerer<'_, '_> {
                     .rebindable_globals
                     .insert(global.mangled_name.clone(), global.name.name.clone());
             }
-            self.typed_ast.globals.push(global);
+            self.add_global(global);
             self.typed_ast.top_level_statements.push(assignment);
         }
         Ok(())
@@ -2258,6 +2287,7 @@ impl Lowerer<'_, '_> {
         self.collect_shapes(&ty);
         // (A temporary's name is of the module its span is in.)
         let mangled = self.modules.top_symbol_in_file(name.span.file, &name.name);
+        self.charge_bytes(bytes_of(&ty).saturating_add(bytes_of_declared(&mangled)));
         // A second declaration of a name is the pin's error at it
         // (TS2451, TS2300): the first is the tree's.
         if let Some((_, name_node)) = symbol
@@ -2596,12 +2626,13 @@ impl Lowerer<'_, '_> {
                 if self.shaped.contains(ty) {
                     continue;
                 }
+                // (One copy, which the runtime tests share.)
+                self.charge_bytes(bytes_of(ty));
+                let shared = Rc::new(ty.clone());
                 self.kept
-                    .push(Kept::Shaped(ty.clone(), self.typed_ast.shapes.len()));
-                if let Some(shape) = Shape::from_type(ty) {
-                    self.typed_ast.shapes.push(shape);
-                }
-                self.shaped.insert(ty.clone());
+                    .push(Kept::Shaped(Rc::clone(&shared), self.shape_types.len()));
+                self.shape_types.push(Rc::clone(&shared));
+                self.shaped.insert(shared);
             }
             match ty {
                 // A function's predicate and an index signature's key are
@@ -2632,6 +2663,12 @@ impl Lowerer<'_, '_> {
     /// its declared type.
     pub(super) fn bind_local(&mut self, symbol: SymbolId, ty: Type) {
         let scope = self.current_scope();
+        let ty = if let Some(shaped) = self.shaped.get(&ty) {
+            Rc::clone(shaped)
+        } else {
+            self.charge_bytes(bytes_of(&ty));
+            Rc::new(ty)
+        };
         self.bindings.insert(symbol, Binding::Local(ty, scope));
     }
 
@@ -3128,7 +3165,8 @@ impl Lowerer<'_, '_> {
                 }
                 Kept::Shaped(ty, shapes) => {
                     self.shaped.remove(&ty);
-                    self.typed_ast.shapes.truncate(shapes);
+                    self.checker.free_memory(bytes_of(&ty));
+                    self.shape_types.truncate(shapes);
                 }
             }
         }
@@ -3496,10 +3534,16 @@ impl Lowerer<'_, '_> {
     }
 
     pub(super) fn push_expr(&mut self, kind: TypedExprKind, span: Span, ty: Type) -> Step<ExprId> {
+        self.charge_bytes(
+            bytes_of_names(&kind)
+                .saturating_add(bytes_of_texts(&kind))
+                .saturating_add(bytes_of_types(&kind)),
+        );
+        self.charge_kept(Some(&ty))?;
+        self.collect_shapes(&ty);
         // The tree's `runtime_type_tests` hold a test for the type of every
         // expression, which the back end reads where it tests a value.
         self.record_runtime_type_test(&ty, span)?;
-        self.collect_shapes(&ty);
         // An object literal is built with its layout, which its type need
         // not be (a method's field is no method in it, INT-039), as
         // upstream's `infer/shapes.rs` collects it.
@@ -3543,6 +3587,9 @@ impl Lowerer<'_, '_> {
     }
 
     pub(super) fn push_stmt(&mut self, kind: TypedStmtKind, span: Span) -> Step<StmtId> {
+        let types = bytes_of_statement_types(&kind);
+        self.charge_bytes(bytes_of_statement_names(&kind).saturating_add(types));
+        self.charge_kept(None)?;
         if let TypedStmtKind::Let { ty, .. }
         | TypedStmtKind::Const { ty, .. }
         | TypedStmtKind::ForOf { element_ty: ty, .. } = &kind
@@ -3560,6 +3607,8 @@ impl Lowerer<'_, '_> {
     /// validator's; the measure and the number are the contract's
     /// (`tree_height::check_typed`).
     pub(super) fn enter(&mut self, node: Node) -> Step<()> {
+        self.checker.work_at(node);
+        self.check_budget()?;
         if self.depth >= MAX_TYPED_HEIGHT {
             let span = self.span(node)?;
             return Err(Stop::Failed(CompilerFailure::Limit {

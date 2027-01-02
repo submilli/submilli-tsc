@@ -587,6 +587,9 @@ fn compile_files_with_host<R>(
         post_errors
     };
 
+    // (`body` asks for the baselines.)
+    submilli_tsc_conformance::allow_questions(ast);
+
     // ts#64159 (harnessutil.go:695): the result's current directory is the
     // harness option, not the host's.
     let result = body(new_compilation_result(

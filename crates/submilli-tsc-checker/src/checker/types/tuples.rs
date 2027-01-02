@@ -152,6 +152,12 @@ impl TupleNormalizer {
                 } else if c.is_tuple_type(t) {
                     let spread_types = c.get_element_types(t);
                     if spread_types.len() + self.types.len() >= 10_000 {
+                        // PORT: Go reads the nil node of a question that is asked while
+                        // nothing is checked (a rule's, after the check: I-2607); here
+                        // the type is an error's, with no place for an error.
+                        if c.current_node.is_nil() {
+                            return false;
+                        }
                         let message = if is_part_of_type_node(ast, c.current_node) {
                             diag::Type_produces_a_tuple_type_that_is_too_large_to_represent
                         } else {

@@ -1700,6 +1700,101 @@ fn the_type_of_a_hidden_classs_static_field_is_read_as_an_entrys() {
     assert_eq!(check_beside_runtime(&[&with(secret, true)]), Ok(()));
 }
 
+// A variable's type, and a static field's, stand in no scope of a type
+// parameter: one that names a parameter of its own (a generic function
+// type's, a mapped type's key) is well formed, and one that names any other
+// is found here, not by the typed AST's validator (I-1948).
+#[test]
+fn a_type_that_names_a_type_parameter_nothing_declares_is_malformed() {
+    let named = |name: &str| Type::Array(Box::new(Type::TypeVar(name.to_string())));
+    let generics = || GenericParameters {
+        names: vec!["T".to_string()],
+        ..GenericParameters::default()
+    };
+    let bound = Type::Function {
+        generics: generics(),
+        params: vec![named("T")],
+        optional: 0,
+        ret: Box::new(Type::TypeVar("T".to_string())),
+        predicate: None,
+        has_rest: false,
+    };
+    let missing = |what: &str| {
+        Err(malformed(&format!(
+            "{what} names the type parameter `T`, which nothing around it declares"
+        )))
+    };
+    let constant = |ty: Type| {
+        let mut declaration = PackageDeclaration::with_package(KIT);
+        declaration
+            .values
+            .insert("limit".to_string(), constant_of("limit", ty));
+        declaration
+    };
+    assert_eq!(
+        check_beside_runtime(&[&constant(named("T"))]),
+        missing("the value `limit` of `@acme/kit`")
+    );
+    assert_eq!(check_beside_runtime(&[&constant(bound.clone())]), Ok(()));
+    // A class's static field, whose class may declare the name (the field is
+    // then `unknown`, as TypeScript has it), and a hidden class's global.
+    let classed = |ty: &Type, own: bool, is_hidden: bool| {
+        let mut declaration = PackageDeclaration::with_package(KIT);
+        let mut class = alias("Base", Type::Number);
+        class.kind = class_kind(&|kind| {
+            let TypeKind::Class {
+                generics: declared,
+                static_fields,
+                ..
+            } = kind
+            else {
+                return;
+            };
+            if own {
+                *declared = generics();
+            }
+            if !is_hidden {
+                let field = submilli_front_end::FieldSig {
+                    ty: ty.clone(),
+                    visibility: submilli_front_end::Visibility::Public,
+                    readonly: true,
+                    optional: false,
+                    method: false,
+                    over_prototype: false,
+                    abstract_property: false,
+                    private_name: false,
+                    inherited_from: None,
+                    doc: None,
+                };
+                static_fields.insert("s".to_string(), field);
+            }
+        });
+        if is_hidden {
+            declaration
+                .runtime_globals
+                .insert(mangle::static_member(&class.mangled_name, "s"), ty.clone());
+            declaration
+                .runtime_types
+                .insert(class.mangled_name.as_str().to_string(), class);
+        } else {
+            declaration.types.insert("Base".to_string(), class);
+        }
+        declaration
+    };
+    for (is_hidden, what) in [
+        (false, "the type `Base` of `@acme/kit`"),
+        (
+            true,
+            "the global of the static field `s` of `@acme/kit#Base` of `@acme/kit`",
+        ),
+    ] {
+        let check = |ty: &Type, own: bool| check_beside_runtime(&[&classed(ty, own, is_hidden)]);
+        assert_eq!(check(&named("T"), false), missing(what));
+        assert_eq!(check(&named("T"), true), Ok(()), "{what}");
+        assert_eq!(check(&bound, false), Ok(()), "{what}");
+    }
+}
+
 #[test]
 fn a_runtime_copy_of_what_is_no_class_is_the_whole_declaration() {
     // A copy of an interface or an alias is compared in whole with its

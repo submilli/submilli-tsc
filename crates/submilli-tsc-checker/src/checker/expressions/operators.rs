@@ -154,10 +154,9 @@ impl<'a> Checker<'a> {
             },
             SyntaxKind::BigIntLiteral => {
                 if operator == SyntaxKind::MinusToken {
-                    let literal = self.get_big_int_literal_type(crate::jsnum::PseudoBigInt::new(
-                        &crate::jsnum::parse_pseudo_big_int(operand.text(self.ast)),
-                        true, /*negative*/
-                    ));
+                    let value =
+                        self.big_int_of_literal(operand.text(self.ast), true /*negative*/);
+                    let literal = self.get_big_int_literal_type(value);
                     return self.get_fresh_type_of_literal_type(literal);
                 }
             }
@@ -277,6 +276,12 @@ impl<'a> Checker<'a> {
         );
         let type1 = self.check_expression_ex(when_true, check_mode);
         let type2 = self.check_expression_ex(when_false, check_mode);
+        if check_mode == CheckMode::NORMAL
+            && let Some(branches) = &mut self.returned_branches
+        {
+            branches.insert(when_true, type1);
+            branches.insert(when_false, type2);
+        }
         self.get_union_type_ex(&[type1, type2], UnionReduction::SUBTYPE, None, TypeId::NIL)
     }
 

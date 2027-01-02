@@ -537,7 +537,7 @@ fn a_union_of_the_ends_of_a_long_chain_of_generic_bases_is_viewed_in_bounded_tim
     // first: the view follows each part's chain of bases once
     // (`instance_of_class`). (A chain's classes cost the lowering more
     // than linear time of their own, the class tables and the static
-    // copies' subclasses: I-361, HRD-002; the chain is short enough for
+    // copies' subclasses: I-361; the chain is short enough for
     // that.)
     let count = 300;
     let mut source = String::from("class C0<T> {\n  constructor(public v: T) {}\n}\n");

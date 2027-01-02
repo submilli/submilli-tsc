@@ -298,14 +298,18 @@ fn past_the_programs_budget_a_value_is_taken_to_hold_the_shared_type_parameters(
         write!(tuple, "P{index}, ").unwrap();
         write!(other, "Q{index}, ").unwrap();
     }
-    let mut source =
-        format!("{ID}function outer<{parameters}>(t: [{tuple}], u: [{other}]): number {{\n");
-    for index in 0..400 {
+    // (The lowering writes the type of each value out at its uses, some 2 GB: the
+    // comment is the text that the program's memory grows with, D-2112.)
+    let text = "/".repeat(48 << 10);
+    let mut source = format!(
+        "{ID}//{text}\nfunction outer<{parameters}>(t: [{tuple}], u: [{other}]): number {{\n"
+    );
+    for index in 0..133 {
         writeln!(source, "  const v{index} = {{ a: t, b: u, n{index}: 1 }};").unwrap();
     }
     source.push_str("  const b: typeof id = (y) => {\n");
-    for index in 0..400 {
-        writeln!(source, "    const c{index} = v{index};").unwrap();
+    for index in 0..133 {
+        writeln!(source, "    v{index};").unwrap();
     }
     // A value declared inside the literal, read past the budget: its own
     // instance's, no finding.
@@ -315,7 +319,7 @@ fn past_the_programs_budget_a_value_is_taken_to_hold_the_shared_type_parameters(
     assert!(!found.is_empty());
     assert!(!found.iter().any(|(at, _, _)| at == "loc"), "{found:?}");
     assert!(!found.iter().any(|(at, _, _)| at == "v0"), "{found:?}");
-    assert!(found.contains(&undecided("v399", "T")), "{found:?}");
+    assert!(found.contains(&undecided("v132", "T")), "{found:?}");
     assert!(
         found.iter().all(|finding| finding.1.contains("may hold")),
         "{found:?}"

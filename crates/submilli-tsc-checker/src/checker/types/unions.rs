@@ -1,6 +1,7 @@
 //! Union types, their reduction, and walks over constituents.
 
 use crate::checker::TemplateLiteralEnds;
+use crate::checker::work::MEMBER_STEPS;
 use crate::prelude::*;
 use smallvec::SmallVec;
 
@@ -41,6 +42,10 @@ impl<'a> Checker<'a> {
         }
         if !flags.intersects(TypeFlags::UNION) {
             return f(self, t);
+        }
+        // PORT: the program is out of work (`checker::work`, D-2112).
+        if self.out_of_work() {
+            return t;
         }
         let origin = self.ty(t).as_union_type().origin;
         let owner = if origin.is_some() && self.ty(origin).flags.intersects(TypeFlags::UNION) {
@@ -145,6 +150,10 @@ impl<'a> Checker<'a> {
         }
         if types.len() == 1 {
             return types[0];
+        }
+        // PORT: the program is out of work (`checker::work`, D-2112).
+        if self.out_of_work() {
+            return self.error_type;
         }
         // We optimize for the common case of unioning a union type with some other type (such as `undefined`).
         if types.len() == 2
@@ -442,6 +451,8 @@ impl<'a> Checker<'a> {
         // `loop-incomplete-narrowing`), a union found in the cache too;
         // Go: checker/checker.go:addTypesToUnion
         self.charge_gathered_members(types.len());
+        // PORT: and are compared as they are sorted (`checker::work`, D-2112).
+        self.spend(types.len());
         if types.len() >= 2 {
             // Sort and deduplicate types
             // Go: checker/checker.go:26410 slices.SortStableFunc(types, CompareTypes)
@@ -967,6 +978,8 @@ impl<'a> Checker<'a> {
     ) -> bool {
         if self.ty(t).flags.intersects(TypeFlags::UNION) {
             for i in 0..self.ty(t).types().len() {
+                // PORT: the members read (D-2112).
+                self.spend(1);
                 // SUBMILLI INTERVENTION (O-130): each member visited,
                 // charged within a charged analysis
                 // (`charge_member_tests`); Go: someType.
@@ -1045,6 +1058,11 @@ impl<'a> Checker<'a> {
             // within a charged analysis (`charge_member_visits`); Go:
             // filterType.
             self.charge_member_visits(types_len);
+            // PORT: the program is out of work (`checker::work`, D-2112).
+            self.spend(types_len.saturating_mul(MEMBER_STEPS));
+            if self.out_of_work() {
+                return t;
+            }
             let mut filtered: Option<Vec<TypeId>> = None;
             for i in 0..types_len {
                 let u = self.type_at(t, i);

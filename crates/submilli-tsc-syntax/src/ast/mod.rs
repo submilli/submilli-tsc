@@ -37,6 +37,7 @@ pub(crate) mod ids;
 mod limits_tests;
 pub mod misc;
 pub mod node;
+mod operators;
 pub mod store;
 pub mod synthetic;
 pub mod update;

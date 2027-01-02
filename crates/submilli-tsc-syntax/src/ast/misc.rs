@@ -630,8 +630,21 @@ impl DiagnosticsCollection {
         if diagnostic.file().is_some() {
             // The key path is the file name (`get_diagnostic_path_name`).
             let path = key.path;
-            self.file_diagnostics.entry(path).or_default().push(id);
-            self.file_diagnostics_sorted.remove(&path);
+            let ids = self.file_diagnostics.entry(path).or_default();
+            // PORT: Go sorts the file's list again at the next read, after any
+            // one. A sorted list stays so with one that comes last, as most
+            // do, and the sort is stable, so the order is the same (I-493).
+            let stays_sorted = ids.last().is_some_and(|last| {
+                self.file_diagnostics_sorted.contains(&path)
+                    && self.diagnostics.get(*last).is_some_and(|last| {
+                        let path = |d: &Diagnostic| get_diagnostic_path(ast, d);
+                        compare_diagnostics_by(last, &diagnostic, &path) <= 0
+                    })
+            });
+            ids.push(id);
+            if !stays_sorted {
+                self.file_diagnostics_sorted.remove(&path);
+            }
         } else {
             self.non_file_diagnostics.push(id);
             self.non_file_diagnostics_sorted = false;
@@ -658,8 +671,9 @@ impl DiagnosticsCollection {
         if equal(existing) {
             return Some(existing);
         }
-        self.diagnostic_collisions
-            .get(&key)?
+        let collisions = self.diagnostic_collisions.get(&key)?;
+        ast.count_steps(collisions.len().saturating_mul(STEPS_PER_SORTED));
+        collisions
             .iter()
             .copied()
             .find(|&collision| equal(collision))
@@ -737,6 +751,8 @@ impl DiagnosticsCollection {
     fn get_diagnostics_for_file_locked(&mut self, ast: &Ast, path: Name) -> Vec<usize> {
         if !self.file_diagnostics_sorted.contains(&path) {
             if let Some(ids) = self.file_diagnostics.get_mut(&path) {
+                // (A sort's comparisons each read two paths and two places.)
+                ast.count_steps(ids.len().saturating_mul(STEPS_PER_SORTED));
                 // Go: ast/diagnostic.go:371 slices.SortStableFunc(c.fileDiagnostics[path], CompareDiagnostics)
                 sort_diagnostic_ids(ast, ids, &self.diagnostics);
             }
@@ -766,6 +782,9 @@ impl DiagnosticsCollection {
         diagnostics
     }
 }
+
+/// The steps of work of each diagnostic that a sort of a file's orders.
+const STEPS_PER_SORTED: usize = 128;
 
 // Go `slices.SortStableFunc(list, CompareDiagnostics)` on a list of
 // positions in `diagnostics`.
@@ -876,8 +895,9 @@ pub fn equal_diagnostics_no_related_info_after_path(d1: &Diagnostic, d2: &Diagno
         && d1.category() == d2.category()
         && d1.source() == d2.source()
         // #4825
-        && get_diagnostic_message_identity(d1) == get_diagnostic_message_identity(d2)
+        // PORT: the arguments before the message: what differs is found sooner.
         && d1.message_args() == d2.message_args()
+        && get_diagnostic_message_identity(d1) == get_diagnostic_message_identity(d2)
         && d1.message_chain().len() == d2.message_chain().len()
         && d1
             .message_chain()

@@ -667,6 +667,7 @@ impl<'a> Parser<'a> {
 
     // Go: parser/parser.go:5963 finishNodeWithEnd
     pub fn finish_node_with_end(&mut self, node: Node, pos: i32, end: i32) -> Node {
+        self.charge_node();
         let loc = self.jsdoc_tail_range(TextRange::new(pos, end));
         let mut flags = self.context_flags;
         if self.has_parse_error() {

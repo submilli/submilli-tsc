@@ -94,7 +94,7 @@ pub(crate) use internal::{CHECKER_ONLY, PLACEHOLDER_PREFIX};
 pub(crate) use names::RESERVED_PREFIX;
 pub(crate) use render::{HIDDEN_PREFIX, Hidden, type_variables, viewed_collection};
 pub(crate) use runtime::RuntimeDeclarations;
-pub(crate) use well_formed::check_well_formed;
+pub(crate) use well_formed::{check_well_formed, type_kind_types, value_types};
 
 use render::{HOST_PACKAGES, ModuleForm, RenderedModule, Renderer};
 

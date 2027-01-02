@@ -14,6 +14,10 @@ const MAX_TEMPLATE_LITERAL_TYPE_SPANS: usize = 100_000;
 impl<'a> Checker<'a> {
     // Go: checker/checker.go:29777 getTemplateLiteralType
     pub fn get_template_literal_type(&mut self, texts: &[String], types: &[TypeId]) -> TypeId {
+        // (Each member of a union's product makes a text of its own.)
+        if self.out_of_work() {
+            return self.error_type;
+        }
         let union_index = types
             .iter()
             .position(|&t| {
@@ -243,6 +247,9 @@ impl<'a> Checker<'a> {
 
     // Go: checker/checker.go:29866 getStringMappingType
     pub fn get_string_mapping_type(&mut self, symbol: SymbolId, t: TypeId) -> TypeId {
+        if self.out_of_work() {
+            return self.error_type;
+        }
         let flags = self.ty(t).flags;
         if flags.intersects(TypeFlags::UNION | TypeFlags::NEVER) {
             return self.map_type(t, &mut |c: &mut Checker, t: TypeId| {

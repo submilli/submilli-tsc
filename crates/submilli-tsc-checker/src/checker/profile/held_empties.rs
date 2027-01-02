@@ -714,6 +714,9 @@ impl Checker<'_> {
         let mut pending = vec![ty];
         let mut found = false;
         while let Some(ty) = pending.pop() {
+            if self.out_of_work() {
+                return false;
+            }
             if ty.is_nil() || !met.insert(ty) {
                 continue;
             }

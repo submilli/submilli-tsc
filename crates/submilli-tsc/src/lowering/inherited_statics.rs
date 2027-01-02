@@ -78,6 +78,7 @@ use submilli_front_end::{
 
 use super::classes::{ClassMember, ClassMemberKind};
 use super::declarations::{ScriptType, ShadowOver};
+use super::kept_memory::LISTED_STATIC_BYTES;
 use super::script::Lowerer;
 use super::static_copies::{Copied, Half};
 use super::static_names;
@@ -336,6 +337,10 @@ impl<'l> Lowerer<'l, '_> {
             if let Some(entry) = script_type.built()
                 && let Some(planned) = plan.get(&entry.mangled_name)
             {
+                self.charge_bytes(planned.len().saturating_mul(LISTED_STATIC_BYTES));
+                if self.check_budget().is_err() {
+                    return;
+                }
                 let listing = self.listing_of(script_type, entry, planned);
                 listings.insert(entry.mangled_name.clone(), listing);
             }
@@ -484,6 +489,13 @@ impl<'l> Lowerer<'l, '_> {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Whether the class `symbol` lists statics that it inherits.
+    pub(super) fn is_listing(&self, symbol: &TypeSymbol) -> bool {
+        self.inherited_statics
+            .get(&symbol.mangled_name)
+            .is_some_and(|listing| !listing.statics.is_empty())
     }
 
     /// Adds to the class `symbol` of a module's surface the statics it

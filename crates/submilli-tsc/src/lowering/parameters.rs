@@ -50,6 +50,7 @@ use submilli_front_end::compiler_error::CompilerFailure;
 use submilli_front_end::typed_ast::{TypedExprKind, TypedParam, TypedStmtKind};
 use submilli_front_end::{BinOp, DefaultValue, ExprId, GenericParameters, Ident, StmtId, Type};
 
+use super::kept_memory::bytes_of;
 use super::script::{Lowerer, Step, Stop, present};
 use super::structures::without_undefined;
 use crate::ast::Ast;
@@ -354,6 +355,8 @@ impl Lowerer<'_, '_> {
             }
             Form::Required | Form::Optional | Form::Rest => slot.clone(),
         };
+        // (`slot`, `initialized` and the local's own copy.)
+        self.charge_bytes(bytes_of(&slot).saturating_mul(3));
         Ok(Parameter {
             node: parameter,
             name,

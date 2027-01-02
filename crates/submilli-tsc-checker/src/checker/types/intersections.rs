@@ -1,5 +1,6 @@
 //! Intersection types and cross products.
 
+use crate::checker::work::SCANNED_PER_STEP;
 use crate::prelude::*;
 
 impl<'a> Checker<'a> {
@@ -44,6 +45,11 @@ impl<'a> Checker<'a> {
         flags: IntersectionFlags,
         alias: Option<Rc<TypeAlias>>,
     ) -> TypeId {
+        // PORT: the program is out of work (`checker::work`, D-2112): what
+        // filters the members below keeps each of them then.
+        if self.out_of_work() {
+            return self.error_type;
+        }
         let mut type_set = TypeSet::with_capacity(types.len());
         let includes = self.add_types_to_intersection(&mut type_set, TypeFlags::NONE, types);
         let mut object_flags = ObjectFlags::NONE;
@@ -387,6 +393,8 @@ impl<'a> Checker<'a> {
         // `loop-incomplete-narrowing`); Go:
         // checker/checker.go:addTypeToIntersection
         self.charge_light_step();
+        // PORT: the member is looked for in the list (`checker::work`, D-2112).
+        self.spend((type_set.len().saturating_mul(2) / SCANNED_PER_STEP).saturating_add(1));
         let mut includes = includes;
         let mut t = t;
         let flags = self.ty(t).flags;

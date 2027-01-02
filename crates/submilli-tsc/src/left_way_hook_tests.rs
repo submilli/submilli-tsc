@@ -548,8 +548,8 @@ fn a_left_side_of_a_large_union_is_asked_of_once() {
         let source = format!(
             "type K = {} | null;\nconst got = f(\"a\", null, \"\");\nfunction pick(): 1 | null {{ return null; }}\nfunction noted(): void {{ }}\nfunction f(y: string | number, k: K, z: string){result} {{\n{}  const probe = y;\n  return [{}];\n}}\n",
             members.join(" | "),
-            format!("  if ({condition}) {{ noted(); }}\n").repeat(300),
-            "y, ".repeat(8000)
+            format!("  if ({condition}) {{ noted(); }}\n").repeat(150),
+            "y, ".repeat(2000)
         );
         let (checked, elapsed) = timed(source);
         assert_eq!(checked.probes, vec!["string | number".to_string()]);

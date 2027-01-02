@@ -1450,6 +1450,7 @@ impl<'a> Parser<'a> {
         }
         let pos = self.node_pos();
         let text = self.scanner.token_value().to_string();
+        self.charge_text(&text);
         let raw_text = self.get_template_literal_raw_text(2 /*endLength*/);
         let result = self
             .factory
@@ -1475,7 +1476,10 @@ impl<'a> Parser<'a> {
             .len()
             .saturating_sub(usize::try_from(end_length).unwrap_or(0));
         match token_text.get(1..end) {
-            Some(raw) => raw.to_string(),
+            Some(raw) => {
+                self.charge_text(raw);
+                raw.to_string()
+            }
             None => {
                 self.fail("a template token is shorter than its delimiters");
                 String::new()
@@ -1528,6 +1532,7 @@ impl<'a> Parser<'a> {
     pub fn parse_template_middle_or_tail(&mut self) -> Node {
         let pos = self.node_pos();
         let text = self.scanner.token_value().to_string();
+        self.charge_text(&text);
         let result = if self.token == SyntaxKind::TemplateMiddle {
             let raw_text = self.get_template_literal_raw_text(2 /*endLength*/);
             self.factory

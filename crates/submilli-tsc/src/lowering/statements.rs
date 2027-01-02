@@ -301,7 +301,7 @@ impl Lowerer<'_, '_> {
         let write = self.push_stmt(
             TypedStmtKind::AssignLocal {
                 ident: name,
-                target_ty: slot,
+                target_ty: slot.as_ref().clone(),
                 value,
                 boxed: false,
                 narrowed_shadow_ty: None,

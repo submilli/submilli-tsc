@@ -57,6 +57,7 @@ use submilli_front_end::{
 
 use super::completed_statics::static_globals;
 use super::scope_packages;
+use crate::lowering::Binders;
 
 /// Rejects the declarations a global scope of `packages`, `transitive` and
 /// a test's `test_modules` would be built from (the arguments of
@@ -151,6 +152,10 @@ pub(crate) fn check_well_formed(
         if let Some(failure) = failure {
             return Err(failure);
         }
+        let (roots, bound) = entry.types_outside_type_parameters();
+        for root in roots {
+            check_type_parameters(root, bound, &|| entry.describe())?;
+        }
         check_names(entry, &scope)?;
     }
     for (_, declaration) in &owners {
@@ -178,6 +183,17 @@ fn check_hidden_static_fields(
                 )
             };
             check_references(global.ty, &describe, scope)?;
+            let own = match scope.types.get(global.class) {
+                Some((
+                    _,
+                    TypeSymbol {
+                        kind: TypeKind::Class { generics, .. },
+                        ..
+                    },
+                )) => generics.names.as_slice(),
+                _ => &[],
+            };
+            check_type_parameters(global.ty, own, &describe)?;
         }
     }
     Ok(())
@@ -370,6 +386,36 @@ impl<'d> Entry<'d> {
         }
     }
 
+    /// The types of the declaration that stand in no scope of a type parameter,
+    /// a variable's and a class's static fields', and the names that they may
+    /// have all the same: a class's own, which its static field does not see
+    /// (`unknown`, as TypeScript gives).
+    fn types_outside_type_parameters(&self) -> (Vec<&'d Type>, &'d [String]) {
+        match self.declared {
+            Declared::Value(ValueSymbol {
+                kind: ValueKind::Let { ty, .. } | ValueKind::Const { ty, .. },
+                ..
+            }) => (vec![ty], &[]),
+            Declared::Type {
+                symbol:
+                    TypeSymbol {
+                        kind:
+                            TypeKind::Class {
+                                generics,
+                                static_fields,
+                                ..
+                            },
+                        ..
+                    },
+                ..
+            } => (
+                static_fields.values().map(|field| &field.ty).collect(),
+                &generics.names,
+            ),
+            _ => (Vec::new(), &[]),
+        }
+    }
+
     /// Calls `visit` on every type the entry's declaration holds.
     fn for_each_type(&self, visit: &mut dyn FnMut(&Type)) {
         match self.declared {
@@ -524,6 +570,32 @@ fn check_references(
             check_type_name(describe, mangled.as_str(), &[named], scope)?;
         }
         submilli_front_end::type_size::for_each_child(ty, |child| pending.push(child));
+    }
+    Ok(())
+}
+
+/// Rejects a type within `root`, a type that what `describe` names holds and
+/// that stands in no scope of a type parameter, that names one that none of
+/// the types around it binds and that is none of `bound`. Iterative, as
+/// [`check_references`].
+fn check_type_parameters(
+    root: &Type,
+    bound: &[String],
+    describe: &dyn Fn() -> String,
+) -> Result<(), CompilerFailure> {
+    let mut binders = Binders::default();
+    let mut pending = vec![(root, 0)];
+    while let Some((ty, scope)) = pending.pop() {
+        if let Type::TypeVar(name) = ty
+            && !binders.binds(scope, name)
+            && !bound.contains(name)
+        {
+            return Err(malformed(format!(
+                "{} names the type parameter `{name}`, which nothing around it declares",
+                describe()
+            )));
+        }
+        binders.push_children(ty, scope, &mut pending);
     }
     Ok(())
 }
@@ -857,7 +929,7 @@ fn same<T: PartialEq + Debug>(first: &T, second: &T) -> bool {
 /// Calls `visit` on every type a value's declaration holds: its
 /// signatures' type parameters, parameters, results and predicates, or
 /// its type.
-fn value_types(kind: &ValueKind, visit: &mut dyn FnMut(&Type)) {
+pub(crate) fn value_types(kind: &ValueKind, visit: &mut dyn FnMut(&Type)) {
     match kind {
         ValueKind::Function {
             overloads,
@@ -889,7 +961,7 @@ fn value_types(kind: &ValueKind, visit: &mut dyn FnMut(&Type)) {
 /// Calls `visit` on every type a type declaration holds that the global
 /// scope renders or the lowering reads; a class's `narrowing_checks`,
 /// the back end's own side table, are neither.
-fn type_kind_types(kind: &TypeKind, visit: &mut dyn FnMut(&Type)) {
+pub(crate) fn type_kind_types(kind: &TypeKind, visit: &mut dyn FnMut(&Type)) {
     match kind {
         TypeKind::Interface {
             extends,

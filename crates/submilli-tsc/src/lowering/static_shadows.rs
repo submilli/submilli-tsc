@@ -54,6 +54,7 @@ use submilli_front_end::{
 
 use super::classes::{ClassMember, ClassMemberKind};
 use super::declarations::{ScriptType, ShadowOver, StaticAccessor, StaticShadow};
+use super::kept_memory::bytes_of;
 use super::script::{Lowerer, Step, Stop};
 use super::static_names;
 use crate::prelude::{ModifierFlags, Node, SymbolId, SyntaxKind};
@@ -439,7 +440,12 @@ impl<'l> Lowerer<'l, '_> {
             let Some(entry) = script_type.built() else {
                 continue;
             };
+            if self.checker.out_of_work() {
+                return;
+            }
             for (name, ty) in self.listed_writable_fields(entry) {
+                // (The two halves of its accessor, and their functions.)
+                self.charge_bytes(bytes_of(&ty).saturating_mul(4));
                 written
                     .entry(entry.mangled_name.clone())
                     .or_default()
@@ -986,16 +992,14 @@ impl<'l> Lowerer<'l, '_> {
                 self.typed_ast
                     .rebindable_globals
                     .insert(mangled.clone(), ident.name.clone());
-                self.typed_ast
-                    .globals
-                    .push(submilli_front_end::typed_ast::TypedGlobal {
-                        name: ident,
-                        mangled_name: mangled.clone(),
-                        ty: global_ty,
-                        kind: submilli_front_end::typed_ast::GlobalKind::Const,
-                        doc: None,
-                        span,
-                    });
+                self.add_global(submilli_front_end::typed_ast::TypedGlobal {
+                    name: ident,
+                    mangled_name: mangled.clone(),
+                    ty: global_ty,
+                    kind: submilli_front_end::typed_ast::GlobalKind::Const,
+                    doc: None,
+                    span,
+                });
             }
             // The class's own field: its halves read the inherited static
             // until the initializer has run (I-354).
@@ -1059,7 +1063,7 @@ impl<'l> Lowerer<'l, '_> {
             )?;
             let ret = self.push_stmt(TypedStmtKind::Return(Some(read)), span)?;
             let body = self.push_stmt(TypedStmtKind::Block(vec![ret]), span)?;
-            self.typed_ast.functions.push(TypedFunction {
+            self.add_function(TypedFunction {
                 name: Ident {
                     name: format!("{class_name}.get {name}"),
                     span,
@@ -1156,7 +1160,7 @@ impl<'l> Lowerer<'l, '_> {
         body: StmtId,
         span: submilli_front_end::Span,
     ) {
-        self.typed_ast.functions.push(TypedFunction {
+        self.add_function(TypedFunction {
             name: Ident { name: label, span },
             mangled_name,
             generics: GenericParameters::default(),
@@ -1224,7 +1228,7 @@ impl<'l> Lowerer<'l, '_> {
         let inherited = self.inherited_static_value(entry, name, statement)?;
         let returned = self.checked_inherited_return(entry, name, inherited, ty, statement)?;
         let getter = self.push_stmt(TypedStmtKind::Block([vec![test], returned].concat()), span)?;
-        self.typed_ast.functions.push(TypedFunction {
+        self.add_function(TypedFunction {
             name: Ident {
                 name: format!("{class_name}.get {name}"),
                 span,
@@ -1527,7 +1531,7 @@ impl<'l> Lowerer<'l, '_> {
         )?;
         body.push(self.push_stmt(TypedStmtKind::Return(Some(call)), span)?);
         let getter = self.push_stmt(TypedStmtKind::Block(body), span)?;
-        self.typed_ast.functions.push(TypedFunction {
+        self.add_function(TypedFunction {
             name: Ident {
                 name: format!("{class_name}.get {name}"),
                 span,

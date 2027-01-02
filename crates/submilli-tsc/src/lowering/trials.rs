@@ -55,7 +55,7 @@ use crate::prelude::Node;
 use crate::sources::Files;
 
 /// The trials of one program, at most, each of which may be followed by checks
-/// of its own, as the first check is (`retyped`'s `MAX_CHECKS`). Within them, a
+/// of its own, as the first check is (`retyped`). Within them, a
 /// read that gives an error is found among eight that may give it.
 const MAX_TRIALS: usize = 12;
 

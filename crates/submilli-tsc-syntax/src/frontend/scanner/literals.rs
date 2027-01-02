@@ -1179,7 +1179,11 @@ impl<'a> Scanner<'a> {
             {
                 // PORT: `crate::jsnum::parse_pseudo_big_int` strips the trailing
                 // `n` that Go `ParsePseudoBigInt` also ignores.
-                value = crate::jsnum::parse_pseudo_big_int(&value) + "n";
+                value = if self.charge(crate::jsnum::steps_of_big_int(&value)) {
+                    crate::jsnum::parse_pseudo_big_int(&value) + "n"
+                } else {
+                    "0n".to_string()
+                };
             }
             self.set_token_value(&value);
             self.advance(1);

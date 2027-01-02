@@ -1197,7 +1197,7 @@ impl Lowerer<'_, '_> {
             }
         };
         let binding = match pending.place {
-            PendingPlace::Local(scope) => Binding::Local(ty.clone(), scope),
+            PendingPlace::Local(scope) => Binding::Local(ty.clone().into(), scope),
             PendingPlace::Global => {
                 let name = literal_text(pending.name.text(self.ast));
                 Binding::Global(self.top_symbol(pending.name, &name), ty.clone())
@@ -1461,7 +1461,7 @@ impl Lowerer<'_, '_> {
                     .insert(mangled.clone(), name.name.clone());
             }
             let doc = self.binding_doc(declaration)?;
-            self.typed_ast.globals.push(TypedGlobal {
+            self.add_global(TypedGlobal {
                 name: name.clone(),
                 mangled_name: mangled.clone(),
                 ty: ty.clone(),

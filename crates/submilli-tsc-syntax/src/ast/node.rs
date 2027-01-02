@@ -3653,6 +3653,11 @@ fn for_each_child_dyn(ast: &Ast, n: Node, v: &mut dyn FnMut(Node) -> bool) -> bo
     // PERF: noderef1 W1. 35 to 48% of the walk entries are tokens and
     // identifiers (getsym1 report). Their kind is one load from the block
     // that the node data read needs anyway.
+    // PORT: every walk of the tree passes here, and ends where the program is
+    // out of work (D-2112).
+    if ast.out_of_work() {
+        return false;
+    }
     if let Some(f) = frozen_store_node(ast, n) {
         let kind = f.kind();
         if has_no_child_fields(kind) {

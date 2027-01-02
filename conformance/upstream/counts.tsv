@@ -42,13 +42,13 @@ reason	dropped nested-destructuring	1
 reason	dropped nested-function-tdz	7
 reason	dropped override-compat	2
 reason	dropped plus-no-coercion	1
+reason	dropped retaken-override-parameter	1
 reason	dropped self-applied-utility	2
 reason	dropped string-escapes	1
 reason	dropped type-query-order	2
 reason	dropped unknown-condition	2
 reason	owner EXT-001	33
 reason	owner INT-047	4
-reason	proposed retaken-override-parameter	1
 reason	row absent-globals	3
 reason	row accessor-half-redefinition	4
 reason	row and-falsy-operand	3

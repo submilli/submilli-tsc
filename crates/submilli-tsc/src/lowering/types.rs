@@ -7,7 +7,7 @@
 //! A type lowers once per checker type and is copied at each later use.
 //! Every part built or copied counts to the contract's type limits, which
 //! bound the walk whatever the checker shares; what the copies hold is
-//! not bounded beyond them until HRD-002 (D-204). TypeScript's evolving
+//! the program's memory (`kept_memory`, D-2112). TypeScript's evolving
 //! markers lower as their slots' types, `unknown` and `unknown[]`
 //! (D-665). What the lowering does
 //! not express is an STC0025 error at the
@@ -37,6 +37,7 @@ use submilli_front_end::types::LiteralF64;
 use submilli_front_end::{Span, Type};
 
 use super::declarations::Open;
+use super::kept_memory::{STEPS_PER_PART, bytes_of};
 use super::script::{Lowerer, Step, Stop};
 use crate::prelude::{
     ElementFlags, LiteralValue, Node, ObjectFlags, SignatureKind, SymbolId, SyntaxKind, TypeData,
@@ -945,6 +946,7 @@ impl Lowerer<'_, '_> {
                     .iter()
                     .copied()
                     .collect();
+                self.charge_bytes(bytes_of(lowered));
                 self.lowered_types.insert(t, Ok(lowered.clone()));
                 if !labels.is_empty() {
                     self.lowered_labels.insert(t, labels.into_iter().collect());
@@ -1090,6 +1092,16 @@ impl Lowerer<'_, '_> {
         walk.nodes = walk.nodes.saturating_add(count);
         if walk.nodes > MAX_TYPE_NODES {
             return Err(TypeTooLarge::Nodes.into());
+        }
+        // (What is kept of the type is charged where it is: `kept_memory`.)
+        self.checker.spend(
+            usize::try_from(count)
+                .unwrap_or(usize::MAX)
+                .saturating_mul(STEPS_PER_PART),
+        );
+        // (The program's own failure is reported in this one's place.)
+        if self.checker.out_of_work() {
+            return Err(TypeTooLarge::Work.into());
         }
         Ok(())
     }

@@ -965,9 +965,9 @@ fn a_state_machine_with_a_long_loop_body_meets_no_limit() {
 // gather), 2,697,920 for the expressions checked, 505,468 for the
 // members of unions its checks test, 770,717 for the types read and 18
 // for the shared nodes scanned at the ends; a state machine of 20 states
-// (a walk of weight 2) 7,480 of its 59,788 for the reductions of its
+// (a walk of weight 2) 7,480 of its 59,761 for the reductions of its
 // assignments, 3,480 for the members of unions its checks map and
-// filter, 566 for those they test, 13,128 for the types read, and the
+// filter, 566 for those they test, 13,101 for the types read, and the
 // rest for the types, symbols and mappers made, the pairs related and
 // the inferences of its call's checks, the unions its walk builds, the
 // relation queries, the members its unions gather and the overloads its
@@ -984,22 +984,22 @@ fn a_state_machine_with_a_long_loop_body_meets_no_limit() {
 // parameter, spends 648 units for the sources its mappers of 17 compare
 // without finding the type (324 maps, traced), 180 for those its
 // defaults' mappers to one type compare (288 maps), and 4,896 for those
-// mappers made (18 of each length from 1 to 16), of its 114,036 (33,410
+// mappers made (18 of each length from 1 to 16), of its 113,986 (33,360
 // for the types read).
 #[test]
 fn the_flow_loop_work_of_a_charged_analysis_is_its_priced_work() {
     let rotating = source(&rotating_function(9, ": string"));
-    assert_eq!(flow_loop_work_of(&rotating), 7_137_941);
     let states = source(&state_machine(20));
-    assert_eq!(flow_loop_work_of(&states), 59_788);
     let intersections = source(&rotating_assignments(
         5,
         "declare function h<T, U>(v: T, o: U): T & U;",
         &|right| format!("h({right}, {{ k: 1 }})"),
     ));
-    assert_eq!(flow_loop_work_of(&intersections), 1_933_314);
     let defaults = source(&defaulted_parameters_machine(20, 16));
-    assert_eq!(flow_loop_work_of(&defaults), 114_036);
+    assert_eq!(
+        [rotating, states, intersections, defaults].map(|source| flow_loop_work_of(&source)),
+        [7_137_941, 59_761, 1_933_314, 113_986]
+    );
 }
 
 /// A state machine of `states` states stepped through a method of a
@@ -1424,19 +1424,50 @@ fn rotating_copies(copies: usize, depth: usize) -> String {
 // `Counter::FlowLoopWork`, and the whole program's against
 // `Counter::FlowLoopProgramWork`, so copies of a function near the first
 // limit do not grow the program's work without end (20 copies of one took
-// 36 s and 7 GB, review round 7): four copies of a function of loops
-// nested 12 deep, each about four fifths of the first limit, check, and
-// six end in the program's within seconds; `pin` mode checks them.
+// 36 s and 7 GB, review round 7): two copies of a function of loops nested
+// 12 deep, each about four fifths of the first limit, check, and end in the
+// program's where that is one and a half functions' (its whole allowance is
+// met by many functions each charged less: so few of this size meet
+// `Counter::ProgramWork` before it, D-2112); `pin` mode checks them.
 #[test]
 fn copies_of_a_function_near_the_flow_loop_work_meet_the_program_flow_loop_work() {
-    let (most, program) = flow_loop_spent(&source(&rotating_copies(4, 12)));
-    assert!(most < Counter::FlowLoopWork.maximum(), "{most}");
-    assert!(
-        program > Counter::FlowLoopWork.maximum().saturating_mul(3),
-        "{program}"
+    // (A comment gives the program's whole work room for both.)
+    let room = "// ".repeat(40 << 10);
+    let dir = source(&format!("{}{room}\n", rotating_copies(2, 12)));
+    let (most, program) = flow_loop_spent(&dir);
+    let most_allowed = Counter::FlowLoopWork.maximum();
+    assert!(most < most_allowed, "{most}");
+    let counter = Counter::FlowLoopProgramWork;
+    let of_a_few = most_allowed.saturating_add(most_allowed / 2);
+    assert!(program > of_a_few, "{program}");
+    let budget = || Budget::with_limits(Limits::PRODUCT.with_counter(counter, of_a_few));
+    assert_eq!(
+        limit_of(check_on_compile_stack(&dir, budget())),
+        (CompilerStage::Infer, counter.message(of_a_few))
     );
-    let dir = source(&rotating_copies(6, 12));
-    assert_meets_flow_loop_limit(&dir, Counter::FlowLoopProgramWork);
+    assert_eq!(pin_check_on_compile_stack(&dir, budget()).unwrap(), "");
+}
+
+// I-2667: a result that is asked for before its body is checked, and a `this`
+// that is before the first `super(...)`, are each a walk back through every join
+// of the body. Go takes a frame for each, on a stack that grows; here the walks
+// are loops, and 40,000 joins stand on a stack of 4 MiB.
+#[test]
+fn a_walk_back_through_many_joins_takes_no_stack() {
+    let joins = "if (n) q(); else q();\n".repeat(40_000);
+    for text in [
+        format!(
+            "declare function q(): boolean;\nexport const r = f(1);\nexport function f(n: number) {{\n{joins}}}\n"
+        ),
+        format!(
+            "declare function q(): boolean;\nclass A {{ x = 1; }}\nexport class B extends A {{\n  constructor(n: number) {{\nsuper();\n{joins}this.x = n;\n  }}\n}}\n"
+        ),
+    ] {
+        // (TypeScript's own limit of a reference's walk, and nothing else.)
+        let found = check_on_stack(&source(&text), Budget::new(), 4 << 20).unwrap();
+        assert!(found.contains("error TS2563: "), "{found}");
+        assert_eq!(found.lines().count(), 1, "{found}");
+    }
 }
 
 // O-130 (D-979): each function's charged work is its own account's, so
@@ -1849,6 +1880,36 @@ fn file_name_casings_meet_the_include_reason_copies() {
         )
     );
     assert!(pin_check_on_compile_stack(&casings(50, 50), Budget::new()).is_ok());
+}
+
+// A reference through a directory's link to itself names another file at each
+// step, by 2 to the power of the steps through two of them, up to the system's
+// limit of links (I-050). The files count up to `Counter::LoadedFiles`.
+#[cfg(unix)]
+#[test]
+fn files_through_links_meet_the_loaded_files() {
+    let low =
+        |max: u64| Budget::with_limits(Limits::PRODUCT.with_counter(Counter::LoadedFiles, max));
+    let dir = source(
+        "/// <reference path=\"./l/a.ts\" />\n/// <reference path=\"./m/a.ts\" />\nexport {};\n",
+    );
+    for link in ["l", "m"] {
+        std::os::unix::fs::symlink(".", dir.join(link)).unwrap();
+    }
+    let met = (CompilerStage::Parse, Counter::LoadedFiles.message(500));
+    assert_eq!(limit_of(pin_check_on_compile_stack(&dir, low(500))), met);
+
+    // At its edge: two files, beside the library's.
+    let two = source("import \"./b\";\nexport {};\n");
+    std::fs::write(two.join("b.ts"), "export {};\n").unwrap();
+    let most = (1..500)
+        .find(|max| pin_check_on_compile_stack(&two, low(*max)).is_ok())
+        .unwrap();
+    std::fs::write(two.join("b.ts"), "import \"./c\";\nexport {};\n").unwrap();
+    std::fs::write(two.join("c.ts"), "export {};\n").unwrap();
+    let met = (CompilerStage::Parse, Counter::LoadedFiles.message(most));
+    assert_eq!(limit_of(pin_check_on_compile_stack(&two, low(most))), met);
+    assert!(pin_check_on_compile_stack(&two, low(most + 1)).is_ok());
 }
 
 // One resolution walks the `node_modules` of each ancestor directory, and in

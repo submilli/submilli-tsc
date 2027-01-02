@@ -291,6 +291,7 @@ type OracleResult = (Vec<(FileId, Vec<TypeWriterResult>)>, Vec<(i32, Diagnostic)
 /// The oracle's type-writer results and diagnostics of the script `source`.
 fn oracle(source: &str, request: &ScriptRequest<'_>) -> Result<OracleResult, String> {
     submilli_tsc::oracle::check_pin(source, request, |pool, diagnostics| {
+        submilli_tsc_conformance::allow_questions(pool.program().ast());
         let mut walker = new_type_writer_walker(pool, has_errors(diagnostics));
         let results = walker.get_types(submilli_tsc::oracle::ORACLE_SCRIPT_PATH);
         vec![(CASE_FILE, results)]
@@ -302,6 +303,7 @@ fn oracle(source: &str, request: &ScriptRequest<'_>) -> Result<OracleResult, Str
 /// `request`.
 fn package_oracle(request: &PackageRequest<'_>) -> Result<OracleResult, String> {
     submilli_tsc::oracle::check_pin_package(request, |pool, paths, diagnostics| {
+        submilli_tsc_conformance::allow_questions(pool.program().ast());
         // (One walker for the program, as the pin's harness has.)
         let mut walker = new_type_writer_walker(pool, has_errors(diagnostics));
         paths

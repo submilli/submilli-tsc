@@ -1225,7 +1225,7 @@ impl<'a> Checker<'a> {
 
     /// The types a mapper maps from a list holds (its targets, or its
     /// sources where it maps them to one type), none for another mapper.
-    fn mapper_list_len(&self, m: MapperId) -> usize {
+    pub(crate) fn mapper_list_len(&self, m: MapperId) -> usize {
         match self.mapper(m) {
             TypeMapper::Array(d, _) => d.targets.len(),
             TypeMapper::ArrayToSingle(d) => d.sources.len(),

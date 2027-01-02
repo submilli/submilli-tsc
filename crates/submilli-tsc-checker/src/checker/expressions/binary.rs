@@ -100,12 +100,20 @@ impl<'a> Checker<'a> {
         check_mode: CheckMode,
         error_node: Node,
     ) -> TypeId {
+        // PORT: the program is out of work (`checker::work`, D-2112).
+        if self.out_of_work() {
+            return self.error_type;
+        }
         let operator = operator_token.kind(self.ast);
         if is_logical_or_coalescing_binary_operator(operator) {
             let mut parent = left.parent(self.ast).parent(self.ast);
             while is_parenthesized_expression(self.ast, parent)
                 || is_logical_or_coalescing_binary_expression(self.ast, parent)
             {
+                // PORT: a chain of logical operators is passed at once (D-2113).
+                if !is_parenthesized_expression(self.ast, parent) {
+                    parent = self.ast.outermost_logical_operator(parent);
+                }
                 parent = parent.parent(self.ast);
             }
             if operator == SyntaxKind::AmpersandAmpersandToken || is_if_statement(self.ast, parent)
@@ -534,6 +542,10 @@ impl<'a> Checker<'a> {
         check_mode: CheckMode,
         right_is_this: bool,
     ) -> TypeId {
+        // PORT: the program is out of work (`checker::work`, D-2112).
+        if self.out_of_work() {
+            return self.error_type;
+        }
         let mut source_type = source_type;
         let mut target;
         if is_shorthand_property_assignment(self.ast, node) {
@@ -1322,11 +1334,18 @@ impl<'a> Checker<'a> {
     // keeps the Right of each `??` level on the way down, and the way up
     // combines them from the deepest level, as Go's returns do. The calls
     // with effects (`get_resolved_symbol`) come in Go's order.
+    // A `??` chain asks at each level about all of its left side, so the last
+    // answer about a `??` is kept, which the next level's ends with (D-2113).
     pub fn get_syntactic_nullishness_semantics(&mut self, node: Node) -> PredicateSemantics {
+        let last = self.nullishness.get();
         let mut coalesce_rights: Vec<Node> = Vec::new();
-        let mut node = node;
+        let mut node = skip_outer_expressions(self.ast, node, OuterExpressionKinds::OEK_ALL);
+        let asked = node;
         let mut result = loop {
             node = skip_outer_expressions(self.ast, node, OuterExpressionKinds::OEK_ALL);
+            if let Some((_, semantics)) = last.filter(|last| last.0 == node) {
+                break semantics;
+            }
             match node.kind(self.ast) {
                 SyntaxKind::AwaitExpression
                 | SyntaxKind::CallExpression
@@ -1379,6 +1398,7 @@ impl<'a> Checker<'a> {
         };
         // The `??` levels, from the deepest: `result` is the semantics of
         // the level's Left.
+        let is_coalescing = !coalesce_rights.is_empty();
         while let Some(right) = coalesce_rights.pop() {
             let left_semantics = result;
             // The non-null path (left is non-null): left branch taken, result has Never bit
@@ -1387,6 +1407,9 @@ impl<'a> Checker<'a> {
             if left_semantics.intersects(PredicateSemantics::ALWAYS) {
                 result |= self.get_syntactic_nullishness_semantics(right);
             }
+        }
+        if is_coalescing {
+            self.nullishness.set(Some((asked, result)));
         }
         result
     }
@@ -1406,10 +1429,28 @@ impl<'a> Checker<'a> {
     // ConditionalExpression checks its WhenTrue by a recursive call and the
     // loop goes on with its WhenFalse. The function has no effects, so the
     // result is Go's in any order.
+    // PORT: a comma chain asks at each level about all of its left side, so the
+    // answer about the last binary expression is kept, which the next level's
+    // ends with (D-2113).
     pub fn is_side_effect_free(&self, node: Node) -> bool {
+        let last = self.side_effect_free.get();
+        let is_free = self.is_side_effect_free_beyond(node, last);
+        let asked = skip_parentheses(self.ast, node);
+        if is_binary_expression(self.ast, asked) {
+            self.side_effect_free.set(Some((asked, is_free)));
+        }
+        is_free
+    }
+
+    /// [`Self::is_side_effect_free`], where the answer of the node of `last` is
+    /// known.
+    fn is_side_effect_free_beyond(&self, node: Node, last: Option<(Node, bool)>) -> bool {
         let mut node = node;
         loop {
             node = skip_parentheses(self.ast, node);
+            if let Some((_, is_free)) = last.filter(|last| last.0 == node) {
+                return is_free;
+            }
             match node.kind(self.ast) {
                 SyntaxKind::ConditionalExpression => {
                     if !self.is_side_effect_free(node.when_true(self.ast)) {

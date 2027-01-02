@@ -9,7 +9,7 @@
 //! nothing, and the edit stands.
 
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
-use submilli_tsc_core::budget::Budget;
+use submilli_tsc_core::budget::{Budget, Counter, Limits};
 use submilli_tsc_core::hashing::KeyedState;
 
 use super::super::rank::{Work, count};
@@ -22,6 +22,11 @@ use crate::prelude::{FileText, Node};
 /// The bytes the checks of one program may parse: past them, no more edits
 /// are offered.
 const WORK: u64 = 8_000_000;
+
+/// The steps of a parse (`Counter::ProgramWork`) that are the work of a byte:
+/// what most texts take. A text whose parse takes more (one that tries what it
+/// then takes back: `s < s < …`, I-2790) pays for its steps.
+const STEPS_PER_BYTE: u64 = 32;
 
 /// What the parser says of a text.
 #[derive(Clone, Copy, Debug)]
@@ -73,13 +78,18 @@ impl Checked {
             return None;
         }
         let text = parts.concat();
-        let ast = Ast::new(self.keys.clone(), Budget::new());
+        let steps = self.work.left().saturating_mul(STEPS_PER_BYTE);
+        let limits = Limits::default().with_counter(Counter::ProgramWork, steps);
+        let ast = Ast::new(self.keys.clone(), Budget::with_limits(limits));
         let options = SourceFileParseOptions {
             file_name: "/repaired.ts".to_string(),
             grammar: Grammar::Submilli,
             ..SourceFileParseOptions::default()
         };
         let parsed = parse_source_file(&ast, &options, FileText::new(text), ScriptKind::TS);
+        let steps = ast.budget().spent(Counter::ProgramWork);
+        self.work
+            .spend((steps / STEPS_PER_BYTE).saturating_sub(count(length)));
         if ast.budget().failure().is_some() {
             return None;
         }

@@ -3,7 +3,7 @@
 
 use crate::core::Names;
 use crate::frontend::prelude::*;
-use submilli_tsc_core::budget::Bound;
+use submilli_tsc_core::budget::{Bound, Counter};
 use submilli_tsc_core::failure::InternalError;
 use submilli_tsc_core::flag_set;
 use submilli_tsc_core::hashing::KeyedHashMap;
@@ -422,6 +422,17 @@ pub(crate) fn has_js_doc_tag(text: &str, tags: &[&str]) -> bool {
 
 impl<'a> Scanner<'a> {
     // Go: scanner/scanner.go:396 SetText
+    /// Charges `steps` of a token's scan to the program's work, past those that
+    /// every token has (`Parser::charge_token`), and tells whether it goes on
+    /// (HRD-002, D-2112).
+    pub(super) fn charge(&self, steps: usize) -> bool {
+        let steps = u64::try_from(steps).unwrap_or(u64::MAX);
+        self.names
+            .budget()
+            .charge(Counter::ProgramWork, steps)
+            .is_ok()
+    }
+
     // PORT: positions are `i32`, so a text longer than `i32::MAX` bytes
     // (Go's `int` holds it) is past the `SourceTextBytes` limit (D-070),
     // which latches; the scanner then reads an empty text, as it does after

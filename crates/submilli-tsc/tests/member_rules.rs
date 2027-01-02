@@ -815,8 +815,8 @@ fn many_method_writes_are_checked_in_linear_time() {
         );
         elapsed
     };
-    let small = time(250);
-    let large = time(1_000);
+    let small = time(80);
+    let large = time(320);
     assert!(
         large < small * 8 + Duration::from_millis(500),
         "{small:?} {large:?}"

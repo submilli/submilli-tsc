@@ -144,10 +144,10 @@ crates/submilli-tsc-checker/src/checker/expressions/const_context.rs	cast_possib
 crates/submilli-tsc-checker/src/checker/expressions/const_context.rs	cast_sign_loss	-	1
 crates/submilli-tsc-checker/src/checker/expressions/const_context.rs	indexing_slicing	-	4
 crates/submilli-tsc-checker/src/checker/expressions/contextual.rs	arithmetic_side_effects	-	14
-crates/submilli-tsc-checker/src/checker/expressions/contextual.rs	cast_possible_truncation	-	10
-crates/submilli-tsc-checker/src/checker/expressions/contextual.rs	cast_possible_wrap	-	10
-crates/submilli-tsc-checker/src/checker/expressions/contextual.rs	cast_sign_loss	-	10
-crates/submilli-tsc-checker/src/checker/expressions/contextual.rs	indexing_slicing	-	11
+crates/submilli-tsc-checker/src/checker/expressions/contextual.rs	cast_possible_truncation	-	9
+crates/submilli-tsc-checker/src/checker/expressions/contextual.rs	cast_possible_wrap	-	9
+crates/submilli-tsc-checker/src/checker/expressions/contextual.rs	cast_sign_loss	-	9
+crates/submilli-tsc-checker/src/checker/expressions/contextual.rs	indexing_slicing	-	10
 crates/submilli-tsc-checker/src/checker/expressions/entry.rs	arithmetic_side_effects	-	3
 crates/submilli-tsc-checker/src/checker/expressions/entry.rs	cast_possible_truncation	-	1
 crates/submilli-tsc-checker/src/checker/expressions/entry.rs	disallowed_macros	std::assert	2

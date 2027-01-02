@@ -291,7 +291,7 @@ impl<'l> Lowerer<'l, '_> {
             self.set_aside_copy_refusals(reported);
             self.static_receivers = receivers;
             self.class_context = around;
-            self.typed_ast.functions.push(lowered?);
+            self.add_function(lowered?);
         }
         Ok(())
     }

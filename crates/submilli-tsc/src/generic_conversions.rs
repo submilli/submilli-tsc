@@ -152,6 +152,9 @@ pub(crate) fn check(
         // An explicit stack: a source nests as deep as the parser allows.
         let mut stack = vec![root];
         while let Some(node) = stack.pop() {
+            if rule.checker.out_of_work() {
+                break;
+            }
             node.for_each_child(ast, |child| {
                 stack.push(child);
                 false
@@ -335,12 +338,14 @@ enum HostTypes {
 /// every later one).
 const FLOW_BUDGET: usize = 1 << 18;
 
-/// How many answers of the assignability the walk may meet, a little below
-/// the 16 million that the checker keeps (`checkTypeRelatedToEx`'s
-/// `relationCount`): past them it takes each question of two object types for
-/// one too complex, and writes both types out to say so, which the walk of
-/// two unions of thousands of members asks by the million (HRD-001).
-const MAX_ANSWERS: i32 = 15_000_000;
+/// How many answers of the assignability the walk may meet, below the 16
+/// million that the checker keeps (`checkTypeRelatedToEx`'s `relationCount`):
+/// past them it takes each question of two object types for one too complex,
+/// and writes both types out to say so, which the walk of two unions of
+/// thousands of members asks by the million (HRD-001). So far below that what
+/// such a walk asks is well within the program's work (`checker::work`), which
+/// it would end otherwise (HRD-002).
+const MAX_ANSWERS: i32 = 10_000_000;
 
 impl WalkMemo {
     /// The lowering's, whose walks find [`Rule::ruled_set_received`] too.
@@ -3555,6 +3560,10 @@ fn flowing_part(checker: &mut Checker<'_>, ast: &Ast, node: Node, own: TypeId) -
                     }
                     _ => {}
                 }
+                // (The operators of a chain after the first keep the same part
+                // of it: a part of each operand of a long chain is found in
+                // the time of its own operator, D-2113.)
+                parent = ast.outermost_of_same_operator(parent);
             }
             _ => {}
         }

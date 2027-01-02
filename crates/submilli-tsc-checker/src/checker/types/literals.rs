@@ -237,11 +237,22 @@ impl<'a> Checker<'a> {
             .copied()
             .unwrap_or_default();
         if t.is_nil() {
+            // (The key holds the text as well.)
+            self.spend_value(Some(&value));
             t = self.new_literal_type(flags, Some(value), TypeId::NIL);
             self.ty_mut(t).symbol = symbol;
             self.enum_literal_types.insert(key, t);
         }
         t
+    }
+
+    /// The value of the bigint literal `text`, 0 once the program is out of work.
+    pub(crate) fn big_int_of_literal(&self, text: &str, negative: bool) -> PseudoBigInt {
+        self.spend(crate::jsnum::steps_of_big_int(text));
+        if self.out_of_work() {
+            return PseudoBigInt::default();
+        }
+        PseudoBigInt::new(&crate::jsnum::parse_pseudo_big_int(text), negative)
     }
 
     // Go: checker/checker.go:25981 isLiteralType

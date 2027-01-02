@@ -73,6 +73,7 @@ impl<'a> Checker<'a> {
     // means it was discarded: Go then returns it unstored, and a change to it is
     // not seen.
     pub fn add_diagnostic(&mut self, diagnostic: Diagnostic) -> Option<&mut Diagnostic> {
+        self.spend_diagnostic(&diagnostic);
         // Discard diagnostics created while at the maximum number of recursive TypeToString invocations.
         if self.serialization_level < MAX_SERIALIZATION_LEVEL {
             return self.diagnostics.add(self.ast, diagnostic).ok();
@@ -101,6 +102,7 @@ impl<'a> Checker<'a> {
         args: Vec<String>,
     ) -> Diagnostic {
         let diagnostic = new_diagnostic_for_node(self.ast, location, message, args);
+        self.spend_diagnostic(&diagnostic);
         // Inlined `c.addDiagnostic`, so the discarded diagnostic can be returned.
         if self.serialization_level < MAX_SERIALIZATION_LEVEL {
             return match self.diagnostics.add(self.ast, diagnostic) {
@@ -137,6 +139,7 @@ impl<'a> Checker<'a> {
         args: Vec<String>,
     ) -> Diagnostic {
         let mut diagnostic = new_diagnostic_for_node(self.ast, location, message, args);
+        self.spend_diagnostic(&diagnostic);
         let related = maybe_missing_await.then(|| {
             create_diagnostic_for_node(
                 self.ast,

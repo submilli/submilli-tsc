@@ -295,7 +295,9 @@ count alike (CPU time differs up to 5.7x between them); elsewhere it is 3 s
 of CPU. It sits in the widest gap of the measured counts (normal shapes at
 most 19.4 G, slow ones at least 134 G; work item SAF-001), 2.6x from both
 sides. The 40 s cap only bounds the run's cost, and lets `class-chain` reach
-its memory limit first even on an efficiency core.
+its memory limit first even on an efficiency core. A shape above the line that
+ended by itself is run again alone, twice at most (D-2119): what runs beside it
+only adds to its CPU seconds.
 
 **`lints/known-crashes.tsv`.** Every shape whose outcome is not `ok`, with its
 outcome, a digest of its input and stable evidence. The list may only
@@ -308,7 +310,7 @@ outcome (`slow`, `memory`, `hang`) and that now crashes (any other outcome
 but `ok`): that is worse, not a change of evidence. `update` writes nothing
 for these. Any git failure but a missing HEAD copy stops the run. `selftest`
 runs a stand-in CLI through every outcome under small limits, and checks
-the slow line's rule and the comparison. HRD-002 empties the list.
+the slow line's rule and the comparison. The list is empty since HRD-002.
 
 ## Fixtures of the production gate
 

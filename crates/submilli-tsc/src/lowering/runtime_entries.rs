@@ -248,7 +248,7 @@ impl<'l> Lowerer<'l, '_> {
             span: name.at,
         };
         let function = self.adapter((ident, mangled.clone()), callee, (params, ret))?;
-        self.typed_ast.functions.push(function);
+        self.add_function(function);
         self.typed_ast.exports.push(ExportEntry {
             public_name: mangle::package_symbol(self.package_name(), public),
             target: mangled,

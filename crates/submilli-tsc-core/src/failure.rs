@@ -262,7 +262,7 @@ mod tests {
         let error = InternalError::new("x").with_span(first).with_span(second);
         assert_eq!(error.span(), Some(first));
         let fatal = Fatal::from(LimitExceeded::new(LimitReason::Counter {
-            counter: Counter::TypeWork,
+            counter: Counter::BindWork,
             max: 1,
         }))
         .with_span(first)

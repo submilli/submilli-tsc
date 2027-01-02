@@ -13,7 +13,11 @@ impl<'a> Checker<'a> {
                     for member in declaration.members(self.ast) {
                         if !has_dynamic_name(self.ast, member) {
                             let member_symbol = self.get_symbol_of_declaration(member);
-                            let value = self.get_enum_member_value(member).value;
+                            let value = if self.out_of_work() {
+                                None
+                            } else {
+                                self.get_enum_member_value(member).value
+                            };
                             let member_type = if let Some(value) = value {
                                 self.get_enum_literal_type(value, symbol, member_symbol)
                             } else {
@@ -287,7 +291,9 @@ impl<'a> Checker<'a> {
                         return self.evaluate_enum_member(expr, symbol, location);
                     }
                     let value_declaration = self.sym(symbol).value_declaration;
-                    return self.get_enum_member_value(value_declaration);
+                    let value = self.get_enum_member_value(value_declaration);
+                    self.spend_value(value.value.as_ref());
+                    return value;
                 }
                 if self.is_constant_variable(symbol) {
                     let declaration = self.sym(symbol).value_declaration;
@@ -343,7 +349,9 @@ impl<'a> Checker<'a> {
                                 return self.evaluate_enum_member(expr, member, location);
                             }
                             let value_declaration = self.sym(member).value_declaration;
-                            return self.get_enum_member_value(value_declaration);
+                            let value = self.get_enum_member_value(value_declaration);
+                            self.spend_value(value.value.as_ref());
+                            return value;
                         }
                     }
                 }
@@ -384,6 +392,7 @@ impl<'a> Checker<'a> {
             );
         }
         let value = self.get_enum_member_value(declaration);
+        self.spend_value(value.value.as_ref());
         if location.parent(self.ast) != declaration.parent(self.ast) {
             return new_result(
                 value.value,

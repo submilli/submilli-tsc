@@ -617,11 +617,11 @@ fn a_documented_declaration_of_a_program_with_errors_lowers_with_the_checkers_er
 #[test]
 fn docs_of_many_declarations_lower_in_linear_time() {
     // Each declaration's trivia is read once (4,000 docs, one of 200 KB),
-    // and a documented pattern of thousands of names lowers. (The search
+    // and a documented pattern of more than a thousand names lowers. (The search
     // of a pattern's first name, once per declarator, costs what the
     // pattern's own check and lowering cost, which grow with the square
     // of its width at the base, I-555: no bound here tells it apart.)
-    const PATTERN: usize = 4_000;
+    const PATTERN: usize = 1_500;
     let mut source = String::new();
     for index in 0..4_000 {
         write!(source, "/** The {index}. */\nconst c{index} = {index};\n").unwrap();

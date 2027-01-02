@@ -1529,7 +1529,7 @@ fn owned_key(member: &Member) -> MemberKeyOwned {
 fn a_lifted_generic_alias_at_growing_arguments_ends_at_the_type_depth() {
     // The checker keeps no argument for `T` in `G<U[]>`, and every level
     // is a new instantiation: the walk ends at the contract's type depth,
-    // where TypeScript accepts the program (I-121's rest, HRD-002).
+    // where TypeScript accepts the program (I-121's rest, INT-586).
     let source = "function id<U>(x: U): U {\n  return x;\n}\nfunction make<T>(x: T) {\n  type G<U> = { v: T; u: U; n: G<U[]> | null };\n  const g: G<number> | null = id<G<number> | null>(null);\n  return g;\n}\n";
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
@@ -2600,16 +2600,27 @@ fn the_types_a_closure_declares_are_found_where_the_lowering_walks() {
         names.iter().any(|name| name.starts_with("T%")) && names.contains(&"T"),
         "{names:?}"
     );
-    // Not in a class expression or an accessor, refused with what they
-    // declare.
-    for source in [
-        "function main(): number { const c = class { p = (): number => { enum E { A = 1 } return E.A; }; }; return 0; }",
-        "const o = { get a(): number { enum E { A = 1 } return E.A; } };\nfunction main(): number { return 0; }",
-        "const o = { set a(v: number) { enum E { A = 1 } } };\nfunction main(): number { return 0; }",
+    // Not in a class expression, refused with what it declares; in an object's
+    // accessor, whose value may hold them where the object is refused for it
+    // (HRD-002).
+    for (source, declared) in [
+        (
+            "function main(): number { const c = class { p = (): number => { enum E { A = 1 } return E.A; }; }; return 0; }",
+            0,
+        ),
+        (
+            "const o = { get a(): number { enum E { A = 1 } return E.A; } };\nfunction main(): number { return 0; }",
+            1,
+        ),
+        (
+            "const o = { set a(v: number) { enum E { A = 1 } } };\nfunction main(): number { return 0; }",
+            1,
+        ),
     ] {
         let (typed_ast, _) = typecheck_to_typed_ast(source, FILE);
-        assert!(
-            typed_ast.types.is_empty(),
+        assert_eq!(
+            typed_ast.types.len(),
+            declared,
             "{source}\n{:#?}",
             typed_ast.types
         );

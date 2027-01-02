@@ -532,11 +532,12 @@ fn a_strict_comparison_is_made_at_the_types_of_the_last_check() {
     }
 }
 
-/// A read found by the last check of a program that would need another is a
-/// planned refusal (STC0025): each link of this chain is found by one check more.
+/// Each link of a chain of locals, each typed by the one before it, is found by one
+/// check more: a program has as many as it needs, within the work of one
+/// (I-1674; `a_chain_of_checks_ends_within_the_programs_work` of `budgets.rs`).
 #[test]
-fn a_read_past_the_last_check_is_refused() {
-    let program = |links: usize| {
+fn a_chain_of_typed_locals_is_checked_to_its_end() {
+    for links in [1, 2, 3, 4, 30] {
         let mut source = String::from(
             "let G: number | undefined = 1;\nconst xs: number[] = [];\nfunction id<T>(x: T): T { return x; }\nG = xs[5];\nlet v0 = id(G); v0 = xs[5];\n",
         );
@@ -544,18 +545,8 @@ fn a_read_past_the_last_check_is_refused() {
             writeln!(source, "let v{link} = id(v{}); v{link} = xs[5];", link - 1).unwrap();
         }
         writeln!(source, "let last; last = v{};", links - 1).unwrap();
-        source
-    };
-    for links in [1, 2] {
-        accepted(&program(links));
+        accepted(&source);
     }
-    let found = found(&program(3));
-    assert_eq!(found.len(), 1, "{found:#?}");
-    assert_eq!(found[0].0, "v2", "{found:#?}");
-    assert!(
-        found[0].1.starts_with("this compiler cannot lower `v2`"),
-        "{found:#?}"
-    );
 }
 
 /// A program whose tree meets a limit only at the types of a trial (`id(v)?.n`

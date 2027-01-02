@@ -59,8 +59,12 @@ to the program boundary.
   has (binary expressions in binder and checker) stay.
 - Work that grows with input is charged to the `Budget`. Exhaustion is
   `CompilerFailure::Limit` with a span and a message, never a hang or a crash.
-  The lowering's copies (a type, a name or a declaration written out at each
-  use) are not charged until HRD-002 bounds them (D-204).
+  One meter counts the checker's reads and what it makes, the rules', the
+  hints' and the lowering's work, and what the lowering copies (a type, a name
+  or a declaration written out at each use, `checker/work.rs`, D-2112): a new
+  recursion, or a loop over a list that a source makes long, asks it
+  (`Checker::out_of_work`) and counts what no read counts (`Checker::spend`,
+  `charge_bytes`).
 
 ### 4. Idiomatic representation
 

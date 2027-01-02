@@ -1322,6 +1322,10 @@ impl FileBlock {
     }
 }
 
+/// The steps of work (`Ast::count_read`) between two charges of the program's
+/// budget: a charge costs some tens of them.
+pub const STEPS_PER_CHARGE: u64 = 4_096;
+
 /// Everything a node read needs (`docs/architecture.md`). Every read takes it,
 /// as the first parameter after the receiver, and a `Program` owns it: the
 /// nodes of its files, and what a read of them caches.
@@ -1347,6 +1351,9 @@ pub struct Ast {
     /// of a pattern module with attributes (`pattern@<id>`), so ids count from
     /// the start in each program.
     node_id: Cell<u64>,
+    /// The steps of work since the program was last charged for them
+    /// (`count_read`, `take_reads`; HRD-002, D-2112).
+    reads: Cell<u64>,
     /// The `LoadedFile` of no file, which `loaded_file` gives for an id that
     /// names no published file after it latches an internal error.
     no_file: LoadedFile,
@@ -1386,6 +1393,8 @@ pub(crate) struct FileCaches {
     pub(crate) joined_text: NodeCache<Name>,
     /// Go `node.id`, given at the first request.
     pub(crate) node_ids: NodeCache<u64>,
+    /// Where long chains of binary operators end.
+    pub(crate) operators: crate::ast::operators::OperatorChains,
 }
 
 /// One cache of `FileCaches`. No borrow leaves a method, and no method calls
@@ -1476,6 +1485,7 @@ impl Ast {
             synthetic: RefCell::new(crate::ast::synthetic::SyntheticArena::new()),
             names: crate::core::Names::new(keys, Rc::new(budget)),
             node_id: Cell::new(0),
+            reads: Cell::new(0),
             no_file: LoadedFile::default(),
             no_file_bind: crate::core::FileBindData::default(),
             #[cfg(any(test, feature = "test-support"))]
@@ -1493,6 +1503,53 @@ impl Ast {
             submilli_tsc_core::hashing::KeyedState::for_tests(),
             submilli_tsc_core::budget::Budget::new(),
         )
+    }
+
+    /// Counts a read of a node, or of another arena's value that a walk reads
+    /// as often: every walk of a program reads what it visits, so the count is
+    /// the program's work (HRD-002, D-2112).
+    #[inline(always)]
+    pub fn count_read(&self) {
+        self.reads.set(self.reads.get().wrapping_add(1));
+    }
+
+    /// Counts `steps` of work that no read counts: the length of a list that is
+    /// compared, sorted or copied.
+    #[inline]
+    pub fn count_steps(&self, steps: usize) {
+        let steps = u64::try_from(steps).unwrap_or(u64::MAX);
+        self.reads.set(self.reads.get().saturating_add(steps));
+    }
+
+    /// The steps counted since [`Self::take_reads`] last gave them.
+    #[inline(always)]
+    #[must_use]
+    pub fn reads(&self) -> u64 {
+        self.reads.get()
+    }
+
+    /// The steps counted since the last such call, for who charges them.
+    pub fn take_reads(&self) -> u64 {
+        self.reads.replace(0)
+    }
+
+    /// Whether the program's budget holds a failure, a limit that its work meets
+    /// here among them: for a walk that has no checker to ask
+    /// (`Checker::out_of_work`). The steps are charged once for each
+    /// [`STEPS_PER_CHARGE`].
+    #[must_use]
+    pub fn out_of_work(&self) -> bool {
+        let budget = self.budget();
+        if budget.failure().is_some() {
+            return true;
+        }
+        self.reads() >= STEPS_PER_CHARGE
+            && budget
+                .charge(
+                    submilli_tsc_core::budget::Counter::ProgramWork,
+                    self.take_reads(),
+                )
+                .is_err()
     }
 
     /// The program's budget (`submilli_tsc_core::budget`): every phase charges
@@ -1656,6 +1713,7 @@ impl Default for Ast {
 /// file `file`. `None` for any other id: unpublished or synthetic.
 #[inline]
 fn file_block(ast: &Ast, file: usize) -> Option<&FileBlock> {
+    ast.count_read();
     ast.blocks.get()?.get(file)
 }
 
@@ -4426,6 +4484,7 @@ impl<'a> NodeRef<'a> {
     #[inline]
     #[must_use]
     pub fn parent(self, ast: &'a Ast) -> NodeRef<'a> {
+        ast.count_read();
         if let Some(b) = self.block
             && let Some(r) = b.records.get(slot_index(self.node))
         {
@@ -5101,6 +5160,7 @@ fn store_find_ancestor(
             ast.fail("an ancestor walk past the slots");
             return AncestorWalk::Found(Node::NIL);
         };
+        ast.count_read();
         let node = handle(file, slot);
         if callback(node, kind(index)) {
             return AncestorWalk::Found(node);

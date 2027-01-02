@@ -806,6 +806,10 @@ impl Rules<'_, '_, '_> {
 
     /// Takes `cost` off the program's allowance, if so much is left.
     fn pay(&mut self, cost: usize) -> bool {
+        // (A program out of work is not gone on with.)
+        if self.checker.out_of_work() {
+            return false;
+        }
         let left = self.allowance.checked_sub(cost);
         *self.allowance = left.unwrap_or(0);
         left.is_some()

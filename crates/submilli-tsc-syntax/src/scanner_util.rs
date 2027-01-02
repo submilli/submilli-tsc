@@ -615,14 +615,20 @@ pub fn utf16_len_of_range(s: &str, start: usize, end: usize) -> i32 {
 // (`byte_len`) and runes (`runes_of_bytes`, where each invalid byte is U+FFFD).
 // PERF: `get_name` returns any string type (`S`), so a caller whose names are
 // already stored (such as `&'static str`) makes no `String` per candidate.
+// PORT: HRD-002. `goes_on` is told the steps of each candidate and of each row
+// of a comparison, about a nanosecond each, and ends the search, with no
+// suggestion, where it gives false: the work is the product of two lengths, and
+// of the names looked for and those there are (I-013).
 pub fn get_spelling_suggestion<T: Clone + Default, S: AsRef<str>>(
     name: &str,
     candidates: impl IntoIterator<Item = T>,
     get_name: impl FnMut(&T) -> S,
     compare: impl FnMut(&T, &T) -> i32,
+    goes_on: impl FnMut(usize) -> bool,
 ) -> T {
     get_spelling_suggestion_unexported(
         name, candidates, get_name, compare, 0, /*maxCandidates*/
+        goes_on,
     )
 }
 
@@ -633,8 +639,9 @@ pub fn get_spelling_suggestion_with_max_candidate_count<T: Clone + Default, S: A
     get_name: impl FnMut(&T) -> S,
     compare: impl FnMut(&T, &T) -> i32,
     max_candidates: i32,
+    goes_on: impl FnMut(usize) -> bool,
 ) -> T {
-    get_spelling_suggestion_unexported(name, candidates, get_name, compare, max_candidates)
+    get_spelling_suggestion_unexported(name, candidates, get_name, compare, max_candidates, goes_on)
 }
 
 // Go: core/core.go:590 getSpellingSuggestion
@@ -647,6 +654,7 @@ fn get_spelling_suggestion_unexported<T: Clone + Default, S: AsRef<str>>(
     mut get_name: impl FnMut(&T) -> S,
     mut compare: impl FnMut(&T, &T) -> i32,
     max_candidates: i32,
+    mut goes_on: impl FnMut(usize) -> bool,
 ) -> T {
     let rune_name: Vec<char> = runes_of_bytes(name);
     let name_len = length_value(rune_name.len());
@@ -665,6 +673,9 @@ fn get_spelling_suggestion_unexported<T: Clone + Default, S: AsRef<str>>(
     for candidate in candidates {
         checked_candidates = checked_candidates.saturating_add(1);
         if max_candidates > 0 && checked_candidates > max_candidates {
+            return T::default();
+        }
+        if !may_go_on(&mut buffers.untold, STEPS_PER_CANDIDATE, &mut goes_on) {
             return T::default();
         }
         let candidate_name = get_name(&candidate);
@@ -690,8 +701,13 @@ fn get_spelling_suggestion_unexported<T: Clone + Default, S: AsRef<str>>(
             if candidate_len < 3 && !equal_fold(&candidate_runes, &rune_name) {
                 continue;
             }
-            let distance =
-                levenshtein_with_max(&mut buffers, &rune_name, &candidate_runes, best_distance);
+            let distance = levenshtein_with_max(
+                &mut buffers,
+                &rune_name,
+                &candidate_runes,
+                best_distance,
+                &mut goes_on,
+            );
             if distance < 0.0 {
                 continue;
             }
@@ -707,6 +723,10 @@ fn get_spelling_suggestion_unexported<T: Clone + Default, S: AsRef<str>>(
             }
         }
     }
+    // (What is not told yet.)
+    if !goes_on(buffers.untold) {
+        return T::default();
+    }
     best_candidate
 }
 
@@ -717,14 +737,29 @@ fn get_spelling_suggestion_unexported<T: Clone + Default, S: AsRef<str>>(
 pub fn get_spelling_suggestion_for_strings(
     name: &str,
     candidates: impl IntoIterator<Item = String>,
+    goes_on: impl FnMut(usize) -> bool,
 ) -> String {
     get_spelling_suggestion(
         name,
         candidates,
         |s| s.clone(),
         |a, b| compare_by_bytes(a, b) as i32,
+        goes_on,
     )
 }
+
+/// The steps of a candidate of a spelling suggestion beside its comparison, which
+/// most names' lengths rule out.
+const STEPS_PER_CANDIDATE: usize = 16;
+
+/// The steps of a cell of a comparison's band, which is computed.
+const STEPS_PER_CELL: usize = 2;
+
+/// The steps of a row beside its band.
+const STEPS_PER_ROW: usize = 8;
+
+/// The steps of a suggestion that are told at once.
+const STEPS_TOLD_AT_ONCE: usize = 4_096;
 
 // Go: core/core.go:639 levenshteinBuffers
 // PORT: Go keeps them in a `sync.Pool`; one `get_spelling_suggestion` call
@@ -733,78 +768,110 @@ pub fn get_spelling_suggestion_for_strings(
 struct LevenshteinBuffers {
     previous: Vec<f64>,
     current: Vec<f64>,
+    /// The steps that `goes_on` was not told of yet.
+    untold: usize,
+}
+
+/// Counts `steps` beside those `untold`, and whether the search goes on, which
+/// `goes_on` is asked once they are many.
+fn may_go_on(untold: &mut usize, steps: usize, goes_on: &mut dyn FnMut(usize) -> bool) -> bool {
+    *untold = untold.saturating_add(steps);
+    *untold < STEPS_TOLD_AT_ONCE || goes_on(std::mem::take(untold))
 }
 
 // Go: core/core.go:650 levenshteinWithMax
-// PORT: Go fills the columns before `minJ`, computes the band `minJ..=maxJ`
-// and fills the rest; every column of a row is written, left to right. This
-// walks the columns in the same order and tests each against the band:
-// with `minJ = max(ceil(i - max), 1)` and `maxJ = min(floor(max + i),
-// len(s2))`, an integer `j` is in the band exactly when `i - max <= j <= max
-// + i` (`j < ceil(x)` is `j < x`, `j > floor(y)` is `j > y`), which needs no
-// float to int conversion. A length past `u32` gives no distance (-1).
+// PORT: Go fills the columns before `minJ` and after `maxJ` of each row with a
+// value past the maximum and computes the band between. Of those, this writes the
+// one after the band, which the next row reads: the band's ends move by one
+// column a row, so no other is read (D-2113). With `minJ = max(ceil(i - max), 1)`
+// and `maxJ = min(floor(max + i), len(s2))`, an integer `j` is in the band exactly
+// when `i - max <= j <= max + i`, which needs no float to int conversion. A length
+// past `u32` gives no distance (-1).
 fn levenshtein_with_max(
     buffers: &mut LevenshteinBuffers,
     s1: &[char],
     s2: &[char],
     max_value: f64,
+    goes_on: &mut dyn FnMut(usize) -> bool,
 ) -> f64 {
     let buffer_size = s2.len().saturating_add(1);
     if u32::try_from(s1.len().max(buffer_size)).is_err() {
         return -1.0;
     }
-    // Each row writes every slot of `current`, so old values are never read.
-    buffers.previous.resize(buffer_size, 0.0);
-    buffers.current.resize(buffer_size, 0.0);
-    let mut previous = &mut buffers.previous[..];
-    let mut current = &mut buffers.current[..];
+    let LevenshteinBuffers {
+        previous,
+        current,
+        untold,
+    } = buffers;
+    // No row reads a slot that neither it nor the one before it wrote.
+    previous.resize(buffer_size, 0.0);
+    current.resize(buffer_size, 0.0);
+    let mut previous = &mut previous[..];
+    let mut current = &mut current[..];
 
     let big = max_value + 0.01;
     for (i, slot) in previous.iter_mut().enumerate() {
         *slot = length_value(i);
     }
+    // The band's columns: its first, and the one after its last.
+    let (mut start, mut end) = (1_usize, 1_usize);
     for (row, &c1) in s1.iter().enumerate() {
         let i = length_value(row.saturating_add(1));
-        let c1_lower = unicode_to_lower(c1);
-        let (band_start, band_end) = (i - max_value, max_value + i);
-        let mut col_min = i;
-        let Some((first, rest)) = current.split_first_mut() else {
+        while length_value(start) < i - max_value {
+            start = start.saturating_add(1);
+        }
+        while end < buffer_size && length_value(end) <= max_value + i {
+            end = end.saturating_add(1);
+        }
+        let steps = end.saturating_sub(start).saturating_mul(STEPS_PER_CELL);
+        if !may_go_on(untold, steps.saturating_add(STEPS_PER_ROW), goes_on) {
+            return -1.0;
+        }
+        let before = start.saturating_sub(1);
+        let (Some(above), Some(slots), Some(band)) = (
+            previous.get(before..end),
+            current.get_mut(before..end),
+            s2.get(before..end.saturating_sub(1)),
+        ) else {
+            // The band is past the last column: every distance is.
             return -1.0;
         };
-        *first = col_min;
+        let Some((first, slots)) = slots.split_first_mut() else {
+            return -1.0;
+        };
+        let c1_lower = unicode_to_lower(c1);
+        let mut col_min = i;
         // `left` is `current[j - 1]`, which this row wrote just before.
-        let mut left = col_min;
-        for (column, (slot, &c2)) in rest.iter_mut().zip(s2).enumerate() {
-            let j = length_value(column.saturating_add(1));
-            let dist = if j < band_start || j > band_end {
-                big
+        let mut left = if before == 0 { i } else { big };
+        *first = left;
+        let diagonals = above.iter().zip(above.iter().skip(1));
+        for ((slot, &c2), (&diagonal, &above)) in slots.iter_mut().zip(band).zip(diagonals) {
+            let dist = if c1 == c2 {
+                diagonal
             } else {
-                let (Some(&diagonal), Some(&above)) =
-                    (previous.get(column), previous.get(column.saturating_add(1)))
-                else {
-                    return -1.0;
-                };
                 let substitution_distance = if c1_lower == unicode_to_lower(c2) {
                     diagonal + 0.1
                 } else {
                     diagonal + 2.0
                 };
-                let dist = if c1 == c2 {
-                    diagonal
-                } else {
-                    (above + 1.0).min((left + 1.0).min(substitution_distance))
-                };
-                col_min = col_min.min(dist);
-                dist
+                (above + 1.0).min((left + 1.0).min(substitution_distance))
             };
+            col_min = col_min.min(dist);
             *slot = dist;
             left = dist;
+        }
+        if let Some(after) = current.get_mut(end) {
+            *after = big;
         }
         if col_min > max_value {
             // Give up -- everything in this column is > max and it can't get better in future columns.
             return -1.0;
         }
         std::mem::swap(&mut previous, &mut current);
+    }
+    if !s1.is_empty() && end < buffer_size {
+        // The last column is past the band.
+        return -1.0;
     }
     let res = previous.last().copied().unwrap_or(-1.0);
     if res > max_value {
@@ -4314,11 +4381,45 @@ mod tests {
                 let a: Vec<char> = a.chars().collect();
                 let b: Vec<char> = b.chars().collect();
                 for max_value in [0.9, 2.9, 8.9, 30.0] {
-                    let fresh =
-                        levenshtein_with_max(&mut LevenshteinBuffers::default(), &a, &b, max_value);
-                    let again = levenshtein_with_max(&mut reused, &a, &b, max_value);
+                    let fresh = levenshtein_with_max(
+                        &mut LevenshteinBuffers::default(),
+                        &a,
+                        &b,
+                        max_value,
+                        &mut |_| true,
+                    );
+                    let again = levenshtein_with_max(&mut reused, &a, &b, max_value, &mut |_| true);
                     assert_eq!(fresh.to_bits(), again.to_bits(), "{a:?} {b:?} {max_value}");
                 }
+            }
+        }
+    }
+
+    /// The walk of the band alone gives Go's distances, whatever the lengths and
+    /// wherever the band ends.
+    #[test]
+    fn levenshtein_of_the_band_matches_go() {
+        let mut seed = 7_u32;
+        let mut next = |below: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) % below
+        };
+        let mut reused = LevenshteinBuffers::default();
+        for _ in 0..20_000 {
+            let [a, b]: [Vec<char>; 2] = [(); 2].map(|()| {
+                let length = next(20);
+                (0..length)
+                    .map(|_| ['a', 'b', 'A', 'B'][next(4) as usize])
+                    .collect()
+            });
+            for max_value in [0.9, 1.4, 2.9, 5.1, 8.9, 30.0] {
+                let found = levenshtein_with_max(&mut reused, &a, &b, max_value, &mut |_| true);
+                let expected = reference_levenshtein_with_max(&a, &b, max_value);
+                assert_eq!(
+                    found.to_bits(),
+                    expected.to_bits(),
+                    "{a:?} {b:?} {max_value}"
+                );
             }
         }
     }
@@ -4487,7 +4588,7 @@ mod tests {
                     let go = reference_spelling_suggestion(name, candidates, max_candidates);
                     let owned = candidates.iter().map(|c| c.to_string());
                     let port = if max_candidates == 0 {
-                        get_spelling_suggestion_for_strings(name, owned)
+                        get_spelling_suggestion_for_strings(name, owned, |_| true)
                     } else {
                         get_spelling_suggestion_with_max_candidate_count(
                             name,
@@ -4495,6 +4596,7 @@ mod tests {
                             |c| c.clone(),
                             |a, b| a.cmp(b) as i32,
                             max_candidates,
+                            |_| true,
                         )
                     };
                     assert_eq!(port, go, "{name:?} {max_candidates} {candidates:?}");
@@ -4567,6 +4669,7 @@ mod tests {
             let answer = get_spelling_suggestion_for_strings(
                 &port(name),
                 candidates.iter().map(|candidate| port(candidate)),
+                |_| true,
             );
             assert_eq!(answer, port(go), "{name:?} {candidates:?}");
         }
@@ -4633,6 +4736,7 @@ mod tests {
             let answer = get_spelling_suggestion_for_strings(
                 &value(name),
                 candidates.iter().map(|candidate| value(candidate)),
+                |_| true,
             );
             assert_eq!(answer, value(go), "{name:?} {candidates:?}");
         }

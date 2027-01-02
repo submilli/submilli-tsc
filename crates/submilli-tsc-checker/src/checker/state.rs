@@ -622,6 +622,24 @@ pub struct Checker<'a> {
     /// the work within a charged loop analysis (`charge_new_types`): every
     /// walk of a type's members reads each, whatever its route (D-983).
     pub(crate) type_reads: std::cell::Cell<u64>,
+    /// PORT: the meter of the program's work and memory (`checker::work`,
+    /// HRD-002, D-2112).
+    pub(crate) meter: crate::checker::work::Meter,
+    /// PORT: the last binary expression that `is_side_effect_free` was asked of,
+    /// and its answer (D-2113).
+    pub(crate) side_effect_free: std::cell::Cell<Option<(Node, bool)>>,
+    /// PORT: where the long walks of `get_recursion_identity_target` end, by the
+    /// type that they ask about (D-2113).
+    pub(crate) recursion_identity_targets: FxHashMap<TypeId, TypeId>,
+    /// PORT: the recursion identities of an intersection of many
+    /// (`has_matching_recursion_identity`, D-2113).
+    pub(crate) recursion_identities: FxHashMap<TypeId, FxHashSet<RecursionId>>,
+    /// PORT: the last `??` that `get_syntactic_nullishness_semantics` was asked
+    /// of, and its answer (D-2113).
+    pub(crate) nullishness: std::cell::Cell<Option<(Node, PredicateSemantics)>>,
+    /// PORT: the last call of many arguments that `argument_of_many` was asked
+    /// of, and whether one of them is a spread (D-2113).
+    pub(crate) call_with_a_spread: std::cell::Cell<Option<(Node, bool)>>,
     // PORT: counter for `Signature::type_parameters_origin`, and the origin
     // of each class's `LocalTypeParameters()` slice (Go returns the same
     // slice on every call).
@@ -1011,9 +1029,15 @@ pub struct Checker<'a> {
     pub last_flow_node: FlowNodeId,
     pub last_flow_node_reachable: bool,
     pub flow_node_reachable: FxHashMap<FlowNodeId, bool>,
+    /// The ends of straight flows, by the nodes of them that are marked
+    /// (`past_straight_flow`).
+    pub(crate) straight_flows: FxHashMap<FlowNodeId, FlowNodeId>,
+    /// The types of the branches of the conditional expressions that a returned
+    /// one holds, while they are checked (`check_returned_branch`).
+    pub(crate) returned_branches: Option<FxHashMap<Node, TypeId>>,
     pub flow_node_post_super: FxHashMap<FlowNodeId, bool>,
     pub renamed_binding_elements_in_types: Vec<Node>,
-    pub contextual_infos: Vec<ContextualInfo>,
+    pub contextual_infos: ContextualInfos,
     pub inference_context_infos: Vec<InferenceContextInfo>,
     pub awaited_type_stack: Vec<TypeId>,
     pub reverse_mapped_source_stack: Vec<TypeId>,
@@ -1153,6 +1177,7 @@ impl<'a> Checker<'a> {
     #[must_use]
     #[inline(always)]
     pub fn sym(&self, s: SymbolId) -> &Symbol {
+        self.ast.count_read();
         self.symbols.sym(s)
     }
 
@@ -1284,6 +1309,12 @@ impl<'a> Checker<'a> {
             symbol_count: 0,
             signature_count: 0,
             type_reads: std::cell::Cell::new(0),
+            meter: Default::default(),
+            side_effect_free: std::cell::Cell::new(None),
+            nullishness: std::cell::Cell::new(None),
+            call_with_a_spread: std::cell::Cell::new(None),
+            recursion_identity_targets: FxHashMap::default(),
+            recursion_identities: FxHashMap::default(),
             type_parameters_origin_count: 0,
             class_type_parameters_origins: FxHashMap::default(),
             total_instantiation_count: 0,
@@ -1575,9 +1606,11 @@ impl<'a> Checker<'a> {
             last_flow_node: FlowNodeId::NIL,
             last_flow_node_reachable: false,
             flow_node_reachable: FxHashMap::default(),
+            straight_flows: FxHashMap::default(),
+            returned_branches: None,
             flow_node_post_super: FxHashMap::default(),
             renamed_binding_elements_in_types: Vec::new(),
-            contextual_infos: Vec::new(),
+            contextual_infos: ContextualInfos::default(),
             inference_context_infos: Vec::new(),
             awaited_type_stack: Vec::new(),
             reverse_mapped_source_stack: Vec::new(),
@@ -2161,6 +2194,7 @@ impl<'a> Checker<'a> {
         c.initialize_closures();
         c.initialize_iteration_resolvers();
         c.initialize_checker();
+        c.begin_work();
         c
     }
 }

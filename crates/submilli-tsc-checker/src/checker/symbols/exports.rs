@@ -557,6 +557,12 @@ impl<'a> Checker<'a> {
         export_star: Node,
         is_type_only: bool,
     ) -> SymbolTable {
+        // PORT: the program is out of work (`checker::work`, D-2112); the list
+        // of the modules visited is searched below.
+        self.spend(state.visited_symbols.len());
+        if self.out_of_work() {
+            return SymbolTable::NIL;
+        }
         if !is_type_only && symbol.is_some() {
             // Add non-type-only names before checking if we've visited this module,
             // because we might have visited it via an 'export type *', and visiting

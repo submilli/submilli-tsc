@@ -8,7 +8,7 @@ use crate::frontend::scanner::{
     ErrorCallback, Scanner, ScannerState, TEXT_TO_KEYWORD, new_scanner,
 };
 use std::cell::{Cell, OnceCell};
-use submilli_tsc_core::budget::Bound;
+use submilli_tsc_core::budget::{Bound, Counter};
 use submilli_tsc_core::failure::{FileId, InternalError, Span};
 
 // Go: parser.go:19 ParsingContext
@@ -398,6 +398,10 @@ pub fn parse_source_file(
     script_kind: ScriptKind,
 ) -> ParsedSourceFile {
     let source_text: FileText = source_text.into();
+    // (A library's declarations are not the program's text.)
+    if !crate::frontend::tspath::is_declaration_file_name(opts.file_name.as_str()) {
+        ast.budget().grow_by(source_text.len());
+    }
     let jsdoc_cut_text = OnceCell::new();
     let mut p = new_parser(ast, &jsdoc_cut_text);
     p.initialize_state(opts, &source_text, script_kind);
@@ -411,6 +415,15 @@ pub fn parse_source_file(
     result.set_parse_of(ast);
     result
 }
+
+/// The steps of work that the scan of a token costs (`checker::work`'s are the
+/// reads of a node).
+const STEPS_PER_TOKEN: u64 = 32;
+/// Those of a node that is made and linked to its children.
+const STEPS_PER_NODE: u64 = 64;
+/// The bytes that a parsed node takes in its store, with its lists and its
+/// share of the tables.
+const BYTES_PER_NODE: u64 = 192;
 
 impl<'a> Parser<'a> {
     /// The part of Go `ParseSourceFile` after `initializeState`, for the
@@ -797,24 +810,75 @@ impl<'a> Parser<'a> {
             );
         }
         self.token = self.scanner.scan();
+        self.charge_token();
         self.token
+    }
+
+    /// Charges the scan of the current token, with what stands before it, to the
+    /// program's work (HRD-002, D-2112): a speculation, a lookahead and an
+    /// error's recovery scan their tokens again. Past the limit the scanner
+    /// reads only the end of the text, as past the parser's nesting
+    /// ([`Self::nested`]).
+    #[inline]
+    fn charge_token(&self) {
+        let read = self
+            .scanner
+            .token_end()
+            .saturating_sub(self.scanner.token_full_start());
+        let steps = u64::try_from(read).unwrap_or(0);
+        let _ = self.ast.budget().charge_at(
+            Counter::ProgramWork,
+            STEPS_PER_TOKEN.saturating_add(steps),
+            || self.current_token_span(),
+        );
+    }
+
+    /// Charges the memory of `text`, which a literal's node keeps a copy of.
+    #[inline]
+    pub(super) fn charge_text(&self, text: &str) {
+        let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
+        let _ = self
+            .ast
+            .budget()
+            .charge_at(Counter::ProgramMemory, bytes, || self.current_token_span());
+    }
+
+    /// Charges a node that the parse makes, and its memory: one that a
+    /// speculation made stays in the store (HRD-002, D-2112).
+    #[inline]
+    pub(super) fn charge_node(&self) {
+        let _ = self
+            .ast
+            .budget()
+            .charge_at(Counter::ProgramWork, STEPS_PER_NODE, || {
+                self.current_token_span()
+            });
+        let _ = self
+            .ast
+            .budget()
+            .charge_at(Counter::ProgramMemory, BYTES_PER_NODE, || {
+                self.current_token_span()
+            });
     }
 
     // Go: parser.go:394 nextTokenWithoutCheck
     pub fn next_token_without_check(&mut self) -> SyntaxKind {
         self.token = self.scanner.scan();
+        self.charge_token();
         self.token
     }
 
     // Go: parser.go:399 nextTokenJSDoc
     pub fn next_token_js_doc(&mut self) -> SyntaxKind {
         self.token = self.scanner.scan_js_doc_token();
+        self.charge_token();
         self.token
     }
 
     // Go: parser.go:404 nextJSDocCommentTextToken
     pub fn next_js_doc_comment_text_token(&mut self, in_backticks: bool) -> SyntaxKind {
         self.token = self.scanner.scan_js_doc_comment_text_token(in_backticks);
+        self.charge_token();
         self.token
     }
 

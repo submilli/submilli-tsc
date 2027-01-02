@@ -298,6 +298,12 @@ fn parse_integer_literal(text: &str) -> Option<Number> {
     }
     // Go: `new(big.Int).SetString(s, 0)` then `bi.Float64()` (jsnum/string.go
     // tryParseInt), which does not round in `SetInt`.
+    // PORT: a decimal integer's nearest `f64`, ties to even, is what `str::parse`
+    // gives of its digits, in linear time where the big integer takes the square
+    // of their number (HRD-002).
+    if radix == 10 {
+        return digits.parse().ok().map(Number);
+    }
     let integer = BigInt::parse_bytes(digits.as_bytes(), radix)?;
     Some(Number(big_float_to_f64(&integer, integer.bits())))
 }
@@ -444,6 +450,24 @@ impl fmt::Display for PseudoBigInt {
         }
     }
 }
+
+/// The steps, of some nanosecond each, that [`parse_pseudo_big_int`] takes of
+/// `text`: the square of the length of a value that is not written in decimal.
+#[must_use]
+pub fn steps_of_big_int(text: &str) -> usize {
+    let bits = match text.as_bytes() {
+        [b'0', b'b' | b'B', digits @ ..] => digits.len(),
+        [b'0', b'o' | b'O', digits @ ..] => digits.len().saturating_mul(3),
+        [b'0', b'x' | b'X', digits @ ..] => digits.len().saturating_mul(4),
+        _ => return text.len() / BITS_PER_ROOT_OF_A_STEP,
+    };
+    let root = bits / BITS_PER_ROOT_OF_A_STEP;
+    root.saturating_mul(root)
+}
+
+/// The bits of a value whose square takes one step to be written in decimal:
+/// a million hexadecimal digits take four seconds.
+const BITS_PER_ROOT_OF_A_STEP: usize = 64;
 
 /// Converts a scanner-validated bigint literal to unsigned decimal text.
 ///

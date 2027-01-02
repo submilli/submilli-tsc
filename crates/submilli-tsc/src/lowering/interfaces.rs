@@ -51,6 +51,7 @@ use submilli_front_end::{
 
 use super::declared::TypeEntry;
 use super::elements::holds_mapped_intersection;
+use super::kept_memory::{bytes_of, bytes_of_all};
 use super::known_members::KnownMembers;
 use super::script::Lowerer;
 use super::structures::without_undefined;
@@ -1289,10 +1290,12 @@ impl<'l> Lowerer<'l, '_> {
                         self.is_related(tuple, instance)
                     };
                     if fits {
+                        self.charge_bytes(bytes_of(&candidate.lowered));
                         matches.push(candidate.lowered.clone());
                     }
                 }
                 if matches.len() == candidates.len() {
+                    self.checker.free_memory(bytes_of_all(&matches));
                     carriers.insert(InterfaceCarrier::ArrayAny);
                 } else {
                     carriers.extend(
@@ -1319,10 +1322,12 @@ impl<'l> Lowerer<'l, '_> {
                     if let Some(set) = self.family_type(Family::Set, &[candidate.checker])
                         && self.is_related(set, instance)
                     {
+                        self.charge_bytes(bytes_of(&candidate.lowered));
                         matches.push(candidate.lowered.clone());
                     }
                 }
                 if matches.len() == candidates.len() {
+                    self.checker.free_memory(bytes_of_all(&matches));
                     carriers.insert(InterfaceCarrier::SetAny);
                 } else {
                     carriers.extend(matches.into_iter().map(InterfaceCarrier::Set));
@@ -1419,12 +1424,22 @@ impl<'l> Lowerer<'l, '_> {
         let mut matches = Vec::new();
         for key in &keys {
             for value in &values {
+                // (The caller's next node reports what the budget holds.)
+                if self.checker.out_of_work() {
+                    return Ok(());
+                }
                 if self.map_fits(asked_map, key.checker, value.checker) {
+                    // (The test holds a copy of both for each pair that fits.)
+                    self.charge_bytes(bytes_of(&key.lowered));
+                    self.charge_bytes(bytes_of(&value.lowered));
                     matches.push((key.lowered.clone(), value.lowered.clone()));
                 }
             }
         }
         if matches.len() == candidates.len().saturating_mul(candidates.len()) {
+            // (Their copies go with the list.)
+            let copies = matches.iter().flat_map(|(key, value)| [key, value]);
+            self.checker.free_memory(bytes_of_all(copies));
             carriers.insert(InterfaceCarrier::MapAny);
         } else {
             carriers.extend(
@@ -1437,8 +1452,12 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// Whether a map of the key `key` and the value `value` is one `asked` is
-    /// about.
+    /// about. None is, once the program's work is spent, which the caller's next
+    /// node reports.
     fn map_fits(&mut self, asked: AskedMap, key: TypeId, value: TypeId) -> bool {
+        if self.checker.out_of_work() {
+            return false;
+        }
         match asked {
             AskedMap::Instance(instance) => self
                 .family_type(Family::Map, &[key, value])

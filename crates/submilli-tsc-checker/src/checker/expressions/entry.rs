@@ -397,7 +397,9 @@ impl<'a> Checker<'a> {
             });
             self.is_check_too_deep = true;
         }
-        if self.is_check_too_deep {
+        // PORT: nor does a program that is out of work check any
+        // (`checker::work`, D-2112).
+        if self.is_check_too_deep || self.out_of_work() {
             return self.error_type;
         }
         self.check_depth = depth;
@@ -822,10 +824,8 @@ impl<'a> Checker<'a> {
                 return self.get_fresh_type_of_literal_type(t);
             }
             SyntaxKind::BigIntLiteral => {
-                let t = self.get_big_int_literal_type(crate::jsnum::PseudoBigInt::new(
-                    &crate::jsnum::parse_pseudo_big_int(node.text(self.ast)),
-                    false, /*negative*/
-                ));
+                let value = self.big_int_of_literal(node.text(self.ast), false /*negative*/);
+                let t = self.get_big_int_literal_type(value);
                 return self.get_fresh_type_of_literal_type(t);
             }
             SyntaxKind::TrueKeyword => return self.true_type,

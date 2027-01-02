@@ -2,6 +2,7 @@
 //! types, signatures, index infos and symbol tables, with the depth limit and the
 //! active mapper cache. The mapper's own reads are `checker/instantiation/mapper.rs`.
 
+use crate::checker::work::MEMBER_STEPS;
 use crate::prelude::*;
 use smallvec::SmallVec;
 
@@ -304,6 +305,10 @@ impl<'a> Checker<'a> {
         };
         if !could_contain {
             return t;
+        }
+        // PORT: the program is out of work (`checker::work`, D-2112).
+        if self.out_of_work() {
+            return self.error_type;
         }
         if self.instantiation_stack.len() == 100 || self.instantiation_count >= 5_000_000 {
             return self.instantiation_depth_limit(t);
@@ -1119,6 +1124,8 @@ impl<'a> Checker<'a> {
     // PORT: Go `containsReference`, the recursive closure inside
     // `isTypeParameterPossiblyReferenced`. It captures `tp`.
     fn contains_reference(&mut self, tp: TypeId, node: Node) -> bool {
+        // PORT: (`checker::work`, D-2112).
+        self.spend(MEMBER_STEPS);
         match node.kind(self.ast) {
             SyntaxKind::ThisType => {
                 return self.ty(tp).as_type_parameter().is_this_type;

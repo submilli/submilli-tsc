@@ -284,6 +284,12 @@ impl<'a> Checker<'a> {
         names: &WrittenNames<'_>,
     ) -> Named {
         names.aliased.set(None);
+        if self.out_of_work() {
+            return Named {
+                symbol: None,
+                alias: None,
+            };
+        }
         let text = self.resolver_name_text(node.text_name(self.ast));
         let symbol = names.resolver.resolve(
             self, node, text, meaning, None, false, /*isUse*/

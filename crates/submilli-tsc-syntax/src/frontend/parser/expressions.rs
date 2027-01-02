@@ -2240,6 +2240,7 @@ impl<'a> Parser<'a> {
     pub fn parse_literal_expression(&mut self) -> Node {
         let pos = self.node_pos();
         let text = self.scanner.token_value();
+        self.charge_text(text);
         let token_flags = self.scanner.token_flags();
         let result = match self.token {
             SyntaxKind::StringLiteral => self.factory.new_string_literal(text, token_flags),

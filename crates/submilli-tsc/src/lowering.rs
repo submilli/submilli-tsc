@@ -144,6 +144,7 @@ mod inheritance;
 mod inherited_statics;
 mod instantiated_parts;
 mod interfaces;
+mod kept_memory;
 mod key_names;
 mod keyed;
 mod keyed_calls;
@@ -223,6 +224,7 @@ use rustc_hash::FxHashMap;
 pub(crate) use script::LoweringFailure;
 pub(crate) use stored_reads::is_dropped;
 pub(crate) use trials::{FollowedReads, Trials, Tried, TriedReads, Verdict};
+pub(crate) use validate::Binders;
 
 /// What a compile lowers: a script (or a package's test script), or the
 /// modules of a package, whose program paths `table` gives and whose root
@@ -356,6 +358,15 @@ pub(crate) fn lower(
     let mut mixed = Vec::new();
     let mut starts: FxHashMap<Node, covering::TokenStarts> = FxHashMap::default();
     for record in checker.typed_facts().mixed_records() {
+        // (The pin checks a spread's operand from the spread and from the call
+        // or literal around it, each for a type of its own (`getSpreadArgumentType`),
+        // and the lowering reads the operand's record alone: I-2789.)
+        let around = record.operand.parent(ast);
+        if around.kind(ast) == crate::prelude::SyntaxKind::SpreadElement
+            && (record.node == around || record.node == around.parent(ast))
+        {
+            continue;
+        }
         let root = crate::ast::get_source_file_of_node(ast, record.node);
         let start = starts.entry(root).or_default().of(ast, record.node, root);
         let span = files.span(root, start, record.node.end(ast))?;
@@ -397,7 +408,7 @@ pub(crate) fn lower(
         });
     }
     let with_errors = with_errors || !refusals.is_empty();
-    if let Err(failure) = validate::validate(&typed_ast, &externals, &modules, with_errors) {
+    if let Err(failure) = validate::validate(&typed_ast, &externals, &modules, with_errors, ast) {
         return Err(LoweringFailure {
             failure,
             diagnostics: refusals,

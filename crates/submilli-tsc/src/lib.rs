@@ -163,6 +163,8 @@ mod type_row_hook_tests;
 pub mod typechecker;
 mod typescripts_errors;
 mod unavailable;
+#[cfg(test)]
+mod work_hook_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use compile::FeaturedFrontEnd;
@@ -174,6 +176,8 @@ pub use typechecker::{infer, infer_package};
 pub use submilli_tsc_binder::binder;
 pub use submilli_tsc_checker::{checker, evaluator, flags, program, pseudochecker};
 pub use submilli_tsc_core::go_assert;
-pub use submilli_tsc_core::{astdata, debug, diag, diagnostics, gostd, hashing, jsnum, options};
+pub use submilli_tsc_core::{
+    astdata, budget, debug, diag, diagnostics, gostd, hashing, jsnum, options,
+};
 pub use submilli_tsc_program::modulespecifiers;
 pub use submilli_tsc_syntax::{args, ast, core, printer, scanner_util};

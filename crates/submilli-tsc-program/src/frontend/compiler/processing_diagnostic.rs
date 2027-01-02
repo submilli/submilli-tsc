@@ -84,6 +84,7 @@ impl ProcessingDiagnostic {
                         let suggestion = get_spelling_suggestion_for_strings(
                             unqualified_lib_name,
                             LIB_MAP.iter().map(|(name, _)| (*name).to_string()),
+                            |_| true,
                         );
                         let message = if !suggestion.is_empty() {
                             diag::Cannot_find_lib_definition_for_0_Did_you_mean_1

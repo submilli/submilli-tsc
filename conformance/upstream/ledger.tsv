@@ -68,7 +68,7 @@ fixtures/classes/expect_error_static_instance_name_collision.ts	refused STC0025[
 fixtures/classes/expect_error_static_via_namespace_import	refused STC0025[not-lowered]@main:5	owner EXT-001
 fixtures/classes/expect_error_super_as_value.ts	differs ours TS1034@14 upstream @11 @14	typescript none	`super.count` in a static initializer, which TypeScript accepts
 fixtures/classes/expect_error_super_in_static_method.ts	accepted upstream @5	typescript none	`super.make()` in a static method, which TypeScript accepts
-fixtures/classes/expect_error_to_string_override.ts	differs ours STC0117[to-string-shape]?@9 TS2416[method-parameter-variance]@9 TS2416@15 STC0074[rest-and-overrides]@41 upstream @9 @15 @29 @47	row to-string-shape; row method-parameter-variance; row rest-and-overrides; proposed retaken-override-parameter; typescript none	15 is TypeScript's, at both; 47 is refused at `Second`, line 41, which drops the parameter
+fixtures/classes/expect_error_to_string_override.ts	differs ours STC0117[to-string-shape]?@9 TS2416[method-parameter-variance]@9 TS2416@15 STC0074[rest-and-overrides]@41 upstream @9 @15 @29 @47	row to-string-shape; row method-parameter-variance; row rest-and-overrides; dropped retaken-override-parameter; typescript none	15 is TypeScript's, at both; 47 is refused at `Second`, line 41, which drops the parameter
 fixtures/classes/expect_error_to_string_signature.ts	accepted upstream @10 @14	row to-string-shape
 fixtures/classes/expect_error_type_beats_mutability.ts	differs ours TS2416@13 TS2322@17 upstream @12 @17	typescript TS2416; typescript none
 fixtures/classes/expect_error_unsupported_field_forms.ts	differs ours STC0063[definite-assignment-field]@7 TS7008@11 upstream @7 @9 @10 @11	row definite-assignment-field; typescript none

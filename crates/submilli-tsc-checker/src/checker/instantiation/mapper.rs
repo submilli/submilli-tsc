@@ -4,6 +4,7 @@
 //! `TypeMapperData` interface implementations become variants of the
 //! `TypeMapper` enum. Go `m.Map(t)` is `self.mapper_map(m, t)`.
 
+use crate::checker::work::MAPPED_PER_STEP;
 use crate::prelude::*;
 
 // TypeMapperKind
@@ -306,6 +307,8 @@ impl<'a> Checker<'a> {
                 // SUBMILLI INTERVENTION (O-130): the sources compared,
                 // charged within a charged analysis (`charge_scanned_entries`).
                 self.charge_scanned_entries(scanned);
+                // PORT: (`checker::work`, D-2112).
+                self.spend(scanned / MAPPED_PER_STEP);
                 mapped
             }
             // Go: checker/mapper.go:233 (*ArrayToSingleTypeMapper).Map
@@ -315,6 +318,8 @@ impl<'a> Checker<'a> {
                 // SUBMILLI INTERVENTION (O-130): the sources compared,
                 // charged within a charged analysis (`charge_scanned_entries`).
                 self.charge_scanned_entries(scanned);
+                // PORT: (`checker::work`, D-2112).
+                self.spend(scanned / MAPPED_PER_STEP);
                 if found {
                     return target;
                 }

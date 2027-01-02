@@ -67,6 +67,7 @@ CPU_SECONDS = 40
 WALL_SECONDS = 300
 MEMORY_BYTES = 2 << 30
 POLL_SECONDS = 0.05
+ALONE_RUNS = 2
 JOBS = max(1, min(4, (os.cpu_count() or 2) // 2))
 
 
@@ -102,6 +103,47 @@ def class_chain(classes):
     return text + numbered(
         classes - 1,
         lambda i: f"class C{i + 1} extends C{i} {{\n  m{i + 1}(): number {{\n    return this.m{i}();\n  }}\n}}\n",
+    )
+
+
+def class_dispatch(classes, uses):
+    """Reads and writes of a member of a union of `classes` classes (I-381)."""
+    members = " | ".join(f"C{i}" for i in range(classes))
+    return (
+        numbered(classes, lambda i: f"class C{i} {{ v = {i}; k{i} = 1; }}\n")
+        + f"function f(u: {members}): number {{\n  let n = 0;\n"
+        + "  n += u.v; u.v = n;\n" * uses
+        + "  return n;\n}\n"
+    )
+
+
+def object_rests(names, patterns):
+    """Patterns whose rests each hold what is left of a wide object (I-545)."""
+    fields = ", ".join(f"p{i}: number" for i in range(names))
+    return f"function f(o: {{ {fields} }}): void {{\n" + numbered(
+        patterns, lambda i: f"  const {{ p{i}, ...r{i} }} = {'o' if i == 0 else f'r{i - 1}'};\n"
+    ) + "}\n"
+
+
+def compared_unions(members, uses):
+    """Comparisons of a union of many object types (I-771)."""
+    union = " | ".join(f"{{ k: {i}; v{i}: number }}" for i in range(members))
+    return f"type U = {union};\nfunction f(a: U, b: U): number {{\n  let n = 0;\n" + (
+        "  if (a === b) { n++; }\n" * uses
+    ) + "  return n;\n}\n"
+
+
+def interface_diamonds(levels):
+    """2 to the power of `levels` ways from the last interface to the first (I-902)."""
+    return (
+        "interface I0 { r: number }\n"
+        + numbered(
+            levels,
+            lambda i: f"interface A{i + 1} extends I{i} {{}}\ninterface B{i + 1} extends I{i} {{}}\n"
+            f"interface I{i + 1} extends A{i + 1}, B{i + 1} {{}}\n",
+        )
+        + "class K { o = 1; }\ndeclare function isK(x: unknown): x is K;\n"
+        + f"function f(v: I{levels} | K): void {{ if (isK(v)) {{ v.o; }} }}\n"
     )
 
 
@@ -567,6 +609,72 @@ def shapes():
             for i in range(5_000)
         },
         "diagnostics-on-a-long-line": single("export {};" + "y;" * 300_000),
+        # What no bound but the program's work or memory ends (HRD-002): a few
+        # lines each, or types written out at each use.
+        "class-dispatch": single(class_dispatch(300, 300)),
+        "object-rests": single(object_rests(700, 600)),
+        "compared-unions": single(compared_unions(1_000, 1_000)),
+        "interface-diamonds": single(interface_diamonds(60)),
+        "member-chain-condition": single("declare const a: any;\nif (" + "a" + ".b" * 1_500 + ") {}\n"),
+        "nested-object-literals": single(nest("const v = ", "{ a: ", "1", " }", ";\n", 450)),
+        "nested-arrows": single(nest("const v = ", "() => (", "1", ")", ";\n", 450)),
+        "nested-loop-comparisons": single(
+            "function f(c: boolean, a: string | number, b: number | boolean): void {\n"
+            + "while (c) { if (a === b) " * 40
+            + "c = a === b;"
+            + " }" * 40
+            + "\n}\n"
+        ),
+        "aliases-that-spread-each-other": single(
+            "type A<T> = [...C<[T]>[number][]] | (Nope extends [] ? {} : { [K in keyof T]: B<T> }) | [...A<T>[number][]];\n"
+            "type B<T> = readonly [...C<T>[number][]] | { [K in T]: A<[]> } | [...C<T & 1>[number][]];\n"
+            "type C<T> = [...A<{q:T}>[number][]] | (Nope extends T ? B<[T]> : {z: 1});\n"
+        ),
+        "default-of-itself-through-a-call": single(
+            "function id<T>(x: T): T { return x; }\nfunction f() { let b; [{ x: b } = {}] = id(b); }\n"
+        ),
+        "class-default-of-itself": single(
+            "interface I { <T extends D = D>(): void }\n"
+            "class D<T = 1> { set g(v: { [k in keyof typeof v] }) {} }\n"
+            "const o = { a() { return (p: D) => 1; } };\n"
+        ),
+        "conditional-over-its-own-keys": single(
+            "type Self<T> = T extends object ? { [K in keyof Self<T>]: 1 } : never;\n"
+        ),
+        "conditional-of-a-growing-argument": single(
+            'type Box<T> = { b: T };\ntype F<T> = T extends string ? "q" : F<T & Box<T>>;\n'
+            'export const f = <T>(s: { a: number }, k: F<T>) => ({ ...s, [k]: "x" });\n'
+        ),
+        # Texts and entries that the meter counted nothing for (HRD-002's review):
+        # an enum's constants, each twice the last; a literal that each of 24
+        # speculations reads again; the names that each module's star gives the
+        # next; a name as long as the file, misspelled; and an enum that asks
+        # for each constant twice.
+        "enum-text-doubled": single(
+            'enum E { A0 = "abcdefgh", ' + "".join(f"A{i} = `${{A{i - 1}}}${{A{i - 1}}}`, " for i in range(1, 40)) + "}\n"
+        ),
+        "literal-read-by-each-speculation": single(
+            "type V = " + "(1 extends (infer U extends " * 24 + '"' + "a" * 100_000 + '"' + " ? 1 : 2) ? 1 : 2)" * 24 + ";\n"
+        ),
+        "star-export-chain": {
+            f"m{i}.ts": ((f'export * from "./m{i - 1}";\n' if i else "") + f"export const c{i} = {i};\n").encode()
+            for i in range(2_400)
+        },
+        "misspelled-long-name": single("const " + "a" * 80_000 + "b = 1;\n" + "a" * 80_000 + "c;\n"),
+        "constants-asked-for-twice": single(
+            "const c0 = 1;\n" + "".join(f"const c{i} = c{i - 1} + c{i - 1};\n" for i in range(1, 60)) + "enum E { A = c59 }\n"
+        ),
+        # Each pair of a key's and a value's candidates is a map that satisfies the
+        # interface, which the test holds (I-4019).
+        "maps-of-object-candidates": single(
+            "interface Store { readonly size: number; has(k: never): boolean; get(k: never): unknown; forEach(f: (v: "
+            + " | ".join(f"{{ a{i}: number }}" for i in range(600)) + ") => void): void }\n"
+            "function f(s: Store): void { s; }\n"
+        ),
+        "variables-assigned-in-turn": single(
+            "export function g(x: string | undefined, y: string | undefined) {\n"
+            'if (x === undefined) { const t = x ? (x ?? "q") : "r"; }\nconst f = () => {\n' + "x = y; y = x;\n" * 12_000 + "};\nreturn f; }\n"
+        ),
         # Proves the run checked its input: it must end `ok` with TS2322.
         CANARY: single('const x: number = "s";\n'),
     }
@@ -752,7 +860,24 @@ def run_all(binary, names):
         with concurrent.futures.ThreadPoolExecutor(max_workers=JOBS) as pool:
             futures = [pool.submit(run_shape, binary, Path(scratch), n, f) for n, f in selected.items()]
             results = [f.result() for f in futures]
+        results = [
+            settled(result, lambda name, attempt: run_shape(
+                binary, Path(scratch) / f"alone-{attempt}", name, selected[name]))
+            for result in results
+        ]
     return sorted(results, key=lambda r: r["shape"])
+
+
+def settled(result, run_alone):
+    """`result`, or what the shape gives alone where it was `slow` and ended by
+    itself: what runs beside a shape only adds to its CPU seconds (D-2119, as
+    D-870 has it of the timing tests). One that is slow each time is slow."""
+    for attempt in range(ALONE_RUNS):
+        if result["outcome"] != "slow" or result["cpu"] >= CPU_SECONDS * 0.9:
+            break
+        print(f"{result['shape']}: slow at {result['cpu']:.2f} s of CPU, run again alone")
+        result = run_alone(result["shape"], attempt)
+    return result
 
 
 def read_known(text):
@@ -967,6 +1092,19 @@ def selftest():
     def outcome(shape, value, codes=(), pinned="d"):
         return {"shape": shape, "outcome": value, "evidence": "", "cpu": 0.0, "rss": 0, "codes": set(codes),
                 "instructions": 0, "digest": pinned}
+
+    def alone(first, *then):
+        """The outcome that settles `first`, and the runs alone it took."""
+        runs = [{**outcome("a", value), "cpu": seconds} for value, seconds in then]
+        value = settled({**outcome("a", first[0]), "cpu": first[1]}, lambda _name, _attempt: runs.pop(0))["outcome"]
+        return value, len(then) - len(runs)
+
+    expect("a shape slow beside others is run alone", alone(("slow", 1.0), ("ok", 0.1)), ("ok", 1))
+    expect("the second run alone counts too", alone(("slow", 1.0), ("slow", 0.9), ("ok", 0.1)), ("ok", 2))
+    expect("a shape slow alone is slow", alone(("slow", 1.0), ("slow", 0.9), ("slow", 0.9)), ("slow", 2))
+    expect("a crash alone is a crash", alone(("slow", 1.0), ("panic", 0.1)), ("panic", 1))
+    expect("a shape at the CPU limit is not run again", alone(("slow", CPU_SECONDS), ("ok", 0.1)), ("slow", 0))
+    expect("a crash is not run again", alone(("panic", 1.0), ("ok", 0.1)), ("panic", 0))
 
     known = {"a": ("slow", "", "d"), "b": ("panic", "", "d")}
     expect("matching outcomes pass", compare([outcome("a", "slow"), outcome("b", "panic"), outcome("c", "ok")], known, known), [])

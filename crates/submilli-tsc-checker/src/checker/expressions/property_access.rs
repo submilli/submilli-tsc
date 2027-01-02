@@ -437,7 +437,10 @@ impl<'a> Checker<'a> {
         };
         // `frozen_store_parent` is `Some` only for a published store node
         // whose parent is in the same store.
-        match frozen_store_parent(self.ast, node)
+        // PORT: no operator is a container, so the walk starts above the chain
+        // of them that `node` is in (D-2113).
+        let inner = self.ast.outermost_operator(node);
+        match frozen_store_parent(self.ast, inner)
             .and_then(|parent| frozen_find_ancestor(self.ast, parent, is_container))
         {
             Some(AncestorWalk::Found(container)) => {
@@ -449,7 +452,7 @@ impl<'a> Checker<'a> {
                 container
             }
             Some(AncestorWalk::Next(next)) => find_ancestor_with_kind(self.ast, next, is_container),
-            None => find_ancestor_with_kind(self.ast, node.parent(self.ast), is_container),
+            None => find_ancestor_with_kind(self.ast, inner.parent(self.ast), is_container),
         }
     }
 

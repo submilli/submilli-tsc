@@ -54,6 +54,9 @@ impl<'a> Checker<'a> {
         target: TypeSystemEntity,
         property_name: TypeSystemPropertyName,
     ) -> i32 {
+        // PORT: the stack is searched to where the search starts
+        // (`checker::work`, D-2112).
+        self.spend(self.type_resolutions.len());
         let mut i = self.type_resolutions.len() as i32 - 1;
         while i >= self.resolution_start {
             let resolution = self.type_resolutions[i as usize];

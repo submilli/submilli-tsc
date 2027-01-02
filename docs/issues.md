@@ -147,9 +147,10 @@ fixes an entry removes it in the same change. IDs are never reused.
   1.21, 1.44 and 2.34 G instructions over 1.14 G with no misspelling: four times more per
   doubling. Long names with no misspelling and long strings stay flat to 80,000.
 - Pin behavior: not measured; the product must end such input within its budget.
-- Owner: SAF-008, which bounds name resolution, charging a work limit of the
-  program's `Budget` (SAF-002, D-069) at the suggestion with a maximum measured on the
-  corpus.
+- Owner: HRD-002 (SAF-008 before).
+- Status: closed. HRD-002 (D-2112): each candidate and each cell of the comparison is charged to the program's
+  work, past which there is no suggestion; the group names of a regular expression and the properties of a type
+  too. A name of 80,000 characters, misspelled, ends within 2.2 s (9.7 s before).
 
 ## I-015 — A long reversed chain of `extends` takes gigabytes
 
@@ -210,6 +211,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   `parseTypeArgumentsInExpression`); read, not run.
 - Owner: HRD-002 (work budgets), with a bound on the bytes the parser's scans read
   (submilli-tsc2's `MAX_PARSER_REREAD_FACTOR`) measured on the corpus.
+- Status: closed. HRD-002 (D-2112): its programs end at the program's work, within 0.9 s and 945 MB, for up to 136 KB of source.
 
 ## I-019 — Callerless tree queries recurse over the whole tree
 
@@ -245,6 +247,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   11 MB of such input passes the crash corpus's slow line. Base not measured.
 - Owner: HRD-002 (budgets and adversarial closure), with a budget for the
   diagnostics a program collects (count and bytes).
+- Status: closed. HRD-002 (D-2112): its programs end, within 1.0 s and 552 MB, for up to 585 KB of source.
 
 ## I-023 — Module resolution scans every pattern key for each specifier
 
@@ -269,7 +272,7 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: HRD-002 (budgets and adversarial closure), with a program-wide work
   budget for module resolution measured on real projects (SAF-006 dropped a
   per-program counter that a large monorepo could reach, D-076).
-
+- Status: closed. HRD-002: the product resolves no `package.json`: the pin's resolver is the dev harness's alone (D-2118).
 
 ## I-024 — A comma chain is quadratic in the checker
 
@@ -286,6 +289,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   the algorithm.
 - Owner: HRD-002 (budgets and adversarial closure), with a work budget
   charged by the side-effect walk.
+- Status: closed. HRD-002 (D-2112): its program ends, within 3.5 s and 130 MB.
 
 ## I-025 — A chain of `export *` modules is cubic in the checker
 
@@ -305,6 +309,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   TS2322 at `lib.ts(2,14)`. The product must bound the walk with a budget
   (time, memory and depth), not change it.
 - Owner: HRD-002 (budgets and adversarial closure).
+- Status: closed. HRD-002: 4,000 modules end at the program's work, after 1.5 s and 400 MB (D-2112).
 
 ## I-026 — Caller declarations drop on the caller's thread when the compile thread cannot start
 
@@ -324,6 +329,7 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: HRD-002 (budgets and adversarial closure): an iterative
   dismantling of caller-supplied contract values, or a bound on their
   depth at the API.
+- Status: closed. HRD-002: by decision (D-2118): the caller's value drops as it would wherever the caller dropped it.
 
 ## I-030 — On-demand global types of rejected constructs are not found, unlocated
 
@@ -762,8 +768,9 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Decided in PRF-001 (D-860): a directive stays TypeScript's (D-173: no
   operator row rejects or ignores it), and the API, whose files the caller
   gives, reads none; the command line's unbounded read through links is
-  a budget of the loader's: owner HRD-002 (a bound on the files a compile
-  reads).
+  a budget of the loader's.
+- Status: closed. HRD-002: a program loads 65,536 files at most (`Counter::LoadedFiles`, D-2112), after 2.2 s and 720 MB here. Test:
+  `files_through_links_meet_the_loaded_files`.
 
 ## I-052 — The command line does not run the lowering
 
@@ -834,6 +841,7 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: HRD-002 (budgets and adversarial closure): measure the bound in a
   debug build too, or document that the stack bounds hold for release
   builds only.
+- Status: closed. HRD-002: by decision (D-2118): the bounds of the stack hold for optimized builds, as `docs/architecture.md` says.
 
 ## I-073 — Upstream note: a function's `toString` gives no source text
 
@@ -916,8 +924,7 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Pin behavior: not compared; the cause is not found (the check of a
   member call on a namespace import, or the resolution of the import, is
   the place to look).
-- Owner: HRD-002 (work on source input that grows faster than the input).
-  Not INT-014's lowering.
+- Not INT-014's lowering.
 - Also (INT-014 review, round 10): no caller's package and no import is
   needed. `console.log("x");` 80,000 times takes 16.9 s (0.25 s of it in
   the lowering), and `kit.tool.m{i}(1);` 200,000 times 172 s, while
@@ -933,6 +940,9 @@ fixes an entry removes it in the same change. IDs are never reused.
 - A fix to try: `past_call_nodes` skips the labels of O-132 already; it may
   skip the call nodes whose callee asserts nothing and returns (`getEffectsSignature`
   is nil) the same way, each asked once.
+- HRD-002 (D-2112, D-2120): the walk is bounded: in one function 40,000 calls and 80,000 end at the program's work, in 8.3 and 15.7 s. What is left is the factor.
+- Owner: PRF-469.
+- Status: open.
 
 ## I-081 — A caller's declarations that give two symbols one mangled name are not rejected
 
@@ -1056,8 +1066,8 @@ fixes an entry removes it in the same change. IDs are never reused.
   (`limits/module-limits/a host function's parameters`, codegen's `Limit`
   since `b13b1727`, the load's failure before). The object-type cases have no parity test: the declarations
   are megabytes, and the module's load takes seconds (measured once, in
-  round 6). HRD-002 (budgets and adversarial closure) decides whether
-  this compiler adds a budget of its own on a declaration's object types.
+  round 6). This compiler adds no budget of its own on a declaration's
+  object types (HRD-002, D-2118): the refusal is the back end's (D-190).
 
 ## I-089 — Upstream note: a callable of more than 255 parameters is rejected by codegen
 
@@ -1141,6 +1151,7 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Pin behavior: the same messages; the cost was not compared.
 - Owner: HRD-002 (work on source input that grows faster than the input),
   beside I-080.
+- Status: closed. HRD-002: the texts of an error are memory of the program's (D-2112). Test: `the_copies_of_a_long_name_are_memory_of_the_programs`.
 
 ## I-092 — A script reaches 2.6 GB before the copy budget stops it
 
@@ -1162,6 +1173,7 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Since D-204 (2026-11-12, INT-005): the copy budget is removed, so the
   script is no `Limit` and lowers with what it holds; HRD-002 bounds the
   lowering's work and memory by one mechanism.
+- Status: closed. HRD-002 (D-2112): its program ends, within 13.8 s and 3522 MB, for up to 7427 KB of source.
 
 ## I-097 — A generic interface's members are instantiated for each instantiation the lowering meets
 
@@ -1199,6 +1211,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   its references the same way) and an instantiation of a generic alias of
   an object type, whose fields are the type and are copied at each
   instantiation.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.5 s and 252 MB, for up to 168 KB of source.
 
 ## I-098 — Top-level `const x = k.big.m;` statements are quadratic outside the lowering
 
@@ -1213,6 +1226,7 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Pin behavior: not compared; the cause is not found (a different shape
   from I-080, whose repro is expression statements).
 - Owner: HRD-002, beside I-080.
+- Status: closed. HRD-002: as I-080: 40,000 reads end at the program's work (D-2112).
 
 ## I-099 — Upstream note: a static or host value in a place of a caller's vtable interface fails at run time
 
@@ -1338,6 +1352,7 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: HRD-002, beside I-092: bound the package name the API admits,
   with the lowering's copies of names (since D-204 no copy is charged,
   the declarations' names included).
+- Status: closed. HRD-002: each copy of a name is memory of the program's (D-2112). Test: `the_copies_of_a_long_name_are_memory_of_the_programs`.
 
 ## I-103 — A merged generic interface's method costs its declarations at each instantiation, in the check
 
@@ -1357,6 +1372,7 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: HRD-002 (work that grows faster than the input), beside I-097:
   confirm the pin's behavior, and bound the instantiations a script
   causes.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.5 s and 489 MB.
 
 ## I-104 — Upstream note: `String` of an object whose own `toString` is no function gives `[object Object]`, not a `TypeError`
 
@@ -1722,7 +1738,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   application at growing arguments ends at the type depth (INT-016 review,
   round 2; `tests/lowering_declarations.rs`
   `a_lifted_generic_alias_at_growing_arguments_ends_at_the_type_depth`).
-- Owner of the rest: HRD-002, with the lowering's other bounds. A fix
+- Owner of the rest: INT-586, with the lowering's other bounds. A fix
   recovers the alias from the checker's instantiations of `Q` (its
   symbol's alias instantiation cache), so that `Q<T[]>` inside `Q<T>` is
   the back-edge `AliasRef Q [T[]]`, as for an alias the checker keeps.
@@ -1750,6 +1766,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   that names it) removed it: 101 MB resident and 0.22 s at 8,000 × 8,000.
 - Owner: HRD-002 (D-204: the lowering's work and memory that grow faster
   than the source but end).
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.6 s and 424 MB, for up to 339 KB of source.
 
 ## I-127 — An enum of a block is a `let`: a read that runs before its declaration throws
 
@@ -1916,6 +1933,7 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: SAF-011, with I-006 and I-134 (the checker's work on source
   input), or HRD-002 as for I-024: a work budget, not a changed
   algorithm.
+- Status: closed. HRD-002 (D-2112): its programs end at a limit, within 0.1 s and 80 MB, for up to 156 KB of source.
 
 ## I-140 — A condition that is a chain of `||` over a narrowable name checks in cubic time
 
@@ -2042,6 +2060,7 @@ fixes an entry removes it in the same change. IDs are never reused.
 - The pin's result: no such search (it is the lowering's, INT-016).
 - Fix: ask only identifiers that can name a top-level function (not a
   member name), or memoize by node, keeping the pin's answers.
+- Status: closed. HRD-002 (D-2112): its program ends at a limit, within 0.2 s and 50 MB.
 
 ## I-146 — The soak stage's resident-memory bound fails now and then on a loaded machine
 
@@ -2137,6 +2156,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   whole layout, 100 members of 100 fields past 18 GB; since D-394 a
   union's rest is built by name as `{}` (no field origin), and a single
   object type's rest keeps the spread's `n` layouts of `n` fields.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.3 s and 530 MB.
 
 ## I-149 — An object literal's `__proto__` property sets the prototype
 
@@ -2441,6 +2461,7 @@ INT-030.
 - Owner: HRD-002, with I-071. Measure the bounds in a debug build too,
   or state that the tests hold for release only and gate debug runs
   accordingly.
+- Status: closed. HRD-002: by decision (D-2118): the bounds of time and of the stack hold for optimized builds, as `docs/architecture.md` says.
 
 ## I-167 — An element of an array, a tuple or a string by a key that may name a member
 
@@ -2899,6 +2920,7 @@ INT-030.
 - No finding until HRD-002 (D-204: work that grows faster than the
   source but ends). Owner: HRD-002 (a memo of the outer type parameters
   by enclosing function, if the measurement there calls for it).
+- Status: closed. HRD-002: 660 levels end at the program's work after 2.3 s (D-2112).
 
 ## I-201 — A time-bound test of wall clock fails under load
 
@@ -2915,6 +2937,7 @@ INT-030.
   or a count of work (as the budgets count), in place of the seconds.
 - Owner: HRD-002 (the lowering's costs and their tests); the same form
   as I-166's time bounds in a debug build.
+- Status: closed. HRD-002: a test of time that fails beside other work runs again alone (D-870, D-2118).
 
 ## I-202 — A `let` or `const` that is a statement's body was a local of no block (fixed in INT-021)
 
@@ -3749,6 +3772,7 @@ INT-030.
 - TypeScript (`tsc`): the same search (`getContextualTypeForArgument`'s
   `indexOf`), quadratic too; no wrong result.
 - Owner: HRD-002 (the lowering's work bounds), with a per-call index.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.5 s and 112 MB, for up to 117 KB of source.
 
 ## I-241 — STC0036 (G2) rejects an array of arrays given to a readonly array of readonly arrays three levels deep
 
@@ -3807,6 +3831,7 @@ INT-030.
 - Owner: HRD-002 (the lowering's work bounds: a program-wide cap on
   undecided questions, after which each is refused unwalked), or INT-047,
   which removes the defence.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.1 s and 50 MB.
 
 ## I-243 — A generic value spread from an array literal into an array literal is refused by the defence
 
@@ -4884,6 +4909,7 @@ INT-030.
 - Fix: the slot type asked once per literal (a memo by node), or only of a
   use whose own type the tree has none of.
 - Owner: HRD-002 (the lowering's work and its checker questions, D-204).
+- Status: closed. HRD-002: 700 levels end within a second (D-2112).
 
 ## I-475 — A member of an unreached `this` as a destructuring assignment's or a loop head's target is refused
 
@@ -5048,6 +5074,7 @@ INT-030.
   element named as one of the sources' static methods, a pass of the
   same order (measured by INT-068's rust review: depth 300, 2.5 s and
   4.3 GB against 1.7 s and 2.9 GB; HRD-002's with the rest).
+- Status: closed. HRD-002 (D-2112): its program ends at the program's memory, within 2.3 s and 2571 MB.
 
 ## I-292 — A generic function as a default of an unannotated declaration's pattern is refused as a use at the pattern's implied type
 
@@ -5137,7 +5164,7 @@ INT-030.
   object literal's contextual type is the pattern's implied type, which
   the generic-value rule reads at the property past its depth budget as
   undecided (D-339's fail-safe). At depth 300 it lowers.
-- An over-refusal at a depth the budgets own. Owner: HRD-002.
+- An over-refusal at a depth the budgets own. Owner: PRF-467.
 
 ## I-295 — A pattern as an object rest's target in an assignment
 
@@ -5263,7 +5290,7 @@ INT-030.
   nested blocks): the contract's measure holds and the back end runs it
   at 1014 blocks; ours refuses past 1013.
 - An over-refusal of one level at the tree-height limit (conservative, no
-  tree past the contract's measure). Owner: HRD-002 (budgets at their
+  tree past the contract's measure). Owner: INT-586 (budgets at their
   edge), which measures each height row against the contract's own
   measure.
 
@@ -5725,7 +5752,7 @@ INT-030.
   chains, template literals or spreads into intermediate declarations",
   names no repair such a program can follow. Bounded (3,000 names stop at
   the same limit), no crash.
-- Owner: HRD-002 (budgets: a limit's help that names the construct, or a
+- Owner: INT-586 (budgets: a limit's help that names the construct, or a
   chain of the tests balanced so its height grows with the logarithm of
   the names).
 
@@ -5973,6 +6000,7 @@ INT-030.
   `get_flow_type_of_reference`); the rule of row
   `builtin-namespace-write` resolves each alias once.
 - Owner: HRD-002 (bounded work of the checks after the check).
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 6.7 s and 87 MB, for up to 904 KB of source.
 
 ## I-355 — A long chain of classes whose statics read `this` lowers in cubic time
 
@@ -5985,6 +6013,7 @@ INT-030.
   `resolved_static`).
 - Owner: HRD-002 (bounded lowering work; a memo of the resolution by the
   running class and the name, or a budget).
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 3.1 s and 339 MB.
 
 ## I-357 — The copies of statics see the script's classes only
 
@@ -6077,6 +6106,7 @@ INT-030.
   instance's chain.
 - Owner: HRD-002 (work the lowering does that grows faster than the
   source, D-204): one pass over the classes for every class's subclasses.
+- Status: closed. HRD-002 (D-2112): its program ends, within 3.6 s and 889 MB.
 
 ## I-367 — A value of the type `(typeof C)[K]` is refused
 
@@ -6159,7 +6189,7 @@ INT-030.
   type at each read; the views' questions take under 2 % of it.
 - Owner: HRD-002 (budgets and adversarial closure): a budget on the
   lowered tree's size, or a shared type the reads name.
-
+- Status: closed. HRD-002 (D-2112): its program ends at the program's memory, within 1.2 s and 1707 MB.
 
 ## I-385 — An import or a re-export whose names TypeScript's import elision drops still loads its package
 
@@ -7346,6 +7376,7 @@ said:
   sort of deferred diagnostics in a profile of a similar program).
 - Fix: find the quadratic step (compare the pin), and bound or remove it.
 - Owner: HRD-002 (D-566).
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.4 s and 184 MB, for up to 348 KB of source.
 
 ## I-494 — A read of an evolving variable of a type holding the error's `any` deeper is refused beside it
 
@@ -7385,6 +7416,7 @@ said:
 - Fix: find the step whose work grows with the chain's square per operand
   (compare the pin), and bound it.
 - Owner: HRD-002 (D-570).
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 2.4 s and 50 MB.
 
 ## I-496 — The places of a circular pattern read no criterion decides yet
 
@@ -7484,7 +7516,7 @@ said:
   against about 0.2 s with `L20<T>` as the member's type itself; the
   test `the_views_bound_counts_every_position_of_a_member` bounds it at
   5 s.
-- Owner: HRD-002 (the lowering's work and memory, budgets): a bound of
+- Owner: INT-586 (the lowering's work and memory, budgets): a bound of
   the lowering's type writing and the views' questions as a `Limit`, and
   views of such types within it.
 
@@ -7568,6 +7600,7 @@ said:
   chain, and each asks along the chain again.
 - Owner: HRD-002 (budgets, D-575): the walk's work bounded as a `Limit`,
   or the symbols of a chain found once.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 1.8 s and 50 MB.
 
 ## I-503 — A narrowing by `Array.isArray` of a utility type over a mixed bound does not load
 
@@ -7633,6 +7666,7 @@ said:
   `check_nested_generic_flow` before the views' refusal (I-498).
 - Owner: HRD-002 (budgets, D-578): the rule's walk once per type, or
   bounded as a `Limit`.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.1 s and 50 MB.
 
 ## I-506 — A destructuring assignment's target of a circular pattern variable is not met as its write
 
@@ -8234,7 +8268,7 @@ said:
 - Fix: keep `has_a_generic_call_signature`'s answer per member type, or
   charge the union's size.
 - Owner: HRD-002 (the lowering's work bounds, D-204, D-613).
-
+- Status: closed. HRD-002 (D-2112): its program ends, within 22.8 s and 1037 MB, for up to 2224 KB of source.
 
 ## I-528 — A composite of a shape the lowering refuses whatever its parts, beside an error in a part, is covered
 
@@ -8601,6 +8635,7 @@ said:
 - Fix: a rooted use whose type is past the contract's limits reports the
   limit (the lowering's `TypeLimit` asked of it).
 - Owner: HRD-002 (the lowering's limits and bounds, D-627).
+- Status: closed. HRD-002: by decision (D-2117).
 
 ## I-539 — An application of a generic declaration refused through the alias, beside an argument of its own
 
@@ -8939,6 +8974,7 @@ said:
 - Fix: the lowering's types shared, not written out at each use (HRD-002's
   work and memory budget).
 - Owner: HRD-002 (D-204).
+- Status: closed. HRD-002 (D-2112): its programs end at the program's memory or the program's work, within 3.4 s and 1406 MB.
 
 ## I-546 — Covering forms around a class refused for a covered or rooted member
 
@@ -9438,6 +9474,7 @@ said:
 - Fix: the lowering's work per class of a chain bounded by the chain once
   (a member or a base asked of each class once, not again per subclass).
 - Owner: HRD-002 (the lowering's work and memory, D-204).
+- Status: closed. HRD-002 (D-2112): its program ends at the program's memory, within 7.2 s and 2247 MB.
 
 ## I-553 — Covering forms INT-113's own probes leave
 
@@ -9586,6 +9623,7 @@ said:
 - Fix: the pattern's check and lowering bounded by the pattern's size
   (each level's element reads made once, not again per level below).
 - Owner: HRD-002 (the lowering's work, D-204).
+- Status: closed. HRD-002 (D-2112): its program ends, within 2.5 s and 615 MB.
 
 ## I-555 — A wide array binding pattern takes time quadratic in its width
 
@@ -9608,6 +9646,7 @@ said:
   width as the time does. Not INT-123's (unchanged by it); a reason to
   run the suite at few threads until the fix.
 - Owner: HRD-002 (the lowering's work, D-204).
+- Status: closed. HRD-002 (D-2112): its program ends, within 2.7 s and 127 MB.
 
 ## I-556 — An abstract method's default is refused beside the pin's TS2371
 
@@ -9672,6 +9711,7 @@ said:
 - Fix: a budget that ends such a check within the limits (HRD-002's
   adversarial closure), or the shape listed as the pin's cost.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 2.4 s and 65 MB.
 
 ## I-559 — A member read straight off a package call's alias result gives a module that does not load
 
@@ -9909,6 +9949,7 @@ said:
 - Owner: HRD-002 (D-204: work in the lowering that grows faster than the
   source but ends is no finding until then): share the per-class record
   with the lowering's copies.
+- Status: closed. HRD-002: ends at the program's memory (D-2112), at 2.3 GB.
 
 ## I-570 — A spread of a value of a type parameter whose constraint is a mapped type over `this` keeps the class's methods
 
@@ -10957,6 +10998,7 @@ said:
 - Owner: HRD-002 (budgets): share a module's surface types by mangled
   name instead of copying them per module, or bound the declaration's
   size.
+- Status: closed. HRD-002: a surface's copies are memory of the program's (`charge_surface`, D-2112). Test: `a_chain_of_modules_that_export_each_others_interfaces_ends_at_its_memory`.
 
 ## I-621 — Upstream: `exported_signature_types` takes a synthesized utility alias for a private type
 
@@ -11789,6 +11831,7 @@ said:
   declaration resolves up the chain (CD-046's mark), would make it
   linear; until then a budget on the listing's size, measured, is the
   bound.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's memory, within 1.0 s and 1030 MB.
 
 ## I-660 — An element access of another package's `private` static by a key of several literals is not refused
 
@@ -12876,6 +12919,7 @@ said:
 - Owner: HRD-002 (D-204: work that grows faster than the source but ends
   is no finding until then), with the measure of where the lowering
   spends it (each class's members, inherited views, per-class tables).
+- Status: closed. HRD-002 (D-2112): its program ends, within 2.3 s and 710 MB.
 
 ## I-714 — A `?.` read stored at a declared type narrower than the chain's fails the validator
 
@@ -12941,6 +12985,7 @@ said:
   flow node as `stored_reads::ReduceStacks`' callers do, ideally by one
   shared type for both walks (the review's clean-code note), with a
   timing test of the shape once a program reaching it is found.
+- Status: closed. HRD-002: its states read the checker's flow nodes, which are the program's work (D-2112).
 
 ## I-717 — A holding local decided past its flow walk is refused where TypeScript narrows it present
 
@@ -13027,10 +13072,9 @@ said:
   TypeScript narrows `G` to `1` after the `try`, and JavaScript returns
   2. An over-refusal (fail-safe: no unsound tree).
 - Pin: accepts it.
-- Owner: HRD-002 (budgets and adversarial closure): keep the stacks per
+- Owner: PRF-467: keep the stacks per
   node by a bound no ordinary program reaches (measured), or merge stacks
-  by the labels they share, with a test at the edge. Pick up with
-  HRD-002.
+  by the labels they share, with a test at the edge.
 
 ## I-720 — A `for…of` declaration's pattern is no holding local's source
 
@@ -13394,7 +13438,7 @@ said:
   DIA-002.
 - Owner: HRD-002 (budgets and adversarial closure: a source of this
   shape must end within the program's work and memory budgets).
-
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 3.0 s and 288 MB.
 
 ## I-744 — The hints' enclosing walk is linear in the depth for each diagnostic of no node
 
@@ -13412,6 +13456,7 @@ said:
   start (a search by position through the children), not every holder
   of every diagnostic.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends, within 2.5 s and 374 MB, for up to 587 KB of source.
 
 ## I-745 — A hint's contextual-type query walks up the expressions around its node
 
@@ -13430,6 +13475,7 @@ said:
   contextual type the check computed for the node (the typed facts'
   `contextual` covers only nodes the check recorded it for).
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.4 s and 53 MB.
 
 ## I-747 — The syntax gate's recovery drops by position, not by cause
 
@@ -13464,6 +13510,7 @@ said:
 - The fix: build each scope's candidate list once per program and share
   it across the diagnostics of one name.
 - Owner: HRD-002 (D-842: no finding until then).
+- Status: closed. HRD-002 (D-2112): its programs end, within 0.2 s and 159 MB, for up to 117 KB of source.
 
 ## I-750 — A global function declared in many modules of a package costs the lowering quadratic time
 
@@ -13478,6 +13525,7 @@ said:
 - The fix: find the declarations of each scope once, by symbol, not by a
   search over the program's declarations per declaration.
 - Owner: HRD-002 (D-204: no finding until then).
+- Status: closed. HRD-002: 16,000 declarations take 1.5 s, linear beside their errors.
 
 ## I-751 — The pin's check of deep array literals with holes is quadratic
 
@@ -13492,6 +13540,7 @@ said:
 - The fix: none in the pin's algorithm (refactor rules); a work budget
   for the check (HRD-002).
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends, within 2.0 s and 192 MB, for up to 197 KB of source.
 
 ## I-752 — The gate's overload-set time bound fails now and then on a loaded machine
 
@@ -13559,6 +13608,7 @@ said:
 - Pin behavior: the pin's own check of the same program is linear per
   `delete` (it caches the flow types the lowering asks again).
 - Owner: HRD-002 (the lowering's work, D-204).
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 3.2 s and 50 MB, for up to 254 KB of source.
 
 ## I-756 — The covering by what a reported form makes is by type and class identity
 
@@ -13928,6 +13978,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   from this repository); the shape is one HRD-002 closes by budgets.
 - Owner: HRD-002 (budgets and adversarial closure). Pick up with HRD-002's
   adversarial shapes; run the repro only under a memory cap.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's memory, within 2.3 s and 1949 MB, for up to 134 KB of source.
 
 ## I-773 — A `NaN` enum member is typed as always truthy
 
@@ -13986,6 +14037,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   rule of PRF-016's writes types).
 - Owner: HRD-002 (budgets and adversarial closure). Run the repro only
   under a memory cap.
+- Status: closed. HRD-002 (D-2112): its program ends, within 1.5 s and 131 MB, for up to 547 KB of source.
 
 ## I-776 — Row `object-type-truthiness` makes a class whose members narrow its own values circular
 
@@ -14039,6 +14091,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   inferred functions: 0.94 s/3.7 s, the same slope).
 - Owner: HRD-002 (budgets and adversarial closure): a depth budget or an
   indexed cycle search for the resolution stack.
+- Status: closed. HRD-002 (D-2112): its program ends, within 1.0 s and 237 MB, for up to 333 KB of source.
 
 ## I-778 — A member or an element narrowed twice to `Function` is `never` in `submilli` mode
 
@@ -14189,6 +14242,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `nested_generic_calls_in_a_loop_cost_what_the_pins_cost`).
 - Owner: HRD-002 (budgets on source input). Pick up with HRD-002's
   per-program check budget.
+- Status: closed. HRD-002: ends at the program's memory (D-2112), at 1.2 GB.
 
 ## I-786 — The strict check's nested runs reach the instantiation depth the pin does not
 
@@ -14343,6 +14397,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   candidate's 0.155 s and 2.17 s.
 - Owner: HRD-002 (budgets and adversarial closure). Run the repro only
   under a memory cap.
+- Status: closed. HRD-002 (D-2112): its program ends at a limit, within 0.2 s and 447 MB.
 
 ## I-791 — O-172 does not read a generic rest constrained by a tuple
 
@@ -14451,6 +14506,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: free the printer's synthetic nodes once a message is rendered, or
   render into a scratch arena per diagnostic.
 - Owner: HRD-002 (budgets and adversarial closure: memory). Pick up there.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.7 s and 664 MB, for up to 556 KB of source.
 
 ## I-796 — An absorbed site passes the members of its own literal key again at each site
 
@@ -14468,6 +14524,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: keep a reduction's members of one key in a chain of their own,
   passed whole, or cut a passed member once its key's own check met it.
 - Owner: HRD-002 (budgets and adversarial closure). Pick up there.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 11.3 s and 174 MB, for up to 1619 KB of source.
 
 ## I-797 — A fresh literal with a spread holds members its type does not list
 
@@ -14731,6 +14788,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: charge the lowering's walk of nested values to the type nesting
   budget before the work, so a nest past the limit stops in linear time.
 - Owner: HRD-002 (budgets and adversarial closure; the lowering's work).
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.1 s and 50 MB.
 
 ## I-813 — Row `generic-limits` misses a tuple read by a computed key of an object pattern
 
@@ -14790,6 +14848,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: find the strict check's per-write work over the union's members
   (a hook run per member per write) and key it by the pair.
 - Owner: HRD-002 (budgets and adversarial closure).
+- Status: closed. HRD-002 (D-2112): its program ends, within 4.4 s and 1126 MB, for up to 122 KB of source.
 
 ## I-816 — Many comparisons of weak-typed parameters are superlinear in `submilli` mode
 
@@ -14802,6 +14861,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: profile the strict check's work per comparison in a body of many
   parameters (a deferred site's rerun per statement).
 - Owner: HRD-002 (budgets and adversarial closure).
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.3 s and 129 MB, for up to 233 KB of source.
 
 ## I-817 — O-185's elaboration of a deeply nested generic target prints each level's fresh instance
 
@@ -14825,6 +14885,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: bound the elaboration's printing by HRD-002's mechanism (D-842),
   or elaborate the row's error against the target as written.
 - Owner: HRD-002 (the diagnostics' work and memory, D-842).
+- Status: closed. HRD-002: what an elaboration prints is the program's work and memory (D-2112).
 
 ## I-818 — Prelude-container views PRF-023 left over-refused
 
@@ -15024,6 +15085,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   value), or memoize the elaboration per node and target.
 - Owner: HRD-002 (the diagnostics' work and memory, D-842); pick up
   there.
+- Status: closed. HRD-002 (D-2112): its program ends at a limit, within 3.3 s and 189 MB.
 
 ## I-828 — The overload site infers a generic implementation's instance once per overload
 
@@ -15042,6 +15104,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   in its parameters, and share the inference among overloads of one
   parameter list; or bound the overloads the strict check relates.
 - Owner: HRD-002 (budgets and adversarial closure); pick up there.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.5 s and 168 MB, for up to 1499 KB of source.
 
 ## I-831 — O-132 takes any call of a value of the program as one that may run the reading function
 
@@ -15092,7 +15155,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   work budget bounds it, though the notes' loop looks at the budget only
   between diagnostics. Cost that grows faster than the source but ends
   is no finding until HRD-002 (D-842).
-- Owner: HRD-002 (diagnostics' precision beside their cost, D-842), or a
+- Owner: PRF-205 (diagnostics' precision beside their cost, D-842), or a
   DIA row that revisits the notes' anchors first; pick up there.
 
 ## I-833 — The call nodes of a long `&&` chain of calls meet the pin's quadratic `add_antecedent`
@@ -15109,6 +15172,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: a set beside the label's antecedents for its duplicate test, or
   the operands' call nodes collapsed into the expression's one node.
 - Owner: HRD-002 (budgets and adversarial closure); pick up there.
+- Status: closed. HRD-002: the binder's work ends it, where the pin is quadratic (D-2118).
 
 ## I-834 — Nested `try … finally` blocks with calls grow faster than the base
 
@@ -15129,6 +15193,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: one call node per `finally` start for the ranges together, and
   the run of a nested `finally`'s nodes passed once per reading function.
 - Owner: HRD-002 (budgets and adversarial closure); pick up there.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.1 s and 50 MB.
 
 ## I-835 — The call nodes are a constant factor of 2× to 4× on the pin's quadratic walks past calls
 
@@ -15227,6 +15292,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   of the reference), or make the call node the FlowCall's own flag; walk
   the second time only where a diagnostic is reported at the read.
 - Owner: HRD-002; pick up there.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.1 s and 50 MB.
 
 ## I-836 — A namespace's mutable export holds no narrowing where nothing writes it
 
@@ -15475,6 +15541,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: a work budget on the flow walk (a `Limit` where the pin would
   spend without bound), with HRD-002's adversarial closure.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its programs end at the program's work, within 2.5 s and 71 MB.
 
 ## I-846 — A long `||` chain of `??` conditions with element reads is cubic
 
@@ -15508,6 +15575,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: with HRD-002's work budgets (the walk over the chain's element
   references and operands).
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.8 s and 50 MB.
 
 ## I-847 — A loop inside a `finally` is typed from the `try`'s normal completion only
 
@@ -15569,6 +15637,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   and more generic functions over one brand, cost nothing (five reads: 3.5
   s and 16 s). The pin's union limits bound it.
 - Owner: HRD-002: the values of one object part share its members.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 1.9 s and 50 MB.
 
 ## I-853 — A cast of a `NaN` enum member to a brand of it stops at run time
 
@@ -15683,7 +15752,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (0.69 s) (the performance review's `tests8` and `fill`).
 - Fix: with HRD-002's work budgets, price the queries by what they walk, or
   record the unstable narrowing in the flow walk itself.
-- Owner: HRD-002.
+- Owner: PRF-467.
 
 ## I-859 — A write of a member a class lacks through a narrowed value that is no literal `this`
 
@@ -15712,6 +15781,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   that `&&`s them and 300 tests of it take 21 s where the base takes 7 s.
 - Fix: HRD-002's work budgets.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 3.6 s and 50 MB, for up to 188 KB of source.
 
 ## I-861 — Reads in the clauses of a `switch` whose tests write a property cost the clauses squared, or cubed
 
@@ -15733,6 +15803,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   tests before every earlier clause again.
 - Fix: index the ranges of a run by what they write, as its writes are.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.4 s and 161 MB, for up to 178 KB of source.
 
 ## I-862 — A read a finished loop widens through another variable has no note of row `loop-incomplete-narrowing`
 
@@ -15786,6 +15857,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: end the check's walks where a limit latched, as the walks for notes
   end past their allowance (`Checker::note_work_spent`).
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.1 s and 50 MB.
 
 ## I-865 — Nested flow questions overflow the stack past the walk's limit
 
@@ -15800,6 +15872,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: a depth budget that nested walks share, measured at the documented
   stack size (`FlowState::depth` started from the asking walk's).
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.7 s and 50 MB.
 
 ## I-866 — A key that TypeScript names only by its flow walk names no one property
 
@@ -16017,6 +16090,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   types, I-870) and the program was accepted. The memory is bounded by the
   limit (the name is held once), and a key's own length is written once.
 - Owner: HRD-002 (D-204, D-984).
+- Status: closed. HRD-002: a limit as any (D-2118).
 
 ## I-876 — A `switch` over an enum through a re-export of it is not exhaustive
 
@@ -16230,6 +16304,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   assignable to their intersection; an answer for a union's members together;
   a type kept for a constant key's name.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends, within 5.6 s and 229 MB, for up to 253 KB of source.
 
 ## I-885 — `JSON.stringify(v) ?? ""` throws where `v` is `undefined`
 
@@ -16405,6 +16480,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   flow walk's own cost of the reads, which is the base's.
 - Fix: the loops of a block listed once, by position.
 - Owner: HRD-002 (D-204, D-842).
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.2 s and 69 MB.
 
 ## I-895 — A chain of `??` whose operands are each of a type of their own is typed once a link
 
@@ -16415,6 +16491,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (`generic_conversions::slot_type`), a union of every operand before it.
 - Fix: a slot's type kept by the link.
 - Owner: HRD-002 (D-204, D-842).
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.7 s and 54 MB.
 
 ## I-896 — A function that declares its `this` keeps a literal written at the site by its member
 
@@ -16448,6 +16525,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Cause: to measure; the check of the program is not the cost of a call's own
   member, so the likely one is the literal's type at each read of `api`.
 - Owner: HRD-002 (D-204, D-842).
+- Status: closed. HRD-002 (D-2112): its program ends at the program's memory, within 4.0 s and 1423 MB, for up to 258 KB of source.
 
 ## I-898 — `fresh_values.rs` holds two concerns
 
@@ -16475,6 +16553,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   again).
 - Fix: the plain key where the source holds none of the set's functions.
 - Owner: HRD-002 (D-204, D-842).
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.2 s and 180 MB, for up to 246 KB of source.
 
 ## I-900 — A guard whose body calls something the member proof cannot follow is rejected
 
@@ -16574,6 +16653,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: one flow walk for all signatures of a body, the types of a path kept
   for each flow node.
 - Owner: HRD-002 (D-204, D-984).
+- Status: closed. HRD-002 (D-2112): its program ends, within 1.4 s and 50 MB.
 
 ## I-902 — A diamond of interfaces makes an exponential walk of their bases
 
@@ -16586,6 +16666,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   comment names the corpus case that meets it.
 - Fix: a set of the types met in one walk, which changes no answer.
 - Owner: HRD-002 (every adversarial shape ends within a budget).
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.1 s and 50 MB.
 
 ## I-903 — A long `||` of logical assignments is checked in more than quadratic time
 
@@ -16609,6 +16690,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Ours: the time above; it ends, with the pin's own limit.
 - Fix: with HRD-002's work budgets.
 - Owner: HRD-002 (D-204, D-984).
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 2.3 s and 50 MB.
 
 ## I-904 — A left side whose type is still to infer may be of any value while another type is inferred
 
@@ -16900,6 +16982,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Ours: the times above; they end.
 - Fix: with HRD-002's work budgets.
 - Owner: HRD-002 (D-204, D-984).
+- Status: closed. HRD-002: each of its programs ends at the program's work or within 2.5 s (D-2112).
 
 ## I-920 — A right operand of `??` that reads an element of a value narrowed to `never` is refused
 
@@ -17040,6 +17123,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Nested patterns with defaults are exponential in the pin's own check (20 levels
   pass 20 s before PRF-007 too).
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 7.6 s and 995 MB, for up to 223 KB of source.
 
 ## I-929 — A `flat` of an array type that expands at each level runs out of memory in the lowering
 
@@ -17053,6 +17137,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   in 9 s, and `flat(6)` passes 8 GB.
 - TypeScript: accepts `flat(8)`; TS2589 from a deeper level on.
 - Owner: HRD-002.
+- Status: closed. HRD-002: ends at the program's work (D-2112), at 1.8 GB.
 
 ## I-930 — A defaulted property is refused of a literal that spreads literals alone
 
@@ -17186,6 +17271,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - The long fuzz meets it with no class (PRF-234, its review base `abfb42fec` too; seeds 234 and 1734 of 1,500 scripts each,
   one of each): `const [{ p: z0 }, [w0, , v0 = "v"]] = [{ p: String(b) }, [String(b), "h"]];` within a function of a `try`.
 - Owner: HRD-002, with the program as a test.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.1 s and 50 MB.
 
 ## I-986 — An operator of many operands of distinct object types takes time that grows faster than the source
 
@@ -17200,6 +17286,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   since INT-161, 2.6 s and 28 s, where the base, which typed it `false`, took 0.1 s
   and 0.3 s.
 - Owner: HRD-002 (work that grows faster than the source, D-204).
+- Status: closed. HRD-002 (D-2112): its programs end at the program's work, within 2.2 s and 50 MB.
 
 ## I-1044 — Upstream note: string conversion and `JSON.stringify` call a `toString` or `toJson` of another signature
 
@@ -17397,6 +17484,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: ask for a member's symbol only where the first name of its chain is
   `globalThis` or a namespace import.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 1.7 s and 75 MB.
 
 ## I-1194 — A comparison with `true` narrows by the truth of what a name holds
 
@@ -17442,6 +17530,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   key, a parameter and a literal take the base's time.
 - Fix: do not ask the list again while the same type is being resolved.
 - Owner: HRD-002 (D-204, D-984).
+- Status: closed. HRD-002 (D-2112): its program ends, within 1.2 s and 50 MB.
 
 ## I-1224 — Upstream note: a variable a function initializes is not guarded before that
 
@@ -17571,6 +17660,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   are TypeScript's and the row's.
 - Fix: follow a pair of a spread's value and a name once.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's memory, within 0.5 s and 996 MB.
 
 ## I-1314 — A function or a variable a package exports as a type alone is not in its declaration
 
@@ -17841,6 +17931,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   each type is asked once, so only types and classes that share a name meet.
 - A fix: compare the names of the type's required properties first.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends, within 4.1 s and 313 MB, for up to 217 KB of source.
 
 ## I-1356 — A value of `Object.assign` of several optional sources of no one type doubles
 
@@ -17855,7 +17946,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   too), and of a member that only some values of the target's union have. A
   source of any other object type is one type (`Partial`) and does not double.
 - TypeScript: accepts them.
-- Owner: HRD-002.
+- Owner: INT-586.
 
 ## I-1357 — A call's or a function's result in an argument of `Object.assign` is compared leniently
 
@@ -17937,6 +18028,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   bound; these programs are below it or ask none.
 - Fix: find which walk visits a shared type again, and keep its answer per type.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.1 s and 54 MB.
 
 ## I-1375 — An object type of thousands of intersections with a generic mapped type passes the size limit a level sooner
 
@@ -17957,7 +18049,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (350 do not), where `48a2ad36` runs 450 and meets it at 500.
 - Fix: a tree that shares a type written twice, or a lowering whose limit counts a
   shared type once.
-- Owner: HRD-002.
+- Owner: INT-586.
 
 ## I-1376 — Upstream note: a type argument with a utility type over a type parameter is tested by a descriptor that throws
 
@@ -18134,7 +18226,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   written out inside each path to it; of six, 3.5 s where the review base took 0.14 s. The
   review base's front end lowers both; its back end refuses six of them ("exceeds 32768 steps")
   and does not end for seven.
-- Owner: HRD-002 (the budgets).
+- Owner: INT-586 (the budgets).
 
 ## I-1442 — An element of a string beside a generic mapped type is an internal failure
 
@@ -18356,6 +18448,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: relate each distinct type of the computed values once at each type of a member
   (each literal of one shape has a type of its own).
 - Owner: HRD-002 (D-204, D-984).
+- Status: closed. HRD-002 (D-2112): its program ends, within 2.9 s and 175 MB, for up to 149 KB of source.
 
 ## I-1528 — A chain of `||` over literals with no written type grows by the cube of its length
 
@@ -18364,6 +18457,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   over 60 s at 500. It ends; with a type written of `x` it takes 0.1 s at 400.
 - TypeScript: accepts it; the pin's own cost is to be measured.
 - Owner: HRD-002 (D-204, D-984).
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 2.6 s and 122 MB.
 
 ## I-1554 — Upstream note: a `for…of` head's variable that is assigned and then captured gives a module that does not load
 
@@ -18439,6 +18533,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: the call is accepted.
 - Ours: accepted below the limit, after work that is not priced. It ends.
 - Owner: HRD-002 (work that grows faster than the source, D-204), with I-986.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 2.1 s and 63 MB.
 
 ## I-1558 — A stored read put into an array declared empty is read at its type in silence
 
@@ -18567,6 +18662,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: the interface's accessor kept by its symbol, and the bound of HRD-002 on the
   walk.
 - Owner: HRD-002.
+- Status: closed. HRD-002: its programs take 0.7 s and 0.1 s.
 
 ## I-1614 — Upstream note: a local of a type parameter's type takes a present `undefined` as missing
 
@@ -18701,6 +18797,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   own work budget, in place of the constant; the time stays the checks' number times
   one check's.
 - Owner: HRD-002 (budgets). Test: `a_read_past_the_last_check_is_refused`.
+- Status: closed. HRD-002: D-2114: the checks end by their work together. Tests: `a_chain_of_typed_locals_is_checked_to_its_end`, `a_chain_of_checks_ends_within_the_programs_work`.
 
 ## I-1675 — An error in another function leaves every local that holds a stored read at its throw
 
@@ -18921,6 +19018,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   one type are asked of once.
 - TypeScript: accepts each in little time.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends, within 1.0 s and 729 MB.
 
 ## I-1734 — Reads of a setter alone that no signature tells are accepted
 
@@ -19043,6 +19141,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Cause: not looked into further. The rules' layer reads these once each; the lowering has most of it, and
   a program with a type error elsewhere still takes 1.1 s and 1.3 GB at the base.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.6 s and 1247 MB.
 
 ## I-1738 — Each use of a view asks each setter's name of each member of its union
 
@@ -19140,6 +19239,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   - a caller's use of a type of `n` names whose constraints all name one other (`I0[]`)
     is quadratic, as each reserved alias declares `infer I0` again: 4 s at 8,000 names.
 - Each ends, by the contract's limits. TypeScript's results.
+- Status: closed. HRD-002 (D-2112): the chain of 300 aliases ends at the program's memory, after 0.9 s and 1.7 GB; the nested `infer` names end at its
+  work from 100 levels, after some 2 s (8 s before); the names of one constraint take 0.3 s at 8,000 and 0.8 s at 20,000. The walk of
+  `type_variables` stays: it is a type's parts times its levels, both within the contract's limits.
 
 ## I-1794 — The declaration of a package that upstream's front end compiled drops the statics of a class it does not export
 
@@ -19188,6 +19290,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `is_dependency_class` first saves the names of the package's own classes.
 - TypeScript: accepts it in little time.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's memory, within 3.1 s and 1325 MB.
 
 ## I-1854 — A member that a computed name may write, in a literal that is spread, is accepted
 
@@ -19243,6 +19346,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Pin: no counterpart, as it lowers nothing.
 - It ends, and no size stops it. Fix: find what each member's lowering asks of every other.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's memory, within 0.7 s and 1703 MB, for up to 103 KB of source.
 
 ## I-1858 — A literal whose one member is refused beside a spread has the error at each member
 
@@ -19287,6 +19391,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   asked of, here the operand of each site's own cast, and walks the variable's value again.
 - It ends: a walk stops at 4,096 values. Fix: keep it for the variable's initializer too.
 - Owner: HRD-002.
+- Status: closed. HRD-002: 800 sites take 1.6 s; more end at the program's work (D-2112).
 
 ## I-1862 — A held value that a call gives beside a made one of its type is accepted
 
@@ -19321,6 +19426,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Pin: accepts it. The walk that finds an element's contextual type, or its assigned one, starts again
   from the target for each element, and passes the parentheses each time (compare I-555).
 - It ends. Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 1.4 s and 50 MB.
 
 ## I-1865 — Many targets of a pattern that take one wide literal relate its elements again each
 
@@ -19331,6 +19437,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: keep what is related by the value and the slot's type (`strict_check_parts_taken`,
   `profile/pattern_values.rs`).
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 7.8 s and 63 MB.
 
 ## I-1866 — A held value that a union drops in a pattern's value has two errors
 
@@ -19386,7 +19493,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - PRF-133 takes twice as long (two flags of 250 tests: 4 s for 2 s; of 500: 31 s for 15 s), at the
   same growth: it asks by the names too.
 - Owner: HRD-002 (work of the product's walks that is not priced).
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 3.1 s and 50 MB.
 
 ## I-1916 — A test by a name read from a name of an object the value no longer holds counts as its own
 
@@ -19461,6 +19568,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `unknown`; where it states the type it holds the copies itself. The work ends.
 - Fix: list the field on the classes that the program names alone.
 - Owner: HRD-002.
+- Status: closed. HRD-002: each class's copy of the type is memory of the program's (D-2112): 4,000 classes end at the limit after 1.5 s.
 
 ## I-1948 — A type of a declaration that names a type parameter outside its scope is found by the lowering alone
 
@@ -19475,6 +19583,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   left out (D-1368).
 - Fix: `check_references` follows the binders of a type.
 - Owner: HRD-002.
+- Status: closed. HRD-002: the declaration is named as malformed (`global_scope/well_formed.rs`, `check_type_parameters`).
 
 ## I-1974 — A rest parameter of an interface over an array is refused
 
@@ -19529,6 +19638,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - The checker's own resolution of a union's signatures takes the time, not a rule of the layer.
 - Pin: not measured.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends, within 4.1 s and 297 MB, for up to 715 KB of source.
 
 ## I-2007 — The repair of an array filled with no type argument misses some forms
 
@@ -19719,6 +19829,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   in a `Cast`), and finds its overload among the N. It ends, and no source grows it past signatures
   × calls (D-204).
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.3 s and 50 MB.
 
 ## I-2041 — Uses of an overloaded function's value that TypeScript takes and the lowering refuses
 
@@ -19774,7 +19885,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   package's overload set is checked there (INT-125), since its value was refused before.
 - The limit is of a type the program has, not of a view the lowering writes: count the view's own
   type once, or check the view and refuse what ran. It is at most twice the limit a view.
-- Owner: HRD-002.
+- Owner: INT-586.
 
 ## I-2045 — `Object.assign` of a source typed as a `Pick` of a class's method takes the method as copied
 
@@ -19813,6 +19924,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Program (`rev-rust/gen.py bigretE N` of its scratch): one function of N statements, called N times. 4,000:
   0.54 s at the base, 0.62 s here; 8,000: 1.6 s and 1.9 s; 16,000: 5.8 s and 6.8 s.
 - Owner: HRD-002: keep the returns of a function by its node.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.5 s and 87 MB, for up to 201 KB of source.
 
 ## I-2066 — What else an element or a member off `Object.assign`'s value may be
 
@@ -19868,6 +19980,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - The same of `enum E { A, B } let n = 1; const e: E = n; return 1; n + 1;`, which the rule
   `nominal-enums` refuses at `n`; without the `return 1;` it is published (fix check 1).
 - Owner: HRD-002, with the program as a test.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.1 s and 50 MB.
 
 ## I-2095 — A generic function made from another and held at a generic type names a type parameter outside its scope
 
@@ -19898,6 +20011,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Not known: whether the pin's own check takes as long on it. No repair or hint is asked for
   there, as the program has no error.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 3.0 s and 50 MB.
 
 ## I-2124 — The alias-root walk's forms INT-114 leaves
 
@@ -20004,6 +20118,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   past the walks' budget the later uses are told by the base's rule.
 - TypeScript: no error.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends, within 1.1 s and 745 MB.
 
 ## I-2128 — A refused interface that a recursive utility type of its base names
 
@@ -20039,7 +20154,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   predicate (the intervention of O-43 in `create_flow_condition`), and the pin's walk counts each
   (2,000 a walk).
 - Fix: count no such node in the checker's walks, as they narrow by none.
-- Owner: HRD-002.
+- Owner: PRF-467.
 - Status: open.
 
 ## I-2156 — A test by a name of a member counts past a write that the types hide
@@ -20076,6 +20191,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepts it.
 - I-928's last note is of nested patterns with defaults in a declaration.
 - Owner: HRD-002.
+- Status: closed. HRD-002: ends at the program's work (D-2112), at 800 MB.
 
 ## I-2185 — Many calls of an array's method over a wide union take memory by calls times members
 
@@ -20090,6 +20206,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - To do: find what each call holds of the union (probably the method's type with
   `T` written out, as D-204's types written out at each use), and share or bound it.
 - Owner: HRD-002, with I-775.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's memory, within 1.5 s and 2365 MB, for up to 104 KB of source.
 
 ## I-2186 — The parse that checks a repair of a syntax error is priced by its bytes
 
@@ -20102,6 +20219,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (`hints/repairs/checked.rs`, `errors`).
 - Fix: charge what the first parse took, or bound the parser's own lookahead.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 0.9 s and 946 MB.
 
 ## I-2187 — The check of an array pattern of many object patterns is quadratic
 
@@ -20110,6 +20228,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Not known: whether the pin's own check takes as long (each `{zz}` has TS2339 of an element of
   the array's union). I-555 is the declaration's pattern, I-554 its depth.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 4.5 s and 1268 MB.
 
 ## I-2188 — Repairs that do not see that code runs at once, or that a caller catches
 
@@ -20150,6 +20269,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
     note. Each property read is charged 512 of the program's budget (`QUESTION`).
 - Fix: ask the outermost pattern alone and follow its type inwards; charge a read what its question costs.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends, within 2.0 s and 111 MB.
 
 ## I-2191 — The repair of a filled array takes the place of a better help on the value stored in it
 
@@ -20222,6 +20342,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Measured, at PRF-112's review base too: 100 members 0.21 GB, 200 0.68 GB, 400 2.5 GB and 9 s.
 - TypeScript: accepts it. No wrong result.
 - Owner: HRD-002 (D-984).
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 3.5 s and 50 MB.
 
 ## I-1831 — A narrowed name that a pattern's target takes, or that a later spread is beside, is held at its narrowed type
 
@@ -20260,6 +20381,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Neither is a wrong result. The first fails on a busy machine; the second says that work grows faster
   than the program.
 - Owner: HRD-002 (D-984).
+- Status: closed. HRD-002: a test of time that fails beside other work runs again alone (D-870, D-2118); the tests' programs are smaller.
 
 ## I-2216 — Refusals beside an error that INT-115 leaves
 
@@ -20339,6 +20461,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Proposed: ask the contextual type once for the outermost value of a context, and each closure's signature of
   that type.
 - Owner: HRD-002 (D-1464).
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.1 s and 51 MB.
 
 ## I-2247 — What a guard's call told is kept past a write through a type that the object is no longer of
 
@@ -20436,6 +20559,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   6.7 s and 1.4 GB at the base, which grows as fast. `members_a_key_names` (`profile/read_by_keys.rs`) has no
   memo by the value's type and the key's.
 - Owner: HRD-002 (D-984).
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.8 s and 50 MB.
 
 ## I-2283 — What is written by an index onto an `Object.assign`'s value with an array may be of another member's type
 
@@ -20542,6 +20666,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   time is the checker's, with an error in the program or not.
 - TypeScript at the pin: not measured (the reference checkout is not run from this repository).
 - Owner: HRD-002 (bounded work).
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 2.9 s and 50 MB.
 
 ## I-2309 — A mapped type of a collection of its own alias is an internal failure
 
@@ -20576,8 +20701,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 - Program (INT-116's rust review, 2026-12-29; its base gives the same): `const g = [1]; enum E { A = g[E.A] }`, a
   function's `g` too. The process aborts. `enum E { A = [1][E.A] }`, `A = h(E.A)` and `A = g[E.B], B = g[E.A]` end.
-- TypeScript at the pin: not measured (the reference checkout is not run from this repository).
-- Owner: HRD-002 (bounded recursion).
+- TypeScript: accepts the first (HRD-002's review).
+- Ours: since HRD-001 (D-2055) it ends in the limit of checks within each other (STC0002, `CheckDepth`), within 0.3 s and 400 MB.
+- Owner: PRF-468.
+- Status: open (bounded; the program is still refused).
 
 ## I-2312 — A class's default of itself through a setter's `keyof typeof` parameter does not end
 
@@ -20586,6 +20713,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   Without `o` it ends with the errors of `v`.
 - TypeScript at the pin: not measured.
 - Owner: HRD-002 (bounded work).
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 0.3 s and 50 MB.
 
 ## I-2313 — Reads of an evolving variable past many branches that assign it check in cubic time
 
@@ -20594,6 +20722,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   times as long for twice as many. Many variables, or `if`s that assign none, are near linear.
 - TypeScript at the pin: not measured (the reference checkout is not run from this repository).
 - Owner: HRD-002 (bounded work).
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.6 s and 59 MB.
 
 ## I-2314 — A pattern element's default of a pattern over an evolving variable's own value overflows the compile stack
 
@@ -20602,6 +20731,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `({ l } = l)` and an annotated `let l: any` do not.
 - TypeScript at the pin: not measured (the reference checkout is not run from this repository).
 - Owner: HRD-002 (bounded work).
+- Status: closed. HRD-002 (D-2112): its programs end at a limit, within 0.2 s and 385 MB.
 
 ## I-2315 — A write to an element keyed by a top-level `this.a` beside syntax errors is an internal failure
 
@@ -20610,6 +20740,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `while(l++){}`: "nil node dereference". `let m; m[this.a] = 1;` alone does not fail.
 - TypeScript rejects it for its syntax.
 - Owner: HRD-002 (bounded work).
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.1 s and 50 MB.
 
 ## I-2336 — A template that reads a field before its constructor assigns it throws
 
@@ -20677,7 +20808,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   the base's.
 - Fix: relate the distinct types once, by the suffix they are asked of; decide a length from the one before it.
 - Owner: HRD-002.
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its program ends, within 2.7 s and 244 MB, for up to 105 KB of source.
 
 ## I-2366 — A guard of a type with an index signature leaves out an interface that may be of it
 
@@ -20834,7 +20965,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   the limit of 65,536 parts. A chain that is no ring takes the same at the base (18 objects: 5.2 s, 3.1 GB).
 - Cause: the lowering writes an object type out at each place that holds it.
 - Owner: HRD-002.
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.1 s and 50 MB.
 
 ## I-2486 — A row within its array, by what the proof does not follow, is taken as one that may be missing
 
@@ -21001,6 +21132,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - And a chain of copies by a member (PRF-301's review): `const c0 = { ...o }; const c1 = { ...c0.n!, x0: 1 }; const c2 = { ...c1.n!, x1: 1 }; …` of a `type O = { r: string[]; n: O }`: 65 s for 160 at PRF-301, 27 s at its base.
 - TypeScript: accepted, in time that grows with the source. *Why:* each question of a member compares each field of its name with the type that it is read by (`lacks_of_field_typed`).
 - Owner: HRD-002 (an index of the fields by the classes that they are read by).
+- Status: closed. HRD-002 (D-2112): its program ends, within 1.0 s and 214 MB, for up to 201 KB of source.
 
 ## I-2729 — Each guard of one function asks of the stores of all of it
 
@@ -21015,6 +21147,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepted, in time that grows with the source.
 - Why: what is the caller's is so of one guard (D-1637); the search of the function around is made again for each. It ends, and is paid for.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends, within 3.5 s and 227 MB, for up to 159 KB of source.
 
 ## I-2846 — Many reads by an index that a closure steps are each asked of all that is before them
 
@@ -21025,6 +21158,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   400 (the base 0.04 and 0.4 s), as each read passes the tests of all before it. No more than 16 lengths of a function are asked so (D-1678).
 - Why: each read walks back to the start of the guard, and each call is asked at each.
 - The check's budget ends it. Owner: HRD-002.
+- Status: closed. HRD-002: 600 reads end at the program's work after 1.5 s (D-2112).
 
 ## I-2576 — Writes onto an `Object.assign`'s value with an array that TypeScript rejects, and that are taken
 
@@ -21090,7 +21224,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
     base, which is quadratic too), on a busy machine.
 - Fix: the uses of the names of a block, read once; what a returned type holds, known for the types of the cut.
 - Owner: HRD-002.
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its program ends, within 1.6 s and 126 MB, for up to 160 KB of source.
 
 ## I-2581 — A false TS7023 where the read on the left of a `??` or `||` is within a comma, a `satisfies`, a call or an array
 
@@ -21118,6 +21252,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (`missing/least.rs` `is_met`).
 - Fix: ask it of a `const` where it is declared.
 - Owner: HRD-002 (D-204, D-842).
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.3 s and 50 MB.
 
 ## I-2426 — An `enum` in a catch block takes the name of the clause's variable
 
@@ -21209,6 +21344,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   bounded (`MAX_WALKS`, `copy_rules/guards.rs`), so that the time grows with K alone.
 - Cause: `kept_by_own` (`copy_rules.rs`) records what the copy's own read tells of the classes, not what an argument's does.
 - Owner: HRD-002 (D-984).
+- Status: closed. HRD-002: its copies are refused now (STC0174); the walk is the program's work (D-2112).
 
 ## I-2551 — A test of a value held at an interface over a class, and a `Pick` by a type parameter, hide an instance from a copy
 
@@ -21263,7 +21399,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript's result: no error. Ours: STC0002 from N = 10, where it was from 11 before row `void-value-test` (O-661); 1.0 s
   against 0.24 s at 8, 3.1 s against 0.69 s at 9. The time grew by a factor for each loop before too (O-130's passes).
 - Cause, not measured: within the test `p = o` gives a `string`, one type more for each variable's loop to find.
-- Owner: HRD-002.
+- Owner: PRF-467.
 
 ## I-2696 — `r[i] += 1` of an `Object.assign`'s value that may hold an object is not lowered
 
@@ -21415,7 +21551,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Cause: `may_name` (`texts_of_keys.rs`) and `members_a_key_names` (`read_by_keys.rs`) ask for a member's type with no regard to
   `MAX_DEPTH`. It would matter on the runtime's 16 MiB (D-005, D-043).
 - Owner: HRD-002.
-- Status: open.
+- Status: closed. HRD-002: 500 values take 0.7 s; the depth is bounded by `NODES_OF_A_SCOPE`.
 
 ## I-2820 — Many functions that each make, write and read such a value take time that grows with their square
 
@@ -21425,7 +21561,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Cause: each read by a text goes through every name of its source that a key writes (`given_where_a_text_reads`, `texts_of_keys.rs`),
   though a name of another function's block holds nothing that it reads.
 - Owner: HRD-002.
-- Status: open.
+- Status: closed. HRD-002: 2,400 functions take 0.4 s.
 
 ## I-2876 — A chain of values told by types alone keeps its guesses past four checks
 
@@ -21436,7 +21572,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Cause: each check that is told finds one more value of the chain to hold a text, as only the type of what is written says so, and the
   fifth is given nothing (`MAX_TELLINGS`), so that every guess of the program stands. Each guess is wider than a run needs, so none is unsound.
 - Fix: leave out all that a write of a failed read's type may reach at once, or keep what never failed.
-- Owner: HRD-002.
+- Owner: PRF-467.
 - Status: open.
 
 ## I-2877 — A name of the type `Record` reads what the member of an `Object.assign`'s value holds as the signature's
@@ -21536,6 +21672,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   which is due, is not published. With `unknown[]` for `any[]` it is refused as a type of no lowering (CD-034), and an
   interface of the same member is.
 - Owner: HRD-002, with the programs as a test (I-985 and I-2094 give the same message for others).
+- Status: closed. HRD-002 (D-2112): its programs end, within 0.1 s and 50 MB.
 
 ## I-2608 — A type predicate of a class's constructor type panics
 
@@ -21546,6 +21683,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   a reference that has none (`crates/submilli-tsc-checker/src/checker/types/model.rs`, a nil node). Expected: the rule's
   answer (the body does not narrow `b`), and the class value's own refusal.
 - Owner: HRD-002, with the programs as a test.
+- Status: closed. HRD-002 (D-2112): its programs end, within 0.1 s and 50 MB.
 
 ## I-2609 — A method of an object literal that returns a declaration of its body is an internal failure
 
@@ -21557,6 +21695,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   declaration (`function m() { enum E { X } return E.X; }`) lowers, and a class so returned is refused at its place
   (`refuse_unvisited_class_expressions`).
 - Owner: HRD-002, with the programs as a test (an interface of a part of its own is a refusal at that part).
+- Status: closed. An earlier row accepts the methods. HRD-002: a getter that gives back an enum or an interface of its body (`const o = { get g() { enum E { X = 3 }
+  return E.X; } };`) failed the same way, beside the accessor's own error; the search for a body's declarations now enters an object's accessors
+  (`script_types`; `budgets.rs`).
 
 ## I-2610 — Many reads guarded one way by a predicate an error covers take about three times as long
 
@@ -21567,6 +21708,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: the error alone. The times end: at most 4,096 walks of the checker's are asked in a program, each of the flow
   before the read; the wide union's time is the checker's own at the base.
 - Owner: HRD-002 (price the walks by their steps, as `MAX_FLOW_STEPS` prices the guards' own graph).
+- Status: closed. HRD-002: its programs take 1.5 s, or end at the program's work (D-2112).
 
 ## I-1014 — A default whose parts TypeScript typed while the pattern's names were `any` is refused
 
@@ -21585,6 +21727,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   and 0.52 s. The back end refuses the program for a limit of its own at the casts.
 - Cause: a cast's `check` holds the union of the enum's values under its name (D-1059), a copy at each cast.
 - Owner: HRD-002 (D-204, D-984).
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.4 s and 349 MB.
 
 ## I-2786 — A default of a nested object pattern of a parameter, whose property the parameter's own default lacks, is refused
 
@@ -21627,6 +21770,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: TS2345 and TS2339. Ours, in a build with `test-support` alone, whose records keep what the audit of D-230 compares:
   "the record of the expression … is of another check than its operand's". The product reports TypeScript's error.
 - Owner: HRD-002, with the programs as a test.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.1 s and 50 MB.
 
 ## I-2790 — A chain of `<` over booleans takes cubic time
 
@@ -21635,6 +21779,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - The rule of the operands of `<` reads the operand's type at each level. A chain in a default that reads the pattern's names is
   one too since D-1659 (`id<boolean>(s < s < …)` of an `s: { k: 1 }`: 0.8 s to 8.9 s of 1,000 terms).
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends, within 1.4 s and 509 MB.
 
 ## I-2791 — A circular read's `any` in a contextual type inside a `satisfies` is refused by the lowering, not by its row
 
@@ -21655,6 +21800,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
     by its own work (`TOLD_WORK`, a quarter of the program's; D-1726), and has no answer sooner.
 - Both are bounded by the proof's allowance and end with the right verdict.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's memory, within 1.7 s and 1930 MB.
 
 ## I-2936 — Upstream note: the instance of a function that has properties has none of them
 
@@ -21789,6 +21935,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript's result: no error; its algorithm is the same, read in the source (`isReachableFlowNodeWorker`), not run.
 - Cause: below a `REDUCE_LABEL` the walk keeps no answers, and where no way leads to the start it takes both ways of each join.
 - Owner: HRD-002. `FlowWalks` (`crates/submilli-tsc/src/flow_walks.rs`) keeps them by the stack of labels.
+- Status: closed. HRD-002: the walk ends at the program's work (D-2112), after 4 s or less.
 
 ## I-2667 — A cold question whether a function's end is reached recurs once per join of its body
 
@@ -21798,6 +21945,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript's result: not run; its walk recurs so too, on Go's growing stack.
 - Cause: the result of `f` is inferred before its statements are checked, so `flow_node_reachable` holds none of its joins.
 - Owner: HRD-002.
+- Status: closed. HRD-002: the walks back wait on the heap (`flow/reachability.rs`): 200,000 joins take 5.7 s and 950 MB, in proportion to the source, and end in the pin's TS2563. Test: `a_walk_back_through_many_joins_takes_no_stack`.
 
 ## I-2668 — The error at a body's end does not say that a `void` is what the `switch` leaves
 
@@ -21872,7 +22020,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   pipeline takes 3.2 s at 1,000 and 25 s at 2,000 and at 3,000, where the pin's TS2563 (too large for control flow analysis) is
   given too.
 - Owner: HRD-002.
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 1.9 s and 50 MB.
 
 ## I-3086 — An operator over two locals that hold stored reads, by which TypeScript infers a type, throws
 
@@ -22034,7 +22182,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (`unknown_property_read`) writes the object's type, 15 s for 1,000; a pattern of 2,000 names the default has takes 8.7 s.
   Each read is written out for every kind of value too: 400 in one pattern meet the back end's limit of 50,000 locals (a clean error).
 - Owner: HRD-002.
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 5.2 s and 73 MB, for up to 185 KB of source.
 
 ## I-3150 — A circular import on the command line names its modules by their absolute paths with no root
 
@@ -22369,7 +22517,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   given to a function of an index signature, which lists every name (PRF-388).
 - TypeScript: accepted. Ours: TS2345 of row `optional-member-width` at each (D-1873); 1,000 calls are accepted. Written `const o: P = …` it is
   accepted at any length.
-- Owner: HRD-002, with the other limits.
+- Owner: PRF-467, with the other limits.
 - Status: open.
 
 ## I-3389 — The parts of one graph of types are walked again from each type that a `const`'s members name
@@ -22379,7 +22527,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepted in linear time. Ours: TS2345, as before; `has_a_part` (`profile/joint_types.rs`) keeps its answer for the type asked about and
   not for those it passes: 0.05 s, 0.18 s and 0.70 s more than the base at 107, 216 and 434 KB. Its limit of 1,024 types a walk bounds it.
 - Owner: HRD-002, with the other growths.
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.2 s and 169 MB, for up to 308 KB of source.
 
 ## I-3416 — A `const` of a cast to a union, and a function under a cast, keep the errors of a value held elsewhere
 
@@ -22398,7 +22546,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Program: an array of some 1,400 casts (`[["a"] as K[], …]`) at a wider mutable array, or a cast to a union of 300 object types, at a site of the rows.
 - TypeScript: accepted. Ours: the row's error, as before PRF-368: the walk of a site's values ends at 4,096 (`STEPS`, `fresh_values.rs`), of which
   a cast takes more than a plain literal, and the compared parts of a cast at 16,384 (`cast_values.rs`, D-1882). A union of 150 is accepted.
-- Owner: HRD-002.
+- Owner: PRF-467.
 - Status: open.
 
 ## I-3419 — A site with two casts, one of which is needed for what it is of and one for the type it names, is refused
@@ -22426,7 +22574,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   The member of the literal's discriminant is the one to ask first.
 - Found by PRF-368's rust review.
 - Owner: HRD-002, with the other growths.
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's memory, within 7.8 s and 3546 MB, for up to 200 KB of source.
 
 ## I-3422 — A cast that a method returns, under another cast, keeps the type it names
 
@@ -22456,7 +22604,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   By reading, the inference of each method's return type from the next one's, not the rows' question.
 - Found by PRF-368's rust review (first fix check).
 - Owner: HRD-002.
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its program ends, within 1.1 s and 499 MB, for up to 205 KB of source.
 
 ## I-3356 — A function type of a `this` parameter has no form in the contract
 
@@ -22485,7 +22633,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Cause: the literal's own type is not yet the type of `o` (the checker widens it), so it is outside the types that hold each other, and each of
   its methods writes out the type of `o` once: the square of the methods (D-1857 writes the types inside by name).
 - Fix: write the literal at the type of its variable, or name the type of `o` in it too.
-- Owner: HRD-002, a type written out at each use.
+- Owner: INT-586, a type written out at each use.
 - Status: open.
 
 ## I-3359 — A package's class, and an interface's index signature, lose the `this` type of their members
@@ -22553,7 +22701,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   holds: 7 s and 1.8 GB.
 - Cause: each such type is written out once with the others by name (D-1857), at each of its places in the tree, and I-3358's literal.
 - Owner: HRD-002, with I-3358.
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its programs end at a limit, within 3.9 s and 1093 MB.
 
 ## I-3364 — A type refused for its size says no part of it
 
@@ -22562,7 +22710,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   limit of 65536 parts" at the declaration, where the review base refused the type by its text (STC0025). The program is refused either way, and
   the limit's message gives no repair.
 - Fix: name the declaration, and say to declare an interface for the type.
-- Owner: HRD-002, with I-3358.
+- Owner: INT-586, with I-3358.
 - Status: open.
 
 ## I-3326 — A base's field read through `super` by a key is `undefined` at the field's type
@@ -22584,6 +22732,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   the same. Each name's branch views the value as the object type of every field. `T | R<string>` and `R<boolean> | R<string>`, viewed as the
   class, take 0.2 s.
 - Owner: HRD-002, with the other types written out at each use (D-204).
+- Status: closed. HRD-002 (D-2112): its program ends at the program's memory, within 0.9 s and 1000 MB.
 
 ## I-3328 — A rest element that is `void` only at the call's type arguments is not left out
 
@@ -22643,7 +22792,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   an internal failure, as the held value's type names an alias that the view writes out, at some depth (the validator compares the two as one type,
   `lowering/one_type.rs`); and a pattern's default of the class at such a slot (`const { p = new L() } = a`) was refused as a value that may hold a
   generic function (`may_hold_generic` reads the alias's body). Test: `tests/lowering/1477_*` of the parity crate.
-- Owner: HRD-002, with I-3363.
+- Owner: INT-586, with I-3363.
 
 ## I-3333 — The read-only views of many subclasses beside their base are grouped in more than linear time
 
@@ -22653,6 +22802,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   which half are one chain of `extends` 37 s (1.3 s), whose module does not load at either. Each view looks for its class and its base's among
   the groups (`dispatch`'s `mapped_instances`).
 - Owner: HRD-002 (D-204).
+- Status: closed. HRD-002 (D-2112): its program ends at the program's memory, within 0.9 s and 1662 MB.
 
 ## I-3334 — Reads by a number's name that INT-460 leaves refused
 
@@ -22693,7 +22843,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `Checker::members_beside` (`profile/cast_proofs.rs`) looks for a spread after each member. It ends; a tuple's elements are not walked so.
 - Fix: keep the places of a literal's spreads for the length of a proof.
 - Owner: HRD-002.
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its program ends, within 1.1 s and 556 MB, for up to 509 KB of source.
 
 ## I-3476 — The edit of a `delete` through a variable that holds a built-in namespace writes to the namespace
 
@@ -22711,7 +22861,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepted. Ours: TS2322 of row `array-invariance`; accepted before PRF-372, and with 1,000 elements or 300 ways. The values of one target are followed to
   256 (`WAYS`, `pattern_values.rs`), and past them what a loop's whole array makes is built in 4,096 steps (`STEPS`, `fresh_values.rs`), and a conditional's not at all.
   With one target both are accepted.
-- Owner: HRD-002.
+- Owner: PRF-467.
 - Status: open.
 
 ## I-3509 — A chain of patterns, or an argument, of one wider type is refused at the outer place
@@ -22957,7 +23107,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepted; its own cost was not measured.
 - Found by PRF-384's rust review.
 - Owner: HRD-002 (budgets).
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's memory, within 1.1 s and 1164 MB.
 
 ## I-3600 — A copy of a chain's array at a place with a written type is not related to the chain's places
 
@@ -22978,7 +23128,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   review base of PRF-384, built with `test-support`, gives the same of the first program.
 - Found by PRF-384's behavior review, first fix check.
 - Owner: HRD-002, with I-2789.
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its programs end, within 0.1 s and 50 MB.
 
 ## I-3602 — The holders of an empty array are followed again for each function on the way
 
@@ -22989,7 +23139,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: gather all that one walk awaits before it is run again, or keep what the walks around have found.
 - Found by PRF-384's rust review, first fix check.
 - Owner: HRD-002 (budgets).
-- Status: open.
+- Status: closed. HRD-002: 1,600 chains of 300 ways take 0.7 s; more end at the program's work (D-2112).
 
 ## I-3656 — Sound programs whose empty array has no written type, and is not followed
 
@@ -23048,7 +23198,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `return { ...r };`, `const { v } = { ...o, v: { ...x } }; return v;`. So has a copy in the entries of a `Map` (`new Map([["a", { ...x }]])`), in an array that a tuple
   spreads (`[{ ...x }, ...[{ ...x }]]` at `[T, ...T[]]`), and under a computed key beside a spread that may hold a function (`{ ...o, v: { ["a" + 1]: { ...x } } }`).
   The type written where the literal is made is the repair (`const r: { v: T } = { v: { ...x } }`).
-  Past the 4,096 steps of `fresh_values.rs` (an array of 2,000 pairs `{ ...x }, ...o.vs`) the copies are not told either; the limits are HRD-002's.
+  Past the 4,096 steps of `fresh_values.rs` (an array of 2,000 pairs `{ ...x }, ...o.vs`) the copies are not told either; the limit is the rule's own (D-2115).
 - Fix: the call's result told by what it makes of the copy (`fresh_values.rs`), as of an array's method.
 - Owner: INT-159.
 - Status: open.
@@ -23057,10 +23207,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 - Program (PRF-388's review; at its base too): `type Self<T> = T extends object ? { [K in keyof Self<T>]: 1 } : never;`, that line alone. The check, with `--pin` or without, has
   not ended after three minutes. `type Self<T> = { [K in keyof Self<T>]: 1 };` is TS2456, with no such walk.
-- Pin: not run; the port follows its code there, so it is taken to have no answer either.
-- Fix: a budget at the walk that instantiates it (a depth or an instantiation count), as `CompilerFailure::Limit`.
-- Owner: HRD-002.
-- Status: open.
+- TypeScript: accepts it (HRD-002's review).
+- Ours: the base does not end. Since HRD-002 (D-2112) it ends in the program's work (STC0002), within 0.5 s and 50 MB.
+- Owner: PRF-468.
+- Status: open (HRD-002 bounded it; the program is still refused).
 
 ## I-3660 — A chain of copies, each with more members than the last, takes memory that grows with the square of it
 
@@ -23069,7 +23219,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Pin: the types have as many members there; its memory was not measured.
 - Fix: find what is kept by each copy of the members of all before it, beyond their types; a budget of memory otherwise. Beside I-1857.
 - Owner: HRD-002.
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's memory, within 0.6 s and 944 MB.
 
 ## I-3661 — What an arrow function gives as its body is not related to the place that holds its empty array
 
@@ -23102,6 +23252,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: build the second only where the first does not serve the target; share the types of the members that hold none.
 - Found by the second fix check of PRF-388's landing.
 - Owner: HRD-002.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's memory, within 2.6 s and 723 MB.
 
 ## I-3716 — A variable that is given empty arrays of several places is of none of them
 
@@ -23152,7 +23303,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: walk once and take the members apart at the end of the walk; pass the way that is read down to `empties_of`.
 - Found by PRF-399's measurements and its review.
 - Owner: HRD-002 (budgets).
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's memory, within 4.5 s and 1745 MB.
 
 ## I-3720 — A value whose inferred type took in the element of an empty array is read at that type with no site
 
@@ -23187,9 +23338,12 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   Simpler (from the row's reviews): `let r; r = { q: {} }; while (c) { r = { q: r }; }` and a read of `r.q`; and a list that agents may write,
   `let l; l = { v: {}, next: null }; for (const i of [1, 2]) { l = { v: {}, next: l }; }` and a read of `l.v`. And one with a member assigned,
   `for (const _ of [1, 2]) { r = { n: r, q: r.q }; r.n = r; }`.
-- TypeScript at the pin: not measured (the reference checkout is not run from this repository).
-- Owner: HRD-002 (bounded work).
-- Status: open.
+- TypeScript: accepts each of them, and `let head; for (let i = 0; i < 3; i++) { head = { value: i, next: head }; } return head;`, in no time to speak of (HRD-002's
+  review).
+- Ours: the base does not end. Since HRD-002 each ends in a limit (STC0002) within 0.1 s, at the work of the flow's loop analyses (`Counter::FlowLoopWork`, O-130), whose
+  union gains a type that holds the last at each pass.
+- Owner: PRF-468.
+- Status: open (HRD-002 bounded it; the program is still refused).
 
 ## I-3687 — A number is accepted at `object` where TypeScript's union keeps `object` for a `{}` that a literal gives
 
@@ -23234,7 +23388,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   … is of another check than its operand's". The product lowers it: the call is checked twice, each check of `r` types the assigned literal anew, and the
   two types are of one shape.
 - Owner: HRD-002, with the program as a test, beside I-2789.
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.1 s and 50 MB.
 
 ## I-3746 — A key of a literal type names the member by its type, not its value
 
@@ -23370,7 +23524,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: where a read before this one is met on every way, take its set as it is; or keep the sets as the flow's own.
 - Found by PRF-416's rust review.
 - Owner: HRD-002 (budgets).
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 3.8 s and 65 MB, for up to 161 KB of source.
 
 ## I-3786 — A place of a written union type is narrowed by an element of an empty array as if it were given none
 
@@ -23445,7 +23599,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript at the pin: no error, and no number is there. Before PRF-412 they were accepted, the third in 0.1 s; with `{}` in the place of `oo` each was
   refused, or took as long, since PRF-403: the bound is D-1979's (`FLOW_STEPS`), which holds for `object` too since D-2020.
 - To do: keep what the walk back from one read gives for the next one, as the flow of the two is one but for its end.
-- Owner: HRD-002, with the programs as tests.
+- Owner: PRF-467, with the programs as tests.
 
 ## I-3836 — An overload of another result type is not taken for a `{}` that is told as the file ends
 
@@ -23540,7 +23694,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Found by PRF-397's Rust review.
 - Fix: settle by the Go source whether the pin bounds the constraint's walk (`getResolvedBaseConstraint`'s depth), and bound it under HRD-002's budgets.
 - Owner: HRD-002.
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 1.9 s and 50 MB.
 
 ## I-3869 — A computed name that cannot be a member's, as the rule of row `computed-key-over-member` does not tell
 
@@ -23580,7 +23734,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Found by PRF-446's Rust review.
 - Fix: with I-006's, a budget of the flow walk, or the parts of a path kept for the walk.
 - Owner: HRD-002.
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its program ends, within 1.6 s and 91 MB.
 
 ## I-3957 — The help of a write of a member that one part of a union has `readonly` tells to narrow a getter's value in place
 
@@ -23621,7 +23775,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   value beside each literal of a type of its own. It ends; TypeScript's own limit of a union stops an array of 2,000 shapes.
 - Fix: keep, for the length of a proof, the values beside a place by the names of their members.
 - Owner: HRD-002, beside I-3446.
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its program ends, within 0.1 s and 61 MB.
 
 ## I-3986 — A template's part, and `Object.fromEntries`, of an element of an empty array stop with a `TypeError`
 
@@ -23667,7 +23821,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: bound the walk as HRD-002 bounds the others, or keep what the flow gave the left operand, as an operator's left spine keeps it (`Made`).
 - Found by PRF-426's timings and its Rust review.
 - Owner: HRD-002.
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 1.9 s and 50 MB.
 
 ## I-3990 — An object or a function that a cast puts in an array of a variable alone is read at another type
 
@@ -23756,7 +23910,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepted. Ours: accepted.
 - Fix: as I-3989's.
 - Found by PRF-455's timings and its Rust review.
-- Owner: HRD-002.
+- HRD-002 (D-2112, D-2120): bounded. 1,000 of the other names take 0.5 s and of the `push`es 0.2 s; 1,000 literals of different keys end at the program's work in 10.9 s (a step of it takes
+  some 7 ns). Of 1,700 `push`es into each of two containers, those followed by `const t = c[I];` are accepted; by `const t: string = c[I]?.[0] ?? "a";` they end at the work, and were accepted
+  before in 5.3 s.
+- Owner: PRF-469.
 - Status: open.
 
 ## I-3896 — Object literals nested some 450 deep take more than 2 GiB
@@ -23766,7 +23923,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   level around it. At 250 levels it is some 300 MiB.
 - The fuzzer makes no literal nested past 250 (`OBJECT_LEVELS`, D-2052) until this is done.
 - Owner: HRD-002, with the program as a test; the cap goes then.
-- Status: open.
+- Status: closed. HRD-002: the copies are memory of the program's (D-2112): 450 levels end at the limit after 1.6 s and 1.6 GB (the crash corpus's `nested-object-literals`), 250 compile as before; the fuzzer's cap is gone.
 
 ## I-3897 — An element of an empty array beside a regex match array throws
 
@@ -23788,7 +23945,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepted. Ours: the time grows faster than the square of the depth: 600 levels take 1.4 s, 800 4.3 s, 1,200 10 s; 1,902 take 16 s and end in
   a limit.
 - Owner: HRD-002 (work), with the program as a test.
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's work, within 1.1 s and 50 MB.
 
 ## I-3899 — Three recursive aliases that spread each other take 17 s and 11 GB
 
@@ -23802,7 +23959,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 - TypeScript: errors (`Nope` is unknown). Ours: the errors, after 17.5 s and 11 GB, in `pin` mode too: work of the ported checker, which no budget ends.
 - Owner: HRD-002 (the instantiation budget), with the program as a test.
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its program ends at the program's memory, within 1.9 s and 1680 MB.
 
 ## I-3900 — A type that expands a recursive interface by the paths of its keys takes two minutes
 
@@ -23810,7 +23967,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `CanBeExpanded<T extends object = 1e400, D = string>` in place of its own: `Expand<X, 'user.role.user.role'>`, 2 m 2 s of the processor.
 - TypeScript: errors (TS2344 three times). Ours: the same, and `STC0002` for the size of `AllKeys<T, 4>`; in `pin` mode too: work of the ported checker.
 - Owner: HRD-002 (the instantiation budget), with the program as a test.
-- Status: open.
+- Status: closed. HRD-002: its program ends within 1.5 s of work (D-2112).
 
 ## I-3901 — The audit of the typed facts finds a record of another check in a circular initializer
 
@@ -23837,7 +23994,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `820e18005` had not ended in 4 minutes.
 - Probable cause, not measured: each level resolves the call's arguments more than once, so the 131,072 levels take more than their number.
 - Owner: HRD-002 (work), with the programs as tests.
-- Status: open.
+- Status: closed. HRD-002 (D-2112): its programs end at the program's work, within 1.2 s and 145 MB.
 
 ## I-3903 — A member or an element of a union of intersections of a readonly array and another kind of object is an internal failure
 
@@ -23876,7 +24033,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   - `longObjectInstantiationChain2`: `any_rules::check`, whose `holds_any` walks a result type of fifty merges.
 - Fix: a budget of instantiations for what the layer and the lowering ask of the checker, past which each has the answer it has past its own bound.
 - Found by HRD-005's benchmark.
-- Owner: HRD-002.
+- HRD-002 (D-2120): what the layer and the lowering ask is of the program's work and memory (D-2112), so a program of twelve copies of each ends there, in 6.8, 4.6 and 3.1 s;
+  one of each takes 4.0, 1.7 and 1.7 s, as before. What is left is that time.
+- Owner: PRF-469.
 - Status: open.
 
 ## I-4018 — A test of an element read by a key that is an error was an internal failure
@@ -23909,7 +24068,12 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   carrier of its own in the tree. So the square is of the answer, which no order of the questions makes smaller.
 - Fix: a carrier of a set of types for a half (one for all the keys that fit, where the value's fit does not depend on the key), or a budget past
   which the program ends as `CompilerFailure::Limit`.
-- Owner: HRD-002.
+- HRD-002 (D-2112, D-2120): bounded. The square is of the answer, so it is the limits that end it. Of the table, the two of `has` end at the program's work in 1.4 and 1.3 s, and
+  the other four at its memory, in 2.7 to 3.7 s and at most 1.8 GB; each was accepted before, and 250 literals of `has` are, in 0.6 s. What the test holds of each pair that fits is
+  charged: an interface whose values are 600 object types (`maps-of-object-candidates` of the crash corpus) took 7.0 s and 5.8 GB and now ends in 1.0 s and 1.7 GB; 300 are accepted, in 1.7 s.
+  The least that end, each accepted before: some 390 literals of `has` (1.6 s), some 275 of an interface with `get`, `has` and `delete` of them (1.6 s), and some 405 of the `Iterable` of entries
+  (2.9 s, 1.8 GB).
+- Owner: PRF-469.
 - Status: open.
 
 ## I-4020 — A refusal beside an error is hidden where a guard of the error's type is asserted in a `try` and a loop is in its `finally`
@@ -23993,7 +24157,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Programs: `({ ...s, [k]: c ? o[k] : c ? o[k] : … })` of 2,000 nested conditionals: no end within 60 s in `submilli` mode; and a literal of 1,000 spreads of a type of 1,000 members: about 83 s. Both before PRF-472 too, and the rules of `computed_key_rules` are not what takes the time.
 - Found by PRF-472's Rust review. What TypeScript takes is not known (the pin's Go compiler is read-only data here).
 - Fix: a budget of the check's work (HRD-002).
-- Owner: HRD-002.
+- HRD-002 (D-2112, D-2120): bounded. The 2,000 conditionals end at the program's work in 4.6 s and 33 MB, and 200 take 0.04 s; the 1,000 spreads of 1,000 members are accepted in 1.2 s and
+  0.7 GB (a field that a later spread writes over is made no more).
+  Some 735 conditionals are the least that end, which were accepted in 3.7 s.
+- Owner: PRF-469.
 - Status: open.
 
 ## I-4167 — Two operands, or a cast to a part of a union, where one type holds a generic function or a type parameter's value, are not lowered
@@ -24038,7 +24205,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Cause: in a ring longer than the walk's depth (`HOLDS_MAX_DEPTH`, 512) every type of a walk is left unfinished, so `Rule::holds`
   (`generic_conversions.rs`) keeps no answer but the asked type's, and the next type walks the ring again. Each question has its budget, which bounds the work.
   Before INT-594 an array's own `map<U>` ended the walk at the first member.
-- Owner: HRD-002, with the other growths.
+- HRD-002 (D-2112, D-2120): bounded. Two rings of 800 take 0.1 s with one such value, and with one of each pair of them they end at the program's work in 2.9 s (2.7 s as `l ?? r`), where they
+  were accepted in 2.2 s before; of 400, 0.1 s.
+  775 pairs are the least that end: TypeScript accepts them, and so did INT-594 in 2.0 s, and this compiler before it in 0.2 s.
+- Owner: PRF-469.
 - Status: open.
 
 ## I-4171 — A generic function found again by `in` at a plain one's type runs with no type arguments
@@ -24243,4 +24413,65 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Ours: `TypeError: type mismatch: expected T, got undefined`, by the cast's own check. `return g!` of it is the non-null assertion's `TypeError`, which is right.
 - Fix: the local holds the read that the value of the assignment inside the other may be missing by.
 - Owner: INT-451.
+- Status: open.
+
+## I-4076 — A guard's stores are asked of each other, so functions of many guards take time that grows with their square or cube
+
+- Program (HRD-002's performance review): the parity script `1321_guards_by_lists_keys_and_rows.ts`, its functions repeated 50 times in one file (320 KB): 10.2 s at the
+  review base, where it is accepted; since HRD-002 the program's work ends it (STC0002) after 6 s. Repeated 25 times it is accepted, in 1.6 s as before. And `1392`, `1403`
+  and `1293`, repeated in one function, take 16 to 23 times as long for four times the source: 0.43 to 9.8 s, 0.34 to 7.2 s, 0.32 to 5.3 s. A step of it takes some 8 ns, where others take one or two: the guards of `1321` in 200 functions of one file are stopped after 15.8 s (at the base it did not end
+  in 60 s), and after 101 s where 1.7 MB of comment give it the most work that a program may have.
+- TypeScript: accepted, in time that grows with the source.
+- Why: each read within a guard asks of each object that is put on its way whether it is the one that is read (`lacks_by_put`, `may_be_one`), and each such store
+  asks again of its own.
+- Owner: PRF-467.
+- Status: open.
+
+## I-4077 — Nested loops that rotate their variables take seconds for each function
+
+- Program (HRD-002's behavior review): `let x: number | string | boolean = 1; let y: … = "a"; let z: … = true; while (c()) { z = y; while (c()) { z = y; … y = x; x = z; } y = x; x = z; }`, twelve loops deep, in four functions
+  of 1 KB each: 8.2 s at the review base, which accepts it. Since HRD-002 (D-2112) the program's work ends it (STC0002) after 4.5 s. One such function is accepted, as before.
+- TypeScript: accepted (not timed).
+- Why: the flow's loop analyses walk the loops within again for each type that a variable gains (O-130, D-974).
+- Owner: PRF-468.
+- Status: open.
+
+## I-4078 — A field that a spread or a rest copies holds the type of the whole object
+
+- Program (HRD-002's behavior review): `const row = { f0: 0, …, f59: 59 }; const c0 = { ...row, own0: 1 }; const c1 = { ...row, own1: 1 }; …`: each copy of 60 fields takes 0.9 MB of the
+  tree, so that some 2,000 of them (70 KB of source; 2.3 GB at the review base) meet the program's memory; and a configuration of many such objects, 372 KB in all, compiles at 3.1 GB, as at the review base.
+- TypeScript: accepted, in memory that grows with the source.
+- Why: the contract's `TypedObjectFieldSource::Spread` has a `source_ty` of its own for each field, so the tree of a copy grows with the square of its fields. A share of
+  the type, or a place for it once a source, is a change of upstream's crate.
+- Owner: INT-586 (as a `Proposed` row of `docs/contract-divergences.md`).
+- Status: open.
+
+## I-4079 — A type of no name that is written out at each use meets the memory in programs of 10 to 25 KB
+
+- Programs (HRD-002's fix check; each is the least of its family that ends in the program's memory, which the review base accepts at the memory named): 306 functions `(s: W): W { const t = s; return t; }` with
+  `type W = { [K in keyof S]: S[K] }` and an `S` of 100 properties (1.5 GB); 65 objects that each spread the last and add 10 fields (1.8 GB); 25 `Omit`s and `Pick`s of an interface of 600
+  properties (1.8 GB); 337 `if (a.k === 'k0') { return a.v0; }` over a union of 337 members of no name (2.1 GB).
+- TypeScript: accepted, in memory that grows with the source.
+- Why: the tree holds each type of no name at every expression and declaration of it, and the process would stand at the 2 GiB that the crash corpus allows a program.
+- Owner: INT-586.
+- Status: open.
+
+## I-4080 — A chain of modules that each export all of the one before takes the cube of its length
+
+- Program (HRD-002's fix check): 525 modules, each `export * from` the one before with one `const` of its own. The review base accepts it in 1.9 s and 1.1 GB; now `STC0002`, the program's work. 510 modules are
+  accepted.
+- TypeScript: accepted, by the same algorithm.
+- Why: `getExportsOfModuleWorker` visits every module below the one it is asked of, and merges the table of each, at each module: entries by the cube. What a module below was
+  found to export would serve those above it, where no cycle and no type-only export is between.
+- Owner: PRF-468.
+- Status: open.
+
+## I-4081 — Each read of a variable that a rule asks of lists every value assigned to it
+
+- Program (HRD-002's fix check): `export function g(x: string | undefined, y: string | undefined) { if (x === undefined) { const t = x ? (x ?? "q") : "r"; } const f = () => { x = y; y = x; … }; return f; }`, the two writes `n`
+  times. The review base accepts 9,000 of them (126 KB) in 2.9 s and 1.9 GB, and 24,000 in 19 s and 10.9 GB; since HRD-002 the program's memory ends it from 8,200 (115 KB; `STC0002`).
+- TypeScript: accepted, in time that grows with the source.
+- Why: `Lowerer::asks` (`lowering/stale_reads.rs`) goes from each read of a variable to every value that is assigned to it anywhere in the file, and keeps the way back of each: the
+  square. One node for each variable, between its reads and its values, would do.
+- Owner: PRF-467.
 - Status: open.

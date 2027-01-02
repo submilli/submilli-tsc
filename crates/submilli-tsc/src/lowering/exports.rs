@@ -391,11 +391,15 @@ impl<'l> Lowerer<'l, '_> {
     pub(super) fn collect_exports(&mut self) -> Step<()> {
         let roots: Vec<Node> = self.modules.roots().collect();
         let package = self.modules.root_module().is_some();
+        self.check_budget()?;
         let values = if package {
             super::package_declaration::tree_values(&self.typed_ast)
         } else {
             std::collections::BTreeMap::new()
         };
+        for value in values.values() {
+            self.charge_bytes(super::kept_memory::bytes_of_value(value));
+        }
         let statics = super::package_declaration::statics_by_class(&values);
         // Of a build for the package's tests, the entries of the statics
         // its other modules' classes list (`inherited_statics`) that
@@ -404,6 +408,7 @@ impl<'l> Lowerer<'l, '_> {
         // which holds none of them.
         let mut test_entries: Vec<ExportEntry> = Vec::new();
         for root in roots {
+            self.check_budget()?;
             let exported = self.exported_names(root, package)?;
             let entry = !package
                 || self

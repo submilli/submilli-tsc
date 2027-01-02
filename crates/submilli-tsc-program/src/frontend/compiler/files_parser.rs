@@ -119,6 +119,10 @@ impl ParseTask {
         loader
             .total_file_count
             .set(loader.total_file_count.get().saturating_add(1));
+        // PORT: (D-2112.) The budget keeps the failure, which ends the queue.
+        if loader.ast.budget().charge(Counter::LoadedFiles, 1).is_err() {
+            return;
+        }
         if self.lib_file.is_some() {
             loader
                 .lib_file_count
@@ -383,6 +387,11 @@ impl FilesParser {
     // single-threaded group pops the last one first, as this loop does.
     fn run_queue(&mut self, loader: &FileLoader) {
         while let Some(queued) = self.queue.pop() {
+            // PORT: a program past a limit loads no file more (D-2112).
+            if loader.ast.budget().failure().is_some() {
+                self.queue.clear();
+                return;
+            }
             self.run_queued(loader, queued);
         }
     }

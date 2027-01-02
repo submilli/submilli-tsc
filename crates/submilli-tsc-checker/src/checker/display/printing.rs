@@ -9,6 +9,10 @@ use crate::printer::{
 };
 use std::cell::Cell;
 
+/// The steps of a type's print whose parts are not counted: its scope, its
+/// nodes and its text.
+const PRINT_STEPS: usize = 256;
+
 /// Go `VerbosityContext` (checker/nodebuilder.go). Hover code sets it; the
 /// checker passes nil.
 // PORT: Go passes `*VerbosityContext`, and the node builder writes
@@ -185,6 +189,12 @@ impl<'a> Checker<'a> {
         // after a certain number of recursive invocations the function simply returns "?".
         if self.serialization_level >= MAX_SERIALIZATION_LEVEL {
             return "?".to_string();
+        }
+        // PORT: the nodes, the scope and the text of a print (D-2112); those of
+        // the prints before it are gone.
+        self.spend(PRINT_STEPS);
+        if self.serialization_level == 0 {
+            self.free_printed();
         }
         let mut new_line = "";
         if flags.intersects(TypeFormatFlags::MULTILINE_OBJECT_LITERALS) {
